@@ -1038,8 +1038,11 @@ class SteppedPlan:
                   for key, mask in items.items()}
         diagnostics = {"row": best, "failed_constraints": failures,
                        "failure_counts": {key: count for key, count in counts.items() if count}}
-        if self.config.fixed_feet and "Collision.robot_to_world" in failures:
-            diagnostics["robot_to_world_links"] = self._static_collision_links(particles, best)
+        if self.config.fixed_feet:
+            if "Collision.robot_to_world" in failures:
+                diagnostics["robot_to_world_links"] = self._static_collision_links(particles, best)
+            if "Motion.self_collision" in failures:
+                diagnostics["self_collision_links"] = self._self_collision_links(particles, best)
         return StepResult(rows, ep, "unresolved", "no particle met all applicable constraints", diagnostics)
 
     @torch.no_grad()
@@ -1064,6 +1067,27 @@ class SteppedPlan:
             if peaks:
                 result[name] = dict(sorted(peaks.items(), key=lambda item: -item[1])[:8])
         return result
+
+
+    @torch.no_grad()
+    def _self_collision_links(self, particles, row):
+        from cutamp.gn_refresh import _self_pairs, self_sphere_overlaps
+
+        names = pick_place_confs(self.arm_skeleton)
+        q = torch.stack([particles[name][row] for name in names])
+        kin = self.world.kinematics
+        spheres = kin.compute_kinematics(JointState.from_position(q)).robot_spheres.reshape(len(names), -1, 4)
+        overlap = self_sphere_overlaps(kin, spheres)
+        if not overlap.shape[-1]:
+            return {}
+        depth, indices = overlap.max(dim=-1)
+        left, right, _ = _self_pairs(kin)
+        cfg = kin.kinematics_config
+        sphere_links = cfg.link_sphere_idx_map.flatten()
+        link_names = {idx: link for link, idx in cfg.link_name_to_idx_map.items()}
+        pairs = torch.stack((sphere_links[left[indices]], sphere_links[right[indices]]), dim=-1).tolist()
+        return {name: {"links": [link_names[i] for i in pair], "overlap_m": value}
+                for name, pair, value in zip(names, pairs, depth.tolist(), strict=True) if value > 0}
 
 
 def refine_stepped_plan(proposal, world, config, cost_reducer, constraint_checker, *, inputs, predictor, timer,
