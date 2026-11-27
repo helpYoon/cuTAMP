@@ -187,7 +187,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
     validate_tamp_config(config)
     inputs = inputs if inputs is not None else StepInputs()
     predictor = None
-    if (getattr(env, "robot_start", "home") == "synthetic_standing"
+    if (not config.fixed_feet and getattr(env, "robot_start", "home") == "synthetic_standing"
             and q_init is None and inputs.initial_state is None):
         from cutamp.landing_predictor import nominal_landing_dynamics
         from cutamp.step_validation import StepStateAdapter
@@ -210,7 +210,10 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         from cutamp.task_planning.landing_options import load_landing_options
 
         load_start = monotonic()
-        options, cache_info = load_landing_options(config, applicable=inputs.matches_accuracy_context(config.step_lag))
+        if config.fixed_feet:
+            options, cache_info = None, {"fixed_feet": True}
+        else:
+            options, cache_info = load_landing_options(config, applicable=inputs.matches_accuracy_context(config.step_lag))
         metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start)
         if deadline is not None and monotonic() >= deadline:
             return
@@ -311,13 +314,12 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             for i, e in enumerate(proposal.schedule.edges)
         ]
         metrics["step_attempts"].append(attempt)
-        # Every plan, with or without steps, runs the stepped route, which needs the landing model.
-        if predictor is None and unavailable is None:
+        if proposal.step_count and predictor is None and unavailable is None:
             try:
                 predictor = _load_predictor(config)
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
                 unavailable = str(e)
-        if unavailable is not None:
+        if proposal.step_count and unavailable is not None:
             result = StepResult([], None, "unavailable", unavailable)
         else:
             if deadline is not None and monotonic() >= deadline:

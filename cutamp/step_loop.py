@@ -375,7 +375,7 @@ class SteppedPlan:
         # Per pick or place, the scene's objects where that conf has them, for its IK projection (:meth:`project`).
         self._objects_at = [movable_spheres_fn(world, self.arm_skeleton, self.arm_skeleton.index(op))
                             for _, op in self.groups]
-        self.adapter = StepStateAdapter(predictor)
+        self.adapter = StepStateAdapter(predictor) if self.command_names else None
         empty = [None] * len(self.groups)
         self.standin = StandIn(self.orders, list(empty), list(empty), list(empty))
         self.last, self.motion_inputs, self.references, self.start_postures = {}, {}, {}, {}
@@ -404,9 +404,9 @@ class SteppedPlan:
         n, like = config.num_particles, world.q_init
         with torch.no_grad(), prediction_precision():
             particles, objects, wrists, held_before = _placements_and_grasps(self.groups, world, pools, 0, n)
-            d = nominal_landing_dynamics(like, n, config.step_lag)
+            d = nominal_landing_dynamics(like, n, config.step_lag) if self.command_names else None
             observed = None
-            if inputs.initial_state is not None:
+            if self.command_names and inputs.initial_state is not None:
                 full = inputs.initial_state
                 ts = tuple(_batch(x, 0, n, tuple(x.shape[1:]), like) for x in full.tensors)
                 observed = LandingState(ts, _batch(full.dynamics, 0, n, (38,), like), full.history_source)
@@ -965,7 +965,7 @@ class SteppedPlan:
             arms = [*joints[self.world.model.left_arm], *joints[self.world.model.right_arm]]
             move = torch.stack([(particles[name] - start)[:, arms].abs().amax(-1)
                                 for name, start in self.start_postures.items()], 1).amax(1)
-        adapter = StepStateAdapter(self.predictor)
+        adapter = StepStateAdapter(self.predictor) if self.command_names else None
         self.motion_inputs, rows = {}, []
         # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
         host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in self.last.items()}
@@ -992,16 +992,19 @@ class SteppedPlan:
                 sole_box_m=list(sole_box),
                 com_center_weight=self.config.com_center_weight,
                 independent_motion="untested",
-                deployment_sha256=self.predictor.metadata["deployment_sha256"],
-                checkpoint_sha256=self.predictor.metadata["checkpoint_sha256"],
-                normalized_dynamics=self._dynamics[i].tolist(),
-                step_lag=self.config.step_lag,
             )
+            if adapter is not None:
+                report.update(
+                    deployment_sha256=self.predictor.metadata["deployment_sha256"],
+                    checkpoint_sha256=self.predictor.metadata["checkpoint_sha256"],
+                    normalized_dynamics=self._dynamics[i].tolist(),
+                    step_lag=self.config.step_lag,
+                )
             if self.config.curobo_plan:
                 report["motion_validation"] = "unattempted"
             saved = {j: _take(trace, i, "cpu") for j, trace in host.items()}
             self.motion_inputs[i] = (adapter, saved)
-            rows.append(StepRow(i, particle, float(soft[i]), report, evidence=_evidence(adapter, saved)))
+            rows.append(StepRow(i, particle, float(soft[i]), report, evidence=_evidence(adapter, saved) if adapter is not None else None))
         if rows:
             return StepResult(rows, ep, "model_feasible")
         best = int((ep.sum(1) * -1e6 + at_start.nan_to_num(1e6)).argmin())
@@ -1024,7 +1027,7 @@ def refine_stepped_plan(proposal, world, config, cost_reducer, constraint_checke
     ``diagnostics["adam"]`` holds the Adam steps run, their rate over the optimizer's call, the step the loop stopped
     early at (None: it did not) and the plan's ``stats``. A deadline that passes before the loop, or during it with no
     row passing, answers ``budget_exhausted``."""
-    if predictor is None:
+    if proposal.step_count and predictor is None:
         return StepResult([], None, "unavailable", "missing trained landing predictor")
     try:
         pools = _pick_pools(world, proposal.skeleton)

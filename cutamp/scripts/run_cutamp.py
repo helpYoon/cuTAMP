@@ -156,6 +156,7 @@ def entrypoint():
         help="Prioritize the worst pick/place CoM distance for every positive value. Also weights the centering "
              "term, linear (one per 5 mm). Zero disables centering.",
     )
+    parser.add_argument("--fixed_feet", action="store_true", help="Hold the initial stance without loading the landing model.")
     parser.add_argument("--step_lag", type=int, default=_defaults.step_lag, help="Actuator lag in physics substeps.")
     parser.add_argument(
         "--max_duration",
@@ -217,6 +218,7 @@ def entrypoint():
         com_center_weight=args.com_center_weight,
         max_loop_dur=args.max_duration,
         step_lag=args.step_lag,
+        fixed_feet=args.fixed_feet,
         reik_interval=args.reik_interval,
         cuda_graphs=args.cuda_graphs,
         curobo_plan=args.motion_plan,

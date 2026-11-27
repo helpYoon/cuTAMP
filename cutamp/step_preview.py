@@ -12,7 +12,7 @@ from curobo.types import JointState, Pose, ToolPoseCriteria
 from cutamp import motion_solver as ms
 from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, get_t1_kinematics, t1_curobo_cfg
 from cutamp.step_ik import _Kinematics
-from cutamp.step_loop import _check_deadline, landing_constraint_rows
+from cutamp.step_loop import _check_deadline, _planar, landing_constraint_rows
 from cutamp.step_validation import (
     HEAD_JOINTS,
     StepStateAdapter,
@@ -41,7 +41,8 @@ class PredictedSteppedMotion(SteppedMotion):
     def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
         private_world = copy(world)
         private_world._site_kinematics = {}
-        super().__init__(skeleton, inputs, StepStateAdapter(adapter.predictor, world.model), private_world)
+        motion_adapter = StepStateAdapter(adapter.predictor, world.model) if adapter is not None else None
+        super().__init__(skeleton, inputs, motion_adapter, private_world)
         self.neutral_world = world
         self.skeleton = skeleton
         self.bindings = particle
@@ -51,7 +52,11 @@ class PredictedSteppedMotion(SteppedMotion):
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None
-        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
+        if self.adapter is None:
+            self.stance = _planar(world.stance_soles)
+            self.supported_kinematics = _Kinematics(world.device, self.supported_cfg)
+        else:
+            self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
 
     def get_planner(self):
         world = self.world
@@ -268,10 +273,11 @@ def plan_predicted_step_motion(
         entry["head"] = series
     ms.play_curobo_motion(motion.world, plan, visualizer)
     row.particle.update(bindings)
-    row.evidence = _evidence(motion.adapter, motion.replayed)
+    if motion.adapter is not None:
+        row.evidence = _evidence(motion.adapter, motion.replayed)
     return plan, {
         **metrics,
-        "motion_validation": "model_predicted",
+        "motion_validation": "model_predicted" if motion.adapter is not None else "fixed_feet",
         "independent_motion": "untested",
         "com_center_distances_m": centers,
         "connected_motion_gaps": connected,

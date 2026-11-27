@@ -13,7 +13,7 @@ from time import monotonic
 import numpy as np
 
 from cutamp.reachability import _rot, canonical_stance
-from cutamp.task_planning.landing_options import ChosenLandings, LandingOptions, TargetRegion
+from cutamp.task_planning.landing_options import ChosenLandings, LandingOption, LandingOptions, TargetRegion
 from cutamp.task_planning.base_structs import GroundOperator, Operator, State
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.insert_steps import with_steps
@@ -118,7 +118,8 @@ class _Branch:
 
 def plan_search(options, world, operators, incoming, *, max_base_plans, admitted, deadline=None):
     """Ranked plans, best first, from the feet ``incoming``, each pick or place's landing options listed by
-    ``options`` (:class:`LandingOptions`). A pick is scored before its landing options are listed."""
+    ``options`` (:class:`LandingOptions`). Passing None retains the input stance at every manipulation.
+    A pick is scored before its landing options are listed."""
     root = ManipulationPrefix(world.initial_state, world.goal_state, operators, deadline=deadline)
     feet = tuple(tuple(row) for row in incoming)
     _, initial_frame = canonical_stance(feet)
@@ -166,7 +167,10 @@ def plan_search(options, world, operators, incoming, *, max_base_plans, admitted
     while queue and (deadline is None or monotonic() < deadline):
         _, _, node = heappop(queue)
         if node.pending:
-            for edge in options.edges(node.feet, node.targets[-1]):
+            edges = (LandingOption("none", (), node.feet, None, None, "no_step", 0, 0),) if options is None else (
+                options.edges(node.feet, node.targets[-1])
+            )
+            for edge in edges:
                 unresolved, steps = edge.cost
                 push(replace(
                     node, feet=edge.soles, edges=(*node.edges, edge), pending=False,
