@@ -510,9 +510,12 @@ class CylinderSupportClearanceCost:
         self.arm_weights[self.frames.index(tool)] = 1
 
     def forward(self, state):
-        tool_poses = state.cuda_robot_model_state.tool_poses
+        robot = state.cuda_robot_model_state
+        batch_horizon = robot.robot_com.shape[:-1]
         world_from_tool = torch.stack(
-            [tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix() for frame in self.frames], dim=-3
+            [robot.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(*batch_horizon, 4, 4)
+             for frame in self.frames],
+            dim=-3,
         )
         transform = self.support_from_world @ world_from_tool @ self.tool_from_object
         axis = transform[..., :3, 2].abs().clamp(max=1)
