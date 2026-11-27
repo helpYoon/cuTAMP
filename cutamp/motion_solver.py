@@ -478,6 +478,52 @@ def _motion_collisions(planner, world, self_collision, q, dt=None):
 
 
 
+
+class CylinderSupportClearanceCost:
+    """cuRobo trajectory cost for the full payload over a placement support."""
+
+    enabled = True
+
+    def __init__(self, world):
+        like = world.q_init
+        self.frames = [world.tool_frame_for_arm(arm) for arm in ("left", "right")]
+        self.arm_weights = like.new_zeros(2)
+        self.tool_from_object = torch.eye(4, dtype=like.dtype, device=like.device)
+        self.support_from_world = self.tool_from_object.clone()
+        self.half = like.new_zeros(3)
+        self.size = like.new_zeros(2)  # half height, radius
+        self.weight = 5.0e5
+
+    def set_placement(self, world, arm, held, surface_name):
+        self.arm_weights.zero_()
+        if surface_name is None or arm not in held:
+            return
+        name, grasp_from_object = held[arm]
+        obj, support = world.get_object(name), world.get_object(surface_name)
+        if not isinstance(obj, Cylinder) or not isinstance(support, Cuboid):
+            return
+        tool = world.tool_frame_for_arm(arm)
+        self.tool_from_object.copy_(torch.linalg.inv(world.tool_from_ee[tool]) @ grasp_from_object)
+        self.support_from_world.copy_(torch.linalg.inv(world.get_object_pose(surface_name)))
+        self.half.copy_(self.half.new_tensor(support.dims) / 2)
+        self.size.copy_(self.size.new_tensor([.5 * obj.height, obj.radius]))
+        self.arm_weights[self.frames.index(tool)] = 1
+
+    def forward(self, state):
+        tool_poses = state.cuda_robot_model_state.tool_poses
+        world_from_tool = torch.stack(
+            [tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix() for frame in self.frames], dim=-3
+        )
+        transform = self.support_from_world @ world_from_tool @ self.tool_from_object
+        axis = transform[..., :3, 2].abs().clamp(max=1)
+        extent = self.size[0] * axis + self.size[1] * (1 - axis.square()).clamp_min(1e-12).sqrt()
+        center = transform[..., :3, 3]
+        overlaps = self.half + extent - center.abs()
+        # Use the existing cuRobo scene activation distance for the soft margin.
+        cost = (overlaps.amin(dim=-1) + .0025).clamp_min(0).square()
+        return (cost * self.arm_weights).sum(dim=-1, keepdim=True) * self.weight
+
+
 def _check_cylinder_placement_approach(world, q, arm, held, surface_name):
     """Reject loaded approaches that reach below a box support before lowering begins."""
     name, grasp_from_object = held[arm]
@@ -640,6 +686,11 @@ def solve_curobo(
                 if solved is None:
                     with timer.time("prepare_curobo_fallback"):
                         fallback = step_motion.fallback_planner(obj_to_current_pose, held)
+                    payload_clearance = getattr(fallback, "cylinder_support_clearance", None)
+                    if payload_clearance is not None:
+                        surface = (ground_op.arg("surface") if phase == "approach"
+                                   and ground_op.operator.metadata.action_type == "place" else None)
+                        payload_clearance.set_placement(world, arm, held, surface)
                     contact = disable if fallback is not planner else None
                     with _line_motion(fallback, arm, direction) if line else contextlib.nullcontext():
                         with timer.time("curobo_planning"):

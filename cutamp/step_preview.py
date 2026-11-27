@@ -8,6 +8,7 @@ import torch
 from curobo._src.collision.attachment_manager import AttachmentManager
 from curobo._src.geom.collision.collision_scene import SceneCollision, SceneCollisionCfg
 from curobo.kinematics import Kinematics
+from curobo.scene import Cylinder
 from curobo.types import JointState, Pose, ToolPoseCriteria
 
 from cutamp import motion_solver as ms
@@ -88,6 +89,12 @@ class PredictedSteppedMotion(SteppedMotion):
         """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path."""
         if self._fallback is None:
             self._fallback = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
+            if self.adapter is None and any(isinstance(obj, Cylinder) for obj in self.world.movables):
+                from cutamp._curobo_internals import add_extra_cost
+
+                clearance = ms.CylinderSupportClearanceCost(self.world)
+                self._fallback.cylinder_support_clearance = clearance
+                add_extra_cost(self._fallback, "cylinder_support_clearance", clearance)
         planner = self._fallback
         if self.physical_cfg is not None or self.adapter is None:
             scale = (24.0 if held else 8.0) if self.adapter is None else self.sole_tracking_scale
