@@ -481,7 +481,7 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     """Check the limits and collisions again on the emitted, possibly retimed path."""
     q = _full_positions(world, plan)
     bounds = planner.kinematics.get_joint_limits().position
-    excess = torch.maximum(bounds[0] - q, q - bounds[1])
+    excess = torch.maximum(bounds[0] - q, q - bounds[1]).nan_to_num(nan=math.inf)
     if (excess > 1e-6).any():
         frame, column = divmod(int(excess.argmax()), q.shape[-1])
         joint = world.model.joint_names[column]
