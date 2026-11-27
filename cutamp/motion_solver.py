@@ -671,10 +671,13 @@ def solve_curobo(
                 # gripper-other-block collision stay enforced. The block attaches AT the grasp conf, tracked from
                 # there by inverse(obj_from_grasp).
                 segment(ground_op, idx, arm, q_pre, "approach")
-                segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True)
+                qualified = world.qualified_approaches.get((obj_name, arm))
+                insert_axis = obj_to_current_pose[obj_name][:3, :3] @ qualified if qualified is not None else None
+                segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True,
+                        direction=insert_axis)
                 _attach_object(planner, obj_name, last_js, arm)
                 held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
-                segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical else up)
+                segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical and qualified is None else up)
 
             elif metadata.action_type == "place":
                 obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
@@ -699,14 +702,15 @@ def solve_curobo(
                 # placement before the back-out, which disables it.
                 segment(ground_op, idx, arm, q_pre, "approach")
                 segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
-                        direction=None if vertical else down)
+                        direction=None if vertical and (obj_name, arm) not in world.qualified_approaches else down)
                 obj_to_current_pose[obj_name] = world_from_obj_target
                 held.pop(arm, None)
                 _detach_object(planner, obj_name, arm)
                 planner.scene_collision_checker.update_obstacle_pose(
                     name=obj_name, w_obj_pose=Pose.from_matrix(world_from_obj_target),
                 )
-                segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True)
+                segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True,
+                        direction=up if (obj_name, arm) in world.qualified_approaches else None)
 
             else:
                 raise NotImplementedError(f"Unsupported operator {ground_op.operator.name}")

@@ -656,7 +656,7 @@ class SteppedMotion:
     def approach(self, idx, op, particle, object_poses, cfg, ik_tol):
         """The pre and post postures of pick or place ``op`` on ``stance``, solved from its posture ``particle[q]``,
         which the loop's last refresh left on that stance and which is taken as it is (design 7)."""
-        from cutamp.grasps import approach_targets, is_vertical
+        from cutamp.grasps import APPROACH_DISTANCE, LIFT_HEIGHT, approach_targets, is_vertical
         from cutamp.motion_solver import _hand_poses
         from cutamp.step_ik import solve_stance_ik
 
@@ -675,6 +675,14 @@ class SteppedMotion:
 
         hand = _hand_poses(self.world, q, arm)[0]
         targets = torch.stack(approach_targets(hand, kind))
+        direction = self.world.qualified_approaches.get((op.arg("obj"), arm))
+        if direction is not None:
+            if kind == "pick":
+                axis = object_poses[op.arg("obj")][:3, :3] @ direction
+                targets[0, :3, 3] = hand[:3, 3] - APPROACH_DISTANCE * axis
+                targets[1, :3, 3] = hand[:3, 3] + hand.new_tensor([0., 0., 0.09])
+            else:
+                targets[:, :3, 3] = hand[:3, 3] + hand.new_tensor([0., 0., LIFT_HEIGHT])
         idle = self.world.model.right_arm if arm == "left" else self.world.model.left_arm
         linked = solve_stance_ik(s.expand(2, -1, -1), targets, q.expand(2, -1), arm,
                                  other_arm_reference=q[:, idle].expand(2, -1), kinematics=self.supported_kinematics)

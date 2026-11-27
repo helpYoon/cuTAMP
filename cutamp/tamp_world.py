@@ -67,6 +67,7 @@ class TAMPWorld:
         *,
         contact_allowances: dict[tuple[str, str], dict[str, float]] | None = None,
         placement_targets: dict[str, tuple[float, float, float, float]] | None = None,
+        qualified_approaches: dict[tuple[str, str], tuple[float, float, float]] | None = None,
     ):
         self.env = env
         self.device_cfg = device_cfg
@@ -88,6 +89,14 @@ class TAMPWorld:
             if name not in {obj.name for obj in self.movables} or target.shape != (4,) or not target.isfinite().all():
                 raise ValueError(f"Invalid world-frame (x, y, z, yaw) placement for {name!r}")
             self.placement_targets[name] = target
+        self.qualified_approaches = {}
+        for (name, arm), axis in (qualified_approaches or {}).items():
+            direction = q_init.new_tensor(axis)
+            if (name not in {obj.name for obj in self.movables} or arm not in ("left", "right")
+                    or direction.shape != (3,) or not direction.isfinite().all()
+                    or not (direction.norm() - 1).abs() <= 1e-4):
+                raise ValueError(f"Invalid object-frame grasp approach for {name!r}, {arm!r}")
+            self.qualified_approaches[name, arm] = direction
 
         self._kinematics_jac = None
         self._segment_torques = None
