@@ -285,17 +285,26 @@ class CostFunction:
             for obj in self.world.movables:
                 name = obj.name
                 spheres = robot[:, t]
+                owner = arm if kind in ("pick", "place") and name == op.arg("obj") else None
                 if name in held:
                     owner, ee_from_obj = held[name]
                     frame = self.world.tool_frame_for_arm(owner)
                     ee = fk.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(b, h, 4, 4)
                     pose = ee[:, t] @ ee_from_obj
-                    spheres = spheres.index_select(1, self._body_spheres(kp, owner, spheres.shape[1]))
+                    if (name, owner) not in self.world.contact_allowances:
+                        spheres = spheres.index_select(1, self._body_spheres(kp, owner, spheres.shape[1]))
                 else:
                     pose = loose[name]
                 obj_s = transform_spheres(self.world.get_collision_spheres(obj), pose)
                 object_spheres[name] = obj_s
-                peaks.append(sphere_to_sphere_overlap(spheres, obj_s))
+                budget = self.world.contact_allowances.get((name, owner))
+                if budget is None:
+                    peaks.append(sphere_to_sphere_overlap(spheres, obj_s))
+                else:
+                    distance = torch.cdist(spheres[..., :3], obj_s[..., :3],
+                                           compute_mode="donot_use_mm_for_euclid_dist")
+                    overlap = spheres[..., 3, None] + obj_s[:, None, :, 3] - distance - budget[:, None]
+                    peaks.append(overlap.relu().sum(dim=(-2, -1)))
                 peaks.append(self.world.collision_fn(obj_s[:, None].contiguous()).reshape(b))
                 box, half = _object_box(obj, pose, self._movables[name][1])
                 for foot in feet:

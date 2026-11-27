@@ -64,6 +64,8 @@ class TAMPWorld:
         robot: RobotContainer,
         q_init: torch.Tensor,
         grasps: Dict[str, GraspSet],
+        *,
+        contact_allowances: dict[tuple[str, str], dict[str, float]] | None = None,
     ):
         self.env = env
         self.device_cfg = device_cfg
@@ -125,6 +127,22 @@ class TAMPWorld:
         ])
 
         kp = self.kinematics.kinematics_config
+        self.contact_allowances = {}
+        for (name, arm), links in (contact_allowances or {}).items():
+            if name not in grasps and name not in {obj.name for obj in self.movables}:
+                raise ValueError(f"Contact allowance refers to unknown movable {name!r}")
+            if arm not in ("left", "right") or not links:
+                raise ValueError(f"Invalid grasp contact allowance for {name!r}, {arm!r}")
+            budget = stance_ks.robot_spheres.new_zeros(stance_ks.robot_spheres.shape[-2])
+            for link, depth in links.items():
+                if not link.startswith(f"{arm}_") or not 0 < depth < float("inf"):
+                    raise ValueError(f"Invalid grasp contact link or depth: {link!r}, {depth!r}")
+                indices = kp.get_sphere_index_from_link_name(link).long()
+                if not indices.numel():
+                    raise ValueError(f"No collision spheres for allowed grasp link {link!r}")
+                budget[indices] = depth
+            self.contact_allowances[name, arm] = budget
+
         self._hand_spheres: Dict[str, torch.Tensor] = {}
         for arm in ("left", "right"):
             tool = self.tool_frame_for_arm(arm)
