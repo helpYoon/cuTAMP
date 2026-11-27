@@ -88,13 +88,13 @@ class PredictedSteppedMotion(SteppedMotion):
         """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path."""
         if self._fallback is None:
             self._fallback = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
-            if self.physical_cfg is not None or self.adapter is None:
-                scale = (24.0 if held else 8.0) if self.adapter is None else self.sole_tracking_scale
-                self._fallback.update_tool_pose_criteria({
-                    f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=scale)
-                    for f in self.world.model.sole_frames
-                })
         planner = self._fallback
+        if self.physical_cfg is not None or self.adapter is None:
+            scale = (24.0 if held else 8.0) if self.adapter is None else self.sole_tracking_scale
+            planner.update_tool_pose_criteria({
+                f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=scale)
+                for f in self.world.model.sole_frames
+            })
         for name, pose in object_poses.items():
             planner.scene_collision_checker.update_obstacle_pose(
                 name=name, w_obj_pose=Pose.from_matrix(pose.reshape(1, 4, 4))
