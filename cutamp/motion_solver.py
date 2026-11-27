@@ -599,14 +599,16 @@ def solve_curobo(
                 path = _direct_supported_path(last_js, conf, world.model, dt, arm,
                                               kinematics=step_motion.supported_kinematics)
                 try:
-                    solved = checked(path)
+                    with timer.time("validate_direct_segment"):
+                        solved = checked(path)
                     source = "direct_supported"
                 except RuntimeError as exc:
                     if not hasattr(exc, "check") and not str(exc).startswith("palm "):
                         raise
                     _log.debug("Direct path for %s rejected: %s", what, exc)
                 if solved is None:
-                    fallback = step_motion.fallback_planner(obj_to_current_pose, held)
+                    with timer.time("prepare_curobo_fallback"):
+                        fallback = step_motion.fallback_planner(obj_to_current_pose, held)
                     contact = disable if fallback is not planner else None
                     with _line_motion(fallback, arm, direction) if line else contextlib.nullcontext():
                         with timer.time("curobo_planning"):
@@ -623,7 +625,8 @@ def solve_curobo(
                             return (robot | scene).any()
 
                         path, source = _select_idle_arm_route(path, world.model.joint_names[idle], dt, collides)
-                    solved = checked(path)
+                    with timer.time("validate_curobo_segment"):
+                        solved = checked(path)
             plan, stats, fast = solved
             entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
                      "motion_source": source}

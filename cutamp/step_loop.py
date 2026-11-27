@@ -1082,8 +1082,9 @@ def refine_stepped_plan(proposal, world, config, cost_reducer, constraint_checke
     except ValueError as e:
         return StepResult([], None, "unresolved", str(e))
     try:
-        plan = SteppedPlan(proposal, world, config, predictor, inputs, pools, constraint_checker,
-                           reducer=cost_reducer, deadline=deadline)
+        with timer.time("initialize_keyframes"):
+            plan = SteppedPlan(proposal, world, config, predictor, inputs, pools, constraint_checker,
+                               reducer=cost_reducer, deadline=deadline)
     except TimeoutError as e:
         return StepResult([], None, "budget_exhausted", str(e))
     except NoStartingPath as e:
@@ -1097,7 +1098,8 @@ def refine_stepped_plan(proposal, world, config, cost_reducer, constraint_checke
         info, timer, visualizer, deadline=deadline
     )
     seconds = monotonic() - began
-    result = plan.result(plan.particles, cost_reducer, constraint_checker)
+    with timer.time("qualify_keyframes"):
+        result = plan.result(plan.particles, cost_reducer, constraint_checker)
     if time_exceeded and not result.rows:
         result.status, result.reason = "budget_exhausted", "the Adam loop reached the planner deadline"
     run = len(opt_metrics["num_satisfying"])
