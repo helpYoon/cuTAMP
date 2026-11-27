@@ -76,6 +76,7 @@ def is_vertical(world_from_ee: torch.Tensor) -> bool:
 
 def drop_grasps(
     obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float,
+    *, grasp_from_tool: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """``[K]`` bool, True where the hand can take the grasp ``obj_from_G`` ``[K, 4, 4]`` (G in the object frame). With
     the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame, ``*_base_link``) placed at the grasp, it is dropped
@@ -88,8 +89,9 @@ def drop_grasps(
     """
     # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
     # spheres by about 0.1 mm and flipped 3 of blocks_t1's 4,100 grasps per hand.
-    G_from_base = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]  # both hands share it
-    hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_base.double())  # [K, S, 4], obj frame
+    if grasp_from_tool is None:
+        grasp_from_tool = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]
+    hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ grasp_from_tool.double())  # [K, S, 4], obj frame
     below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
     touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0
     return ~(below | touching)

@@ -263,7 +263,8 @@ class TAMPWorld:
             grasps, hand, spheres = self.grasps[obj_name], self.hand_spheres(arm), self.get_collision_spheres(obj_name)
             bottom = float(self.get_object(obj_name).get_trimesh_mesh().bounds[0, 2])  # unit pose: the object frame
             obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
-            keep = drop_grasps(obj_from_G, hand, spheres, bottom)
+            keep = drop_grasps(obj_from_G, hand, spheres, bottom,
+                               grasp_from_tool=self.tool_from_ee[self.tool_frame_for_arm(arm)])
             self._grasp_candidates[key] = GraspSet(grasps.grasps[keep], grasps.scores[keep])
             _log.debug(f"{obj_name}, {arm} hand: {int(keep.sum())} of {len(keep)} grasps kept")
         return self._grasp_candidates[key]
