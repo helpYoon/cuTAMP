@@ -661,6 +661,16 @@ def solve_curobo(
                         last_js.position.reshape(-1), last_js.velocity.reshape(-1))).all():
                 raise _gate_error("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
             _check_supported_path_geometry(planner, world, self_collision, accepted, dt)
+            loaded_hands = world.robot_container.loaded_hand_spheres or {}
+            for holding_arm in held.keys() & loaded_hands.keys():
+                q = _full_positions(world, accepted)
+                tool = _hand_poses(world, q, holding_arm)
+                spheres = transform_spheres(loaded_hands[holding_arm], tool)
+                collision = world.collision_fn(spheres[None].contiguous())[0]
+                if (collision > 0).any():
+                    frame = int((collision > 0).nonzero()[0])
+                    raise _gate_error("loaded_hand_support",
+                                      f"Loaded {holding_arm} fingers hit static geometry at frame {frame}")
             if (config.fixed_feet and phase == "approach"
                     and ground_op.operator.metadata.action_type == "place" and arm in held):
                 _check_cylinder_placement_approach(

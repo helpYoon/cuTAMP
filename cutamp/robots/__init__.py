@@ -44,6 +44,7 @@ class RobotContainer:
     gripper_spheres: Dict[str, torch.Tensor]  # each [n, 4]
     wrist_collision_links: Dict[str, tuple[str, ...]] | None = None
     movable_proxy: Callable[[Obstacle], torch.Tensor] | None = None
+    loaded_hand_spheres: Dict[str, torch.Tensor] | None = None
 
 
 def load_t1_container(model: T1Model, device_cfg: DeviceCfg) -> RobotContainer:
