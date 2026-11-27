@@ -671,7 +671,7 @@ def solve_curobo(
                     frame = int((collision > 0).nonzero()[0])
                     raise _gate_error("loaded_hand_support",
                                       f"Loaded {holding_arm} fingers hit static geometry at frame {frame}")
-            if (config.fixed_feet and phase == "approach"
+            if (config.fixed_feet and phase in ("approach", "loaded_raise")
                     and ground_op.operator.metadata.action_type == "place" and arm in held):
                 _check_cylinder_placement_approach(
                     world, _full_positions(world, accepted), arm, held, ground_op.arg("surface")
@@ -701,7 +701,7 @@ def solve_curobo(
                         fallback = step_motion.fallback_planner(obj_to_current_pose, held)
                     payload_clearance = getattr(fallback, "cylinder_support_clearance", None)
                     if payload_clearance is not None:
-                        surface = (ground_op.arg("surface") if phase == "approach"
+                        surface = (ground_op.arg("surface") if phase in ("approach", "loaded_raise")
                                    and ground_op.operator.metadata.action_type == "place" else None)
                         payload_clearance.set_placement(world, arm, held, surface)
                     contact = disable if fallback is not planner else None
@@ -834,10 +834,11 @@ def solve_curobo(
                         staged = solve_stance_ik(
                             step_motion.stance[None], high_tool[None], current, arm,
                             other_arm_reference=current[:, idle], kinematics=step_motion.supported_kinematics,
+                            center_posture=True,
                         )
                         if not staged.ok.item():
                             raise ValueError("No supported staging posture above the destination")
-                        segment(ground_op, idx, arm, staged.q[0].to(current), "approach",
+                        segment(ground_op, idx, arm, staged.q[0].to(current), "loaded_raise",
                                 line=True, direction=up)
                 segment(ground_op, idx, arm, q_pre, "approach")
                 segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
