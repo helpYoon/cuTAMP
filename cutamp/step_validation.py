@@ -1,5 +1,6 @@
 """Map the T1 planner and frozen controller to one floor/world frame and check state handoffs."""
 
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from functools import lru_cache
@@ -686,6 +687,19 @@ class SteppedMotion:
         idle = self.world.model.right_arm if arm == "left" else self.world.model.left_arm
         linked = solve_stance_ik(s.expand(2, -1, -1), targets, q.expand(2, -1), arm,
                                  other_arm_reference=q[:, idle].expand(2, -1), kinematics=self.supported_kinematics)
-        if not pose_ok(linked).all():
-            raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
+        valid = pose_ok(linked)
+        if not valid.all():
+            details = []
+            for i, phase in enumerate(("pre", "post")):
+                if not valid[i]:
+                    details.append(
+                        f"{phase}: IK ok={bool(linked.ok[i])}, optimality={float(linked.optimality[i]):.3g}, "
+                        f"wrist={1000 * float(linked.wrist_pos_error[i]):.2f} mm/"
+                        f"{math.degrees(float(linked.wrist_rot_error[i])):.2f} deg, "
+                        f"sole={1000 * float(linked.sole_pos_error[i]):.2f} mm/"
+                        f"{math.degrees(float(linked.sole_rot_error[i])):.2f} deg"
+                    )
+            raise ValueError(
+                f"Actual stance cannot reach manipulation pre/post keyframes for {op} ({', '.join(details)})"
+            )
         return linked.q[0].to(q).detach(), linked.q[1].to(q).detach(), is_vertical(hand)
