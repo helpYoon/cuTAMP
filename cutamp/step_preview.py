@@ -2,6 +2,7 @@
 
 from copy import copy, deepcopy
 from dataclasses import replace
+import logging
 
 import torch
 from curobo._src.collision.attachment_manager import AttachmentManager
@@ -23,6 +24,9 @@ from cutamp.step_validation import (
 )
 from cutamp.supported_posture import set_stance_base_limits
 from cutamp.utils.common import get_world_cfg
+
+
+_log = logging.getLogger(__name__)
 
 
 def _check_issued_landings(predictor, initial, order, commands, prediction):
@@ -244,6 +248,7 @@ def plan_predicted_step_motion(
             ik_tol=ik_tol,
         )
     except (ValueError, RuntimeError, TimeoutError) as exc:
+        _log.info("Native motion rejected for particle %d: %s", row.index, exc)
         return None, {"motion_validation": "rejected", "reason": str(exc)}
     # The postures are the loop's, so their balance is the one its last refresh measured.
     centers, margins = row.metrics["com_center_distances_m"], row.metrics["com_margins_m"]
