@@ -263,6 +263,29 @@ def test_valid_rows_go_to_arm_motion_by_score_then_rank_then_effort():
     assert tried == [3, 1, 2] and rows[1].order == (23.0, 3.0, 0.3)
 
 
+def test_fixed_feet_skips_equivalent_motion_rows_but_keeps_distinct_retracts():
+    from cutamp.step_loop import _validate_motion_rows
+    from cutamp.step_planner import StepRow
+
+    op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="retract")),
+                         arg=lambda key: "retract")
+    rows = [
+        StepRow(i, {"retract": torch.tensor([value])}, 0.0,
+                {"score": float(i), "rank": 0.0, "joint_effort": 0.0})
+        for i, value in enumerate([0.0, 0.0, 0.1])
+    ]
+    tried = []
+
+    def attempt(row):
+        tried.append(row.index)
+        return None, {"motion_validation": "failed"}
+
+    config = SimpleNamespace(fixed_feet=True, com_center_weight=1.0, motion_plan_max_retries=2)
+    diagnostics = _validate_motion_rows(rows, {}, [op], None, config, attempt, deadline=None)
+    assert tried == [0, 2]
+    assert diagnostics["duplicate_motion_rows"] == 1
+
+
 from cutamp.step_loop import refine_stepped_plan
 
 
