@@ -20,6 +20,7 @@ class TAMPConfiguration:
     direct_loaded_transport: bool = False
     fixed_feet_seed_jitter: float = 0.0
     cylinder_support_cost: bool = False
+    stage_raised_cylinder_transfer: bool = False
 
     # Optimization hyperparams
     num_opt_steps: int = 1_000

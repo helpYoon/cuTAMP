@@ -814,6 +814,31 @@ def solve_curobo(
                 # block sits ON it there; the gripper stays checked against everything else. Then the block is
                 # detached, which re-enables it as a world obstacle at its original pickup pose, so it moves to its
                 # placement before the back-out, which disables it.
+                obj, support = world.get_object(obj_name), world.get_object(surface_name)
+                if (config.fixed_feet and config.stage_raised_cylinder_transfer
+                        and isinstance(obj, Cylinder) and isinstance(support, Cuboid)):
+                    from cutamp.grasps import LIFT_HEIGHT
+                    from cutamp.step_ik import solve_stance_ik
+
+                    current = _full_positions(world, last_js)
+                    start_tool = _hand_poses(world, current, arm)[0]
+                    start_object = start_tool @ torch.linalg.inv(world.tool_from_ee[frame]) @ held[arm][1]
+                    axis_z = start_object[2, 2].abs().clamp(max=1)
+                    half_height = .5 * obj.height * axis_z + obj.radius * (1 - axis_z.square()).clamp_min(0).sqrt()
+                    support_z = world.get_aabb(support)[1, 2]
+                    rise = support_z + LIFT_HEIGHT + half_height - start_object[2, 3]
+                    if rise > LIFT_HEIGHT:
+                        high_tool = start_tool.clone()
+                        high_tool[2, 3] += rise
+                        idle = world.model.left_arm if arm == "right" else world.model.right_arm
+                        staged = solve_stance_ik(
+                            step_motion.stance[None], high_tool[None], current, arm,
+                            other_arm_reference=current[:, idle], kinematics=step_motion.supported_kinematics,
+                        )
+                        if not staged.ok.item():
+                            raise ValueError("No supported staging posture above the destination")
+                        segment(ground_op, idx, arm, staged.q[0].to(current), "approach",
+                                line=True, direction=up)
                 segment(ground_op, idx, arm, q_pre, "approach")
                 segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
                         direction=None if vertical and (obj_name, arm) not in world.qualified_approaches else down)
