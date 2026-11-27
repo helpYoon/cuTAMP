@@ -83,7 +83,7 @@ class _StanceIterationGraph:
         self.variables = None
         width = kin.n
         if fixed_idle:
-            idle = REAL_LEGS.right_arm if arm == "left" else REAL_LEGS.left_arm
+            idle = kin.model.right_arm if arm == "left" else kin.model.left_arm
             columns = [i for i in range(kin.n) if not idle.start <= i < idle.stop]
             self.variables = torch.tensor(columns, device=seed.device)
             width = len(columns)
@@ -191,7 +191,7 @@ def _graph_pose(kin, target, seed, arm, lower, upper, prior, center_weight, iter
     if cache is None:
         cache = kin._solve_graphs.cache = {}
     stream = torch.cuda.current_stream(seed.device)
-    idle = REAL_LEGS.right_arm if arm == "left" else REAL_LEGS.left_arm
+    idle = kin.model.right_arm if arm == "left" else kin.model.left_arm
     fixed_idle = bool(center_weight) and torch.equal(lower[..., idle], upper[..., idle])
 
     def setup(t, s, lo, hi, p):
@@ -248,8 +248,8 @@ class _Kinematics:
     of the *full* Hessian of the pose and posture residual objective on its active branch.
     """
 
-    def __init__(self, device, cfg=None):
-        model = REAL_LEGS
+    def __init__(self, device, cfg=None, *, model=REAL_LEGS):
+        self.model = model
         if cfg is None:
             cfg = t1_curobo_cfg(model)["robot_cfg"]["kinematics"]
         self.cfg = cfg
@@ -278,9 +278,10 @@ class _Kinematics:
             children.setdefault(joint.find("parent").get("link"), []).append(joint)
         self.levels = []
         origin_frames, joint_axes, angle_columns = [], [], []
-        links = ["Trunk"]
+        trunk = cfg["extra_links"]["base_link_yaw"]["child_link_name"]
+        links = [trunk]
         parents = links.copy()
-        ancestors = {"Trunk": [3, 4, 5]}
+        ancestors = {trunk: [3, 4, 5]}
         joint_links = [0] * self.n
         while parents:
             level = []
@@ -290,11 +291,13 @@ class _Kinematics:
                     name = joint.get("name")
                     child = joint.find("child").get("link")
                     origin = joint.find("origin")
+                    if origin is None:
+                        origin = ET.Element("origin")
                     axis = joint.find("axis")
                     a = _xyz(axis.get("xyz")) if axis is not None else np.zeros(3)
                     r = Rotation.from_euler("xyz", _xyz(origin.get("rpy"))).as_matrix()
-                    if name in cfg["lock_joints"]:
-                        r = r @ Rotation.from_rotvec(a * cfg["lock_joints"][name]).as_matrix()
+                    if name in cfg.get("lock_joints", {}):
+                        r = r @ Rotation.from_rotvec(a * cfg.get("lock_joints", {})[name]).as_matrix()
                     j = names.index(name) if name in names else -1
                     if j >= 0:
                         joint_links[j] = len(links) + len(limb)
@@ -338,14 +341,17 @@ class _Kinematics:
         self.joint_links = indices(joint_links[6:])
         self.links = tuple(links)
         self.end = {}
+        soles = [cfg["extra_links"].get(frame) for frame in model.sole_frames]
+        parents = [entry["parent_link_name"] if entry else frame
+                   for frame, entry in zip(model.sole_frames, soles, strict=True)]
         for arm in ("left", "right"):
-            tools = ("left_foot_link", "right_foot_link", f"{arm}_base_link")
+            tools = (*parents, f"{arm}_base_link")
             mask = np.zeros((3, self.n, 1))
             for i, name in enumerate(tools):
                 mask[i, ancestors[name], 0] = 1.0
             self.end[arm] = indices([links.index(x) for x in tools]), tensor(mask)
         self.offsets = tensor(
-            [cfg["extra_links"][s + "_sole_link"]["fixed_transform"][:3] for s in ("left", "right")] + [[0, 0, 0]]
+            [entry["fixed_transform"][:3] if entry else [0, 0, 0] for entry in soles] + [[0, 0, 0]]
         )
         masses, centers = [], []
         for name in links:
@@ -560,7 +566,7 @@ def _targets(soles, wrist):
 
 def solve_stance_ik(soles, wrist, posture_seed, arm, *, other_arm_reference=None, collides=None, kinematics=None,
                     center_posture=False, initial=None):
-    """Fit both horizontal soles and the full bound wrist pose, with box-constrained T1 joints.
+    """Fit both horizontal soles and the full bound wrist pose, with box-constrained robot joints.
 
     The other arm uses its nominal joint posture, or the reference of an occupied hand.
     If nominal collides, try progressively larger excursions toward the supplied witness.
@@ -570,20 +576,20 @@ def solve_stance_ik(soles, wrist, posture_seed, arm, *, other_arm_reference=None
     residual participates in both the bounded solve and its implicit derivative.
     """
     b = len(soles)
+    kin = _kinematics(soles.device) if kinematics is None else kinematics
     if (
         not b
         or arm not in ("left", "right")
         or soles.shape != (b, 2, 3)
         or wrist.shape != (b, 4, 4)
-        or posture_seed.shape != (b, 33)
+        or posture_seed.shape != (b, kin.n)
         or (initial is not None and initial.shape != posture_seed.shape)
     ):
-        raise ValueError("Expected a left/right T1 wrist, [B,2,3] soles, [B,4,4] wrist and [B,33] posture")
-    kin = _kinematics(soles.device) if kinematics is None else kinematics
+        raise ValueError(f"Expected a left/right wrist, [B,2,3] soles, [B,4,4] wrist and [B,{kin.n}] posture")
     seed = posture_seed.to(soles.device, dtype=torch.float64)
-    other = REAL_LEGS.right_arm if arm == "left" else REAL_LEGS.left_arm
+    other = kin.model.right_arm if arm == "left" else kin.model.left_arm
     alternate = seed[:, other]
-    reference = REAL_LEGS.home[other] if other_arm_reference is None else other_arm_reference
+    reference = kin.model.home[other] if other_arm_reference is None else other_arm_reference
     reference = torch.as_tensor(reference, device=seed.device, dtype=seed.dtype).expand_as(alternate)
     seed = seed.clone()
     seed[:, other] = reference

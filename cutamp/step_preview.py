@@ -54,7 +54,7 @@ class PredictedSteppedMotion(SteppedMotion):
         self._fallback = None
         if self.adapter is None:
             self.stance = _planar(world.stance_soles)
-            self.supported_kinematics = _Kinematics(world.device, self.supported_cfg)
+            self.supported_kinematics = _Kinematics(world.device, self.supported_cfg, model=world.model)
         else:
             self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
 
@@ -110,7 +110,7 @@ class PredictedSteppedMotion(SteppedMotion):
         kin_cfg["lock_joints"].update(dict(zip(HEAD_JOINTS, angles.tolist())))
         set_stance_base_limits(kin_cfg, self.stance.tolist())
         self.supported_cfg = kin_cfg
-        self.supported_kinematics = _Kinematics(q.device, kin_cfg)
+        self.supported_kinematics = _Kinematics(q.device, kin_cfg, model=world.model)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.
