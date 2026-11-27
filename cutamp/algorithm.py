@@ -314,12 +314,12 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             for i, e in enumerate(proposal.schedule.edges)
         ]
         metrics["step_attempts"].append(attempt)
-        if proposal.step_count and predictor is None and unavailable is None:
+        if not config.fixed_feet and predictor is None and unavailable is None:
             try:
                 predictor = _load_predictor(config)
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
                 unavailable = str(e)
-        if proposal.step_count and unavailable is not None:
+        if not config.fixed_feet and unavailable is not None:
             result = StepResult([], None, "unavailable", unavailable)
         else:
             if deadline is not None and monotonic() >= deadline:

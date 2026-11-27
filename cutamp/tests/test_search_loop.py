@@ -140,6 +140,24 @@ def test_search_deadline_scope_and_world_setup(harness, monkeypatch, options, ex
         assert not metrics["time_limit_reached"] and len(metrics["step_attempts"]) == 1
 
 
+def test_fixed_feet_search_never_loads_landing_assets(harness, monkeypatch):
+    run, _, _ = harness
+    monkeypatch.setattr(alg, "_load_predictor", lambda *_: pytest.fail("loaded landing model"))
+    monkeypatch.setattr(landing_options, "load_landing_options",
+                        lambda *a, **kw: pytest.fail("loaded landing options"))
+
+    def refine(proposal, *args, predictor, **kwargs):
+        assert predictor is None
+        assert proposal.step_count == 0
+        assert proposal.orders and set(proposal.orders) == {"none"}
+        assert all(edge.soles == proposal.schedule.edges[0].soles for edge in proposal.schedule.edges)
+        return StepResult([], None, "unresolved")
+
+    monkeypatch.setattr(alg, "_refine_step_schedule", refine)
+    _, _, metrics = run(fixed_feet=True)
+    assert metrics["num_optimized_plans"] > 0
+
+
 def test_search_deadline_passed_in_the_model_load_stops_the_plan(harness, monkeypatch):
     run, _, _ = harness
     clock = [alg.monotonic()]
