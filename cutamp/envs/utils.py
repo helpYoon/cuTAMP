@@ -59,7 +59,18 @@ class TAMPEnvironment:
 # raise_surface_height's table top: its thickness.
 TABLE_THICKNESS = 0.03
 
+class SphericalMesh(Mesh):
+    """A centered sphere with a mesh for scene rendering and attachment."""
+
+    def __init__(self, sphere_radius: float, **mesh_kwargs):
+        super().__init__(**mesh_kwargs)
+        self.sphere_radius = float(sphere_radius)
+        if not np.isfinite(self.sphere_radius) or self.sphere_radius <= 0:
+            raise ValueError("sphere_radius must be finite and positive")
+
+
 _key_to_factory = {
+    "spherical_mesh": SphericalMesh,
     "cuboid": Cuboid,
     "cylinder": Cylinder,
     "mesh": Mesh,
@@ -91,7 +102,7 @@ def load_env(env_path: str) -> TAMPEnvironment:
             if "pose" in obj_dict:  # wxyz; keep the direction, fix the length
                 q = np.array(obj_dict["pose"][3:7], dtype=float)
                 obj_dict["pose"] = [float(v) for v in obj_dict["pose"][:3]] + (q / np.linalg.norm(q)).tolist()
-            if cls is Mesh and not os.path.isabs(obj_dict["file_path"]):
+            if issubclass(cls, Mesh) and not os.path.isabs(obj_dict["file_path"]):
                 obj_dict["file_path"] = os.path.join(os.path.dirname(os.path.abspath(env_path)), obj_dict["file_path"])
             obj = cls(name=name, **obj_dict)
             name_to_obj[name] = obj
@@ -222,7 +233,10 @@ def _get_object_dict(obj: Obstacle) -> Tuple[str, dict]:
     elif isinstance(obj, Mesh):
         if obj.file_path is None:  # meshes come from files and are pre-scaled
             raise NotImplementedError(f"{obj.name} is a mesh without a file_path")
-        return "mesh", {"file_path": obj.file_path, "pose": obj.pose, "color": obj.color}
+        fields = {"file_path": obj.file_path, "pose": obj.pose, "color": obj.color}
+        if isinstance(obj, SphericalMesh):
+            return "spherical_mesh", {**fields, "sphere_radius": obj.sphere_radius}
+        return "mesh", fields
     raise NotImplementedError(f"Unsupported object type: {type(obj)}")
 
 

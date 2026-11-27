@@ -17,6 +17,8 @@ from _heapq import heappush, heappop
 
 from curobo.scene import Cuboid, Cylinder, Obstacle
 
+from cutamp.envs.utils import SphericalMesh
+
 _log = logging.getLogger(__name__)
 
 
@@ -32,6 +34,9 @@ def sample_greedy_surface_spheres(
     Samples points on the object's surface mesh, constructs a neighborhood graph using a KD-tree,
     and greedily selects points that are far apart (non-overlapping) based on radius.
     """
+    if isinstance(obj, SphericalMesh):
+        return torch.tensor([[0., 0., 0., obj.sphere_radius]], dtype=torch.float32)
+
     start_time = time.perf_counter()
     mesh = obj.get_trimesh_mesh()  # in the object's frame: cuRobo applies obj.pose only with transform_with_pose=True
 
