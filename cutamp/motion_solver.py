@@ -553,7 +553,56 @@ def _check_cylinder_placement_approach(world, q, arm, held, surface_name):
                           f"{1000 * float(depth):.3f} mm below the top")
 
 
-def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
+def _clear_pickup_tangency(planner, world, self_collision, q, dt, depth, obj_name, arm):
+    """Recheck a roundoff-sized hit at liftoff against the original support geometry."""
+    if len(q) < 2 or not (depth[0] > 0).any() or not (depth[1:] <= 0).all():
+        return depth
+    slots = planner.attachment_manager.kinematics_params.get_sphere_index_from_link_name(
+        _ATTACH_LINK_FOR_ARM[arm]
+    )
+    hits = (depth[0] > 0).nonzero().flatten()
+    if not hits[:, None].eq(slots).any(dim=1).all():
+        return depth
+
+    obj = world.get_object(obj_name)
+    if not isinstance(obj, Cuboid) or any(obj.pose[i] != 0 for i in (4, 5)):
+        return depth
+    bottom = obj.pose[2] - obj.dims[2] / 2
+    radius_xy = math.hypot(*obj.dims[:2]) / 2
+    supports = []
+    for support in world.statics:
+        if not isinstance(support, Cuboid) or any(support.pose[i] != 0 for i in (4, 5)):
+            continue
+        plane = support.pose[2] + support.dims[2] / 2
+        if not math.isclose(bottom, plane, rel_tol=0, abs_tol=math.ulp(plane)):
+            continue
+        offset = complex(obj.pose[0] - support.pose[0], obj.pose[1] - support.pose[1])
+        local = offset * complex(support.pose[3], -support.pose[6]) ** 2
+        if abs(local.real) + radius_xy < support.dims[0] / 2 and abs(local.imag) + radius_xy < support.dims[1] / 2:
+            supports.append((support.name, plane))
+    if len(supports) != 1:
+        return depth
+    name, plane = supports[0]
+    spacing = math.ldexp(1.0, math.frexp(plane)[1] - 1) * torch.finfo(depth.dtype).eps
+    spheres = planner.kinematics.compute_kinematics(
+        JointState.from_position(q[:2].contiguous())
+    ).robot_spheres.reshape(2, -1, 4)[:, hits].double()
+    gap = spheres[..., 2] - spheres[..., 3] - plane
+    if not ((gap[0].abs() <= spacing) & (gap[1] > spacing) & (depth[0, hits] <= spacing)).all():
+        return depth
+
+    # Identify the support contribution separately. Every other link and path sample
+    # retains its original full-scene swept result.
+    with _disabled_world_obstacle(planner, name):
+        _, other = _motion_collisions(planner, world, self_collision, q[:2], dt, per_sphere=True)
+    if not (other[0, hits] <= 0).all():
+        return depth
+    depth = depth.clone()
+    depth[0, hits] = other[0, hits]
+    return depth
+
+
+def _check_supported_path_geometry(planner, world, self_collision, plan, dt, *, pickup=None):
     """Check the limits and collisions again on the emitted, possibly retimed path."""
     q = _full_positions(world, plan)
     bounds = planner.kinematics.get_joint_limits().position
@@ -588,6 +637,8 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
         raise _gate_error(
             "self_collision", f"self-collision on the returned trajectory at frame {frame}{detail}"
         )
+    if pickup is not None:
+        depths = _clear_pickup_tangency(planner, world, self_collision, q, dt, depths, *pickup)
     scene = ~(depths <= 0).all(1)
     if scene.any():
         frame = int(scene.nonzero()[0])
@@ -691,7 +742,8 @@ def solve_curobo(
             if not compatible_boundary(boundary_errors(start.position[0], start.velocity[0],
                         last_js.position.reshape(-1), last_js.velocity.reshape(-1))).all():
                 raise _gate_error("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
-            _check_supported_path_geometry(planner, world, self_collision, accepted, dt)
+            pickup = (ground_op.arg("obj"), arm) if config.fixed_feet and phase == "lift" else None
+            _check_supported_path_geometry(planner, world, self_collision, accepted, dt, pickup=pickup)
             loaded_hands = world.robot_container.loaded_hand_spheres or {}
             for holding_arm in held.keys() & loaded_hands.keys():
                 q = _full_positions(world, accepted)
