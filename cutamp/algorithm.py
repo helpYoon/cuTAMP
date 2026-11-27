@@ -79,6 +79,7 @@ def setup_cutamp(
     contact_allowances=None,
     placement_targets=None,
     qualified_approaches=None,
+    grasp_provider=None,
 ):
     # cuRobo runs a full gc.collect() before every CUDA graph capture (cuda_graph_util.py:197), 11-27 per problem, and
     # each walks the whole heap: 2.2-2.6 s per problem. Frozen here, once the world is built, and once a skeleton's
@@ -116,6 +117,7 @@ def setup_cutamp(
             contact_allowances=contact_allowances,
             placement_targets=placement_targets,
             qualified_approaches=qualified_approaches,
+            grasp_provider=grasp_provider,
         )
         check_tamp_world_not_in_collision(world)
     gc.collect()
@@ -141,18 +143,22 @@ def run_cutamp(
     experiment_id: str,
     step_inputs=None,
     robot_setup=None,
+    grasp_provider=None,
+    operators=None,
 ):
     """Return the highest-ranked feasible motion from the first successful skeleton.
 
     Keyframe-only searches can compare feasible solutions across skeletons.
+    A grasp provider supplies already-qualified per-hand candidates for the bound robot geometry.
     """
-    preload = config.curobo_plan
+    preload = config.curobo_plan and grasp_provider is None
     if preload:
         # Only sampler construction overlaps world setup and search. Grasp generation itself
         # changes process-wide CUDA settings and runs synchronously for the selected objects.
         start_sampler_load()
     try:
-        return _run_step_planner(env, config, cost_reducer, constraint_checker, q_init, experiment_id, step_inputs, robot_setup=robot_setup)
+        return _run_step_planner(env, config, cost_reducer, constraint_checker, q_init, experiment_id, step_inputs,
+                                 robot_setup=robot_setup, grasp_provider=grasp_provider, operators=operators)
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
@@ -189,7 +195,8 @@ def _refine_step_schedule(proposal, world, config, *args, **kwargs):
         return refine_stepped_plan(proposal, world, config, *args, **kwargs)
 
 
-def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs, *, robot_setup=None):
+def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs, *, robot_setup=None,
+                      grasp_provider=None, operators=None):
     start = monotonic()
     from cutamp.step_planner import StepInputs, StepResult, furthest_endpoint
 
@@ -208,7 +215,11 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         q_init = q[0].tolist()
         inputs = replace(inputs, initial_state=state)
     budget = config.max_loop_dur
-    logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, **(robot_setup or {}))
+    setup = dict(robot_setup or {})
+    if grasp_provider is not None:
+        setup["grasp_provider"] = grasp_provider
+    logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, **setup)
+    operators = all_t1_operators if operators is None else operators
     deadline = start + budget if budget is not None else None
     timer.start("start_optimization")
     incoming = None
@@ -230,7 +241,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         yaw = torch.atan2(soles[..., 1, 0], soles[..., 0, 0])
         incoming = torch.cat((soles[..., :2, 3], yaw[:, None]), -1).detach().cpu().tolist()
         admitted = {}
-        for proposal in plan_search(options, world, all_t1_operators, incoming,
+        for proposal in plan_search(options, world, operators, incoming,
                                     max_base_plans=config.num_initial_plans, admitted=admitted, deadline=deadline):
             metrics["num_symbolic_skeletons"] = len(admitted)
             if step_cap is None or proposal.step_count <= step_cap:
@@ -270,6 +281,8 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
     unavailable = None
 
     def make_grasps(skeleton):
+        if grasp_provider is not None:
+            return
         objs = ungrasped(world, skeleton)
         if objs:
             try:

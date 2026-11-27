@@ -68,10 +68,12 @@ class TAMPWorld:
         contact_allowances: dict[tuple[str, str], dict[str, float]] | None = None,
         placement_targets: dict[str, tuple[float, float, float, float]] | None = None,
         qualified_approaches: dict[tuple[str, str], tuple[float, float, float]] | None = None,
+        grasp_provider=None,
     ):
         self.env = env
         self.device_cfg = device_cfg
         self._grasps = grasps
+        self._grasp_provider = grasp_provider
 
         self._name_to_obj = {obj.name: obj for obj in env.movables + env.statics}
 
@@ -268,6 +270,13 @@ class TAMPWorld:
         ``hand_spheres(arm)``, the object's spheres and its bottom face. Made at first use and kept. Same-shaped
         objects get equal sets."""
         key = (obj_name, arm)
+        if key not in self._grasp_candidates and self._grasp_provider is not None:
+            candidates = self._grasp_provider(self, self.get_object(obj_name), arm)
+            if (candidates.grasps.ndim != 2 or candidates.grasps.shape[1] != 7
+                    or candidates.scores.shape != candidates.grasps.shape[:1]
+                    or not candidates.grasps.isfinite().all() or not candidates.scores.isfinite().all()):
+                raise ValueError(f"Invalid grasp pool for {obj_name!r}, {arm!r}")
+            self._grasp_candidates[key] = GraspSet(candidates.grasps.to(self.device), candidates.scores.to(self.device))
         if key not in self._grasp_candidates:
             grasps, hand, spheres = self.grasps[obj_name], self.hand_spheres(arm), self.get_collision_spheres(obj_name)
             bottom = float(self.get_object(obj_name).get_trimesh_mesh().bounds[0, 2])  # unit pose: the object frame
