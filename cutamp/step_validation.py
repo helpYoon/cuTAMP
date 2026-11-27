@@ -687,7 +687,48 @@ class SteppedMotion:
         idle = self.world.model.right_arm if arm == "left" else self.world.model.left_arm
         linked = solve_stance_ik(s.expand(2, -1, -1), targets, q.expand(2, -1), arm,
                                  other_arm_reference=q[:, idle].expand(2, -1), kinematics=self.supported_kinematics)
+        endpoints = linked.q.clone()
         valid = pose_ok(linked)
+        if cfg.fixed_feet and valid.all():
+            from cutamp.gn_refresh import self_sphere_overlaps
+            from curobo.types import JointState
+
+            kin = self.world.kinematics
+
+            def self_clear(q_batch):
+                spheres = kin.compute_kinematics(JointState.from_position(q_batch.contiguous())).robot_spheres
+                overlap = self_sphere_overlaps(kin, spheres.reshape(len(q_batch), -1, 4))
+                return (overlap <= 0).all(dim=-1)
+
+            blocked = (~self_clear(endpoints)).nonzero().flatten()
+            if len(blocked):
+                # A new numerical seed can converge to the same colliding regularized
+                # optimum. Try bounded alternative posture priors around that solution.
+                current = endpoints[blocked]
+                active = getattr(self.world.model, arm + "_arm")
+                columns = torch.arange(q.shape[-1], device=q.device)[active]
+                lower, upper = self.world.joint_limits
+                shifts = q.new_zeros((len(columns), q.shape[-1]))
+                shifts[torch.arange(len(columns), device=q.device), columns] = (
+                    .15 * (upper[columns] - lower[columns]).clamp(max=1.5)
+                )
+                shifts = torch.cat((shifts, -shifts))
+                count = len(shifts)
+                priors = (current[None] + shifts[:, None]).clamp(lower, upper).flatten(0, 1)
+                retries = solve_stance_ik(
+                    s.expand(len(priors), -1, -1), targets[blocked].repeat(count, 1, 1),
+                    priors, arm, other_arm_reference=q[:, idle].expand(len(priors), -1),
+                    kinematics=self.supported_kinematics,
+                )
+                passed = (pose_ok(retries) & self_clear(retries.q)).reshape(count, -1)
+                found = passed.any(dim=0)
+                distance = (retries.q.reshape(count, len(blocked), -1) - current).square().sum(-1)
+                best = distance.masked_fill(~passed, torch.inf).argmin(dim=0)
+                chosen = retries.q.reshape(count, len(blocked), -1)[best, torch.arange(len(blocked), device=q.device)]
+                endpoints[blocked] = torch.where(found[:, None], chosen, current)
+                if not found.all():
+                    phases = ", ".join(("pre", "post")[i] for i in blocked[~found].tolist())
+                    raise ValueError(f"Self-collision in fixed-stance {phases} keyframe for {op}")
         if not valid.all():
             details = []
             for i, phase in enumerate(("pre", "post")):
@@ -702,4 +743,4 @@ class SteppedMotion:
             raise ValueError(
                 f"Actual stance cannot reach manipulation pre/post keyframes for {op} ({', '.join(details)})"
             )
-        return linked.q[0].to(q).detach(), linked.q[1].to(q).detach(), is_vertical(hand)
+        return endpoints[0].to(q).detach(), endpoints[1].to(q).detach(), is_vertical(hand)
