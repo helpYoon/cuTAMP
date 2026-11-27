@@ -1,7 +1,7 @@
 """The virtual-base chart of an achieved T1 stance and the self-collision spheres of its postures."""
 
 from functools import lru_cache
-from itertools import combinations, product
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -59,12 +59,23 @@ class PostureCollisionSpheres:
                     names.append(link)
                     offsets.append(sphere["center"])
                     radii.append(radius + cfg["collision_sphere_buffer"].get(link, 0) + cfg["self_collision_buffer"].get(link, 0))
-        ignored = {frozenset((a, b)) for a, others in cfg["self_collision_ignore"].items() for b in others}
-        pairs = [(i, j) for i, j in combinations(range(len(names)), 2)
-                 if names[i] != names[j] and frozenset((names[i], names[j])) not in ignored]
+        link_index = {name: i for i, name in enumerate(kin.links)}
+        sphere_links = np.array([link_index[name] for name in names], dtype=np.int64)
+        allowed = ~np.eye(len(kin.links), dtype=bool)
+        for name, others in cfg["self_collision_ignore"].items():
+            if name not in link_index:
+                continue
+            i = link_index[name]
+            for other in others:
+                if other in link_index:
+                    j = link_index[other]
+                    allowed[i, j] = allowed[j, i] = False
+        i, j = np.triu_indices(len(names), k=1)
+        keep = allowed[sphere_links[i], sphere_links[j]]
         device = kin.lower.device
-        self.i, self.j = torch.tensor(pairs, dtype=torch.long, device=device).reshape(-1, 2).T
-        self.links = torch.tensor([kin.links.index(link) for link in names], dtype=torch.long, device=device)
+        self.i = torch.as_tensor(i[keep], dtype=torch.long, device=device)
+        self.j = torch.as_tensor(j[keep], dtype=torch.long, device=device)
+        self.links = torch.as_tensor(sphere_links, dtype=torch.long, device=device)
         self.offsets = torch.tensor(offsets, dtype=torch.double, device=device)
         radii = torch.tensor(radii, dtype=torch.double, device=device)
         self.radii_sum = radii[self.i] + radii[self.j]
