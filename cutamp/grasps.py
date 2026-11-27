@@ -97,6 +97,30 @@ def drop_grasps(
     return ~(below | touching)
 
 
+
+def propose_support_clear_grasp(
+    obj_from_grasp: torch.Tensor,
+    grasp_from_tool: torch.Tensor,
+    hand_spheres: torch.Tensor,
+    pick_and_place: torch.Tensor,
+    static_collision,
+    *,
+    max_offset_m: float,
+) -> torch.Tensor | None:
+    """Propose the smallest sampled support-normal shift that is scene-clear at both endpoints.
+
+    The result is a new grasp candidate and requires physical acquisition and retention qualification.
+    """
+    offsets = torch.linspace(0, max_offset_m, 11, device=obj_from_grasp.device, dtype=obj_from_grasp.dtype)
+    candidates = obj_from_grasp.expand(len(offsets), -1, -1).clone()
+    candidates[:, 2, 3] += offsets
+    world_from_tool = pick_and_place[None] @ candidates[:, None] @ grasp_from_tool
+    placed = transform_spheres(hand_spheres, world_from_tool)
+    clear = (static_collision(placed.contiguous()) <= 0).all(dim=-1)
+    accepted = clear.nonzero().flatten()
+    return candidates[accepted[0]] if accepted.numel() else None
+
+
 def approach_targets(world_from_ee: torch.Tensor, kind: Literal["pick", "place"]) -> Tuple[torch.Tensor, torch.Tensor]:
     """``(pre, post)``: the hand poses ``[4, 4]`` where a pick's or a place's straight insert to ``world_from_ee``
     starts, and where its leave ends.
