@@ -447,6 +447,7 @@ class SteppedPlan:
             if generator is None:
                 generator = (torch.cuda.default_generators[like.device.index or 0] if like.device.type == "cuda"
                              else torch.default_generator)
+            self.generator = generator
             # From the first gap with steps on (before it the feet are fixed), a gap whose landing the task planner
             # measured tests reach: a stance passes when its hand-map gap to the target is at most that landing's.
             # Each gap with steps keeps its feet clear of its own scene. A plan without steps has no commands to draw.
@@ -513,7 +514,17 @@ class SteppedPlan:
             # A nominal idle arm is left to the loop's collision costs.
             if not torch.equal(seed[:, idle], nominal):
                 solve = partial(solve, collides=partial(self._collides, op, particles, objects, held))
-        _write(particles, name, solve(before, wrist, seed, arm).q)
+        initial = None
+        if self.config.fixed_feet and self.config.fixed_feet_seed_jitter and len(seed) > 1:
+            initial = seed.clone()
+            lower, upper = world.joint_limits
+            for columns in (world.model.body, getattr(world.model, arm + "_arm")):
+                q = initial[1:, columns]
+                span = (upper[columns] - lower[columns]).clamp(max=1.5)
+                draw = torch.rand(q.shape, dtype=q.dtype, device=q.device, generator=self.generator)
+                q.copy_((q + self.config.fixed_feet_seed_jitter * span * (draw - 0.5))
+                        .clamp(lower[columns], upper[columns]))
+        _write(particles, name, solve(before, wrist, seed, arm, initial=initial).q)
         if retract is not None:
             q = _retract_on_stance(before, seed, arm, world.joint_limits, other_arm_reference=carrying,
                                     kinematics=self.stance_kinematics).q

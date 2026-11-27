@@ -18,6 +18,7 @@ class TAMPConfiguration:
     num_particles: int = 128
     fixed_feet: bool = False
     direct_loaded_transport: bool = False
+    fixed_feet_seed_jitter: float = 0.0
 
     # Optimization hyperparams
     num_opt_steps: int = 1_000
@@ -86,6 +87,8 @@ def validate_tamp_config(config: TAMPConfiguration):
         raise ValueError(f"num_particles must be positive, not {config.num_particles}")
 
     # Optimization hyperparams
+    if not 0 <= config.fixed_feet_seed_jitter <= 1:
+        raise ValueError("fixed_feet_seed_jitter must be in [0, 1]")
     if config.num_opt_steps <= 0:
         raise ValueError(f"num_opt_steps must be positive, not {config.num_opt_steps}")
     if config.early_stop_patience < 0:
