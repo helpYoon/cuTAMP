@@ -158,6 +158,35 @@ def test_fixed_feet_search_never_loads_landing_assets(harness, monkeypatch):
     assert metrics["num_optimized_plans"] > 0
 
 
+def test_fixed_feet_uses_request_grasp_provider_without_preloading(harness, monkeypatch):
+    _, seen, world = harness
+    called = []
+
+    def provider(world, obj, arm):
+        called.append((obj.name, arm))
+        return SimpleNamespace(grasps=[object()])
+
+    world.grasp_candidates = lambda name, arm: provider(world, world.get_object(name), arm)
+
+    def setup(*args, grasp_provider, **kwargs):
+        assert grasp_provider is provider
+        return fake_setup(*args, **kwargs)
+
+    fake_setup = alg.setup_cutamp
+    monkeypatch.setattr(alg, "setup_cutamp", setup)
+    monkeypatch.setattr(alg, "_load_predictor", lambda *_: pytest.fail("loaded landing model"))
+    monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: StepResult([], None, "unresolved"))
+    _, _, metrics = alg.run_cutamp(
+        None, TAMPConfiguration(fixed_feet=True, curobo_plan=True, enable_visualizer=False),
+        SimpleNamespace(cost_config={}), SimpleNamespace(constraint_config={}),
+        experiment_id="provider", grasp_provider=provider,
+    )
+    assert called
+    assert "load" not in seen and "generate" not in seen
+    assert metrics["grasp_generation_calls"] == 0
+    assert set(metrics["grasp_proposals_by_object"]["block"].values()) == {1}
+
+
 def test_search_deadline_passed_in_the_model_load_stops_the_plan(harness, monkeypatch):
     run, _, _ = harness
     clock = [alg.monotonic()]

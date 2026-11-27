@@ -282,6 +282,16 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
 
     def make_grasps(skeleton):
         if grasp_provider is not None:
+            counts = metrics["grasp_proposals_by_object"]
+            with timer.time("fetch_qualified_grasps"):
+                for op in skeleton:
+                    meta = op.operator.metadata
+                    if meta.action_type != "pick":
+                        continue
+                    name = op.arg("obj")
+                    per_hand = counts.setdefault(name, {})
+                    if meta.arm not in per_hand:
+                        per_hand[meta.arm] = len(world.grasp_candidates(name, meta.arm).grasps)
             return
         objs = ungrasped(world, skeleton)
         if objs:
