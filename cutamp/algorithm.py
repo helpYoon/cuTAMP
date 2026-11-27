@@ -92,10 +92,11 @@ def setup_cutamp(
     exp_logger = ExperimentLogger(name=experiment_id, config=config)
     exp_logger.save_env(env)
 
-    # Loading robot can be done offline, so doesn't count towards timing
+    timer = TorchTimer()
     device_cfg = DeviceCfg()
     model = robot_model
-    robot_container = robot_loader(model, device_cfg=device_cfg)
+    with timer.time("load_robot", log_callback=_log.info):
+        robot_container = robot_loader(model, device_cfg=device_cfg)
 
     # Single-MotionPlanner: q_init is a single full-DOF vector of the model's cspace.
     if q_init is None:
@@ -103,7 +104,6 @@ def setup_cutamp(
     q_init = device_cfg.to_device(q_init)
 
     # Load TAMP world. It starts with no grasps: run_cutamp makes them for the objects a skeleton picks.
-    timer = TorchTimer()
     with timer.time("load_tamp_world", log_callback=_log.info):
         world = TAMPWorld(
             env=env,

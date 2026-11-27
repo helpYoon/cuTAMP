@@ -1016,9 +1016,34 @@ class SteppedPlan:
         # How many particles fail each requirement, the requirements every particle meets left out.
         counts = {f"{kind}.{key}": int((~mask.reshape(n, -1).all(1)).sum()) for kind, items in masks.items()
                   for key, mask in items.items()}
-        return StepResult(rows, ep, "unresolved", "no particle met all applicable constraints",
-                          {"row": best, "failed_constraints": failures,
-                           "failure_counts": {key: count for key, count in counts.items() if count}})
+        diagnostics = {"row": best, "failed_constraints": failures,
+                       "failure_counts": {key: count for key, count in counts.items() if count}}
+        if self.config.fixed_feet and "Collision.robot_to_world" in failures:
+            diagnostics["robot_to_world_links"] = self._static_collision_links(particles, best)
+        return StepResult(rows, ep, "unresolved", "no particle met all applicable constraints", diagnostics)
+
+    @torch.no_grad()
+    def _static_collision_links(self, particles, row):
+        keys = {"retract": "q_retract", "pick": "q", "place": "q"}
+        ops = [op for op in self.arm_skeleton if op.operator.metadata.action_type in keys]
+        names = [op.arg(keys[op.operator.metadata.action_type]) for op in ops]
+        q = torch.stack([particles[name][row] for name in names])
+        kin = self.world.kinematics
+        spheres = kin.compute_kinematics(JointState.from_position(q)).robot_spheres
+        costs = self.world.collision_fn.per_sphere(spheres.reshape(1, len(q), -1, 4).contiguous())[0]
+        cfg = kin.kinematics_config
+        link_names = {idx: link for link, idx in cfg.link_name_to_idx_map.items()}
+        sphere_links = cfg.link_sphere_idx_map.flatten().tolist()
+        result = {}
+        for name, values in zip(names, costs.tolist(), strict=True):
+            peaks = {}
+            for depth, index in zip(values, sphere_links, strict=True):
+                if depth > 0:
+                    link = link_names[index]
+                    peaks[link] = max(depth, peaks.get(link, 0.0))
+            if peaks:
+                result[name] = dict(sorted(peaks.items(), key=lambda item: -item[1])[:8])
+        return result
 
 
 def refine_stepped_plan(proposal, world, config, cost_reducer, constraint_checker, *, inputs, predictor, timer,

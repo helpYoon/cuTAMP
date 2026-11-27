@@ -33,11 +33,14 @@ class WorldCollisionCost:
 
     def __call__(self, spheres: torch.Tensor) -> torch.Tensor:
         """The collision cost of query spheres ``[batch, horizon, num_spheres, 4]``."""
+        return self.per_sphere(spheres).sum(dim=-1)
+
+    def per_sphere(self, spheres: torch.Tensor) -> torch.Tensor:
+        """Unreduced overlap costs for link-level diagnostics."""
         # Fresh buffer per call: the query's autograd Function saves the buffer's `gradient` for backward and returns
         # its `distance` itself, and the Warp kernel writes both in place, past autograd's version counter. A reused
         # buffer would silently overwrite an earlier query's gradient and result.
         buffer = CollisionBuffer.from_shape(spheres.shape, self.device_cfg)
-        per_sphere = self.scene_collision.get_sphere_distance_raw(
+        return self.scene_collision.get_sphere_distance_raw(
             spheres, buffer, self.weight, self.activation_distance, return_loss=True,
         )
-        return per_sphere.sum(dim=-1)
