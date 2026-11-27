@@ -43,7 +43,7 @@ class PredictedSteppedMotion(SteppedMotion):
 
     direct_dt = MOTION_INTERPOLATION_DT
 
-    def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
+    def __init__(self, skeleton, particle, inputs, adapter, world, deadline, *, cylinder_support_cost=False):
         private_world = copy(world)
         private_world._site_kinematics = {}
         motion_adapter = StepStateAdapter(adapter.predictor, world.model) if adapter is not None else None
@@ -52,6 +52,7 @@ class PredictedSteppedMotion(SteppedMotion):
         self.skeleton = skeleton
         self.bindings = particle
         self.deadline = deadline
+        self.cylinder_support_cost = cylinder_support_cost
         self.charts = t1_curobo_cfg(world.model)
         self.supported_cfg = self.charts["robot_cfg"]["kinematics"]
         self.replayed = {}
@@ -89,7 +90,8 @@ class PredictedSteppedMotion(SteppedMotion):
         """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path."""
         if self._fallback is None:
             self._fallback = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
-            if self.adapter is None and any(isinstance(obj, Cylinder) for obj in self.world.movables):
+            if (self.cylinder_support_cost and self.adapter is None
+                    and any(isinstance(obj, Cylinder) for obj in self.world.movables)):
                 from cutamp._curobo_internals import add_extra_cost
 
                 clearance = ms.CylinderSupportClearanceCost(self.world)
@@ -242,7 +244,8 @@ def plan_predicted_step_motion(
     from cutamp.step_loop import _evidence
 
     bindings = dict(row.particle)
-    motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline)
+    motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline,
+                                    cylinder_support_cost=config.cylinder_support_cost)
     try:
         plan, metrics = ms.solve_curobo(
             {"plan_skeleton": skeleton},
