@@ -127,7 +127,8 @@ class TAMPWorld:
         self._hand_spheres: Dict[str, torch.Tensor] = {}
         for arm in ("left", "right"):
             tool = self.tool_frame_for_arm(arm)
-            links = (f"{arm}_hand_link", f"A{arm[0].upper()}6")
+            wrist_links = robot.wrist_collision_links
+            links = wrist_links[arm] if wrist_links is not None else (f"{arm}_hand_link", f"A{arm[0].upper()}6")
             idx = torch.cat([kp.get_sphere_index_from_link_name(link) for link in links])
             world_from_tool = stance_ks.tool_poses.get_link_pose(tool, make_contiguous=True).get_matrix().reshape(4, 4)
             # In float64: a float32 CUDA matmul runs in TF32 here, 0.2 mm off at these world coordinates.

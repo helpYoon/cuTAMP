@@ -41,6 +41,7 @@ class RobotContainer:
     tool_frames: List[str]
     tool_from_ee: Dict[str, torch.Tensor]  # each [4, 4]
     gripper_spheres: Dict[str, torch.Tensor]  # each [n, 4]
+    wrist_collision_links: Dict[str, tuple[str, ...]] | None = None
 
 
 def load_t1_container(model: T1Model, device_cfg: DeviceCfg) -> RobotContainer:

@@ -74,6 +74,8 @@ def setup_cutamp(
     q_init: Optional[List[float]] = None,
     *,
     experiment_id: str,
+    robot_loader=load_t1_container,
+    robot_model=REAL_LEGS,
 ):
     # cuRobo runs a full gc.collect() before every CUDA graph capture (cuda_graph_util.py:197), 11-27 per problem, and
     # each walks the whole heap: 2.2-2.6 s per problem. Frozen here, once the world is built, and once a skeleton's
@@ -91,8 +93,8 @@ def setup_cutamp(
 
     # Loading robot can be done offline, so doesn't count towards timing
     device_cfg = DeviceCfg()
-    model = REAL_LEGS
-    robot_container = load_t1_container(model, device_cfg=device_cfg)
+    model = robot_model
+    robot_container = robot_loader(model, device_cfg=device_cfg)
 
     # Single-MotionPlanner: q_init is a single full-DOF vector of the model's cspace.
     if q_init is None:
@@ -132,6 +134,7 @@ def run_cutamp(
     *,
     experiment_id: str,
     step_inputs=None,
+    robot_setup=None,
 ):
     """Return the highest-ranked feasible motion from the first successful skeleton.
 
@@ -143,7 +146,7 @@ def run_cutamp(
         # changes process-wide CUDA settings and runs synchronously for the selected objects.
         start_sampler_load()
     try:
-        return _run_step_planner(env, config, cost_reducer, constraint_checker, q_init, experiment_id, step_inputs)
+        return _run_step_planner(env, config, cost_reducer, constraint_checker, q_init, experiment_id, step_inputs, robot_setup=robot_setup)
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
@@ -180,7 +183,7 @@ def _refine_step_schedule(proposal, world, config, *args, **kwargs):
         return refine_stepped_plan(proposal, world, config, *args, **kwargs)
 
 
-def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs):
+def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs, *, robot_setup=None):
     start = monotonic()
     from cutamp.step_planner import StepInputs, StepResult, furthest_endpoint
 
@@ -199,7 +202,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         q_init = q[0].tolist()
         inputs = replace(inputs, initial_state=state)
     budget = config.max_loop_dur
-    logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id)
+    logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, **(robot_setup or {}))
     deadline = start + budget if budget is not None else None
     timer.start("start_optimization")
     incoming = None
