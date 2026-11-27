@@ -448,7 +448,7 @@ def _direct_supported_path(start, target, model, dt, arm, *, kinematics=None):
     )
 
 
-def _motion_collisions(planner, world, self_collision, q, dt=None):
+def _motion_collisions(planner, world, self_collision, q, dt=None, *, per_sphere=False):
     """Collision of each candidate configuration or the swept trajectory with its actual attachments."""
     from curobo._src.geom.collision.buffer_collision import CollisionBuffer
 
@@ -474,7 +474,8 @@ def _motion_collisions(planner, world, self_collision, q, dt=None):
             q.new_tensor([dt]),
             return_loss=True,
         )
-    return robot, ~(collided.reshape(len(q), -1) <= 0).all(1)
+    depths = collided.reshape(len(q), -1)
+    return robot, depths if per_sphere else ~(depths <= 0).all(1)
 
 
 
@@ -562,14 +563,24 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
         joint = world.model.joint_names[column]
         raise _gate_error("joint_limits", f"Supported motion leaves the planner joint limits at frame {frame}: "
                           f"{joint} exceeds its bound by {float(excess[frame, column]):.6g}")
-    robot, scene = _motion_collisions(planner, world, self_collision, q, dt)
+    robot, depths = _motion_collisions(planner, world, self_collision, q, dt, per_sphere=True)
     if robot.any():
         raise _gate_error(
             "self_collision", f"self-collision on the returned trajectory at frame {int(robot.nonzero()[0])}"
         )
+    scene = ~(depths <= 0).all(1)
     if scene.any():
+        frame = int(scene.nonzero()[0])
+        cfg = planner.kinematics.kinematics_config
+        link_names = {index: name for name, index in cfg.link_name_to_idx_map.items()}
+        active = (~(depths[frame] <= 0)).nonzero().flatten()
+        links = cfg.link_sphere_idx_map.flatten()[active].tolist()
+        values = depths[frame, active].tolist()
+        hits = ", ".join(f"{link_names[index]}={1000 * value:.6g} mm"
+                         for index, value in sorted(zip(links, values, strict=True),
+                                                    key=lambda hit: -hit[1])[:5])
         raise _gate_error(
-            "scene_collision", f"Swept scene collision on the returned trajectory at frame {int(scene.nonzero()[0])}"
+            "scene_collision", f"Swept scene collision on the returned trajectory at frame {frame} ({hits})"
         )
 
 
