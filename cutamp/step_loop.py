@@ -150,7 +150,9 @@ def _placements_and_grasps(groups, world, pools, first, stop, bindings=None, gra
         g = grasp_7dof_to_mat4x4(particles[grasp])
         if op.operator.metadata.action_type == "place":
             key = op.arg("placement")
-            if bindings is not None and key in bindings and not project:
+            if obj in world.placement_targets:
+                particles[key] = world.placement_targets[obj].expand(n, -1).clone()
+            elif bindings is not None and key in bindings and not project:
                 particles[key] = bindings[key]
             elif bindings is not None and key in bindings:
                 particles[key] = project_supported_placement(bindings[key], world.get_collision_spheres(obj),
@@ -368,6 +370,10 @@ class SteppedPlan:
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
         self.groups = _groups(self.skeleton)
+        self.fixed_placements = {
+            op.arg("placement") for _, op in self.groups
+            if op.operator.metadata.action_type == "place" and op.arg("obj") in world.placement_targets
+        }
         self.stance_kinematics = _Kinematics(world.device, model=world.model) if config.fixed_feet else None
         self.orders = tuple("" if order == "none" else order for order in proposal.orders)
         self.command_names = {j: f"step_commands_{j}" for j, (steps, _) in enumerate(self.groups) if steps}
@@ -810,7 +816,7 @@ class SteppedPlan:
                 lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q))
                 _keep_finite(q, q.clamp(lower, upper))
             for _, op in self.groups:
-                if op.operator.metadata.action_type == "place":
+                if op.operator.metadata.action_type == "place" and op.arg("placement") not in self.fixed_placements:
                     pose = particles[op.arg("placement")]
                     _keep_finite(pose, project_supported_placement(pose, self.world.get_collision_spheres(op.arg("obj")),
                                                                    self.world.get_aabb(op.arg("surface"))))

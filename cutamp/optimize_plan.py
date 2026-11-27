@@ -381,7 +381,7 @@ class ParticleOptimizer:
             param_type = param_to_type[param]
             if param_type not in self.types_to_optimize:
                 continue
-            if param in initial_confs:
+            if param in initial_confs or param in steps.fixed_placements:
                 continue  # we don't optimize the initial configuration(s)
             pairs.append((val, param_type == Conf))
             val.requires_grad = True

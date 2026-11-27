@@ -77,6 +77,7 @@ def setup_cutamp(
     robot_loader=load_t1_container,
     robot_model=REAL_LEGS,
     contact_allowances=None,
+    placement_targets=None,
 ):
     # cuRobo runs a full gc.collect() before every CUDA graph capture (cuda_graph_util.py:197), 11-27 per problem, and
     # each walks the whole heap: 2.2-2.6 s per problem. Frozen here, once the world is built, and once a skeleton's
@@ -112,6 +113,7 @@ def setup_cutamp(
             q_init=q_init,
             grasps={},
             contact_allowances=contact_allowances,
+            placement_targets=placement_targets,
         )
         check_tamp_world_not_in_collision(world)
     gc.collect()

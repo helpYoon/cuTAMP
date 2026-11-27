@@ -66,6 +66,7 @@ class TAMPWorld:
         grasps: Dict[str, GraspSet],
         *,
         contact_allowances: dict[tuple[str, str], dict[str, float]] | None = None,
+        placement_targets: dict[str, tuple[float, float, float, float]] | None = None,
     ):
         self.env = env
         self.device_cfg = device_cfg
@@ -81,6 +82,12 @@ class TAMPWorld:
         # Robot container (kinematics, joint_limits, tool frames, gripper spheres).
         self.robot_container = robot
         self._q_init = q_init
+        self.placement_targets = {}
+        for name, pose in (placement_targets or {}).items():
+            target = q_init.new_tensor(pose)
+            if name not in {obj.name for obj in self.movables} or target.shape != (4,) or not target.isfinite().all():
+                raise ValueError(f"Invalid world-frame (x, y, z, yaw) placement for {name!r}")
+            self.placement_targets[name] = target
 
         self._kinematics_jac = None
         self._segment_torques = None
