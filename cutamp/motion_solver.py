@@ -37,7 +37,7 @@ import torch
 from curobo._src.cost.cost_self_collision import SelfCollisionCost
 from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
 from curobo.motion_planner import MotionPlanner
-from curobo.scene import Mesh, Obstacle
+from curobo.scene import Cuboid, Cylinder, Mesh, Obstacle
 from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
@@ -477,6 +477,32 @@ def _motion_collisions(planner, world, self_collision, q, dt=None):
     return robot, ~(collided.reshape(len(q), -1) <= 0).all(1)
 
 
+
+def _check_cylinder_placement_approach(world, q, arm, held, surface_name):
+    """Reject loaded approaches that reach below a box support before lowering begins."""
+    name, grasp_from_object = held[arm]
+    obj, support = world.get_object(name), world.get_object(surface_name)
+    if not isinstance(obj, Cylinder) or not isinstance(support, Cuboid):
+        return
+    # The cylinder's support function gives its exact interval on each support-frame axis.
+    hand = _hand_poses(world, q, arm)
+    tool = world.tool_frame_for_arm(arm)
+    world_from_object = hand @ torch.linalg.inv(world.tool_from_ee[tool]) @ grasp_from_object
+    support_from_object = torch.linalg.inv(world.get_object_pose(surface_name)) @ world_from_object
+    axis = support_from_object[:, :3, 2].abs().clamp(max=1)
+    extent = .5 * obj.height * axis + obj.radius * (1 - axis.square()).clamp_min(0).sqrt()
+    center = support_from_object[:, :3, 3]
+    half = q.new_tensor(support.dims) / 2
+    near_support = (center[:, :2].abs() < extent[:, :2] + half[:2]).all(-1)
+    crosses_box = (center[:, 2] + extent[:, 2] > -half[2]) & (center[:, 2] - extent[:, 2] < half[2])
+    hit = near_support & crosses_box
+    if hit.any():
+        frame = int(hit.nonzero()[0])
+        depth = half[2] - (center[frame, 2] - extent[frame, 2])
+        raise _gate_error("payload_support", f"Cylinder approaches through placement support at frame {frame}: "
+                          f"{1000 * float(depth):.3f} mm below the top")
+
+
 def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     """Check the limits and collisions again on the emitted, possibly retimed path."""
     q = _full_positions(world, plan)
@@ -586,6 +612,11 @@ def solve_curobo(
                         last_js.position.reshape(-1), last_js.velocity.reshape(-1))).all():
                 raise _gate_error("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
             _check_supported_path_geometry(planner, world, self_collision, accepted, dt)
+            if (config.fixed_feet and phase == "approach"
+                    and ground_op.operator.metadata.action_type == "place" and arm in held):
+                _check_cylinder_placement_approach(
+                    world, _full_positions(world, accepted), arm, held, ground_op.arg("surface")
+                )
             _check_path_rates(planner, accepted)
             if line:
                 palm = _hand_poses(world, _full_positions(world, accepted), arm)[:, :3, 3]
