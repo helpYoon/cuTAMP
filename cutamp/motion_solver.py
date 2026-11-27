@@ -838,8 +838,8 @@ def solve_curobo(
                         )
                         if not staged.ok.item():
                             raise ValueError("No supported staging posture above the destination")
-                        segment(ground_op, idx, arm, staged.q[0].to(current), "loaded_raise",
-                                line=True, direction=up)
+                        # The payload is already lifted. This is free-space transit to a clearance posture.
+                        segment(ground_op, idx, arm, staged.q[0].to(current), "loaded_raise")
                 segment(ground_op, idx, arm, q_pre, "approach")
                 segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
                         direction=None if vertical and (obj_name, arm) not in world.qualified_approaches else down)
