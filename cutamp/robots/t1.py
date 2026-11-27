@@ -34,6 +34,7 @@ from yourdfpy import URDF
 
 from curobo.config_io import load_yaml
 from curobo.kinematics import Kinematics, KinematicsCfg
+from curobo._src.types.robot import RobotCfg
 from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
 from curobo.scene import Scene
 from curobo.types import DeviceCfg
@@ -232,6 +233,15 @@ def _nominal_kinematics_cfg(config_json, device_cfg, _asset_versions):
     return cfg
 
 
+def _nominal_geometry(model, device_cfg):
+    cfg = t1_curobo_cfg(model)
+    parameters = cfg["robot_cfg"]["kinematics"]
+    paths = (parameters["urdf_path"], parameters.get("collision_spheres"))
+    stats = [Path(p).stat() for p in paths if isinstance(p, str)]
+    versions = tuple((s.st_dev, s.st_ino, s.st_mtime_ns, s.st_size) for s in stats)
+    return _nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions)
+
+
 def get_t1_kinematics(model: T1Model, device_cfg: DeviceCfg = None, *, robot_cfg=None) -> Kinematics:
     """``model``'s Kinematics over its whole cspace (both arms and the base, which nothing here locks).
 
@@ -244,12 +254,7 @@ def get_t1_kinematics(model: T1Model, device_cfg: DeviceCfg = None, *, robot_cfg
     # The cuRobo loader replaces each extra-link dictionary with a LinkParams
     # in place. Other consumers use the original YAML units and field names.
     if robot_cfg is None and device_cfg.device != torch.device("cuda"):
-        cfg = t1_curobo_cfg(model)
-        parameters = cfg["robot_cfg"]["kinematics"]
-        paths = (parameters["urdf_path"], parameters.get("collision_spheres"))
-        stats = [Path(p).stat() for p in paths if isinstance(p, str)]
-        versions = tuple((s.st_dev, s.st_ino, s.st_mtime_ns, s.st_size) for s in stats)
-        kin_cfg = copy.deepcopy(_nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions))
+        kin_cfg = copy.deepcopy(_nominal_geometry(model, device_cfg))
     else:
         cfg = robot_cfg if robot_cfg is not None else t1_curobo_cfg(model)
         kin_cfg = KinematicsCfg.from_robot_yaml_file(copy.deepcopy(cfg), device_cfg=device_cfg)
@@ -332,8 +337,12 @@ def get_t1_motion_planner(
         device_cfg = DeviceCfg()
     cfg_dict = copy.deepcopy(t1_curobo_cfg(model) if robot_cfg is None else robot_cfg)
     cfg_dict["robot_cfg"]["load_dynamics"] = True
+    if robot_cfg is None and device_cfg.device != torch.device("cuda"):
+        # RobotCfg.create copies the configuration, including writable sphere
+        # slots, and builds dynamics from that private copy.
+        cfg_dict["robot_cfg"]["kinematics"] = _nominal_geometry(model, device_cfg)
     cfg = MotionPlannerCfg.create(
-        robot=cfg_dict,
+        robot=RobotCfg.create(cfg_dict, device_cfg),
         scene_model=scene,
         interpolation_dt=MOTION_INTERPOLATION_DT,
         use_cuda_graph=use_cuda_graph,
