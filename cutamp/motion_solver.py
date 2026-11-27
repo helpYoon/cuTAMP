@@ -663,7 +663,18 @@ def solve_curobo(
                 pass
 
             elif metadata.action_type == "retract":
-                segment(ground_op, idx, arm, best_particle[ground_op.values[-1]].clone(), "retract")
+                next_action = next(
+                    (op for op in plan_skeleton[idx + 1:] if op.operator.metadata.action_type is not None), None
+                )
+                direct_loaded = (config.fixed_feet and config.direct_loaded_transport and arm in held
+                                 and next_action is not None
+                                 and next_action.operator.metadata.action_type == "place"
+                                 and next_action.operator.metadata.arm == arm
+                                 and next_action.arg("obj") == held[arm][0])
+                if direct_loaded:
+                    _log.info("Connecting loaded lift directly to the next preplace")
+                else:
+                    segment(ground_op, idx, arm, best_particle[ground_op.values[-1]].clone(), "retract")
 
             elif metadata.action_type == "pick":
                 obj_name, grasp_name, q_name = ground_op.values

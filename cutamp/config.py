@@ -17,6 +17,7 @@ class TAMPConfiguration:
     # Number of particles to initialize and optimize over.
     num_particles: int = 128
     fixed_feet: bool = False
+    direct_loaded_transport: bool = False
 
     # Optimization hyperparams
     num_opt_steps: int = 1_000
