@@ -428,7 +428,8 @@ def _direct_supported_path(start, target, model, dt, arm, *, kinematics=None):
             break
         J = jac[:, :24, cols]
         delta = torch.linalg.solve(J.mT @ J + 0.00005 * identity, J.mT @ residual.unsqueeze(-1)).squeeze(-1)
-        curve[:, cols] += delta.clamp(-0.18, 0.18)
+        proposed = curve[:, cols] + delta.clamp(-0.18, 0.18)
+        curve[:, cols] = proposed.clamp(kin.lower[cols], kin.upper[cols])
     # Taper the correction at each boundary so the polynomial's measured incoming velocity is preserved.
     taper = (t / 0.08).clamp(max=1) * ((1 - t) / 0.08).clamp(max=1)
     taper = taper.square() * (3 - 2 * taper)
@@ -480,8 +481,12 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     """Check the limits and collisions again on the emitted, possibly retimed path."""
     q = _full_positions(world, plan)
     bounds = planner.kinematics.get_joint_limits().position
-    if not ((q >= bounds[0] - 1e-6) & (q <= bounds[1] + 1e-6)).all():
-        raise _gate_error("joint_limits", "Supported motion leaves the planner joint limits")
+    excess = torch.maximum(bounds[0] - q, q - bounds[1])
+    if (excess > 1e-6).any():
+        frame, column = divmod(int(excess.argmax()), q.shape[-1])
+        joint = world.model.joint_names[column]
+        raise _gate_error("joint_limits", f"Supported motion leaves the planner joint limits at frame {frame}: "
+                          f"{joint} exceeds its bound by {float(excess[frame, column]):.6g}")
     robot, scene = _motion_collisions(planner, world, self_collision, q, dt)
     if robot.any():
         raise _gate_error(
