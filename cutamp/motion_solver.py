@@ -756,6 +756,13 @@ def solve_curobo(
             plan, stats, fast = solved
             entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
                      "motion_source": source}
+            if gripper in ("close", "open"):
+                grasp_index = best_particle.get(ground_op.arg("grasp") + "_idx")
+                if grasp_index is not None:
+                    entry["grasp_selection"] = {
+                        "object": ground_op.arg("obj"),
+                        "candidate_index": int(grasp_index),
+                    }
             gate_stats.append(stats)
             if fast is not None:
                 entry["planner_timing"] = {"plan": fast, "held_objs": _held_obj_poses(world, planner, held, fast)}
@@ -874,6 +881,10 @@ def solve_curobo(
                 segment(ground_op, idx, arm, q_pre, "approach")
                 segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
                         direction=None if vertical and (obj_name, arm) not in world.qualified_approaches else down)
+                accum_plans[-1]["placement_target"] = {
+                    "object": obj_name,
+                    "world_from_object": world_from_obj_target.detach().cpu().tolist(),
+                }
                 obj_to_current_pose[obj_name] = world_from_obj_target
                 held.pop(arm, None)
                 _detach_object(planner, obj_name, arm)

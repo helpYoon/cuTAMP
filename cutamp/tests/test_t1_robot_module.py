@@ -224,3 +224,26 @@ def test_rerun_robot_real_legs(tmp_path):
 
     columns = robot.get_rr_columns(torch.stack([torch.tensor(REAL_LEGS.home, dtype=torch.float64), q]))
     np.testing.assert_allclose(_column_poses(columns["t1"])[1], fk["Trunk"], rtol=0, atol=1e-5)
+
+
+def test_raw_motion_plan_binds_the_selected_revo2_candidate():
+    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.utils.plan_processor import raw_motion_plan
+
+    insert, _ = _raw_plan_input()
+    selected = {"object": "part", "candidate_index": 1}
+    placement = {"object": "part", "world_from_object": torch.eye(4).tolist()}
+    plan = [
+        {**insert, "phase": "approach", "gripper": None},
+        {**insert, "grasp_selection": selected},
+        {**insert, "gripper": "open", "grasp_selection": selected, "placement_target": placement},
+    ]
+    hand = {"active_joint_names": ["left_index_proximal_joint"], "q_open": [0.1],
+            "q_grasp": [0.2], "q_squeeze": [0.3], "closure_mode": "position_targets"}
+    first = {**hand, "q_grasp": [0.4], "q_squeeze": [0.5]}
+    approach, close, release = raw_motion_plan(
+        plan, REAL_LEGS, revo2_grasp_commands={("part", "left"): [first, hand]}
+    )["segments"]
+    assert approach["revo2_finger_command"]["start"] == [0.1]
+    assert close["revo2_finger_command"]["end_sequence"] == [[0.2], [0.3]]
+    assert release["revo2_placement"] == placement
