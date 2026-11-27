@@ -42,7 +42,7 @@ from cutamp.step_costs import (
     plan_score,
     side_lean,
 )
-from cutamp.step_ik import StanceIK, solve_stance_ik
+from cutamp.step_ik import StanceIK, _Kinematics, solve_stance_ik
 from cutamp.step_planner import StepResult, StepRow
 from cutamp.step_refresh import (
     NoStartingPath,
@@ -368,6 +368,7 @@ class SteppedPlan:
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
         self.groups = _groups(self.skeleton)
+        self.stance_kinematics = _Kinematics(world.device, model=world.model) if config.fixed_feet else None
         self.orders = tuple("" if order == "none" else order for order in proposal.orders)
         self.command_names = {j: f"step_commands_{j}" for j, (steps, _) in enumerate(self.groups) if steps}
         self.landing_confs = frozenset(step.arg("q_land") for steps, _ in self.groups for step in steps)
@@ -482,7 +483,8 @@ class SteppedPlan:
         rest = particles[self._start_of[j]]
         opposite = "right" if arm == "left" else "left"
         carrying = rest[:, getattr(world.model, opposite + "_arm")] if opposite in held else None
-        solve = partial(solve_stance_ik, center_posture=bool(self.config.com_center_weight))
+        solve = partial(solve_stance_ik, center_posture=bool(self.config.com_center_weight),
+                        kinematics=self.stance_kinematics)
         if carrying is not None:
             solve = partial(solve, other_arm_reference=carrying)
         else:
@@ -493,7 +495,8 @@ class SteppedPlan:
                 solve = partial(solve, collides=partial(self._collides, op, particles, objects, held))
         _write(particles, name, solve(before, wrist, seed, arm).q)
         if retract is not None:
-            q = _retract_on_stance(before, seed, arm, world.joint_limits, other_arm_reference=carrying).q
+            q = _retract_on_stance(before, seed, arm, world.joint_limits, other_arm_reference=carrying,
+                                    kinematics=self.stance_kinematics).q
             _write(particles, retract, q)
 
     def _collides(self, action, particles, objects, held, q):
