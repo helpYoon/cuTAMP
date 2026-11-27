@@ -203,6 +203,20 @@ def _validate_motion_rows(rows, pools, skeleton, world, config, attempt, *, dead
     diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": []}
     if not rows or (deadline is not None and monotonic() >= deadline):
         return diagnostics
+    if getattr(config, "fixed_feet", False):
+        # The same grasp and exact placement can give several copies of a posture.
+        # Compare every binding consumed by motion planning, including retracts.
+        keys_by_kind = {"pick": ("grasp", "q"), "place": ("placement", "q"), "retract": ("q_retract",)}
+        keys = list(dict.fromkeys(op.arg(key) for op in skeleton
+                                  for key in keys_by_kind.get(op.operator.metadata.action_type, ())))
+        bindings = torch.stack([torch.cat([row.particle[key].flatten() for key in keys]) for row in rows]).cpu()
+        selected, unique = [], []
+        for row, binding in zip(rows, bindings, strict=True):
+            if not any(torch.allclose(binding, prior, rtol=0, atol=1e-6) for prior in unique):
+                selected.append(row)
+                unique.append(binding)
+        diagnostics["duplicate_motion_rows"] = len(rows) - len(selected)
+        rows = selected
     if config.com_center_weight != 0:
         ranked = sorted(rows, key=lambda row: row.order)
         candidates = ranked[:config.motion_plan_max_retries]
