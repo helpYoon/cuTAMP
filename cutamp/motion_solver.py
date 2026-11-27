@@ -918,8 +918,14 @@ def _supported_segment_gate(world, plan, dt, stance):
             ],
             dim=1,
         )
-        if not soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all():
-            raise _gate_error("soles", "Supported motion leaves the achieved stance")
+        pos_err, rot_err = curobo_pose_error(soles, goal.expand_as(soles))
+        planted = soles_planted(pos_err, rot_err)
+        if not planted.all():
+            frame, foot = (~planted).nonzero()[0].tolist()
+            raise _gate_error("soles", f"Supported motion leaves the achieved stance at frame {frame}, "
+                              f"sole {world.model.sole_frames[foot]}: "
+                              f"{1000 * float(pos_err[frame, foot]):.3f} mm, "
+                              f"{math.degrees(float(rot_err[frame, foot])):.3f} deg")
         com, zmp = com_zmp_in_support(world, model)
 
         def margin(xy):
