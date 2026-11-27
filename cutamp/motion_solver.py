@@ -567,23 +567,24 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     if robot.any():
         frame = int(robot.nonzero()[0])
         kin = planner.kinematics
-        spheres = kin.compute_kinematics(JointState.from_position(q[frame:frame + 1].contiguous())).robot_spheres
-        spheres = spheres.reshape(-1, 4)
+        sample = q[[frame, 0, len(q) - 1]].contiguous()
+        spheres = kin.compute_kinematics(JointState.from_position(sample)).robot_spheres.reshape(3, -1, 4)
         geometry = kin.get_self_collision_config()
         pairs = geometry.collision_pairs.long()
-        radii = spheres[:, 3] + geometry.sphere_padding
+        radii = spheres[0, :, 3] + geometry.sphere_padding
         # Use the live radii because the motion planner updates attachment slots.
         pairs = pairs[(radii[pairs] >= 0).all(dim=-1)]
         detail = ""
         if pairs.numel():
             left, right = pairs.unbind(-1)
-            overlap = radii[left] + radii[right] - (spheres[left, :3] - spheres[right, :3]).norm(dim=-1)
-            worst = int(overlap.argmax())
+            overlap = radii[left] + radii[right] - (spheres[:, left, :3] - spheres[:, right, :3]).norm(dim=-1)
+            worst = int(overlap[0].argmax())
+            hit, start, end = (1000 * overlap[:, worst]).tolist()
             cfg = kin.kinematics_config
             names = {index: name for name, index in cfg.link_name_to_idx_map.items()}
             links = cfg.link_sphere_idx_map.flatten()[pairs[worst]].tolist()
             detail = (f" (max signed overlap {names[links[0]]} / {names[links[1]]}: "
-                      f"{1000 * float(overlap[worst]):.6g} mm)")
+                      f"{hit:.6g} mm, same pair start {start:.6g} mm, end {end:.6g} mm)")
         raise _gate_error(
             "self_collision", f"self-collision on the returned trajectory at frame {frame}{detail}"
         )
