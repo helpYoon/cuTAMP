@@ -399,7 +399,7 @@ def _select_idle_arm_route(path, names, dt, collides):
     return path, "curobo_collision_avoidance"
 
 
-def _direct_supported_path(start, target, model, dt, arm):
+def _direct_supported_path(start, target, model, dt, arm, *, kinematics=None):
     """Try a direct joint-space motion with a planted-leg projection between the exact endpoint states."""
     from cutamp.step_ik import _kinematics
 
@@ -410,16 +410,17 @@ def _direct_supported_path(start, target, model, dt, arm):
     # Unit peak joint speed for the proposal. The trajectory gate uses the actual per-joint limits and dynamics.
     count = 1 + math.ceil(max(0.5, 1.875 * float((target - q0).abs().max())) / dt)
     q, v, a, jerk = _quintic_segment(q0, target, v0, zero, a0, zero, count, dt)
-    kin = _kinematics(q.device)
+    kin = _kinematics(q.device) if kinematics is None else kinematics
     curve = q.to(torch.float64, copy=True)
     base_feet = kin.fk(curve, arm, False)[0][:, :24]
     t = torch.linspace(0, 1, count, device=q.device, dtype=curve.dtype)[:, None]
     s = t.pow(3) * (10 - 15 * t + 6 * t.square())
     foot_target = torch.lerp(base_feet[:1], base_feet[-1:], s)
     # Each six-joint leg can correct its sole without affecting the wrist or the other arm.
-    legs = [i for i, name in enumerate(model.joint_names) if any(k in name for k in ("_Hip_", "_Knee_", "_Ankle_"))]
-    cols = torch.tensor(legs, device=q.device)
-    identity = torch.eye(len(legs), dtype=curve.dtype, device=q.device)
+    sole_dependencies = kin.end[arm][1][:2, :, 0].bool().any(dim=0)
+    sole_dependencies[model.base] = False
+    cols = sole_dependencies.nonzero().flatten()
+    identity = torch.eye(cols.numel(), dtype=curve.dtype, device=q.device)
     for _ in range(5):
         pose, jac, _ = kin.fk(curve, arm)
         residual = foot_target - pose[:, :24]
@@ -590,7 +591,8 @@ def solve_curobo(
             solved = None
             source = "curobo"
             with _disabled_world_obstacle(planner, disable):
-                path = _direct_supported_path(last_js, conf, world.model, dt, arm)
+                path = _direct_supported_path(last_js, conf, world.model, dt, arm,
+                                              kinematics=step_motion.supported_kinematics)
                 try:
                     solved = checked(path)
                     source = "direct_supported"
