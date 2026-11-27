@@ -98,6 +98,7 @@ class T1Model:
     sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
     sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
     envelope: Envelope                   # what the policy may be sent (design 7.10, call 22); its limits are cut to it
+    foot_box: Tuple[float, float, float] | None = None
 
 
 def _span(names: Tuple[str, ...], members) -> slice:

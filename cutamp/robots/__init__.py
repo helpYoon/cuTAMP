@@ -6,11 +6,12 @@ its kinematics + per-tool-frame gripper spheres / tool transforms.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Callable, Dict, List
 
 import torch
 
 from curobo.kinematics import Kinematics
+from curobo.scene import Obstacle
 from curobo.types import DeviceCfg
 
 from .t1 import (
@@ -42,6 +43,7 @@ class RobotContainer:
     tool_from_ee: Dict[str, torch.Tensor]  # each [4, 4]
     gripper_spheres: Dict[str, torch.Tensor]  # each [n, 4]
     wrist_collision_links: Dict[str, tuple[str, ...]] | None = None
+    movable_proxy: Callable[[Obstacle], torch.Tensor] | None = None
 
 
 def load_t1_container(model: T1Model, device_cfg: DeviceCfg) -> RobotContainer:

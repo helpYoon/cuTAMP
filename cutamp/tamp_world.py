@@ -87,7 +87,8 @@ class TAMPWorld:
         # Each movable's surface spheres in its own frame, for the rollout, the costs, particle init and the
         # visualizer (the motion planner's attach fits its own).
         self._obj_to_spheres: Dict[str, torch.Tensor] = {
-            obj.name: sample_greedy_surface_spheres(obj, n_spheres=50, sphere_radius=0.005).to(device_cfg.device)
+            obj.name: (robot.movable_proxy(obj) if robot.movable_proxy is not None else
+                       sample_greedy_surface_spheres(obj, n_spheres=50, sphere_radius=0.005)).to(device_cfg.device)
             for obj in self.movables
         }
 

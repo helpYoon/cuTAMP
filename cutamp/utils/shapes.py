@@ -15,7 +15,7 @@ import torch
 import trimesh
 from _heapq import heappush, heappop
 
-from curobo.scene import Obstacle
+from curobo.scene import Cuboid, Cylinder, Obstacle
 
 _log = logging.getLogger(__name__)
 
@@ -77,3 +77,20 @@ def sample_greedy_surface_spheres(
     result = torch.cat([torch.tensor(selected_points, dtype=torch.float32), radii], dim=1)
     _log.debug(f"Sampled {len(result)} spheres for {obj.name} in {time.perf_counter() - start_time:.3f}s")
     return result
+
+
+def sample_support_aware_primitive_spheres(obj: Obstacle) -> torch.Tensor:
+    """Keep surface proxy spheres inside analytic support boundaries for resting primitives."""
+    spheres = sample_greedy_surface_spheres(obj, n_spheres=50, sphere_radius=0.005)
+    radii = spheres[:, 3:4]
+    if isinstance(obj, Cuboid):
+        bounds = spheres.new_tensor(obj.dims) / 2 - radii
+        if (bounds < 0).any():
+            raise ValueError(f"Proxy spheres cannot fit in cuboid {obj.name!r}")
+        spheres[:, :3].clamp_(-bounds, bounds)
+    elif isinstance(obj, Cylinder):
+        bounds = obj.height / 2 - radii[:, 0]
+        if (bounds < 0).any():
+            raise ValueError(f"Proxy spheres cannot fit between the caps of cylinder {obj.name!r}")
+        spheres[:, 2].clamp_(-bounds, bounds)
+    return spheres

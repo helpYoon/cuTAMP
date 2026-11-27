@@ -219,7 +219,9 @@ class CostFunction:
         """A foot's half extents ``[3]``, built once: a recorded Adam step cannot copy from the host."""
         from cutamp.step_set import _facts
 
-        return self.world.q_init.new_tensor(_facts(self.world.model)["foot_box"]) / 2
+        model = self.world.model
+        box = model.foot_box if model.foot_box is not None else _facts(model)["foot_box"]
+        return self.world.q_init.new_tensor(box) / 2
 
     @cached_property
     def _movables(self) -> dict:

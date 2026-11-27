@@ -9,6 +9,8 @@ import torch
 import yaml
 import yourdfpy
 
+from cutamp.utils.shapes import sample_support_aware_primitive_spheres
+
 from . import RobotContainer
 from .envelope import Envelope
 from .t1 import Support, T1Model, _span, get_t1_kinematics
@@ -37,6 +39,8 @@ def load_t2_revo2_model(asset: Path, release_model: Path) -> T1Model:
         support=Support("stance", (.09, .13), (.08, .12)),
         sole_frames=("left_sole_link", "right_sole_link"),
         sole_box=(.24, .10),
+        # Twice the calibrated ankle collision geom half extents in the T2 MuJoCo model.
+        foot_box=(.21582, .081772, .075232),
         envelope=Envelope("manufacturer_limits", hashlib.sha1((asset / "planner.urdf").read_bytes()).hexdigest(),
                           {}, None, None, None, {}, {}, {}),
     )
@@ -73,4 +77,4 @@ def load_t2_revo2_container(model, device_cfg, *, descriptor_dir: Path) -> Robot
         gripper_spheres[tool] = device_cfg.to_device(torch.tensor(spheres))
         wrist_links[arm] = (f"{arm}_wrist_roll_link", f"{arm}_wrist_pitch_link")
     return RobotContainer(model, kin, kin.get_joint_limits().position, list(transforms), transforms,
-                          gripper_spheres, wrist_links)
+                          gripper_spheres, wrist_links, sample_support_aware_primitive_spheres)
