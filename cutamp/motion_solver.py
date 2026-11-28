@@ -667,6 +667,22 @@ def _check_path_rates(planner, plan):
                 raise _gate_error(field, f"Supported motion exceeds the planner's {field} limits")
 
 
+def _loaded_hand_clears_horizontal_statics(world, arm, tool):
+    """Prove registered mesh separation at the rejected sampled hand poses."""
+    meshes = world.robot_container.loaded_hand_mesh_vertices or {}
+    if arm not in meshes or not world.env.statics:
+        return False
+    tops = []
+    for obstacle in world.env.statics:
+        if not isinstance(obstacle, Cuboid) or list(obstacle.pose[3:]) not in ([1, 0, 0, 0], [-1, 0, 0, 0]):
+            return False
+        tops.append(obstacle.pose[2] + obstacle.dims[2] / 2)
+    vertices = meshes[arm].to(tool)
+    lower = (tool[:, 2, :3] @ vertices.T + tool[:, 2, 3, None]).amin()
+    # Keep a small numerical guard when proving positive separation.
+    return bool(lower > max(tops) + 1e-5)
+
+
 def solve_curobo(
     plan_info: PlanContainer,
     best_particle: Particles,
@@ -750,8 +766,9 @@ def solve_curobo(
                 tool = _hand_poses(world, q, holding_arm)
                 spheres = transform_spheres(loaded_hands[holding_arm], tool)
                 collision = world.collision_fn(spheres[None].contiguous())[0]
-                if (collision > 0).any():
-                    frame = int((collision > 0).nonzero()[0])
+                blocked = collision > 0
+                if blocked.any() and not _loaded_hand_clears_horizontal_statics(world, holding_arm, tool[blocked]):
+                    frame = int(blocked.nonzero()[0])
                     raise _gate_error("loaded_hand_support",
                                       f"Loaded {holding_arm} fingers hit static geometry at frame {frame}")
             if (config.fixed_feet and phase in ("approach", "loaded_raise")
@@ -1146,14 +1163,18 @@ def _supported_segment_gate(world, plan, dt, stance):
                               f"{math.degrees(float(rot_err[frame, foot])):.3f} deg")
         com, zmp = com_zmp_in_support(world, model)
 
-        def margin(xy):
-            return margin_from_support_planes(xy @ xy_to_world[:2, :2].T + origin, normals, offsets).amin()
+        def support_margin(xy, check, label):
+            margins = margin_from_support_planes(xy @ xy_to_world[:2, :2].T + origin, normals, offsets)
+            minimum, frame = margins.min(dim=0)
+            if not minimum >= 0:
+                raise _gate_error(
+                    check, f"Supported motion leaves the actual {label} support region "
+                    f"at frame {int(frame)} (minimum margin {1000 * float(minimum):.3f} mm)",
+                )
+            return minimum
 
-        cm, zm = margin(com), margin(zmp)
-        if not cm >= 0:
-            raise _gate_error("com", "Supported motion leaves the actual CoM support region")
-        if not zm >= 0:
-            raise _gate_error("zmp", "Supported motion leaves the actual ZMP support region")
+        cm = support_margin(com, "com", "CoM")
+        zm = support_margin(zmp, "zmp", "ZMP")
         _check_torques(world, path)
         _check_velocity(world, model)
         return float(cm), float(zm)

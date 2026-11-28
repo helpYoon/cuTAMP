@@ -727,8 +727,24 @@ class SteppedMotion:
                 chosen = retries.q.reshape(count, len(blocked), -1)[best, torch.arange(len(blocked), device=q.device)]
                 endpoints[blocked] = torch.where(found[:, None], chosen, current)
                 if not found.all():
-                    phases = ", ".join(("pre", "post")[i] for i in blocked[~found].tolist())
-                    raise ValueError(f"Self-collision in fixed-stance {phases} keyframe for {op}")
+                    from cutamp.gn_refresh import _self_pairs
+
+                    failed = blocked[~found]
+                    spheres = kin.compute_kinematics(
+                        JointState.from_position(endpoints[failed].contiguous())
+                    ).robot_spheres
+                    overlap = self_sphere_overlaps(kin, spheres.reshape(len(failed), -1, 4))
+                    depths, pairs = overlap.max(dim=-1)
+                    first, second, _ = _self_pairs(kin)
+                    cfg = kin.kinematics_config
+                    sphere_links = cfg.link_sphere_idx_map.flatten()
+                    link_names = {index: name for name, index in cfg.link_name_to_idx_map.items()}
+                    links = torch.stack((sphere_links[first[pairs]], sphere_links[second[pairs]]), dim=-1)
+                    details = ", ".join(
+                        f"{('pre', 'post')[phase]}: {link_names[a]} / {link_names[b]} ({1000 * depth:.3f} mm)"
+                        for phase, (a, b), depth in zip(failed.tolist(), links.tolist(), depths.tolist(), strict=True)
+                    )
+                    raise ValueError(f"Self-collision in fixed-stance keyframe for {op} ({details})")
         if not valid.all():
             details = []
             for i, phase in enumerate(("pre", "post")):
