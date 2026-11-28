@@ -1,0 +1,279 @@
+# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
+# property and proprietary rights in and to this material, related
+# documentation and any modifications thereto. Any use, reproduction,
+# disclosure or distribution of this material and related documentation
+# without an express license agreement from NVIDIA CORPORATION or
+# its affiliates is strictly prohibited.
+
+"""Everything cuTAMP changes in NVlabs cuRobo v0.9.0 (``CUROBO_COMMIT``), and the helpers that reach past its public
+surface to do it.
+
+Every helper and patch here fixes a cuRobo bug or works around a missing API. They are gathered in one module so a
+cuRobo upgrade has one place to audit for them. ``install_curobo_patches`` (run on ``import cutamp``) first checks that
+the cuRobo functions the patches wrap, and those whose behavior cuTAMP relies on (``_PINNED_SOURCES``), still have the
+v0.9.0 source they were written against, so an upgrade fails loudly instead of running with half-applied fixes.
+
+Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
+``BaseCostCfg`` (com_polygon_cost), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
+``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench), and ``SceneCollision``, ``SceneCollisionCfg`` and
+``CollisionBuffer`` (utils/collision).
+
+Documented public-API constraints (no helper needed; noted here so the next
+upgrade audit catches them):
+
+* CUDA graphs are not re-captured: cuRobo's graph reset is an opt-in runtime switch, off by default
+  (``curobo.runtime.cuda_graph_reset``; with it off a reset raises "CUDA graph reset is not available."), so
+  a solver whose call structure changes after its first solve must run
+  without them; the motion planner sees one fixed call shape and uses them.
+  cuRobo captures in CUDA's global mode, where another thread's allocations
+  and syncs fail mid-capture, so captures run only on the main thread, after
+  GraspGenX's background load has ended (``grasps.wait_for_sampler_load``).
+* cspace.velocity_scale is applied twice (open PR NVlabs/curobo#729), so build_planner_model.py writes the square
+  root of each cap's scale, and the planner reads joint limits back from cuRobo.
+* timeopt (on by default) bounds torque on its own RNEA, without the floor's push, so get_t1_motion_planner turns it
+  off and the balance gate paces each segment.
+"""
+
+import functools
+import hashlib
+import importlib
+import inspect
+import os
+import pickle
+import threading
+from typing import Callable
+
+import numpy as np
+import torch
+
+CUROBO_COMMIT = "42498cf4e7d0d6fbd4ef9fbcec1243c00c888a83"
+"""NVlabs cuRobo v0.9.0, the version the patches below were written against."""
+
+_PINNED_SOURCES = {
+    # sha1[:12] of the source at CUROBO_COMMIT of each cuRobo function a patch here wraps or whose behavior cuTAMP
+    # relies on: the parser's link parameters (_patch_mass_floor); the transition's augmented state
+    # (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on every
+    # call (install_floor_wrench flips it); RNEA's f_ext layout and reused torque buffer (set_external_wrench_fn); the
+    # solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
+    # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as
+    # link-local (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and
+    # compiles to a cubin (_patch_kernel_disk_cache).
+    "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
+    "curobo._src.transition.robot_state_transition:RobotStateTransition.compute_augmented_state": "b850477475b9",
+    "curobo._src.util.warp:get_warp_device_stream": "ba0736c58155",
+    "curobo._src.robot.kinematics.kinematics:Kinematics._forward": "c77db1c18ed6",
+    "curobo._src.curobolib.backends.cuda_core_backend.kinematics:launch_kinematics_link_wrench_backward": "21403a994f1a",
+    "curobo._src.robot.dynamics.dynamics:Dynamics.compute_inverse_dynamics": "88bc59d7b638",
+    "curobo._src.solver.solver_trajopt:TrajOptSolver.get_all_rollout_instances": "284a926d8db7",
+    "curobo._src.solver.solver_core:SolverCore.get_all_rollout_instances": "87a2594a222f",
+    "curobo._src.rollout.cost_manager.cost_manager_robot:RobotCostManager.compute_costs": "06ce73fe202f",
+    "curobo._src.collision.attachment_manager:AttachmentManager.attach": "decf92a8d1f3",
+    "curobo._src.collision.attachment_manager:AttachmentManager._obstacles_to_trimesh": "db3f10e800cf",
+    "curobo._src.collision.attachment_manager:AttachmentManager.update": "70e3f1f9c584",
+    "curobo._src.curobolib.backends.cuda_core_backend.kernel_cache:CudaCoreKernelCache._compile_kernel": "b7e2fc3d8b5f",
+}
+
+_KERNEL_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cutamp", "nvrtc")
+
+
+def sphere_position_vjp(kin, grad_spheres: torch.Tensor) -> torch.Tensor:
+    """Map sphere forces from the latest default-environment FK to joint gradients with one warp per frame.
+
+    The default multi-warp kernel adds forces on each link with unordered float atomics.
+    A single warp gives GN the same collision row during eager execution and graph replay.
+    """
+    from curobo._src.curobolib.backends.cuda_core_backend.kinematics import launch_kinematics_link_wrench_backward
+
+    cfg, buf = kin.kinematics_config, kin._buffers
+    batch, horizon, num_spheres, _ = grad_spheres.shape
+    grad_q = torch.empty_like(buf["grad_out_q"])
+    # FK allocates the fallback pose and CoM cotangents once as zeros. Its backward only reads them.
+    launch_kinematics_link_wrench_backward(
+        grad_q, buf["grad_in_link_pos"], buf["grad_in_link_quat"], grad_spheres.contiguous(), buf["grad_in_com"],
+        buf["batch_com"], buf["batch_cumul_mat"], cfg.link_spheres, cfg.link_masses_com, cfg.joint_map_type,
+        cfg.joint_link_influence_words, cfg.joint_links_data, cfg.joint_links_offsets, cfg.joint_offset_map,
+        cfg.tool_frame_map, cfg.link_sphere_idx_map, buf["idxs_env"], batch * horizon, horizon, cfg.num_envs,
+        cfg.num_dof, num_spheres, compute_com=False, backward_threads=32,
+    )
+    return grad_q
+
+
+# TODO: file upstream issue against cuRobo. RobotCostManager.compute_costs (cost_manager_robot.py) evaluates only its
+# six hardcoded costs (tool_pose, tool_relative_transform, tool_velocity_limit, cspace, self_collision,
+# scene_collision); register_cost adds to the registry but compute_costs never calls the new cost, and the cost
+# config forces the manager's class. Until cuRobo grows a generic dispatch loop, wrap each manager's compute_costs.
+def add_extra_cost(planner, name: str, cost) -> None:
+    """Add ``cost`` as ``name`` to the cost manager of each trajopt optimizer rollout of the MotionPlanner ``planner``,
+    evaluated after cuRobo's own costs on the full state. Their metrics cost managers never run (nothing calls an
+    optimizer's compute_metrics), so they keep cuRobo's six."""
+    for manager in (rollout.cost_manager for rollout in planner.trajopt_solver.optimizer_rollouts):
+        def with_extra(state, cost_collection=None, goal=None, _compute=manager.compute_costs, **kwargs):
+            cc = _compute(state, cost_collection=cost_collection, goal=goal, **kwargs)
+            if cost.enabled:
+                cc.add(cost.forward(state), name)
+            return cc
+
+        manager.compute_costs = with_extra
+
+
+def set_external_wrench_fn(transition, fn: Callable) -> None:
+    """Make one ``RobotStateTransition`` run RNEA twice, the second time with the links' external wrenches.
+
+    ``compute_augmented_state`` first runs as cuRobo wrote it (free RNEA, FK); then, under no_grad,
+    ``f_ext = fn(joint_state, kinematics_state, tau_free)`` ``[B, H, n_links, 6]`` (Dynamics' layout), and the torques
+    of ``compute_inverse_dynamics(joint_state, f_ext=f_ext)`` replace the free ones. Gradients flow through the second
+    pass with ``f_ext`` held fixed. cuRobo has the ``f_ext`` argument but no hook for it in the transition."""
+    compute = type(transition).compute_augmented_state
+
+    def two_pass(state_seq, idxs_env=None):
+        state = compute(transition, state_seq, idxs_env)
+        with torch.no_grad():  # Dynamics reuses its torque buffer, so fn runs before the second pass overwrites it
+            f_ext = fn(state.joint_state, state.cuda_robot_model_state, state.joint_torque.detach())
+        state.joint_torque = transition.robot_dynamics.compute_inverse_dynamics(state.joint_state, f_ext=f_ext)
+        return state
+
+    transition.compute_augmented_state = two_pass
+
+
+def _patch_mass_floor() -> None:
+    """cuRobo's URDF parser weighs a link with no inertial at 0.01 kg, and scales its default inertia to that mass. The
+    T1 has 11 such links (``world`` and 10 gripper links), 0.11 kg that the CoM and RNEA would count. Here they weigh 0,
+    with zero inertia; YAML extra links keep cuRobo's values. An inertial with mass <= 0, which no URDF here has, keeps
+    cuRobo's 0.01 kg floor."""
+    from curobo._src.robot.parser.parser_urdf import UrdfRobotParser
+
+    get_link_parameters = UrdfRobotParser.get_link_parameters
+
+    def no_mass_floor(self, link_name: str, base=False):
+        params = get_link_parameters(self, link_name, base)
+        if self.extra_links and link_name in self.extra_links:
+            return params
+        if self._robot.link_map[link_name].inertial is None:
+            params.link_mass, params.link_inertia = 0.0, np.zeros(6)
+        return params
+
+    no_mass_floor.__wrapped__ = get_link_parameters  # what _check_curobo_sources fingerprints
+    UrdfRobotParser.get_link_parameters = no_mass_floor
+
+
+def _patch_warp_streams() -> None:
+    """One ``wp.Stream`` per CUDA stream. cuRobo calls ``wp.stream_from_torch`` on every kernel launch
+    (``get_warp_device_stream``), and in warp 1.16.0 each call makes a new wrapper that registers its stream in the
+    process-global native map ``g_streams`` (warp.cu), which has no lock, and whose ``__del__`` erases it; warp's
+    ctypes calls release the GIL, so two threads launching at once race on that map (heap corruption: "malloc():
+    unaligned tcache chunk detected", SIGSEGV). Kept wrappers are never erased mid-run."""
+    import warp as wp
+
+    stream_from_torch = wp.stream_from_torch
+    streams, lock = {}, threading.Lock()
+
+    def cached(stream_or_device=None):
+        if not isinstance(stream_or_device, torch.cuda.Stream):
+            return stream_from_torch(stream_or_device)
+        key = (stream_or_device.device_index, stream_or_device.cuda_stream)
+        stream = streams.get(key)
+        if stream is None:
+            with lock:
+                stream = streams.get(key)
+                if stream is None:
+                    stream = streams[key] = stream_from_torch(stream_or_device)
+        return stream
+
+    wp.stream_from_torch = cached
+
+
+@functools.lru_cache(maxsize=None)
+def _tree_digest(path: str) -> str:
+    """sha256 of the names and contents of every file under ``path``."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        for name in sorted(files):
+            file = os.path.join(root, name)
+            h.update(file.encode())
+            with open(file, "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()
+
+
+def _patch_kernel_disk_cache() -> None:
+    """Keep the cubins cuRobo compiles on disk, in ``_KERNEL_CACHE_DIR``. cuRobo keeps its NVRTC kernels in memory only
+    (``CudaCoreKernelCache.compiled_kernels``), so every process recompiled its ~29 on the first plan, 3.35-3.9 s.
+    ``_compile_kernel`` imports ``cuda.core.Program`` on each call, so a subclass takes its place there. A cubin is
+    keyed on all that goes into it: the source, every ProgramOptions field (its repr shows only name and arch), the
+    kernel names, every file under the include paths, and the cuda.core and NVRTC versions, so an edited header or a
+    new toolchain compiles afresh. The cache never fails a compile: a key it can't build compiles uncached, and an entry
+    whose kernels don't load is compiled again and replaced. Deleting the directory clears it."""
+    import cuda.core
+
+    def include_digests(options, digest):
+        includes = options.include_path or ()
+        return [digest(str(inc)) for inc in ([includes] if isinstance(includes, (str, os.PathLike)) else includes)]
+
+    class CachedProgram(cuda.core.Program):
+        def __init__(self, code, code_type, options=None):
+            super().__init__(code, code_type, options=options)
+            self._args = (code, code_type, options)
+
+        def compile(self, target_type, name_expressions=(), logs=None):
+            code, code_type, options = self._args
+            if target_type != "cubin" or not name_expressions:  # a hit is checked by loading its named kernels
+                return super().compile(target_type, name_expressions, logs)
+            try:
+                from cuda.bindings import nvrtc
+
+                digests = include_digests(options, _tree_digest)
+                key = (code, code_type, sorted(vars(options).items()), tuple(name_expressions), digests,
+                       cuda.core.__version__, nvrtc.nvrtcVersion()[1:])
+                path = os.path.join(_KERNEL_CACHE_DIR, hashlib.sha256(repr(key).encode()).hexdigest() + ".pkl")
+            except Exception:  # an unreadable file under an include path, say
+                return super().compile(target_type, name_expressions, logs)
+            try:
+                with open(path, "rb") as f:
+                    cubin, symbols = pickle.load(f)
+                mod = cuda.core.ObjectCode.from_cubin(cubin, symbol_mapping=symbols)
+                for name in name_expressions:
+                    mod.get_kernel(name)  # from_cubin loads lazily: a bad entry fails here, not in cuRobo
+                return mod
+            except Exception:  # not cached yet, or unusable
+                pass
+            mod = super().compile(target_type, name_expressions, logs)
+            try:
+                # _tree_digest keeps the first digest a process takes; a header edited since then went into this cubin,
+                # which the key would misdescribe, so it isn't stored.
+                if include_digests(options, _tree_digest.__wrapped__) == digests:
+                    os.makedirs(_KERNEL_CACHE_DIR, exist_ok=True)
+                    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    with open(tmp, "wb") as f:
+                        pickle.dump((bytes(mod.code), dict(mod.symbol_mapping)), f)
+                    os.replace(tmp, path)  # atomic: a process compiling the same kernel never reads half a file
+            except Exception:  # an unwritable cache costs the next process this compile, nothing more
+                pass
+            return mod
+
+    cuda.core.Program = CachedProgram
+
+
+def _check_curobo_sources() -> None:
+    for path, digest in _PINNED_SOURCES.items():
+        module, qualname = path.split(":")
+        obj = importlib.import_module(module)
+        for name in qualname.split("."):
+            obj = getattr(obj, name)
+        found = hashlib.sha1(inspect.getsource(inspect.unwrap(obj)).encode()).hexdigest()[:12]
+        if found != digest:
+            raise RuntimeError(
+                f"cuTAMP patches NVlabs cuRobo v0.9.0 ({CUROBO_COMMIT[:7]}), and this cuRobo's {qualname} is not that "
+                f"version's (source sha1 {found}, expected {digest}). Install cuRobo v0.9.0, or re-audit "
+                "cutamp/_curobo_internals.py against this version and update _PINNED_SOURCES.")
+
+
+def install_curobo_patches() -> None:
+    """Check the cuRobo sources, then apply the warp-stream, parser and kernel-cache patches (``import cutamp`` runs it
+    once)."""
+    _check_curobo_sources()
+    _patch_warp_streams()
+    _patch_mass_floor()
+    _patch_kernel_disk_cache()

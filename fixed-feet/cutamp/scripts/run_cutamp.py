@@ -1,0 +1,241 @@
+# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
+# property and proprietary rights in and to this material, related
+# documentation and any modifications thereto. Any use, reproduction,
+# disclosure or distribution of this material and related documentation
+# without an express license agreement from NVIDIA CORPORATION or
+# its affiliates is strictly prohibited.
+
+"""Run cuTAMP on blocks_t1, e.g. ``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
+
+import logging
+import pickle
+from pathlib import Path
+from typing import Optional
+
+from cutamp.algorithm import run_cutamp
+from cutamp.config import TAMPConfiguration, validate_tamp_config
+from cutamp.constraint_checker import ConstraintChecker
+from cutamp.cost_reduction import CostReducer
+from cutamp.envs import TAMPEnvironment
+from cutamp.envs.utils import load_env, raise_surface_height, resolve_env_path
+
+from cutamp.scripts.utils import (
+    default_constraint_to_mult,
+    default_constraint_to_tol,
+    setup_logging,
+)
+
+_log = logging.getLogger(__name__)
+
+
+def cutamp_demo(
+    env: TAMPEnvironment,
+    config: TAMPConfiguration,
+    experiment_id: Optional[str] = None,
+    save_plan: Optional[str] = None,
+):
+    """Run the cuTAMP demo.
+
+    ``save_plan``:
+        ``None`` — don't save the motion plan (default).
+        ``"auto"`` — save to ``<experiment_root>/<experiment_id>/motion_plan.pkl``.
+        Any other string — save to that path (parent directory auto-created).
+    The plan is saved raw (``"stage4-raw"``); see cutamp/utils/plan_processor.py.
+    """
+    setup_logging()
+
+    cost_reducer = CostReducer(default_constraint_to_mult.copy())
+    constraint_checker = ConstraintChecker(default_constraint_to_tol.copy())
+
+    # Resolve experiment_id up front so the --save_plan output path lines up
+    # with the directory ExperimentLogger writes its other artifacts to.
+    if experiment_id is None:
+        from datetime import datetime
+        experiment_id = datetime.now().isoformat().split(".")[0]
+
+    curobo_plan, _num_satisfying, metrics = run_cutamp(
+        env, config, cost_reducer, constraint_checker, experiment_id=experiment_id,
+    )
+
+    if curobo_plan and config.enable_visualizer:
+        _log.info("Full motion ready (%d segments). In Rerun, open recording %s under %s and play the curobo timeline.",
+                  len(curobo_plan), experiment_id, env.name)
+
+    if save_plan is not None and curobo_plan is not None:
+        if save_plan == "auto":
+            out_path = Path(config.experiment_root) / experiment_id / "motion_plan.pkl"
+        else:
+            out_path = Path(save_plan)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        # The plan is saved raw, in its model's joint order, until stage 6's schema 4 (decision 9). See
+        # cutamp/utils/plan_processor.py.
+        from cutamp.robots import REAL_LEGS
+        from cutamp.utils.plan_processor import raw_motion_plan
+        processed = raw_motion_plan(curobo_plan, REAL_LEGS)
+        with open(out_path, "wb") as f:
+            pickle.dump(processed, f)
+        n_traj = len(curobo_plan)
+        _log.info(f"Saved the motion plan ({n_traj} segments, schema_version {processed['schema_version']!r}) "
+                  f"to {out_path}")
+    elif config.curobo_plan and curobo_plan is None:
+        details = ["No complete motion was found."]
+        budget = metrics.get("effective_search_budget_s")
+        if metrics.get("time_limit_reached") and budget is not None:
+            details.append(f"The search reached its {budget:g} s deadline.")
+        failures = metrics.get("motion_plan_failures") or [
+            attempt["reason"] for attempt in metrics.get("step_attempts", ()) if attempt.get("reason")
+        ]
+        if failures:
+            details.append(f"The first reported failure was ‘{failures[0]}’.")
+        details.append(f"See {Path(config.experiment_root) / experiment_id / 'overall_metrics.json'}")
+        _log.warning(" ".join(details))
+    elif save_plan is not None and curobo_plan is None:
+        _log.warning("Saving a trajectory requires --motion_plan.")
+
+
+
+
+def entrypoint():
+    import argparse
+
+    _defaults = TAMPConfiguration()
+
+    parser = argparse.ArgumentParser(
+        description="Run cuTAMP demo. We do not expose all the configs so check cutamp/config.py for additional configs.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+
+    parser.add_argument(
+        "-n", "--num_particles", type=int, default=_defaults.num_particles,
+        help="Number of plan particles per skeleton."
+    )
+    parser.add_argument(
+        "--surface_height", type=float, default=0.0,
+        help="Elevate the manipulation surface (boxes + goal pad) by this many METRES. "
+             "0.0 = ground variant (default). cuTAMP is kinematic, so objects sit at the "
+             "new z with no support geometry added.",
+    )
+
+    parser.add_argument(
+        "--reik_interval", type=int, default=_defaults.reik_interval,
+        help="Refresh cadence K: every K Adam steps the plan refreshes, its postures through the IK projection. "
+             "Smaller K bounds KinematicConstraint drift but does more refreshes.",
+    )
+    parser.add_argument(
+        "--cuda_graphs", dest="cuda_graphs", action="store_true",
+        help="Replay the Adam step, the landing model and the stance IK as CUDA graphs. On by default.",
+    )
+    parser.add_argument(
+        "--no_cuda_graphs", dest="cuda_graphs", action="store_false",
+        help="Run them eagerly.",
+    )
+    parser.set_defaults(cuda_graphs=_defaults.cuda_graphs)
+
+    parser.add_argument(
+        "--num_opt_steps", type=int, default=_defaults.num_opt_steps, help="Number of optimization steps to run for each skeleton."
+    )
+    parser.add_argument(
+        "--early_stop_patience", type=int, default=_defaults.early_stop_patience,
+        help="Stop Adam early after this many steps without meaningful progress (0 disables).",
+    )
+    parser.add_argument(
+        "--lr", type=float, default=_defaults.lr, help="Adam LR for non-Conf particle params (poses).",
+    )
+    parser.add_argument(
+        "--conf_lr", type=float, default=_defaults.conf_lr,
+        help="Adam LR for Conf particle params (robot q).",
+    )
+    parser.add_argument(
+        "--com_comfort_margin_m", type=float, default=_defaults.com_comfort_margin_m,
+        help="Requested CoM clearance from the physical support polygon at pick and place, in meters.",
+    )
+    parser.add_argument(
+        "--com_center_weight", type=float, default=_defaults.com_center_weight,
+        help="Prioritize the worst pick/place CoM distance for every positive value. Also weights the centering "
+             "term, linear (one per 5 mm). Zero disables centering.",
+    )
+    parser.add_argument("--fixed_feet", action="store_true", help="Hold the initial stance without loading the landing model.")
+    parser.add_argument("--step_lag", type=int, default=_defaults.step_lag, help="Actuator lag in physics substeps.")
+    parser.add_argument(
+        "--max_duration",
+        type=float,
+        default=_defaults.max_loop_dur,
+        help="Cooperative search budget in seconds, timed from planner entry; uncapped by default.",
+    )
+    parser.add_argument(
+        "--motion_plan",
+        action=argparse.BooleanOptionalAction, default=_defaults.curobo_plan,
+        help="Generate a complete motion. Use --no-motion_plan for keyframes.",
+    )
+    parser.add_argument(
+        "--env", type=str, default="blocks_t1",
+        help="Environment: a shipped name (blocks_t1, ...) or the path of an env YAML file.",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=None,
+        help="Override the scene's demo seed for reproducible sampling.",
+    )
+
+    # Visualization and logging
+    parser.add_argument(
+        "--disable_visualizer",
+        action="store_true",
+        help="Disable the rerun visualizer. Note if you want accurate timing information, you should disable the visualizer.",
+    )
+    parser.add_argument(
+        "--experiment_root", type=str, default=_defaults.experiment_root, help="Root directory for experiment logging."
+    )
+    parser.add_argument(
+        "--experiment_id",
+        type=str,
+        default=None,
+        help="Experiment ID for logging. Results will be saved in <experiment_root>/<experiment_id>",
+    )
+    parser.add_argument(
+        "--save_plan",
+        type=str,
+        nargs="?",
+        const="auto",
+        default=None,
+        help=(
+            "Save the motion plan as a pickle (no arg: "
+            "<experiment_root>/<experiment_id>/motion_plan.pkl; or pass a path): the raw "
+            "'stage4-raw' plan. See cutamp/utils/plan_processor.py."
+        ),
+    )
+
+    # We only expose a subset of the full TAMPConfiguration. Check config.py for the full configuration.
+    args = parser.parse_args()
+    config = TAMPConfiguration(
+        num_particles=args.num_particles,
+        num_opt_steps=args.num_opt_steps,
+        early_stop_patience=args.early_stop_patience,
+        lr=args.lr,
+        conf_lr=args.conf_lr,
+        com_comfort_margin_m=args.com_comfort_margin_m,
+        com_center_weight=args.com_center_weight,
+        max_loop_dur=args.max_duration,
+        step_lag=args.step_lag,
+        fixed_feet=args.fixed_feet,
+        reik_interval=args.reik_interval,
+        cuda_graphs=args.cuda_graphs,
+        curobo_plan=args.motion_plan,
+        enable_visualizer=not args.disable_visualizer,
+        experiment_root=args.experiment_root,
+    )
+    validate_tamp_config(config)
+
+    # Load env and run demo
+    env = load_env(resolve_env_path(args.env))
+    raise_surface_height(env, args.surface_height)  # no-op at 0.0
+    seed = args.seed if args.seed is not None else env.demo_seed
+    if seed is not None:
+        import torch
+        torch.manual_seed(seed)
+    cutamp_demo(env, config, experiment_id=args.experiment_id, save_plan=args.save_plan)
+
+
+if __name__ == "__main__":
+    entrypoint()

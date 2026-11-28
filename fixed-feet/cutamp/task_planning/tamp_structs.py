@@ -1,0 +1,70 @@
+# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
+# property and proprietary rights in and to this material, related
+# documentation and any modifications thereto. Any use, reproduction,
+# disclosure or distribution of this material and related documentation
+# without an express license agreement from NVIDIA CORPORATION or
+# its affiliates is strictly prohibited.
+
+from abc import ABC
+from dataclasses import dataclass, field
+from typing import Sequence, List
+
+from .base_structs import Operator, GroundOperator
+
+
+@dataclass(frozen=True)
+class TAMPOperator(Operator):
+    constraints: Sequence["Constraint"] = field(default_factory=list)
+    costs: Sequence["Cost"] = field(default_factory=list)
+    # Note: metadata is inherited from Operator, can be overridden with default_factory
+
+    def ground(self, substitutions: dict[str, str]) -> "GroundTAMPOperator":
+        ground_operator: GroundOperator = super().ground(substitutions)
+        if ground_operator.context:
+            substitutions = {**substitutions, **ground_operator.context}
+        # Ground constraints and costs
+        ground_constraints = [con.ground(substitutions) for con in self.constraints]
+        ground_costs = [cost.ground(substitutions) for cost in self.costs]
+
+        ground_tamp_operator = GroundTAMPOperator(
+            **ground_operator.__dict__, constraints=ground_constraints, costs=ground_costs
+        )
+        return ground_tamp_operator
+
+
+@dataclass(frozen=True)
+class GroundTAMPOperator(GroundOperator):
+    constraints: Sequence["Constraint"]
+    costs: Sequence["Cost"]
+
+
+PlanSkeleton = List[GroundTAMPOperator]
+
+
+class _TypeName:
+    """Non-data descriptor so ``SomeClass.type`` and ``instance.type`` both return the class
+    name. Replaces chained ``@classmethod @property``, which was removed in CPython 3.13."""
+
+    def __get__(self, obj, owner):
+        return owner.__name__
+
+
+class Constraint(ABC):
+    def __init__(self, *params):
+        self.params = params
+
+    type = _TypeName()
+
+    def ground(self, substitutions: dict[str, str]) -> "Constraint":
+        atoms = [substitutions[param.name] for param in self.params]
+        return self.__class__(*atoms)
+
+    def __repr__(self):
+        name = self.__class__.__name__
+        return f"{name}({', '.join(map(str, self.params))})"
+
+
+class Cost(Constraint):
+    """A cost on an operator's parameters; it grounds and prints as a constraint does."""

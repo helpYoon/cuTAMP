@@ -2,6 +2,18 @@
 
 This `t2_ckpt` branch extends the humanoid cuTAMP fork with T2 planning, prescribed contact-switching steps, whole-body QP execution, and reproducible physical-simulation evaluation. Original cuTAMP documentation follows below.
 
+## Native fixed-feet T2/Revo2 planner
+
+The [fixed-feet project](fixed-feet/) is the native cuTAMP implementation used for the T2/Revo2 fixed-stance experiments. It has its own dependency lockfile and tests. The checkpoint commands below run from the repository root.
+
+```bash
+git submodule update --init --recursive fixed-feet/curobo fixed-feet/GraspGenX
+cd fixed-feet
+uv sync --locked
+```
+
+For T2/Revo2, use `cutamp.robots.t2_revo2` to load the robot and pass the setup and calibrated grasp provider to `cutamp.algorithm.run_cutamp` with `TAMPConfiguration(fixed_feet=True, curobo_plan=True)`. This path runs without a stepping world model. It requires the generated T2/Revo2 collision assets, grasp descriptors, and Dexonomy candidate commands. The simulation/QP harness and the latest mesh-refinement and clearance-ranking experiments were run from external evaluation directories.
+
 ## Implemented contributions
 
 - T2 planning assets, joint/tool/gripper mappings, physical sole geometry and persistent translated/rotated/staggered stances.

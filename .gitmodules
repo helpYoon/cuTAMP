@@ -6,3 +6,9 @@
 	path = GraspGenX
 	url = https://github.com/NVlabs/GraspGenX.git
 	shallow = true
+[submodule "fixed-feet-curobo"]
+	path = fixed-feet/curobo
+	url = https://github.com/NVlabs/curobo.git
+[submodule "fixed-feet-GraspGenX"]
+	path = fixed-feet/GraspGenX
+	url = https://github.com/NVlabs/GraspGenX.git

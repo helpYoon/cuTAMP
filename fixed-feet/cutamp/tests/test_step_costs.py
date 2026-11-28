@@ -1,0 +1,152 @@
+import pytest
+import torch
+
+from cutamp.constraint_checker import ConstraintChecker
+from cutamp.cost_reduction import CostReducer
+from cutamp.stance import UNIT_M
+from cutamp.step_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
+
+
+def make():
+    reducer = CostReducer({"ComPolygon": {"default": 10.0}, "ComComfort": {"margin_shortfall": 10.0}})
+    checker = ConstraintChecker({"ComComfort": {"margin_shortfall": 0.0}, "Collision": {"default": 1e-3},
+                                 "ComPolygon": {"default": 4e-4}, "KinematicConstraint": {"pos_err": 0.005},
+                                 "Motion": {"self_collision": 0.0}})
+    return reducer, RequirementWeights(reducer, checker)
+
+
+def test_starting_weights():
+    reducer, _ = make()
+    assert start_weight("KinematicConstraint", "pos_err", reducer) == 0.0
+    assert start_weight("ComComfort", "margin_shortfall", reducer) == 1 / UNIT_M
+    assert start_weight("Motion", "self_collision", reducer) == 1 / UNIT_M
+    assert start_weight("ComPolygon", "left_q1", reducer) == 10.0
+    assert start_weight("Collision", "robot_to_world", reducer) == 1.0
+
+
+def test_a_weight_doubles_only_while_its_row_is_violated():
+    _, weights = make()
+    short = torch.tensor([[0.0, 0.01], [0.0, 0.0]])
+    cost = {"ComComfort": {"type": "constraint", "values": {"margin_shortfall": short}},
+            "soft": {"type": "cost", "values": {"x": torch.zeros(2)}}}
+    weights.apply(cost)
+    start = 1 / UNIT_M
+    grown = torch.tensor([[start, GROWTH * start], [start, start]])
+    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], torch.full((2, 2), start))
+    assert "weights" not in cost["soft"]
+    weights.grow()
+    short[0, 1] = 0.0                                   # met now: the weight stays where it is
+    weights.apply(cost)
+    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], grown)
+    weights.grow()
+    weights.apply(cost)
+    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], grown)
+
+
+def test_a_weight_stops_at_its_cap_and_a_held_row_weighs_nothing():
+    _, weights = make()
+    cost = {"Motion": {"type": "constraint", "values": {"self_collision": torch.tensor([[1e-3]])}},
+            "KinematicConstraint": {"type": "constraint", "values": {"pos_err": torch.tensor([[0.02]])}}}
+    for _ in range(40):
+        weights.apply(cost)
+        weights.grow()
+    weights.apply(cost)
+    assert cost["Motion"]["weights"]["self_collision"].item() == pytest.approx(WEIGHT_CAP / UNIT_M)
+    assert cost["KinematicConstraint"]["weights"]["pos_err"].item() == 0.0
+
+
+def test_inside_half_its_tolerance_a_row_is_not_violated():
+    _, weights = make()
+    cost = {"Collision": {"type": "constraint", "values": {"robot_to_world": torch.tensor([[4e-4, 6e-4]])}}}
+    weights.apply(cost)
+    weights.grow()
+    weights.apply(cost)
+    assert cost["Collision"]["weights"]["robot_to_world"].tolist() == [[1.0, GROWTH]]
+
+
+def test_a_row_configured_to_weigh_nothing_stays_at_zero():
+    reducer = CostReducer({"StepTests": {"refresh_tests": 0.0}})
+    weights = RequirementWeights(reducer, ConstraintChecker({"StepTests": {"refresh_tests": 0.0}}))
+    assert start_weight("StepTests", "refresh_tests", reducer) == 0.0
+    cost = {"StepTests": {"type": "constraint", "values": {"refresh_tests": torch.ones(2)}}}
+    weights.apply(cost)
+    weights.grow()
+    weights.apply(cost)
+    assert (cost["StepTests"]["weights"]["refresh_tests"] == 0).all()
+
+
+def test_lines_read_the_value_and_the_slope_from_the_copies():
+    from cutamp.step_costs import lines
+    from cutamp.step_refresh import NUDGE
+    n, c = 2, 3
+    own = torch.tensor([[0.5, -1.0], [2.0, 0.0]])                                # [n, K]
+    true = torch.arange(12.0).reshape(n, 2, c)                                   # [n, K, c]
+    blocks = [own] + [own + NUDGE * true[:, :, k] for k in range(c)]
+    value, slope = lines(torch.cat(blocks), n, torch.zeros(n, c, dtype=torch.bool), torch.ones(4 * n, dtype=torch.bool))
+    torch.testing.assert_close(value, own)
+    torch.testing.assert_close(slope, true, rtol=1e-3, atol=1e-3)
+
+
+def test_lines_are_flat_where_a_copy_cannot_be_trusted():
+    from cutamp.step_costs import lines
+    n, c = 2, 3
+    values = torch.rand(4 * n, 2)
+    ticks = torch.zeros(n, c, dtype=torch.bool)
+    ticks[0, 1] = True                                    # that nudge changed a tick count
+    finite = torch.ones(4 * n, dtype=torch.bool)
+    finite[3 * n + 1] = False                             # particle 1's third copy diverged
+    values[3 * n + 1] = float("nan")
+    value, slope = lines(values, n, ticks, finite)
+    assert (slope[0, :, 1] == 0).all() and (slope[1, :, 2] == 0).all() and slope.isfinite().all()
+    assert (slope[0, :, 0] != 0).any() and value.isfinite().all()
+    finite[1] = False                                     # particle 1's own row diverged
+    value, slope = lines(values, n, ticks, finite)
+    assert (slope[1] == 0).all()
+
+
+def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
+    from cutamp.step_costs import lines
+    n, c = 2, 3
+    values = torch.rand(4 * n, 2)
+    values[0, 1], values[1, 0] = float("nan"), float("inf")      # the particles' own rows
+    ticks = torch.zeros(n, c, dtype=torch.bool)
+    finite = torch.ones(4 * n, dtype=torch.bool)
+    value, slope = lines(values, n, ticks, finite)
+    assert value[0, 1] == 0 and value[1, 0] == 0 and value[0, 0] == values[0, 0] and value[1, 1] == values[1, 1]
+    finite[1] = False                                     # particle 1's own row diverged
+    _, again = lines(values, n, ticks, finite)
+    assert torch.equal(again[0], slope[0]) and (slope[0, 0] != 0).all() and (again[1] == 0).all()
+
+
+def test_side_lean_is_measured_across_the_feet():
+    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.step_costs import forward_lean, side_lean
+    names = list(REAL_LEGS.joint_names)
+    q = torch.zeros(3, len(names))
+    q[0, names.index("base_j_roll")] = 0.3          # a roll, feet pointing along x
+    q[1, names.index("base_j_pitch")] = 0.3         # a bow, feet pointing along x
+    q[2, names.index("base_j_pitch")] = 0.3         # the same bow, feet turned a quarter turn
+    stance = torch.zeros(3, 2, 3)
+    stance[2, :, 2] = torch.pi / 2
+    lean = side_lean(q, stance, REAL_LEGS)
+    torch.testing.assert_close(lean.abs(), torch.tensor([0.3, 0.0, 0.3]).sin(), atol=1e-6, rtol=0)
+    # The forward lean is the rest of the tilt: the bow along the feet, positive forward, as an angle. Folded past
+    # 90 degrees back it reads past -90, where a sine would read the fold as nearly upright.
+    torch.testing.assert_close(forward_lean(q, stance, REAL_LEGS), torch.tensor([0.0, 0.3, 0.0]), atol=1e-6, rtol=0)
+    folded = torch.zeros(1, len(names))
+    folded[0, names.index("base_j_pitch")] = -2.1
+    torch.testing.assert_close(forward_lean(folded, stance[:1], REAL_LEGS), torch.tensor([-2.1]), atol=1e-6, rtol=0)
+
+
+def test_the_rank_counts_whole_units():
+    from cutamp.step_costs import RANK_BASE, plan_rank
+    rank = plan_rank(torch.tensor([0.04, 0.06, 0.06]), torch.tensor([0.011, 0.001, 0.006]))
+    assert rank.tolist() == [2.0, RANK_BASE, RANK_BASE + 1.0]
+
+
+def test_the_score_adds_whole_units_of_every_preference():
+    # Side lean, off centre and forward lean, each in whole units, added: 15 mm off centre does not outweigh a fold.
+    from cutamp.step_costs import plan_score
+    lean, off_centre = torch.tensor([0.04, 0.06, 0.0, 0.0]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
+    bow = torch.tensor([0.0, 0.12, 2.04, 1.04])
+    assert plan_score(lean, off_centre, bow).tolist() == [2.0, 3.0, 40.0, 23.0]

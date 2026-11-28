@@ -1,0 +1,11 @@
+# Ignore docs (internal notes, specs, plans)
+docs/
+
+# Ignore generated data (motion plans, experiment outputs)
+data/
+
+# Python cache and build metadata
+__pycache__/
+*.pyc
+*.egg-info/
+runs/
