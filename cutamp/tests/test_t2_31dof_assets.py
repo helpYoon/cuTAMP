@@ -23,6 +23,7 @@ from cutamp.tests.conftest import needs_cuda
 T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
 BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
+SPHERE_COUNT = 133  # the layout the user approved on 2026-11-29: 81 on the body, 26 on each hand
 needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
                                   reason="needs booster_assets' T2 meshes")
 
@@ -501,3 +502,22 @@ def test_spheres_follow_a_locked_curl():
     assert file_spheres and len(kin_spheres) == len(file_spheres)
     for got, s in zip(kin_spheres, file_spheres):
         np.testing.assert_allclose(got[:3], want[:3, :3] @ s["center"] + want[:3, 3], atol=1e-4)
+
+
+def test_right_is_the_left_mirrored_and_the_count_is_recorded():
+    build = _build_module()
+    source = yaml.safe_load((T2 / "t2_spheres_source.yml").read_text())["collision_spheres"]
+    spheres = _spheres()
+    assert spheres == build.mirror_spheres(source, build.build_urdf())
+    assert not any(k.startswith("right_") for k in source)
+    assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total, written here
+
+
+@needs_meshes
+def test_coverage_is_no_worse_than_the_approved_layout():
+    tools = _tools_module()
+    recorded = yaml.safe_load((T2 / "coverage.yml").read_text())
+    gaps = tools.link_gaps(_spheres())
+    assert set(recorded) == set(gaps)
+    for link, value in gaps.items():
+        assert value * 1e3 <= recorded[link] + 0.05, (link, value * 1e3, recorded[link])
