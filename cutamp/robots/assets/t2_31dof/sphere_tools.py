@@ -439,8 +439,11 @@ def view(port: int, pose_name: str) -> None:
 
     from curobo._src.util.viser_visualizer import ViserVisualizer
     kinematics = yaml.safe_load((HERE / build.ROBOT_YML).read_text())["robot_cfg"]["kinematics"]
-    for key in ("urdf_path", "collision_spheres"):
-        kinematics[key] = str(HERE / kinematics[key])
+    kinematics["urdf_path"] = str(HERE / kinematics["urdf_path"])
+    # The spheres go in as data: given a file name, cuRobo loads it too, but first warns "Collision spheres cannot be
+    # loaded from a file", which reads as a failure.
+    kinematics["collision_spheres"] = yaml.safe_load((HERE / kinematics["collision_spheres"]).read_text())[
+        "collision_spheres"]
     kinematics["asset_root_path"] = str(MESHES)  # the viewer loads the URDF's meshes/... from here
     kinematics["mesh_link_names"] = []  # the viewer turns load_tool_frames_with_mesh on, which needs a list
     viewer = ViserVisualizer(content_path={"robot_cfg": {"kinematics": kinematics}}, connect_ip="127.0.0.1",
