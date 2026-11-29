@@ -1,11 +1,11 @@
-"""Derive cuTAMP's real-leg planner model from the pinned copy of bfm_wm's T1 (design 7.2, call 18).
+"""Derive cuTAMP's real-leg planner model from the pinned copy of bfm_wm's T1.
 
 Writes the planner model and its wrist visuals into ``--out`` (default: this folder). They depend on the pinned copy, cuTAMP's gripper
 (``../t1_description/gripper.urdf``) and the upper-body collision model (``upper_body_spheres.yml`` and the collision
 lists below), and are written byte for byte the same each run:
 
 - ``t1_planner.urdf``: ``urdf/T1_29dof.urdf`` with bfm_wm's CamelCase names, a ``world`` link fixed to Trunk and the
-  articulated gripper, weightless, at its mount on each hand (call 8). The wrist visuals retain the vendor mount
+  articulated gripper, weightless, at its mount on each hand. The wrist visuals retain the vendor mount
   and camera. The original AL7/AR7 meshes also include a complete, fixed-open gripper.
 - ``t1_29dof_spheres.yml``: the upper-body, hip housing, thigh, shank and foot spheres.
 - ``t1_29dof.yml``: the cuRobo robot config, with paths relative to its folder, its six base joints' limits the legs'
@@ -89,7 +89,7 @@ REFINE_STARTS = 8
 BASE_MARGIN = 0.01  # m
 ROLL_MARGIN = 0.1  # rad
 
-SOFT_LIMIT_FACTOR = 0.9  # bfm_wm robot/t1.py:118, T1_CFG.soft_joint_pos_limit_factor (call 17)
+SOFT_LIMIT_FACTOR = 0.9  # bfm_wm robot/t1.py:118, T1_CFG.soft_joint_pos_limit_factor
 ANKLE_PITCH = ("Left_Ankle_Pitch", "Right_Ankle_Pitch")  # capped at the motor's top speed, npz v_max (7.4a)
 # Trajopt's internal timing. Trajopt times each segment against these, so they shape each path, its time profile and
 # its fastest pace. The balance gate keeps that profile and only
@@ -404,7 +404,7 @@ def _home(urdf: Path, default_q: dict) -> tuple[dict, list, float]:
 
 
 def _soft_limits(joint: ET.Element) -> tuple[float, float]:
-    """bfm_wm's soft limits of ``joint`` (call 17): its URDF range's midpoint ± SOFT_LIMIT_FACTOR × half the range."""
+    """bfm_wm's soft limits of ``joint``: its URDF range's midpoint ± SOFT_LIMIT_FACTOR × half the range."""
     limit = joint.find("limit")
     lower, upper = float(limit.get("lower")), float(limit.get("upper"))
     mid, half = (lower + upper) / 2, (upper - lower) / 2

@@ -70,20 +70,18 @@ Run commands with `uv run` (`uv run python -m cutamp.scripts.run_cutamp ...`,
 `uv run pytest`) or after `source .venv/bin/activate`. Both put `.venv/bin`,
 which holds the Rerun viewer that `run_cutamp` spawns, on `PATH`.
 
-The checkout includes the three T1 stepping inputs the default planner uses.
+The checkout includes the two T1 stepping inputs the default planner uses.
 The learned step model has its own folder, [`models/t1_landing/`](models/t1_landing/):
 `landing-seed3.pt` is the frozen bfm_wm controller and world model, run on
 logical CUDA device 0 every `reik_interval` Adam steps on the particles'
-commands, where its landings and their slope enter the costs; and
-`home-model.json` is its measured landing accuracy.
-With the nominal hand reach map,
-`cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`, the accuracy table
-guides the plan search.
+commands, where its landings and their slope enter the costs.
+The nominal hand reach map,
+`cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`, guides the plan search.
 
-> **bfm_wm is not public yet.** The step model and its accuracy table are frozen
-> exports from bfm_wm, the repository that trains the T1 controller and its world
-> model. That code is not released, so neither can be rebuilt or re-exported
-> from this repository; cuTAMP loads the exports without importing bfm_wm
+> **bfm_wm is not public yet.** The step model is a frozen
+> export from bfm_wm, the repository that trains the T1 controller and its world
+> model. That code is not released, so it cannot be rebuilt or re-exported
+> from this repository; cuTAMP loads the export without importing bfm_wm
 > ([`models/t1_landing/README.md`](models/t1_landing/README.md)). The scripts
 > in `experiments/` that measured the models need bfm_wm and local data.
 
@@ -91,8 +89,7 @@ To verify the shipped files, run this from the repository root:
 
 ```bash
 sha256sum -c <<'EOF'
-047174fe321ccdb3711dd88581a51142576b09a742b7a46f4c9784c4454d8bf7  cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz
-61413e2a0c8ecbbd398803a9466d3aafea2c66fe8f2acf404726a1af8ad5f686  models/t1_landing/home-model.json
+66ed719ad91a3def0ddccf17061bf830e2cd768cb8f053eaa9b365b7a374198d  cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz
 2f8002e1dcf16957a7f64d37aacb89ca10e3a579cfc1c1756d154381b90f6c47  models/t1_landing/landing-seed3.pt
 EOF
 ```
@@ -140,7 +137,7 @@ The planner runs GraspGenX in its own process, and there is no grasp server or
 grasp file. Its model loads once per process, on a background thread that
 starts when planning starts with motion planning on (`start_sampler_load`);
 with `--no-motion_plan` the first `grasp_sets` call loads it. When a plan
-skeleton first picks an object, `grasp_sets` ([`cutamp/grasps.py`](cutamp/grasps.py))
+skeleton first picks an object, `grasp_sets` ([`cutamp/sampling/grasps.py`](cutamp/sampling/grasps.py))
 waits for that load and makes that object shape's 6-DoF grasps once
 (`generate_grasps`, about 1.6 s: the rest of the load, then the sampling;
 timed apart from the planning time). An object that no skeleton picks gets no
@@ -163,7 +160,7 @@ until one satisfies every hard constraint, then motion-planning the result.
 
 ```mermaid
 graph LR
-    A["Task planning<br/>(t1_domain → skeletons)"] --> B["Particle init<br/>(stance IK + projection)"]
+    A["Task planning<br/>(domain/t1_domain → skeletons)"] --> B["Particle init<br/>(stance IK + projection)"]
     B --> C["Optimize<br/>(Adam + IK projection:<br/>hard constraints + preferences)"]
     C --> D["Motion plan<br/>(single planner,<br/>CoM/ZMP gate per segment)"]
     D --> E["Playback / save<br/>(Rerun · raw plan pickle)"]
@@ -174,7 +171,7 @@ graph LR
    distance when a pick chooses its hand, then scores reach and landing evidence
    for the candidate steps. Taking no step (`none`) is one of a pick's landing
    options, so a plan without steps wins when no step shortens its reach.
-2. **Particle initialization** — `SteppedPlan` (`step_loop.py`) starts every
+2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
    plan's particles, with or without steps. When the plan steps, the step
    commands start on half-foot grid paths over the task planner's foot orders
    that reach each target and keep the feet off objects, with noise within half
@@ -184,15 +181,15 @@ graph LR
    with a hand sphere below the object's bottom face or touching the object,
    `grasps.drop_grasps`), each place row draws its placement
    (`place_4dof_sampler`), its yaw turned so the held grasp approaches from the
-   robot's side, and each pick, place and retract posture starts from one stance
-   IK solve (`solve_stance_ik`) on the stance it stands on, then the
-   balance-first IK projection (`gn_project_balanced`). Grasps are never
-   optimized.
-3. **Optimization** — `refine_stepped_plan` runs `ParticleOptimizer`
-   (`optimize_plan.py`) on the `SteppedPlan` as its cost: `CostFunction`'s
+   robot's side, and each pick, place and retract posture starts from the
+   posture the robot stands in on its stance, which the balance-first IK
+   projection (`gn_project_balanced`) takes to the hand's target. Grasps are
+   never optimized.
+3. **Optimization** — `optimize_plan` runs `ParticleOptimizer`
+   (`adam_loop.py`) on the `PlanOptimization` as its cost: `CostFunction`'s
    hard constraints (`cost_function.py`: kinematic — the hand's pose and both
    soles on each posture's stance — motion, collision, stable-placement, and
-   the `ComPolygon` gate: every conf's CoM inside its stance's support region)
+   the `FunctionalStability` constraint: every conf's CoM inside its functional stability region)
    plus the preferences side lean, off centre and joint effort. Adam moves the
    postures, the placements and, when the plan steps, the step commands; every
    `reik_interval` steps the IK projection (`gn_project_balanced`: the CoM in
@@ -207,8 +204,7 @@ graph LR
    its worst forward lean (0.05 rad) (`step_costs.plan_score`).
    `ConstraintChecker` decides which particles satisfy.
 4. **Motion planning** — up to `motion_plan_max_retries` satisfying rows, in
-   order of their score (with `--com_center_weight 0`, round their grasp
-   groups, `grasp_group_order`), plan through
+   order of their score, plan through
    `step_preview.plan_predicted_step_motion` and `motion_solver.solve_curobo`,
    first success wins. Each pick and place is three segments: an approach to a
    pre conf, a straight insert to the particle conf and a straight leave to a
@@ -285,7 +281,7 @@ confs. The visualizer tracks both arms' held objects through every trajectory
 ### 📁 [`models/t1_landing/`](models/t1_landing/)
 
 The frozen learned step model (`landing-seed3.pt`, the controller and world
-model), the measured landing accuracy (`home-model.json`) and bfm_wm's third-party
+model) and bfm_wm's third-party
 notices, exported from bfm_wm, which is not public yet; its README gives the
 provenance.
 
@@ -330,8 +326,8 @@ provenance.
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
   - `T1Model`, the planning model as data, and its one instance `REAL_LEGS`:
     the cspace and its joint groups (`base`, `body`, `left_arm`,
-    `right_arm`), home, support region (`Support`: its frame, whose origin is
-    the region's centre, `gate_half` and `keyframe_half`), sole frames and
+    `right_arm`), home, support frame (`Support`: the frame the floor's wrench
+    and the ZMP are measured in, at the home mid-sole), sole frames and
     envelope, to which `t1_curobo_cfg` cuts the model's limits (each end on
     its own, in a copy of the planner URDF, since cuRobo reads a URDF joint's
     limits only from the URDF).
@@ -358,7 +354,7 @@ provenance.
 
 - [`tamp_world.py`](cutamp/tamp_world.py) — `TAMPWorld` wraps a
   TAMPEnvironment with the collision Scene and the single `Kinematics` (built
-  with `compute_com=True`); it builds no IK solver (the IK is GN's, `gn_refresh.py`)
+  with `compute_com=True`); it builds no IK solver (the IK is GN's, `projection.py`)
   and no planner (`motion_solver.build_motion_planner` does). `q_init` is the
   model's home. It also holds the stance (`stance_soles`), the movables'
   GraspGenX grasps (`grasps`, same-shaped movables share one set), each hand's
@@ -376,31 +372,28 @@ provenance.
   `set_external_wrench_fn` (RNEA's second pass) and `add_extra_cost`
   (custom-cost dispatch on the planner's trajopt optimizer rollouts).
 
-- [`com_polygon_cost.py`](cutamp/com_polygon_cost.py) — single source of
-  truth for the balance geometry: `support_rectangles`, which gives the
-  stance's trajectory-gate and keyframe rectangles from the soles' geometry,
-  the load guard (`LOAD_GUARD_A`, a tenth of the weight on each foot),
-  `COM_SAFETY_MARGIN` (2 cm) and `COM_DYNAMIC_RESERVE` (a further 5 mm);
-  `COM_INSIDE_MARGIN` / `COM_INSIDE_WEIGHT` and `COM_TOL`; and the soles'
-  tolerances (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`). Its
-  consumers: `com_polygon_penalty` (outside-quadratic + inside-margin barrier),
-  `ComOverBasePolygonCost` (the planner rollout cost),
-  `compute_com_polygon_penalties` (the hard `ComPolygon` constraint),
-  `com_polygon_mask_from_state`, `compute_com_margin` (a conf's static
-  margin, measure only), and for the trajectory gate `com_zmp_in_support` (each frame's CoM and multibody ZMP,
-  the ZMP from the floor's wrench, RNEA's first-pass base wrench).
+- [`balance.py`](cutamp/optimization/objective/balance.py) — single source of
+  truth for the balance geometry, every region built from the two soles where
+  they stand: the soles' hull (`physical_support_planes`), the trajectory's
+  region inside it (`support_region_planes`: the load guard `LOAD_GUARD_A`, a
+  tenth of the weight on each foot, `COM_SAFETY_MARGIN` of 2 cm and, for a
+  keyframe, `COM_DYNAMIC_RESERVE`, a further 5 mm), and the functional
+  stability region (`functional_region_planes`: the hull pulled in by hip
+  height). One barrier, `com_barrier` (outside quadratic plus an inside margin,
+  `COM_INSIDE_MARGIN` / `COM_INSIDE_WEIGHT`, with `COM_TOL` its value on the
+  side), serves `compute_com_polygon_penalties` (the `FunctionalStability`
+  constraint) and `ComOverAchievedStanceCost` (trajopt's cost). Also here: the
+  soles' tolerances (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`) and, for
+  the trajectory gate, `com_zmp_in_support` (each frame's CoM and multibody
+  ZMP, the ZMP from the floor's wrench, RNEA's first-pass base wrench).
 
-- [`joint_limit_cost.py`](cutamp/joint_limit_cost.py) — `trunk_tilt_cosine`,
-  the cosine of the Trunk's tilt, by which the motion stage orders its rows
-  without centring (`particle_initialization.worst_posture`).
-
-- [`floor_wrench.py`](cutamp/floor_wrench.py) — the floor's push on the
+- [`floor_wrench.py`](cutamp/motion/floor_wrench.py) — the floor's push on the
   planted soles: `install_floor_wrench` hooks it into trajopt's RNEA, and
   `SegmentTorques` runs cuRobo's two RNEA passes with it on a plan's frames;
   its `floor` is the first pass's base wrench, the floor's wrench on the robot,
   from which the gate takes the ZMP.
 
-- [`motion_solver.py`](cutamp/motion_solver.py) — drives the plan skeleton
+- [`motion_solver.py`](cutamp/motion/motion_solver.py) — drives the plan skeleton
   through the single planner on a row's predicted stances (`solve_curobo`, fed
   by `step_preview.plan_predicted_step_motion`). Per operator, each segment
   goes to a conf (a pick or place three, each tagged with its phase: approach,
@@ -420,14 +413,7 @@ provenance.
   gate's `retime_min`, `retime_max`, `retime_binding`, `traj_com_min_margin`
   and `traj_zmp_min_margin`, plus `plan_duration_s`.
 
-- [`particle_initialization.py`](cutamp/particle_initialization.py) — pieces
-  of the starting particles that `SteppedPlan` builds: each pick's grasp pool
-  in score order (`_pick_pools`), the placements drawn at each place (each
-  keeping the least-colliding of its candidates, `_draw_placements`), the
-  checker's IK tolerances (`IKTol`) and the posture summary the motion stage
-  orders its rows by without centring (`worst_posture`).
-
-- [`grasps.py`](cutamp/grasps.py) — the grasps: `grasp_sets` runs
+- [`sampling/grasps.py`](cutamp/sampling/grasps.py) — the grasps: `grasp_sets` runs
   GraspGenX's graspmoe planner on an object shape's surface points when a
   skeleton first picks it (its diffusion grasps and the box grasps on the top and the
   sides, all kept with their scores), seeded, so every process gets the same
@@ -437,23 +423,25 @@ provenance.
   `is_vertical`) and their knobs, search settings rather than robot limits
   (`APPROACH_DISTANCE`, `LIFT_HEIGHT`, `VERTICAL_CONE`, the place yaw's
   `AZIMUTH_CONE`, `GRASP_REDRAW_ROUNDS`, and the line check's `LINE_TOL`,
-  `LINE_BACKTRACK` and `LINE_END_TOL`). So does `GRASP_SCORE_CUTOFF`,
-  GraspGenX's own 0.7, the score from which a grasp counts as holding well
-  enough.
+  `LINE_BACKTRACK` and `LINE_END_TOL`).
 
-- [`samplers.py`](cutamp/samplers.py) — the placement and yaw samplers
+- [`sampling/placements.py`](cutamp/sampling/placements.py) — the placement and yaw samplers
   (`place_4dof_sampler`, `sample_yaw`); grasps come from GraspGenX
   (`grasps.py`).
 
 - [`task_planning/`](cutamp/task_planning/) — the symbolic layer:
-  `plan_search.py` (the plan search over hands, objects and landings, `plan_search`,
-  whose `ManipulationPrefix` grounds the moves between picks and places),
-  `landing_options.py` (each pick or place's landing options),
-  `grounding.py` (the actions whose preconditions hold in a state) and
-  `insert_steps.py`, over the domain structs (`tamp_structs.py`,
-  `base_structs.py`, `constraints.py`, `costs.py`).
+  `plan_search.py` (the plan search, `plan_search`: fewest steps first),
+  `astar.py` (a generic A* that keeps yielding goals),
+  `step_task.py` (the search's task: steps as actions, reach as the
+  precondition of a pick or place),
+  `landing_options.py` (the step menu, the hand-reach map's reach miss) and
+  `grounding.py` (the actions whose preconditions hold in a state), over the
+  structs in `tamp_structs.py` and `base_structs.py`.
 
-- [`t1_domain.py`](cutamp/t1_domain.py) — TAMP domain (fluents + operators)
+- [`domain/`](cutamp/domain/) — `constraints.py` and `costs.py` (the
+  requirement labels the operators carry), and:
+
+- [`t1_domain.py`](cutamp/domain/t1_domain.py) — TAMP domain (fluents + operators)
   for T1, built per arm by one factory for the fluents and one for the
   operators, so the two sides mirror each other: `LeftAt` / `RightAt`,
   `LeftHolding` / `RightHolding`, …, and `LeftMoveFree`, `LeftMoveHolding`,
@@ -467,16 +455,16 @@ provenance.
 
 - [`algorithm.py`](cutamp/algorithm.py) — `setup_cutamp` + `run_cutamp`
   outer loop: every plan the plan search proposes, with or without steps, goes
-  through `refine_stepped_plan` (`step_loop.py`), and every failed motion
+  through `optimize_plan` (`plan_optimization.py`), and every failed motion
   plan's message goes into the run metrics (`motion_plan_failures`).
 
-- [`optimize_plan.py`](cutamp/optimize_plan.py) — Adam-based optimization over
+- [`adam_loop.py`](cutamp/optimization/loop/adam_loop.py) — Adam-based optimization over
   particles; respects `left_q0` / `right_q0` as fixed initial-state. Holds the
   best-seen snapshot and early stop (`_BestSnapshot`) and the CUDA step graph
   (`G_step`; `--no_cuda_graphs` runs it eagerly); the plan's refresh is
-  `SteppedPlan.refresh`.
+  `PlanOptimization.refresh`.
 
-- [`gn_refresh.py`](cutamp/gn_refresh.py) — batched damped Gauss-Newton
+- [`projection.py`](cutamp/optimization/ik/projection.py) — batched damped Gauss-Newton
   projection of the warm conf onto a moved pose target, balance first:
   `gn_project_balanced`, whose level 1 keeps the CoM in the keyframe
   rectangle, both soles on the stance, the robot out of collision with the
@@ -497,34 +485,30 @@ provenance.
   replay of those graphs, refusing a replay once a device address it
   baked in has moved.
 
-- [`cost_function.py`](cutamp/cost_function.py) — hard constraints
+- [`cost_function.py`](cutamp/optimization/objective/cost_function.py) — hard constraints
   (kinematic, with both soles against the stance; motion; collision; stable
-  placement; and the `ComPolygon` CoM gate, over every `q_*` conf), each on
-  the conf's own stance (`achieved_stances`). `SteppedPlan` adds the
+  placement; and the `FunctionalStability` constraint, over every `q_*` conf), each on
+  the conf's own stance (`achieved_stances`). `PlanOptimization` adds the
   preferences (side lean, off centre, joint effort).
 
-- [`costs.py`](cutamp/costs.py) — low-level differentiable cost primitives
-  (`trajectory_length`, sphere-overlap, AABB, `curobo_pose_error`) that
-  `cost_function.py` composes.
-
-- [`constraint_checker.py`](cutamp/constraint_checker.py) — `ConstraintChecker`
-  evaluates which particles satisfy every hard constraint (the satisfying set).
-
-- [`cost_reduction.py`](cutamp/cost_reduction.py) — `CostReducer` reduces the
-  cost dict to one weighted cost per particle (multipliers from
-  `scripts/utils.py`), which ranks the candidates.
+- [`judging.py`](cutamp/optimization/objective/judging.py) — how a cost dict is
+  judged: `ConstraintChecker` evaluates which particles satisfy every hard
+  constraint (the satisfying set), and `CostReducer` reduces the cost dict to
+  one weighted cost per particle (multipliers from `scripts/utils.py`), which
+  Adam descends. Both read a table by requirement type and name through one
+  lookup.
 
 - [`experiment_logger.py`](cutamp/experiment_logger.py) — `ExperimentLogger`
   records per-run metrics and timings.
 
-- [`rollout.py`](cutamp/rollout.py) — FK rollout helpers used by the cost
+- [`rollout.py`](cutamp/optimization/loop/rollout.py) — FK rollout helpers used by the cost
   graph (forward kinematics on the model's full cspace).
 
-- [`conf_locking.py`](cutamp/conf_locking.py) — per-conf gradient masks
+- [`conf_locking.py`](cutamp/optimization/loop/conf_locking.py) — per-conf gradient masks
   (`build_grad_masks` / `apply_grad_masks`) that zero the inactive arm's
   DOFs, and for a retract conf the base and body too, so Adam can't move them.
 
-- [`envs/`](cutamp/envs/) — `TAMPEnvironment`, `load_env` (it normalizes
+- [`problem/`](cutamp/problem/) — `TAMPEnvironment`, `load_env` (it normalizes
   each pose's quaternion and resolves a mesh's `file_path` against the env
   file's folder), `resolve_env_path` (`--env`: a shipped name or a path) and
   `raise_surface_height` (`--surface_height`: the movables and surfaces go up
@@ -607,7 +591,7 @@ start on legal, feet-clear paths that do not reach. Every `reik_interval` Adam
 steps a refresh runs `landing-seed3.pt`, the controller and world model, on
 every particle's commands; its landings and their slope enter the costs, and
 each pick and place posture goes through the planner's IK projection on its new
-stance (`gn_refresh.gn_project_balanced` with `side_lean_first`: balance and
+stance (`projection.gn_project_balanced`: balance and
 feet, then the hand, then the side lean toward 0, then the CoM toward the
 centre, then last the trunk upright, the forward lean toward 0), as it does
 once at the start. At
@@ -685,7 +669,7 @@ mean something only for plans that take no step.
 `uv run python -m cutamp.scripts.run_cutamp -h` lists every option.
 
 **Preferences**: among valid plans, the optimizer prefers less side lean,
-the CoM nearer the support's centre (`--com_center_weight`, 0 turns it off),
+the CoM nearer the support's centre (weighted by `--com_center_weight`),
 less forward lean and less joint effort; the hand and the feet are held by the
 IK projection every `reik_interval` steps, not costed.
 
@@ -730,7 +714,7 @@ skips the robot's meshes; both cut bandwidth.
    exclude held object) and `RetractFree` (empty gripper) operators move toward
    the model's home after each manipulation. Retract confs start from one
    stance IK solve on their stance; Adam moves them, the IK projection holds
-   the soles, and the hard collision, joint-limit and `ComPolygon` constraints
+   the soles, and the hard collision, joint-limit and `FunctionalStability` constraints
    shape the result.
 
 3. **cuRobo internals isolated** — every workaround that reaches into cuRobo's

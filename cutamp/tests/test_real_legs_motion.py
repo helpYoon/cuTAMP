@@ -1,4 +1,4 @@
-"""Motion planning on the real legs with planted feet and the torque checks (design 7.4a, 7.5): the floor's push on
+"""Motion planning on the real legs with planted feet and the torque checks: the floor's push on
 every trajopt transition, SegmentTorques against trajopt's own torques, trajopt's success test leaving torque to the
 balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. blocks_t1 end
 to end on the real legs is test_motion_anchor's."""
@@ -69,7 +69,7 @@ def _transition_torques(tm, js) -> torch.Tensor:
 @pytest.fixture(scope="module")
 def planner(real_world):
     """``real_world``'s motion planner as solve_curobo builds it, built once."""
-    from cutamp.motion_solver import build_motion_planner
+    from cutamp.motion.motion_solver import build_motion_planner
     with build_motion_planner(real_world) as mp:
         yield mp
 
@@ -92,7 +92,7 @@ def test_static_home_torques(real_world):
 @needs_cuda
 def test_trajopt_caps_ankle_pitch_at_its_top_speed(planner):
     # cuRobo applies cspace.velocity_scale twice: t1_29dof.yml carries sqrt(7.29 / 12.57) on both
-    # Ankle_Pitch joints, so every trajopt transition must read 7.29 rad/s, the motor's top speed (design 7.4a).
+    # Ankle_Pitch joints, so every trajopt transition must read 7.29 rad/s, the motor's top speed.
     for tm in _transitions(planner):
         names = list(tm.joint_names)
         for side in ("Left", "Right"):
@@ -138,7 +138,7 @@ def test_trajopt_success_test_leaves_torque_to_the_gate(planner):
 def _plan_reach(world, real_plan, planner):
     """A planned home -> reach segment: plan_cspace's result for the first pick conf of ``real_plan`` that plans."""
     from curobo.types import JointState
-    from cutamp.motion_solver import _plan_arm_to_conf
+    from cutamp.motion.motion_solver import _plan_arm_to_conf
     from cutamp.tests.test_real_legs_gn import _accepted
     skeleton, particles = real_plan
     op = next(op for op in skeleton if op.operator.metadata.action_type == "pick")
@@ -158,7 +158,7 @@ def _plan_reach(world, real_plan, planner):
 def test_segment_torques_equal_trajopt_s(real_world, real_plan, planner):
     # The gate re-runs cuRobo's own two passes: on a planned home -> reach segment, SegmentTorques equals the torque
     # every trajopt transition computes, the cost's and the metrics'.
-    from cutamp.motion_solver import _interp_plan
+    from cutamp.motion.motion_solver import _interp_plan
     names = list(real_world.model.joint_names)
     plan = planner.kinematics.get_active_js(_interp_plan(_plan_reach(real_world, real_plan, planner)))
     tau = real_world.segment_torques(plan)
@@ -314,8 +314,8 @@ def test_real_legs_zmp_matches_multibody_reference(real_world):
     # accelerations as the gate takes them, match the float64 first-principles ones at every frame, at rest and at the
     # acceleration peaks, where the ZMP runs 9 cm from the CoM. Measured 2026-11-07: the CoM within 1.0e-8 m and the
     # ZMP within 2.7e-5 m of the reference, against tolerances of 2e-4 and 3e-4 m.
-    from cutamp.com_polygon_cost import com_zmp_in_support
-    from cutamp.motion_solver import _model_frames
+    from cutamp.optimization.objective.balance import com_zmp_in_support
+    from cutamp.motion.motion_solver import _model_frames
     from cutamp.tests.test_real_legs_init import _stand_on_the_stance
     world, names, T = real_world, list(real_world.model.joint_names), 0.6
     home = torch.tensor(world.model.home, dtype=torch.float64)
@@ -346,7 +346,7 @@ def test_gate_names_torque_in_every_torque_form():
     # Only the gate fails a segment on torque (trajopt's success test leaves it to the gate), and a failed
     # candidate's message names torque in its torque raise (_check_torques). Its velocity and ZMP raises don't. The
     # last assert pins which of the three messages name torque.
-    from cutamp.motion_solver import RETIME_MAX, _check_torques, _check_velocity
+    from cutamp.motion.motion_solver import RETIME_MAX, _check_torques, _check_velocity
 
     n = len(REAL_LEGS.joint_names)
 
@@ -375,7 +375,7 @@ def test_gate_names_torque_in_every_torque_form():
 
 def test_torque_check_fails_a_nan_torque():
     # A NaN torque fails the gate's torque check, and names its joint; torques within every effort pass.
-    from cutamp.motion_solver import _check_torques
+    from cutamp.motion.motion_solver import _check_torques
     n = len(REAL_LEGS.joint_names)
 
     class Torques:  # world.segment_torques's interface: [T, dof] torques and an effort per joint
@@ -397,9 +397,9 @@ def test_torque_check_fails_a_nan_torque():
 def test_soles_planted_at_the_checker_tolerances():
     # One rule for a planted sole, the constraint checker's: an error at the tolerance passes, past it or NaN fails.
     # The kinematic constraint and the balance gate share the tolerances.
-    from cutamp.com_polygon_cost import SOLE_POS_TOL, SOLE_ROT_TOL, soles_planted
+    from cutamp.optimization.objective.balance import SOLE_POS_TOL, SOLE_ROT_TOL, soles_planted
     from cutamp.scripts.utils import default_constraint_to_tol
-    from cutamp.task_planning.constraints import KinematicConstraint
+    from cutamp.domain.constraints import KinematicConstraint
     tol = default_constraint_to_tol[KinematicConstraint.type]
     assert (tol["sole_pos_err"], tol["sole_rot_err"]) == (SOLE_POS_TOL, SOLE_ROT_TOL) == (0.005, 0.05)
     pos = torch.tensor([SOLE_POS_TOL, 0.0, 1.01 * SOLE_POS_TOL, 0.0, math.nan, 0.0])

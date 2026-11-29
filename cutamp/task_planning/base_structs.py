@@ -23,13 +23,11 @@ class OperatorMetadata:
         arm: Which arm this operator uses ("left", "right", or None).
         action_type: The type of action ("pick", "place"); for motion ops it is
                      "retract" (Retract*) or None (plain MoveFree/MoveHolding).
-        foot: Swing foot for a step.
     """
     is_actionable: bool = False
     is_motion: bool = False
     arm: Optional[Literal["left", "right"]] = None
     action_type: Optional[Literal["pick", "place", "retract", "step"]] = None
-    foot: Optional[Literal["left", "right"]] = None
 
 
 @dataclass(frozen=True)

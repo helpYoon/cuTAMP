@@ -6,8 +6,8 @@ import torch
 from torch.optim import Adam
 from torch.profiler import ProfilerActivity, profile
 
-from cutamp.costs import _sphere_to_sphere_overlap, get_aabb_from_spheres
-from cutamp.tests.conftest import SpyVis, needs_cuda, plan_info, run_optimizer, sync_debug_error, zero_step_plan
+from cutamp.utils.collision import _sphere_to_sphere_overlap, get_aabb_from_spheres
+from cutamp.tests.conftest import SpyVis, needs_cuda, run_optimizer, sync_debug_error, zero_step_plan
 
 pytestmark = pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype feature:UserWarning")
 
@@ -20,10 +20,10 @@ def test_noop_visualizer_skips_vis_block(real_world, cuda_graphs):
                               enable_visualizer=False)
     first = plan()
     config = first.config
-    _, timer = run_optimizer(plan_info(first), config)
+    _, timer = run_optimizer(first, config)
     assert "visualize_opt_rollout" not in timer.get_summaries()  # the no-op visualizer skips the block
     vis = SpyVis(config)
-    run_optimizer(plan_info(plan()), config, visualizer=vis)
+    run_optimizer(plan(), config, visualizer=vis)
     assert vis.opt_steps == [0, 10, 11]
 
 
@@ -53,7 +53,7 @@ def test_rollout_viewer_takes_the_conf_and_the_gripper_state(real_world):
                 self.shown.append((len(q), self.grippers))
 
     vis = Vis(config)
-    run_optimizer(plan_info(plan), config, visualizer=vis)
+    run_optimizer(plan, config, visualizer=vis)
     dof, state = len(world.model.joint_names), {"left": GRIPPER_OPEN, "right": GRIPPER_OPEN}
     want = [(dof, (GRIPPER_OPEN, GRIPPER_OPEN))]
     for op in skeleton:
@@ -108,7 +108,7 @@ def _spheres(k=None, seed=0):
 def test_dense_aabb_overlap_matches_masked(monkeypatch):
     # Not bitwise: the masked form ran the overlap on only the intersecting rows, so TF32 cdist and the
     # reduction batch differently (grads ~1e-4 relative). Non-intersecting rows are exactly 0.
-    from cutamp.costs import sphere_to_sphere_overlap
+    from cutamp.utils.collision import sphere_to_sphere_overlap
 
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", True)   # the loop's regime
     # Own generator: the global one's state depends on the tests run before, and some weights fail rtol.
@@ -142,7 +142,7 @@ def test_dense_aabb_overlap_matches_masked(monkeypatch):
 @needs_cuda
 def test_com_fk_skips_identity_reorder(real_world):
     from curobo.types import JointState
-    from cutamp.com_polygon_cost import _fk_state
+    from cutamp.optimization.objective.balance import _fk_state
 
     world = real_world
     torch.manual_seed(0)
@@ -161,16 +161,15 @@ def test_com_fk_skips_identity_reorder(real_world):
 
 
 def test_constant_builders_never_evict():
-    from cutamp.com_polygon_cost import _half_extents
-    from cutamp.cost_function import _device_const
-    from cutamp.gn_refresh import _row_layout
+    from cutamp.optimization.objective.cost_function import _device_const
+    from cutamp.optimization.ik.projection import _row_layout
 
-    assert [f.cache_info().maxsize for f in (_row_layout, _device_const, _half_extents)] == [None] * 3
+    assert [f.cache_info().maxsize for f in (_row_layout, _device_const)] == [None] * 2
 
 
 @needs_cuda
 def test_merged_adam_groups_match_per_param():
-    from cutamp.optimize_plan import _adam_param_groups
+    from cutamp.optimization.loop.adam_loop import _adam_param_groups
 
     torch.manual_seed(0)
     spec = [((64, 4), False), ((64, 4), False), ((64, 21), True), ((64, 21), True), ((64, 4), False), ((64, 21), True)]

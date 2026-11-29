@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_accuracy import LANDING_BUNDLE
+from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.landing_predictor import LandingPredictor
 from cutamp.stance import rel_pose
-from cutamp.step_refresh import NUDGE, refresh_gap
+from cutamp.optimization.loop.step_refresh import NUDGE, refresh_gap
 from cutamp.tests.conftest import needs_cuda
 
 COMMANDS = [[[0.12, 0.21, 0.0], [0.10, -0.21, 0.0]], [[0.24, 0.21, 0.0], [0.06, -0.21, 0.0]]]

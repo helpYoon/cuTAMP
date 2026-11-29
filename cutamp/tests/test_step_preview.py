@@ -12,7 +12,7 @@ from cutamp.tests.conftest import needs_cuda
 
 
 def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
-    from cutamp import step_preview
+    from cutamp.motion import step_preview
     monkeypatch.setattr(step_preview, "landing_constraint_rows",
                         lambda *a: ({"row": torch.zeros(1)}, torch.ones(1, dtype=torch.bool), None))
     predictor = SimpleNamespace(model=SimpleNamespace(feet=lambda tensors: (torch.zeros(1, 2, 3),)))
@@ -27,12 +27,12 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
     and placement on this GPU."""
     from curobo.scene import Cuboid
 
-    import cutamp.motion_solver as ms
+    import cutamp.motion.motion_solver as ms
     from cutamp.algorithm import run_cutamp
     from cutamp.config import TAMPConfiguration
-    from cutamp.constraint_checker import ConstraintChecker
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.envs import TAMPEnvironment
+    from cutamp.optimization.objective.judging import ConstraintChecker
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.problem import TAMPEnvironment
     from cutamp.robots.t1 import REAL_LEGS
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
     from cutamp.tests.conftest import first_schedules, only_schedule
@@ -56,7 +56,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
         experiment_root=str(tmp_path),
     )
     from cutamp.landing_predictor import LandingPredictor
-    from cutamp.step_preview import PredictedSteppedMotion
+    from cutamp.motion.step_preview import PredictedSteppedMotion
     from cutamp.step_validation import StepStateAdapter
 
     in_motion, rollouts, real = [False], [], LandingPredictor.rollout
@@ -109,7 +109,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
 
 
 def test_a_stored_step_must_start_where_the_arm_motion_ended():
-    from cutamp import step_preview
+    from cutamp.motion import step_preview
     from cutamp.robots.t1 import REAL_LEGS
     from cutamp.step_validation import StepStateAdapter
 
@@ -126,7 +126,7 @@ def test_a_stored_step_must_start_where_the_arm_motion_ended():
 
 
 def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
-    from cutamp import step_preview
+    from cutamp.motion import step_preview
 
     preview = object.__new__(step_preview.PredictedSteppedMotion)
     preview.stance, preview.world = object(), object()

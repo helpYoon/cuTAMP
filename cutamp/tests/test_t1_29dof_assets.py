@@ -1,5 +1,4 @@
-"""The pinned copy of bfm_wm's T1, its MuJoCo fixture and the real-leg planner model derived from it (design 7.2,
-call 18).
+"""The pinned copy of bfm_wm's T1, its MuJoCo fixture and the real-leg planner model derived from it.
 
 ``write_mujoco_fixture.py`` runs once on bfm_wm's own MuJoCo and stores its FK, masses, inertias and soft limits
 on bfm_wm's t1.xml in ``mujoco_fixture.npz``, and the planner model is checked against it. The model is built here
@@ -284,7 +283,7 @@ def test_efforts_are_the_motor_peaks():
     effort = kin.get_joint_limits().effort.double().cpu().numpy()
     table = {"Hip_Pitch": 98.8, "Hip_Roll": 68.0, "Hip_Yaw": 68.0, "Knee_Pitch": 130.5, "Ankle_Pitch": 73.1,
              "Ankle_Roll": 17.2, "Waist": 68.0, "Shoulder_Pitch": 38.3, "Shoulder_Roll": 38.3, "Elbow_Pitch": 38.3,
-             "Elbow_Yaw": 38.3, "Wrist_Yaw": 38.3, "Wrist_Pitch": 7.0, "Hand_Roll": 7.0}  # design 7.4a, N m
+             "Elbow_Yaw": 38.3, "Wrist_Yaw": 38.3, "Wrist_Pitch": 7.0, "Hand_Roll": 7.0}  # N m
     for joint in _body_joints(fx):
         i = names.index(joint)
         assert effort[0, i] == -effort[1, i], joint

@@ -1,4 +1,4 @@
-"""GraspGenX's grasps, made in-process for the objects a skeleton picks (``cutamp.grasps.grasp_sets``): one set per
+"""GraspGenX's grasps, made in-process for the objects a skeleton picks (``cutamp.sampling.grasps.grasp_sets``): one set per
 object shape, bit-identical in every process, and outside the run's random state and numeric settings."""
 
 import importlib.util
@@ -17,9 +17,9 @@ import pytest
 import torch
 from curobo.scene import Cuboid
 
-import cutamp.grasps as g
+import cutamp.sampling.grasps as g
 from cutamp.config import TAMPConfiguration
-from cutamp.envs.utils import get_env_dir, load_env
+from cutamp.problem.utils import get_env_dir, load_env
 from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 
@@ -248,8 +248,8 @@ import logging, os, sys
 import torch
 import cutamp
 from cutamp.config import TAMPConfiguration
-from cutamp.envs.utils import get_env_dir, load_env
-from cutamp.grasps import grasp_sets
+from cutamp.problem.utils import get_env_dir, load_env
+from cutamp.sampling.grasps import grasp_sets
 assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
 blocks = load_env(os.path.join(get_env_dir(), "blocks_t1.yml")).movables
 root = logging.getLogger()

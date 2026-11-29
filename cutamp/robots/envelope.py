@@ -1,4 +1,4 @@
-"""The envelope a policy is trained on, which bounds what the planner may send it (design 7.10, call 22).
+"""The envelope a policy is trained on, which bounds what the planner may send it.
 
 One YAML file per trained policy, pinned under ``assets/envelopes/``. The planner enforces the joint ranges
 (``cutamp/robots/t1.py`` cuts the limits). The caps, payload, stance range and hold lengths are stored for later stages.

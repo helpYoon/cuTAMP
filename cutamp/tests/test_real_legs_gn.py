@@ -1,7 +1,7 @@
-"""GN and the gates on the real legs (design 7.4). On the real legs:
+"""GN and the gates on the real legs. On the real legs:
 - 12 sole rows in GN's level 1 hold both soles on the stance, beside the active CoM rows, and the base columns are
   free;
-- level 1 holds the CoM in the real legs' keyframe rectangle;
+- level 1 holds the CoM in the stance's functional stability region;
 - each call ends with a closing step, so the soles hold after every call, out-of-reach targets included;
 - the IK check (``conftest.ik_check``) and the kinematic constraint all check the soles against
   the stance;
@@ -12,7 +12,7 @@ The GPU tests share conftest's module-scoped ``real_world``. Most draw their con
 import torch
 
 from cutamp.robots.t1 import REAL_LEGS
-from cutamp.tests.conftest import clone_particles, fixed_stances, link_kinematics, needs_cuda
+from cutamp.tests.conftest import balanced, clone_particles, fixed_stances, link_kinematics, needs_cuda, world_stances
 from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _home, _noisy_start, _poses, _sole_errors
 
 #: The 3 cm move of every hand target in the GN tests.
@@ -23,7 +23,7 @@ def _ik_inputs(world, skeleton, particles, conf):
     """``(arm, target [B, 4, 4], movables [B, M, 4])`` of the pick or place whose conf is ``conf``: its hand's target
     (the object's initial pose for a pick, its placement for a place, then the grasp and the tool offset) and the
     scene's objects where that conf has them (``movable_spheres_fn``)."""
-    from cutamp.rollout import movable_spheres_fn
+    from cutamp.optimization.loop.rollout import movable_spheres_fn
     from cutamp.utils.common import action_4dof_to_mat4x4, grasp_7dof_to_mat4x4
     idx, op = next((idx, op) for idx, op in enumerate(skeleton)
                    if op.operator.metadata.action_type in ("pick", "place") and op.values[-1] == conf)
@@ -45,7 +45,7 @@ def _tilt(q):
 def _accepted(world, plan, conf):
     """``[B]`` bool: the rows of ``conf`` (a pick's or a place's) that the IK check accepts
     (``conftest.ik_check`` on the default tolerances)."""
-    from cutamp.particle_initialization import IKTol
+    from cutamp.optimization.objective.judging import IKTol
     from cutamp.tests.conftest import default_checker, ik_check
     skeleton, particles = plan
     arm, target, movables = _ik_inputs(world, skeleton, particles, conf)
@@ -70,7 +70,7 @@ def _moved_targets(world, q, arm, move=MOVE):
 
 
 def _hand_error(world, q, targets, arm):
-    from cutamp.costs import curobo_pose_error
+    from cutamp.utils.common import curobo_pose_error
     return curobo_pose_error(_poses(world, q, world.tool_frame_for_arm(arm)), targets)[0]
 
 
@@ -79,7 +79,7 @@ def _sole_rows(world, q, arm, goals):
     ``[2, 4, 4]`` at ``q``, on ``world.kinematics_jac`` and ``arm``'s column mask. Cloned: the next FK call rewrites
     cuRobo's buffers."""
     from curobo.types import JointState
-    from cutamp.gn_refresh import _row_layout, _sole_residual_and_jacobian
+    from cutamp.optimization.ik.projection import _row_layout, _sole_residual_and_jacobian
     kin = world.kinematics_jac
     state = kin.compute_kinematics(JointState.from_position(q.contiguous(), joint_names=list(kin.joint_names)))
     col_mask, _ = _row_layout(world.model, (arm,), q.shape[0], q.shape[1], q.device, q.dtype)
@@ -128,15 +128,14 @@ def _assert_soles_held(world, q):
 @needs_cuda
 def test_gn_holds_the_soles(real_world, real_plan):
     # Every solved pick row, its hand target moved 3 cm: after one call GN has reached toward it with the legs and
-    # the base, holding both soles on the stance and the CoM in the keyframe rectangle (level 1), also on the rows
+    # the base, holding both soles on the stance and the CoM in the stance's balance region (level 1), also on the rows
     # whose CoM starts outside, which need the largest moves.
-    from cutamp.com_polygon_cost import compute_com_polygon_mask
-    from cutamp.gn_refresh import gn_project_balanced
+    from cutamp.optimization.ik.projection import gn_project_balanced
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets, before = _moved_targets(real_world, q0, arm)
-    q = gn_project_balanced(real_world, q0, targets, arm)
+    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)))
     _assert_soles_held(real_world, q)
-    assert bool(compute_com_polygon_mask(real_world, q).all())
+    assert bool(balanced(real_world, q).all())
     after = _hand_error(real_world, q, targets, arm)
     assert float(after.median()) < float(before.median()), (float(before.median()), float(after.median()))
 
@@ -147,63 +146,48 @@ def test_gn_holds_the_soles_out_of_reach(real_world, real_plan):
     # refreshes run, keep both soles on the stance after every call, and every hand stays over 2 cm off, so the feet
     # did not slide to fake the reach. Reaching for them drives joints into their limits on every call, where a
     # clamped step or the drift of a saturated last step would move the soles.
-    from cutamp.gn_refresh import gn_project_balanced
+    from cutamp.optimization.ik.projection import gn_project_balanced
     arm, _, q = _first_pick(real_world, real_plan)
     targets, _ = _moved_targets(real_world, q, arm, FAR)
     for _ in range(4):
-        q = gn_project_balanced(real_world, q, targets, arm)
+        q = gn_project_balanced(real_world, q, targets, arm, stances=world_stances(real_world, len(q)))
         hand = _hand_error(real_world, q, targets, arm)
         assert float(hand.min()) > 0.02, float(hand.min())
         _assert_soles_held(real_world, q)
 
 
 @needs_cuda
-def test_gn_holds_the_com_in_the_real_legs_rectangle(real_world, real_plan, monkeypatch):
-    # Every iteration passes _balanced_step the support's keyframe rectangle and the sole rows, by name.
-    import cutamp.gn_refresh as gn_refresh
+def test_gn_holds_the_com_in_the_stances_region(real_world, real_plan, monkeypatch):
+    # Every iteration passes _balanced_step the 12 sole rows and the stance's balance region, a centre per row.
+    import cutamp.optimization.ik.projection as projection
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets, _ = _moved_targets(real_world, q0, arm)
-    calls, step = [], gn_refresh._balanced_step
+    calls, step, n = [], projection._balanced_step, len(q0)
 
     def spy(*args, **kwargs):
-        calls.append((kwargs.get("half"), kwargs.get("jac_sole") is not None, kwargs.get("r_sole") is not None))
+        jac_sole, r_sole, (normals, bounds, centre) = args[8:11]
+        calls.append((tuple(jac_sole.shape[:2]), tuple(r_sole.shape), len(normals) == len(bounds) == n, tuple(centre.shape)))
         return step(*args, **kwargs)
 
-    monkeypatch.setattr(gn_refresh, "_balanced_step", spy)
-    gn_refresh.gn_project_balanced(real_world, q0, targets, arm)
-    assert calls == [(REAL_LEGS.support.keyframe_half, True, True)] * gn_refresh.GN_ITERS
+    monkeypatch.setattr(projection, "_balanced_step", spy)
+    projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, n))
+    assert calls == [((n, 12), (n, 12), True, (n, 2))] * projection.GN_ITERS
 
 
 @needs_cuda
 def test_gn_without_sole_rows_slides_the_soles(real_world, real_plan, monkeypatch):
     # The same reach with the sole rows zeroed: the free base and legs carry the hand, and the soles slide off the
     # stance, so the rows bear the load.
-    import cutamp.gn_refresh as gn_refresh
+    import cutamp.optimization.ik.projection as projection
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets, _ = _moved_targets(real_world, q0, arm)
 
     def zeros(state, sole_idx, goals, col_mask):
         return col_mask.new_zeros(col_mask.shape[0], 12), col_mask.new_zeros(col_mask.shape[0], 12, col_mask.shape[1])
 
-    monkeypatch.setattr(gn_refresh, "_sole_residual_and_jacobian", zeros)
-    pos, _ = _sole_errors(real_world, gn_refresh.gn_project_balanced(real_world, q0, targets, arm))
+    monkeypatch.setattr(projection, "_sole_residual_and_jacobian", zeros)
+    pos, _ = _sole_errors(real_world, projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0))))
     assert float(pos.max()) > 0.005, float(pos.max())
-
-
-@needs_cuda
-def test_soles_on_stance_at_the_checker_tolerances(real_world):
-    # The IK check's sole test, on world.kinematics and the checker's own sole tolerances: home stands on the
-    # stance, and home shifted 1 cm by base_j_x does not.
-    from cutamp.com_polygon_cost import _fk_state
-    from cutamp.gn_refresh import soles_on_stance
-    from cutamp.scripts.utils import default_constraint_to_tol
-    from cutamp.task_planning.constraints import KinematicConstraint
-
-    tol = default_constraint_to_tol[KinematicConstraint.type]
-    q = _home(real_world).repeat(2, 1)
-    q[1, list(real_world.model.joint_names).index("base_j_x")] += 0.01
-    ok = soles_on_stance(real_world, _fk_state(real_world, q), tol["sole_pos_err"], tol["sole_rot_err"])
-    assert ok.tolist() == [True, False]
 
 
 def _spheres(world, q):
@@ -229,7 +213,7 @@ def test_collision_penetration_has_the_checkers_zero_set(real_world):
     # GN's collision row is the summed penetration with the scene, the movables and the robot's own sphere pairs, the
     # self term a torch sum over the kernel's pairs. On 3072 noisy stance-rooted confs of both arms it is positive
     # exactly where the scene's collision_fn or cuRobo's self-collision kernel is.
-    from cutamp.gn_refresh import collision_penetration
+    from cutamp.optimization.ik.projection import collision_penetration
     torch.manual_seed(0)
     q = torch.cat([_noisy_start(real_world, 512, arm, s) for arm in ("left", "right") for s in (0.3, 0.6, 1.0)])
     spheres = _spheres(real_world, q)
@@ -246,25 +230,23 @@ def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan):
     # with the hand, the soles and the CoM held. Without the row they all stay in contact. One conf of 56 starts with
     # its hand, wrist and forearm up to 69 mm inside the thigh and stays 7 mm in, its hand off its pose, since the wrist's
     # and shank's spheres were fitted (2026-11-26).
-    from cutamp.com_polygon_cost import compute_com_polygon_mask
-    from cutamp.gn_refresh import gn_project_balanced
-    from cutamp.particle_initialization import GN_IK_CLEAR_ITERS
+    from cutamp.optimization.ik.projection import gn_project_balanced
     arm = _first_pick(real_world, real_plan)[0]
     torch.manual_seed(0)
     q = _noisy_start(real_world, 1024, arm, 0.3)
-    standing = (_sole_errors(real_world, q)[0].amax(-1) <= 1e-4) & compute_com_polygon_mask(real_world, q)
+    standing = (_sole_errors(real_world, q)[0].amax(-1) <= 1e-4) & balanced(real_world, q)
     q0 = q[standing & (_self_collision(real_world, q) > 0)][:64]
     assert len(q0) >= 32, len(q0)
     targets = _poses(real_world, q0, real_world.tool_frame_for_arm(arm))
-    q = gn_project_balanced(real_world, q0, targets, arm, iters=GN_IK_CLEAR_ITERS)
+    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10)
     clear = _self_collision(real_world, q) == 0
     assert int((~clear).sum()) <= 1, int((~clear).sum())
-    from cutamp.costs import curobo_pose_error
+    from cutamp.utils.common import curobo_pose_error
     pos, rot = curobo_pose_error(_poses(real_world, q, real_world.tool_frame_for_arm(arm)), targets)
     assert float(pos[clear].max()) <= POS_TOL and float(rot[clear].max()) <= ROT_TOL
     _assert_soles_held(real_world, q)
-    assert bool(compute_com_polygon_mask(real_world, q).all())
-    blind = gn_project_balanced(real_world, q0, targets, arm, iters=GN_IK_CLEAR_ITERS, collision=False)
+    assert bool(balanced(real_world, q).all())
+    blind = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10, collision=False)
     assert bool((_self_collision(real_world, blind) > 0).all())
 
 
@@ -274,7 +256,7 @@ def test_movable_spheres_are_where_the_rollout_puts_the_objects(real_world, real
     # robot_to_movables spheres at that conf: the rollout's object poses at its timestep. TF32 off: the loop's TF32
     # matmuls round the two transforms' shapes differently, up to 0.12 mm.
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
-    from cutamp.rollout import RolloutFunction, movable_spheres_fn
+    from cutamp.optimization.loop.rollout import RolloutFunction, movable_spheres_fn
     from cutamp.utils.common import transform_spheres
     skeleton, particles = real_plan
     rollout = RolloutFunction(skeleton, real_world)(particles)
@@ -292,12 +274,12 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
     # One particle's pick conf shifted 1 cm by base_j_x: its two soles' sole_pos_err read 1 cm, and on the sole values
     # ConstraintChecker drops that particle only.
     from cutamp.config import TAMPConfiguration
-    from cutamp.constraint_checker import ConstraintChecker
-    from cutamp.cost_function import CostFunction
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.rollout import RolloutFunction
+    from cutamp.optimization.objective.judging import ConstraintChecker
+    from cutamp.optimization.objective.cost_function import CostFunction
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.task_planning.constraints import KinematicConstraint
+    from cutamp.domain.constraints import KinematicConstraint
 
     kc = KinematicConstraint.type
     assert {n: default_constraint_to_tol[kc][n] for n in ("sole_pos_err", "sole_rot_err")} == {
@@ -338,10 +320,10 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
 
 @needs_cuda
 def test_trunk_tilt_cosine_is_the_fk_trunks_vertical(real_world):
-    # The motion stage's posture summary reads the tilt from trunk_tilt_cosine, the base's cos(pitch) cos(roll): it
+    # The plans' report reads the tilt from trunk_tilt_cosine, the base's cos(pitch) cos(roll): it
     # must be cuRobo FK's Trunk R[2, 2] on confs that pitch, roll and yaw at once.
-    from cutamp.com_polygon_cost import _fk_state
-    from cutamp.joint_limit_cost import trunk_tilt_cosine
+    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.scripts.real_legs_report import trunk_tilt_cosine
     names = list(real_world.model.joint_names)
     g = torch.Generator().manual_seed(0)
     q = real_world.q_init.detach().cpu().reshape(1, -1).repeat(16, 1)

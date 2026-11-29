@@ -1,0 +1,136 @@
+"""The functional stability region: the hip height it reads and the region it builds."""
+
+import math
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+import torch
+
+from cutamp.robots.t1 import (HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, REAL_LEGS, hip_height,
+                              hip_height_percent, trunk_pose_from_q)
+from cutamp.tests.conftest import needs_cuda
+
+SOLE_BOX = (0.2249, 0.1)
+HOME_SOLES = torch.tensor([[0.0101, 0.10625, 0.0], [0.0101, -0.10625, 0.0]], dtype=torch.float64)
+
+
+def test_the_hip_point_is_the_waist_joints_origin_between_the_two_hips():
+    urdf = ET.parse(REAL_LEGS.asset_root / "t1_planner.urdf")
+    origin = lambda name: np.fromstring(urdf.find(f"joint[@name='{name}']").find("origin").get("xyz"), sep=" ")
+    assert urdf.find("joint[@name='Waist']").find("parent").get("link") == "Trunk"
+    np.testing.assert_allclose(origin("Waist"), HIP_POINT_IN_TRUNK)
+    np.testing.assert_allclose(origin("Left_Hip_Pitch") + origin("Right_Hip_Pitch"), 0)  # either side of that origin
+    assert urdf.find("joint[@name='Waist']").find("axis").get("xyz").split() == ["0", "0", "1"]
+
+
+def test_hip_height_is_the_trunk_pose_applied_to_the_hip_point():
+    torch.manual_seed(0)
+    q = torch.zeros(64, len(REAL_LEGS.joint_names), dtype=torch.float64)
+    names = REAL_LEGS.joint_names
+    for joint, spread in (("x", 1.0), ("y", 1.0), ("z", 0.3), ("pitch", 1.0), ("roll", 0.6), ("yaw", 3.0)):
+        q[:, names.index(f"base_j_{joint}")] = (torch.rand(64, dtype=torch.float64) - 0.5) * 2 * spread
+    q[:, names.index("base_j_z")] += 0.6
+    expected = (trunk_pose_from_q(REAL_LEGS, q) @ torch.tensor([*HIP_POINT_IN_TRUNK, 1.0], dtype=torch.float64))[:, 2]
+    torch.testing.assert_close(hip_height(REAL_LEGS, q), expected, atol=1e-12, rtol=0)
+
+
+def test_hip_height_percent_runs_from_the_deepest_squat_to_upright():
+    home = torch.tensor(REAL_LEGS.home, dtype=torch.float64)
+    assert hip_height(REAL_LEGS, home).item() == pytest.approx(HIP_HEIGHT_UPRIGHT, abs=5e-4)
+    assert hip_height_percent(REAL_LEGS, home).item() == pytest.approx(100, abs=0.2)
+    low = home.clone()
+    low[REAL_LEGS.joint_names.index("base_j_z")] -= HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST
+    assert hip_height_percent(REAL_LEGS, low).item() == pytest.approx(0, abs=0.2)
+
+
+@needs_cuda
+def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
+    from cutamp.utils.reachability_fk import PostureSeed, T1MapSampler, _sole_transforms
+
+    sampler = T1MapSampler(samples=1)
+    names = sampler.joint_names
+    knee = float(sampler.limits[1, names.index("Left_Knee_Pitch")])
+    lo, hi = sampler.limits[:, names.index("Left_Ankle_Pitch")]
+    goals = sampler.cfg.to_device(_sole_transforms(np.asarray(sampler.home_soles)))
+    heights = []
+    for ankle in np.linspace(lo, hi, 13):
+        q = sampler._planted_pose(goals, PostureSeed(0.6, knee, float(ankle)))
+        if q is not None:
+            heights.append(hip_height(REAL_LEGS, q.double().cpu()).item())
+    assert min(heights) == pytest.approx(HIP_HEIGHT_DEEPEST, abs=1e-3)
+
+
+# ---------------------------------------------------------------- the region
+def _margin(point, soles=HOME_SOLES, hip=100.0):
+    from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
+
+    point = torch.as_tensor(point, dtype=torch.float64)
+    hip = torch.as_tensor(hip, dtype=torch.float64)
+    return margin_from_support_planes(point, *functional_region_planes(soles, SOLE_BOX, hip))
+
+
+def test_the_limits_are_the_papers_figure_interpolated_and_clamped():
+    from cutamp.optimization.objective.balance import functional_limits
+
+    at = lambda h: functional_limits(torch.tensor(float(h), dtype=torch.float64)).tolist()
+    assert at(100) == pytest.approx([0.407, 0.678, 0.610]) and at(0) == pytest.approx([0.187, 0.4485, 0.595])
+    assert at(55) == pytest.approx([(0.424 + 0.451) / 2, (0.521 + 0.5665) / 2, (0.570 + 0.616) / 2])
+    assert at(130) == at(100) and at(-20) == at(0)
+
+
+@pytest.mark.parametrize("hip,forward,sideways,backward", [(100.0, 0.407, 0.678, 0.610), (0.0, 0.187, 0.4485, 0.595)])
+def test_the_region_at_the_home_stance_ends_at_the_limits_share_of_the_way_to_each_edge(hip, forward, sideways, backward):
+    half_x, half_y, cx = SOLE_BOX[0] / 2, 0.10625 + SOLE_BOX[1] / 2, 0.0101
+    eps = 1e-4
+    for direction, reach in (((1, 0), forward * half_x), ((-1, 0), backward * half_x), ((0, 1), sideways * half_y),
+                             ((0, -1), sideways * half_y)):
+        ends = [(cx + direction[0] * (reach + sign * eps), direction[1] * (reach + sign * eps)) for sign in (-1, 1)]
+        inside, outside = (_margin(end, hip=hip).item() for end in ends)
+        assert inside > 0 > outside and inside == pytest.approx(eps, abs=1e-9) == pytest.approx(-outside, abs=1e-9)
+    assert _margin((cx, 0.0), hip=hip).item() == pytest.approx(min(forward * half_x, backward * half_x, sideways * half_y))
+
+
+def test_the_region_shrinks_toward_the_toes_as_the_hips_drop():
+    point = (0.0101 + 0.03, 0.0)  # 3 cm ahead of the centre
+    margins = [_margin(point, hip=h).item() for h in (100.0, 40.0, 20.0, 10.0, 0.0)]
+    assert margins[0] > 0 and margins[-1] < 0 and margins[1] > margins[2] > margins[3] > margins[4]
+
+
+def test_the_region_moves_and_turns_with_the_stance():
+    c, s, shift = math.cos(0.7), math.sin(0.7), torch.tensor([0.4, -0.3], dtype=torch.float64)
+    turn = torch.tensor([[c, -s], [s, c]], dtype=torch.float64)
+    moved = torch.cat((HOME_SOLES[:, :2] @ turn.T + shift, HOME_SOLES[:, 2:] + 0.7), 1)
+    for point in ((0.05, 0.02), (-0.06, -0.09), (0.0, 0.12)):
+        there = torch.tensor(point, dtype=torch.float64) @ turn.T + shift
+        assert _margin(there, moved, 35.0).item() == pytest.approx(_margin(point, hip=35.0).item(), abs=1e-12)
+
+
+def test_the_region_lies_inside_the_arm_motions_limit_for_stepped_stances():
+    """So one region serves: a posture inside it is inside the soles moved in 2 cm with both feet loaded."""
+    from cutamp.optimization.objective.balance import (functional_region_planes, margin_from_support_planes, physical_support_centroid,
+                                         support_region_planes)
+
+    g = torch.Generator().manual_seed(0)
+    n = 400
+    soles = HOME_SOLES.repeat(n, 1, 1)
+    soles[:, 1, 0] += (torch.rand(n, generator=g, dtype=torch.float64) - 0.5) * 0.6      # right foot ahead or behind
+    soles[:, 1, 1] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.25            # and further out
+    soles[:, 1, 2] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.6             # toes out
+    hip = torch.rand(n, generator=g, dtype=torch.float64) * 100
+    centre = physical_support_centroid(soles, SOLE_BOX)
+    points = centre[:, None] + (torch.rand(n, 300, 2, generator=g, dtype=torch.float64) - 0.5) * 0.7
+    inside = margin_from_support_planes(points, *(x[:, None] for x in functional_region_planes(soles, SOLE_BOX, hip))) >= 0
+    gate = margin_from_support_planes(points, *(x[:, None] for x in support_region_planes(soles, SOLE_BOX, False)))
+    assert inside.any(1).all() and inside.sum() > 5000
+    assert (gate[inside] >= 0).all()
+
+
+def test_the_margin_has_finite_slopes_in_the_centre_of_mass_the_stance_and_the_hip_height():
+    point = torch.tensor([0.0101 + 0.04, 0.01], dtype=torch.float64, requires_grad=True)
+    soles = HOME_SOLES.clone().requires_grad_(True)
+    hip = torch.tensor(15.0, dtype=torch.float64, requires_grad=True)
+    margin = _margin(point, soles, hip)
+    grads = torch.autograd.grad(margin, (point, soles, hip))
+    assert all(torch.isfinite(g).all() for g in grads)
+    assert grads[0][0].item() == pytest.approx(-1.0) and grads[2].item() > 0  # rising buys room toward the toes

@@ -21,7 +21,7 @@ DEFAULT_DIR = Path("data/t1-reachability")
 
 
 def build_map(path, samples, seed, voxel_size, device, *, nominal_only=False):
-    from cutamp.reachability_fk import T1MapSampler
+    from cutamp.utils.reachability_fk import T1MapSampler
 
     sampler = T1MapSampler(samples=samples, seed=seed, device=device)
     home = np.asarray(sampler.home_soles)

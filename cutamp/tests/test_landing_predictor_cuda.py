@@ -5,9 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_accuracy import LANDING_ACCURACY, LANDING_BUNDLE
+from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.landing_predictor import LandingPredictor, prediction_precision
-from cutamp.reachability import REACH_MAP
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -130,14 +129,16 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(order, predictor):
 
 @needs_cuda
 def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
-    from cutamp.task_planning.landing_options import LandingOptions, TargetRegion
+    from cutamp.task_planning.landing_options import TargetRegion, load_landing_options
 
-    search = LandingOptions.load(
-        REACH_MAP, accuracy_path=LANDING_ACCURACY, lag=8
-    )
+    search, _ = load_landing_options()
     target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
-    edge = min(search.edges(search.home, target), key=lambda e: e.cost)
-    assert edge.order == "L" and edge.commands == ((0.24, 0.21, 0.0),)
+    from cutamp.reachability import apply_command
+    from types import SimpleNamespace
+
+    command = (0.24, 0.21, 0.0)  # a left step that brings the floor pick into reach
+    assert search.reach_miss(target, apply_command(search.home, "L", command)) == 0
+    edge = SimpleNamespace(order="L", commands=(command,))
     dynamics = torch.zeros(1, 38, device=predictor.device)
     dynamics[:, 0] = (1.0 - 0.75) / 0.45
     dynamics[:, -5:] = 1.0  # 8 physics ticks of actuator lag
@@ -198,41 +199,3 @@ def test_command_grid_directional_derivative_on_smooth_clocks(side, predictor):
     smooth = (lc == clock) & (hc == clock)
     assert smooth.sum() >= 2
     torch.testing.assert_close((jac[:, 0] * v).sum(1)[smooth], ((hi - lo) / 0.0014)[smooth], rtol=0.035, atol=0.015)
-
-
-@needs_cuda
-@pytest.mark.parametrize("order", ["LR", "RL"])
-def test_first_command_moves_second_issue_and_final_grasp_margin(order):
-    from cutamp.step_ik import solve_stance_ik
-    from cutamp.tests.test_grasp_stance_ik import paired_inputs
-
-    bundle = Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE))
-    if not bundle.exists() and "CUTAMP_LANDING_BUNDLE" not in os.environ:
-        pytest.skip("Requires the seed-3 deployment")
-    p = LandingPredictor(bundle)
-    wrists, seeds = paired_inputs(p.device, torch.float32)
-    d = seeds.new_zeros(2, 38)
-    d[:, 0] = 0.25 / 0.45
-    d[:, -5:] = -1.0
-    state = p.standing_start(d)
-    c = d.new_tensor([[0.12, 0.21 if s == "L" else -0.21, 0.0] for s in order])[None].repeat(2, 1, 1).requires_grad_()
-
-    def score(u):
-        out = p.rollout(state, order, u)
-        result = solve_stance_ik(out.steps[-1].achieved, wrists, seeds, "left")
-        second_target_x = out.steps[-1].reference[:, "LR".index(order[-1]), 0]
-        return result.margin, second_target_x, tuple(s.clock for s in out.steps)
-
-    with prediction_precision():
-        margin, second_x, clocks = score(c)
-        (dm,) = torch.autograd.grad(margin.sum(), c, retain_graph=True)
-        (dx,) = torch.autograd.grad(second_x.sum(), c)
-        delta = torch.zeros_like(c)
-        delta[:, 0, 0] = 0.0007
-        with torch.no_grad():
-            low, lx, lc = score(c - delta)
-            high, hx, hc = score(c + delta)
-    assert all(torch.equal(a, b) and torch.equal(b, e) for a, b, e in zip(lc, clocks, hc))
-    for gradient, finite_difference in ((dm, (high - low) / 0.0014), (dx, (hx - lx) / 0.0014)):
-        assert gradient[:, 0, 0].abs().min() > 0.05
-        torch.testing.assert_close(gradient[:, 0, 0].double(), finite_difference.double(), atol=0.004, rtol=0.01)

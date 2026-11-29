@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from cutamp import landing_predictor as lp
-from cutamp.landing_accuracy import LANDING_BUNDLE
+from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.tests.conftest import needs_cuda
 
 

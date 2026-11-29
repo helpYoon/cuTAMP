@@ -3,8 +3,8 @@ T1 Robot Module — Single-MotionPlanner Humanoid Support for cuTAMP
 ================================================================================
 
 The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`T1Model`): bfm_wm's pinned 33-DOF T1
-(``assets/t1_29dof``, design 7.2), its legs on six massless base joints whose limits are the legs' reach, standing
-on the home stance, its limits cut to route A's envelope (``assets/envelopes``, call 22). The 21-DOF simplified
+(``assets/t1_29dof``), its legs on six massless base joints whose limits are the legs' reach, standing
+on the home stance, its limits cut to route A's envelope (``assets/envelopes``). The 21-DOF simplified
 model the paper's ablation arms ran on lives on branch ``ablation-baseline``.
 
 Consumers read names, slices, home and the support region from ``world.model``.
@@ -38,7 +38,6 @@ from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
 from curobo.scene import Scene
 from curobo.types import DeviceCfg
 
-from cutamp.com_polygon_cost import LOAD_GUARD_A, support_rectangles
 from cutamp.robots.envelope import Envelope, load_envelope
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
 
@@ -76,10 +75,8 @@ T1_29DOF_DIR = Path(__file__).parent / "assets" / "t1_29dof"
 
 
 class Support(NamedTuple):
-    """Where the CoM must stay: axis-aligned half-extents about the origin of ``link``'s frame."""
-    link: str                            # the support frame, z = 0 on the sole plane, its origin the region's centre
-    gate_half: Tuple[float, float]       # per-frame trajectory gate
-    keyframe_half: Tuple[float, float]   # confs: masks, penalties, GN, trajopt cost
+    """The frame the floor's wrench and the ZMP are measured in."""
+    link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
 
 
 @dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
@@ -97,7 +94,7 @@ class T1Model:
     support: Support
     sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
     sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
-    envelope: Envelope                   # what the policy may be sent (design 7.10, call 22); its limits are cut to it
+    envelope: Envelope                   # what the policy may be sent; its limits are cut to it
 
 
 def _span(names: Tuple[str, ...], members) -> slice:
@@ -109,7 +106,7 @@ def _span(names: Tuple[str, ...], members) -> slice:
 
 
 def _load_real_legs() -> T1Model:
-    """The real-leg model (design 7.2), from the ``cutamp`` block that build_planner_model.py writes into
+    """The real-leg model, from the ``cutamp`` block that build_planner_model.py writes into
     t1_29dof.yml: cuRobo's joint order for that file's tool frames, home (bfm_wm's default_q, on the base pose
     that stands the soles flat on the floor) and the sole geometry."""
     cfg_path = T1_29DOF_DIR / "t1_29dof.yml"
@@ -124,7 +121,6 @@ def _load_real_legs() -> T1Model:
     home = tuple(float(v) for v in block["home"])
     if len(home) != len(names):
         raise ValueError(f"{cfg_path.name}: {len(home)} home values for {len(names)} joints")
-    gate_half, keyframe_half = support_rectangles(tuple(block["sole_box"]), block["sole_y"], LOAD_GUARD_A)
     return T1Model(
         name="real_legs",
         cfg_path=cfg_path,
@@ -135,11 +131,11 @@ def _load_real_legs() -> T1Model:
         left_arm=left_arm,
         right_arm=right_arm,
         home=home,
-        # The stance link sits at the home mid-sole, on the floor: the rectangle is centred on it.
-        support=Support("stance", gate_half, keyframe_half),
+        # The stance link sits at the home mid-sole, on the floor.
+        support=Support("stance"),
         sole_frames=("left_sole_link", "right_sole_link"),
         sole_box=tuple(block["sole_box"]),
-        envelope=load_envelope("route_a_start"),  # by name: route A has no checkpoint to pick it by (design 7.10)
+        envelope=load_envelope("route_a_start"),  # by name: route A has no checkpoint to pick it by
     )
 
 
@@ -169,7 +165,7 @@ def t1_curobo_cfg(model: T1Model) -> dict:
 
 
 def _cut_to_envelope(kinematics: dict, envelope: Envelope) -> None:
-    """Narrow the limits in ``kinematics`` to ``envelope``'s (call 22), in place, never widening one: each listed
+    """Narrow the limits in ``kinematics`` to ``envelope``'s, in place, never widening one: each listed
     joint's range cuts its soft range (the URDF range less ``position_limit_clip`` at both ends) at
     either end on its own. cuRobo reads a URDF joint's limits only from the URDF, so a cut joint's range is written into
     a copy of it, clip 0, which ``urdf_path`` then names (meshes resolve against ``asset_root_path``). Raises if a range leaves
@@ -209,8 +205,8 @@ def _check_joint_order(model: T1Model, joint_names) -> None:
     """Raise unless a build's joints are ``model.joint_names``, in that order (the YAML's lock_joints, the head and
     fingers, are not among them).
 
-    cuRobo orders the cspace by walking the tool frames, then adds ``position_limit_clip`` (the soft limits,
-    call 17) without reordering it (``CSpaceParams.inplace_reindex``). A build
+    cuRobo orders the cspace by walking the tool frames, then adds ``position_limit_clip`` (the soft limits)
+    without reordering it (``CSpaceParams.inplace_reindex``). A build
     in another order would put the soft limits on the wrong joints, silently, and every consumer indexes q by
     ``model``'s slices."""
     if tuple(joint_names) != model.joint_names:
@@ -301,12 +297,12 @@ def get_t1_motion_planner(
     *,
     use_cuda_graph: bool = True,
     device_cfg: DeviceCfg = None,
-    initial_soles: torch.Tensor = None,
+    initial_soles: torch.Tensor,
     robot_cfg=None,
 ) -> MotionPlanner:
     """Single MotionPlanner for the T1, with every joint free, the base included.
 
-    The planner also (design 7.4a and 7.5):
+    The planner also:
 
     - runs cuRobo's RNEA in trajopt (``load_dynamics``), whose cspace cost penalizes every joint's torque past the
       URDF's effort, with the floor's push on the planted soles (``install_floor_wrench``, hooked before any plan or
@@ -321,10 +317,11 @@ def get_t1_motion_planner(
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
-    COM projects outside the model's keyframe rectangle (``model.support``),
-    on trajopt's FK with the CoM on (``install_floor_wrench`` turns it on).
+    COM projects outside the keyframes' support region of the stance ``initial_soles`` (``[2, 3]``, left then right
+    sole as x, y, yaw; ``planner.set_support_stance`` moves it), on trajopt's FK with the CoM on
+    (``install_floor_wrench`` turns it on).
 
-    The joint limits are bfm_wm's soft limits cut by the envelope, with no further margin (call 17); trajopt bounds
+    The joint limits are bfm_wm's soft limits cut by the envelope, with no further margin; trajopt bounds
     them at ``TRAJOPT_POSITION_BOUND_WEIGHT``.
     """
     if device_cfg is None:
@@ -360,7 +357,7 @@ def get_t1_motion_planner(
     planner.trajopt_solver.config.initial_check_interval = TRAJOPT_INITIAL_ITERS
     _check_joint_order(model, planner.kinematics.joint_names)
     from curobo.types import ToolPoseCriteria
-    from cutamp.floor_wrench import install_floor_wrench
+    from cutamp.motion.floor_wrench import install_floor_wrench
 
     install_floor_wrench(planner, model.joint_names[model.base], model.sole_frames)
     criteria = {
@@ -374,24 +371,15 @@ def get_t1_motion_planner(
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
     from cutamp._curobo_internals import add_extra_cost
-    from cutamp.com_polygon_cost import ComOverBasePolygonCost, ComOverBasePolygonCostCfg
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
-    # A barrier on the trajectory's CoM: zero inside the keyframe rectangle less COM_INSIDE_MARGIN, quadratic past it,
-    # at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real legs).
+    # A barrier on the trajectory's CoM: zero inside the stance's keyframe support region less COM_INSIDE_MARGIN,
+    # quadratic past it, at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real
+    # legs).
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
-    cost_cfg = ComOverBasePolygonCostCfg(
-        weight=[5.0e5],
-        device_cfg=rollout_device_cfg,
-        half_extents=torch.tensor(model.support.keyframe_half),
-        base_link_name=model.support.link,
-    )
-    if initial_soles is None:
-        cost = ComOverBasePolygonCost(cost_cfg)
-    else:
-        from cutamp.com_polygon_cost import ComOverAchievedStanceCost
-
-        cost = ComOverAchievedStanceCost(cost_cfg, initial_soles, model.sole_box)
-        planner.set_support_stance = cost.set_stance
+    cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
+                                     initial_soles, model.sole_box)
+    planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
     return planner
 
@@ -457,6 +445,32 @@ def trunk_pose_from_q(model: T1Model, q) -> torch.Tensor:
     pose[..., :3, :3] = roma.euler_to_rotmat("YXZ", base[..., 3:])  # intrinsic: Ry(pitch) Rx(roll) Rz(yaw)
     pose[..., :3, 3] = base[..., :3]
     return pose
+
+
+#: The point midway between the two hip pitch joints, in the Trunk frame: the Waist joint's origin in the planner
+#: URDF. The hips sit 0.106 m to either side of it and the Waist turns about a vertical axis through it, so the point
+#: does not move with the Waist.
+HIP_POINT_IN_TRUNK = (0.0625, 0.0, -0.1155)
+#: That point's height over the soles, metres: upright (the model's home), and in the deepest squat the legs reach
+#: with the soles flat (the knees at their upper limit, the ankle pitch at the value that lowers the hips most).
+#: tests/test_functional_stability.py recomputes both.
+HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
+
+
+def hip_height(model: T1Model, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: the height of the point midway between the hip joints of confs ``q`` ``[..., dof]``, in metres over
+    the soles' plane. With the Trunk at (x, y, z) and R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`), it
+    is z plus the third row of R on :data:`HIP_POINT_IN_TRUNK`. Differentiable in ``q``."""
+    z, pitch, roll, yaw = (q[..., model.joint_names.index(f"base_j_{a}")] for a in ("z", "pitch", "roll", "yaw"))
+    px, py, pz = HIP_POINT_IN_TRUNK
+    sp, cp, sr, cr, sy, cy = pitch.sin(), pitch.cos(), roll.sin(), roll.cos(), yaw.sin(), yaw.cos()
+    return z + px * (cp * sr * sy - sp * cy) + py * (sp * sy + cp * sr * cy) + pz * cp * cr
+
+
+def hip_height_percent(model: T1Model, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: :func:`hip_height` of ``q`` as a percentage of the way from the deepest squat (0) to upright (100),
+    the hip-height scale of Sugama et al. (2020). Not clamped."""
+    return 100.0 * (hip_height(model, q) - HIP_HEIGHT_DEEPEST) / (HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST)
 
 
 def _get_scene_transforms(

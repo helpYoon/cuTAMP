@@ -16,10 +16,10 @@ from typing import Optional
 
 from cutamp.algorithm import run_cutamp
 from cutamp.config import TAMPConfiguration, validate_tamp_config
-from cutamp.constraint_checker import ConstraintChecker
-from cutamp.cost_reduction import CostReducer
-from cutamp.envs import TAMPEnvironment
-from cutamp.envs.utils import load_env, raise_surface_height, resolve_env_path
+from cutamp.optimization.objective.judging import ConstraintChecker
+from cutamp.optimization.objective.judging import CostReducer
+from cutamp.problem import TAMPEnvironment
+from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
 
 from cutamp.scripts.utils import (
     default_constraint_to_mult,
@@ -148,13 +148,8 @@ def entrypoint():
         help="Adam LR for Conf particle params (robot q).",
     )
     parser.add_argument(
-        "--com_comfort_margin_m", type=float, default=_defaults.com_comfort_margin_m,
-        help="Requested CoM clearance from the physical support polygon at pick and place, in meters.",
-    )
-    parser.add_argument(
         "--com_center_weight", type=float, default=_defaults.com_center_weight,
-        help="Prioritize the worst pick/place CoM distance for every positive value. Also weights the centering "
-             "term, linear (one per 5 mm). Zero disables centering.",
+        help="The weight of the centering term, linear (one per 5 mm); positive.",
     )
     parser.add_argument("--step_lag", type=int, default=_defaults.step_lag, help="Actuator lag in physics substeps.")
     parser.add_argument(
@@ -213,7 +208,6 @@ def entrypoint():
         early_stop_patience=args.early_stop_patience,
         lr=args.lr,
         conf_lr=args.conf_lr,
-        com_comfort_margin_m=args.com_comfort_margin_m,
         com_center_weight=args.com_center_weight,
         max_loop_dur=args.max_duration,
         step_lag=args.step_lag,

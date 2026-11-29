@@ -1,16 +1,16 @@
 import pytest
 import torch
 
-from cutamp.constraint_checker import ConstraintChecker
-from cutamp.cost_reduction import CostReducer
+from cutamp.optimization.objective.judging import ConstraintChecker
+from cutamp.optimization.objective.judging import CostReducer
 from cutamp.stance import UNIT_M
-from cutamp.step_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
+from cutamp.optimization.objective.step_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
 
 
 def make():
-    reducer = CostReducer({"ComPolygon": {"default": 10.0}, "ComComfort": {"margin_shortfall": 10.0}})
-    checker = ConstraintChecker({"ComComfort": {"margin_shortfall": 0.0}, "Collision": {"default": 1e-3},
-                                 "ComPolygon": {"default": 4e-4}, "KinematicConstraint": {"pos_err": 0.005},
+    reducer = CostReducer({"FunctionalStability": {"default": 10.0}})
+    checker = ConstraintChecker({"Collision": {"default": 1e-3},
+                                 "FunctionalStability": {"default": 4e-4}, "KinematicConstraint": {"pos_err": 0.005},
                                  "Motion": {"self_collision": 0.0}})
     return reducer, RequirementWeights(reducer, checker)
 
@@ -18,29 +18,28 @@ def make():
 def test_starting_weights():
     reducer, _ = make()
     assert start_weight("KinematicConstraint", "pos_err", reducer) == 0.0
-    assert start_weight("ComComfort", "margin_shortfall", reducer) == 1 / UNIT_M
     assert start_weight("Motion", "self_collision", reducer) == 1 / UNIT_M
-    assert start_weight("ComPolygon", "left_q1", reducer) == 10.0
+    assert start_weight("FunctionalStability", "left_q1", reducer) == 10.0
     assert start_weight("Collision", "robot_to_world", reducer) == 1.0
 
 
 def test_a_weight_doubles_only_while_its_row_is_violated():
     _, weights = make()
     short = torch.tensor([[0.0, 0.01], [0.0, 0.0]])
-    cost = {"ComComfort": {"type": "constraint", "values": {"margin_shortfall": short}},
+    cost = {"Motion": {"type": "constraint", "values": {"self_collision": short}},
             "soft": {"type": "cost", "values": {"x": torch.zeros(2)}}}
     weights.apply(cost)
     start = 1 / UNIT_M
     grown = torch.tensor([[start, GROWTH * start], [start, start]])
-    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], torch.full((2, 2), start))
+    torch.testing.assert_close(cost["Motion"]["weights"]["self_collision"], torch.full((2, 2), start))
     assert "weights" not in cost["soft"]
     weights.grow()
     short[0, 1] = 0.0                                   # met now: the weight stays where it is
     weights.apply(cost)
-    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], grown)
+    torch.testing.assert_close(cost["Motion"]["weights"]["self_collision"], grown)
     weights.grow()
     weights.apply(cost)
-    torch.testing.assert_close(cost["ComComfort"]["weights"]["margin_shortfall"], grown)
+    torch.testing.assert_close(cost["Motion"]["weights"]["self_collision"], grown)
 
 
 def test_a_weight_stops_at_its_cap_and_a_held_row_weighs_nothing():
@@ -76,8 +75,8 @@ def test_a_row_configured_to_weigh_nothing_stays_at_zero():
 
 
 def test_lines_read_the_value_and_the_slope_from_the_copies():
-    from cutamp.step_costs import lines
-    from cutamp.step_refresh import NUDGE
+    from cutamp.optimization.objective.step_costs import lines
+    from cutamp.optimization.loop.step_refresh import NUDGE
     n, c = 2, 3
     own = torch.tensor([[0.5, -1.0], [2.0, 0.0]])                                # [n, K]
     true = torch.arange(12.0).reshape(n, 2, c)                                   # [n, K, c]
@@ -88,7 +87,7 @@ def test_lines_read_the_value_and_the_slope_from_the_copies():
 
 
 def test_lines_are_flat_where_a_copy_cannot_be_trusted():
-    from cutamp.step_costs import lines
+    from cutamp.optimization.objective.step_costs import lines
     n, c = 2, 3
     values = torch.rand(4 * n, 2)
     ticks = torch.zeros(n, c, dtype=torch.bool)
@@ -105,7 +104,7 @@ def test_lines_are_flat_where_a_copy_cannot_be_trusted():
 
 
 def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
-    from cutamp.step_costs import lines
+    from cutamp.optimization.objective.step_costs import lines
     n, c = 2, 3
     values = torch.rand(4 * n, 2)
     values[0, 1], values[1, 0] = float("nan"), float("inf")      # the particles' own rows
@@ -120,7 +119,7 @@ def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
 
 def test_side_lean_is_measured_across_the_feet():
     from cutamp.robots.t1 import REAL_LEGS
-    from cutamp.step_costs import forward_lean, side_lean
+    from cutamp.optimization.objective.step_costs import forward_lean, side_lean
     names = list(REAL_LEGS.joint_names)
     q = torch.zeros(3, len(names))
     q[0, names.index("base_j_roll")] = 0.3          # a roll, feet pointing along x
@@ -139,14 +138,14 @@ def test_side_lean_is_measured_across_the_feet():
 
 
 def test_the_rank_counts_whole_units():
-    from cutamp.step_costs import RANK_BASE, plan_rank
+    from cutamp.optimization.objective.step_costs import RANK_BASE, plan_rank
     rank = plan_rank(torch.tensor([0.04, 0.06, 0.06]), torch.tensor([0.011, 0.001, 0.006]))
     assert rank.tolist() == [2.0, RANK_BASE, RANK_BASE + 1.0]
 
 
 def test_the_score_adds_whole_units_of_every_preference():
     # Side lean, off centre and forward lean, each in whole units, added: 15 mm off centre does not outweigh a fold.
-    from cutamp.step_costs import plan_score
+    from cutamp.optimization.objective.step_costs import plan_score
     lean, off_centre = torch.tensor([0.04, 0.06, 0.0, 0.0]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
     bow = torch.tensor([0.0, 0.12, 2.04, 1.04])
     assert plan_score(lean, off_centre, bow).tolist() == [2.0, 3.0, 40.0, 23.0]

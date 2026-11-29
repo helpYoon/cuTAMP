@@ -9,6 +9,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,6 @@ import torch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "cutamp"))
-from landing_accuracy import handoff_precision
 from reachability import COMMANDS, ORDERS, apply_command, canonical_stance
 
 sys.path.pop(0)  # bfm_wm's namespace package utils has a namesake inside cutamp.
@@ -32,6 +32,38 @@ SETTLED_WINDOW = 25
 CHECKPOINT = "logs/land_r4_d10_al2_s3/ckpt_004000.pt"
 URDF = "assets/t1/t1_description/urdf/T1_29dof.urdf"
 ACTUATORS = "assets/t1/mujoco/t1_actuators.npz"
+
+
+def _within_pair(handoff, reference):
+    within = True
+    for measure, threshold in (("xy_error_m", 0.020), ("yaw_error_deg", 1.0)):
+        errors = handoff.get(f"{reference}_{measure}")
+        if not isinstance(errors, list) or len(errors) != 2:
+            return None
+        for error in errors:
+            if type(error) not in (int, float) or not math.isfinite(error) or error < 0:
+                return None
+            within &= error < threshold
+    return within
+
+
+def handoff_precision(stages, order):
+    """Both soles at each issued handoff and the original final pair. Incomplete evidence yields None."""
+    if not isinstance(stages, list) or len(stages) != len(order) or order not in ("L", "R", "LR", "RL"):
+        return None
+    passed = True
+    for foot, stage in zip(order, stages):
+        if not isinstance(stage, dict) or stage.get("foot") != foot or type(stage.get("issue_legal")) is not bool:
+            return None
+        handoff = stage.get("handoff")
+        if not isinstance(handoff, dict):
+            return None
+        issued = _within_pair(handoff, "issued")
+        if issued is None:
+            return None
+        passed &= stage["issue_legal"] and issued
+    final = _within_pair(stages[-1]["handoff"], "nominal")
+    return None if final is None else passed and final
 
 
 def sha(path):
@@ -432,7 +464,7 @@ def main():
         "bfm_git": subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip(),
         "source_sha256": {p: sha(root / p) for p in files},
         "scorer_sha256": sha(Path(__file__)),
-        "precision_sha256": sha(REPO / "cutamp/landing_accuracy.py"),
+        "precision_sha256": sha(Path(__file__)),
         "catalog_source": str((args.schedule_file or args.map_file).resolve()),
         "catalog_sha256": sha(args.schedule_file or args.map_file),
         "lags": args.lags,

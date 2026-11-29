@@ -1,0 +1,383 @@
+"""Where the centre of mass may be: the support regions of a stance, and every balance check on them.
+
+Three regions of the two soles where they stand (``soles``: left then right, (x, y, yaw) in the world):
+
+* the physical support region (:func:`physical_support_planes`): the soles' hull;
+* the trajectory's (:func:`support_region_planes`): the hull moved in by ``COM_SAFETY_MARGIN``, inside the load
+  guard's region, and for a keyframe ``COM_DYNAMIC_RESERVE`` further in; the arm-motion check, step validation and
+  trajopt's cost (:class:`ComOverAchievedStanceCost`) read it;
+* the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
+  centre to the human limit for the posture's hip height; the planner's balance constraint
+  (:func:`compute_com_polygon_penalties`), its IK projection and the reach map read it.
+
+The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
+inside the region, so an optimizer steers away from the edge instead of bouncing off it.
+
+Requires the runtime kinematics built with ``compute_com=True`` so ``robot_com`` is populated;
+``floor_wrench.install_floor_wrench`` turns ``Kinematics.compute_com`` on in trajopt's transitions.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Tuple, Type
+
+import torch
+
+from curobo._src.cost.cost_base import BaseCost
+from curobo._src.cost.cost_base_cfg import BaseCostCfg
+
+
+# --- The support region's margins, the CoM penalty's barrier and the balance tolerances ---
+# The trajectory's region (support_region_planes) shrinks the soles' hull by COM_SAFETY_MARGIN for the model and
+# tracking errors a real robot adds. A keyframe's sits COM_DYNAMIC_RESERVE further in, so a segment can decelerate
+# into its end conf without the ZMP leaving. The reserve was set on the simplified model (branch ablation-baseline):
+# a conf on the support edge needed 4-7x slowdowns, and a 1 cm reserve left the optimizer no satisfying conf on 2 of
+# 4 blocks_t1 seeds.
+COM_SAFETY_MARGIN = 0.02               # model, tracking and sole-edge error budget, meters
+COM_DYNAMIC_RESERVE = 0.005            # keyframe CoM room for an arrival's deceleration, meters
+COM_INSIDE_MARGIN = 0.02             # inside-edge soft-barrier band width, meters
+COM_INSIDE_WEIGHT = 1.0              # inside-barrier scale vs the outside quadratic
+COM_TOL = COM_INSIDE_WEIGHT * COM_INSIDE_MARGIN**2  # on-boundary penalty, 4e-4
+LOAD_GUARD_A = 0.1                   # each foot carries at least this share of the weight
+# How far a planted sole may leave the stance, the hand's IK tolerances: the kinematic
+# constraint holds every conf to them (scripts/utils.py), and the balance gate every trajectory frame.
+SOLE_POS_TOL = 0.005                 # meters
+SOLE_ROT_TOL = 0.05                  # radians
+
+
+def soles_planted(pos_err: torch.Tensor, rot_err: torch.Tensor, pos_tol: float = SOLE_POS_TOL,
+                  rot_tol: float = SOLE_ROT_TOL) -> torch.Tensor:
+    """Elementwise: a sole's pose error against the stance within ``pos_tol`` and ``rot_tol``. At the tolerance
+    passes, as the constraint checker accepts a value at its tolerance; a NaN error fails."""
+    return (pos_err <= pos_tol) & (rot_err <= rot_tol)
+
+
+@dataclass
+class ComOverStanceCostCfg(BaseCostCfg):
+    class_type: Type = None  # set after ComOverAchievedStanceCost's definition below
+
+
+def com_barrier(outside: torch.Tensor) -> torch.Tensor:
+    """The balance penalty of a CoM ``outside`` metres past the nearest side of its region (negative inside): the
+    outside quadratic plus, ``COM_INSIDE_WEIGHT`` times, the inside barrier that starts ``COM_INSIDE_MARGIN`` before
+    the side. Zero deeper inside than that; ``COM_TOL`` on the side."""
+    return outside.clamp_min(0).square() + COM_INSIDE_WEIGHT * (outside + COM_INSIDE_MARGIN).clamp_min(0).square()
+
+
+class ComOverAchievedStanceCost(BaseCost):
+    """cuRobo trajopt cost on the CoM over the support region of the stance the robot stands on
+    (:func:`support_region_planes`, the keyframes'), by :func:`com_barrier`. Its device buffers can follow each
+    validated landing."""
+
+    def __init__(self, cfg, initial_soles, sole_box):
+        super().__init__(cfg)
+        self.sole_box = sole_box
+        self.normals, self.bounds = support_region_planes(initial_soles, sole_box, keyframe=True)
+
+    def set_stance(self, soles):
+        normals, bounds = support_region_planes(soles.to(self.normals), self.sole_box, keyframe=True)
+        # An already captured cuRobo CUDA graph reads these same tensor addresses.
+        self.normals.copy_(normals)
+        self.bounds.copy_(bounds)
+
+    def forward(self, state):
+        xy = state.cuda_robot_model_state.robot_com[..., :2]
+        outside = (xy @ self.normals.T - self.bounds).amax(-1)
+        return com_barrier(outside).unsqueeze(-1) * self._weight
+
+
+ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
+
+
+def _fk_state(world, q_batch: torch.Tensor, kin=None):
+    """FK ``q_batch`` (``[B, full_dof]`` or ``[full_dof]``) through ``kin`` (default ``world.kinematics``);
+    return its kinematics state. Differentiable through cuRobo's FK chain."""
+    from curobo.types import JointState
+    kin = world.kinematics if kin is None else kin
+    q_batch = q_batch.to(kin.device_cfg.device)
+    if q_batch.ndim == 1:
+        q_batch = q_batch.unsqueeze(0)
+    js = JointState.from_position(q_batch, joint_names=list(kin.joint_names))
+    # No kin.get_active_js(js): js is already in kin's order, and the reorder index is a blocking H2D copy.
+    return kin.compute_kinematics(js)
+
+
+def physical_support_planes(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, float]):
+    """Return outward unit normals and offsets of the two-sole hull, for n·p <= b.
+
+    All directed corner pairs occupy fixed slots. Nonfacets have infinite
+    offsets so the same batched reduction works for any relative sole pose.
+    """
+    centre, yaw = soles_xyyaw[..., :2], soles_xyyaw[..., 2]
+    cosine, sine = yaw.cos(), yaw.sin()
+    forward = torch.stack((cosine, sine), -1) * (sole_box[0] / 2)
+    lateral = torch.stack((-sine, cosine), -1) * (sole_box[1] / 2)
+    corners = centre.unsqueeze(-2) + torch.stack(
+        (forward + lateral, -forward + lateral, -forward - lateral, forward - lateral), dim=-2
+    )
+    corners = corners.flatten(-3, -2)
+
+    # For each directed corner pair (i, j), its left normal is an inward
+    # facet normal exactly when all eight corners lie on or left of its line.
+    # Testing fixed-size tensors keeps the CUDA path batched and capture-safe.
+    offsets = corners.unsqueeze(-3) - corners.unsqueeze(-2)
+    length = offsets.norm(dim=-1)
+    tolerance = 8 * torch.finfo(length.dtype).eps * length.amax(dim=(-2, -1), keepdim=True)
+    safe_length = torch.where(length > tolerance, length, 1.0)
+    inward = torch.stack((-offsets[..., 1], offsets[..., 0]), dim=-1) / safe_length.unsqueeze(-1)
+    corner_clearance = (inward.unsqueeze(-2) * offsets.unsqueeze(-3)).sum(dim=-1)
+    is_edge = (length > tolerance) & (corner_clearance.amin(dim=-1) >= -tolerance)
+    normals = -inward
+    bounds = (normals * corners.unsqueeze(-2)).sum(-1).masked_fill(~is_edge, torch.inf)
+    bounds = bounds.masked_fill(~is_edge.any(dim=(-2, -1), keepdim=True), torch.nan)
+    return normals.flatten(-3, -2), bounds.flatten(-2, -1)
+
+
+def margin_from_support_planes(com_xy: torch.Tensor, normals: torch.Tensor, bounds: torch.Tensor):
+    """Signed clearance in metres. A single fixed stance broadcasts over many CoM positions."""
+    return (bounds - (normals * com_xy.unsqueeze(-2)).sum(-1)).amin(dim=-1)
+
+
+def physical_support_margin(com_xy: torch.Tensor, soles_xyyaw: torch.Tensor,
+                            sole_box: Tuple[float, float]) -> torch.Tensor:
+    """Minimum signed clearance from the physical two-sole hull, in metres.
+
+    `com_xy` and `soles_xyyaw` share world coordinates and batch dimensions,
+    with trailing shapes [2] and [2, 3]. `sole_box` is the full sole length
+    and width. The active edge and the CoM both carry derivatives. Facet
+    choices are discrete at changes of hull topology or closest-edge ties.
+    """
+    if com_xy.shape[-1:] != (2,) or soles_xyyaw.shape != (*com_xy.shape[:-1], 2, 3):
+        raise ValueError("Expected matching batches of CoM [..., 2] and sole poses [..., 2, 3]")
+    return margin_from_support_planes(com_xy, *physical_support_planes(soles_xyyaw, sole_box))
+
+
+def com_zmp_in_support(world, plan_js):
+    """``(com_xy [T, 2], zmp_xy [T, 2])`` of a plan's frames (position, velocity and acceleration, by joint name) in
+    the support frame, about its origin (the home mid-sole) and on the sole plane (test_real_legs_support.py).
+
+    The ZMP is the multibody one, exact: the floor's wrench on the robot is RNEA's first-pass base wrench
+    (``world.segment_torques.floor``), so with its moment about the origin, the ZMP is (-M_y, M_x) / F_z. That counts
+    every link's acceleration and spin; a trunk swinging above the hips moves it centimetres past the CoM alone's
+    cart-table ZMP.
+
+    The floor can only push. A frame whose F_z is not positive would need it to pull: the soles would leave the floor
+    and there is no ZMP, so that frame's is +inf, outside every support region."""
+    force, moment, com = world.segment_torques.floor(plan_js)
+    zmp = torch.stack([-moment[:, 1], moment[:, 0]], dim=-1) / force[:, 2:]
+    return com[:, :2], torch.where(force[:, 2:] > 0, zmp, math.inf)
+
+
+def compute_com_polygon_penalties(
+    world,
+    particles: "dict[str, torch.Tensor]",
+    achieved_stances: "dict[str, torch.Tensor]",
+) -> "dict[str, torch.Tensor]":
+    """Per posture, the differentiable balance penalty (:func:`com_barrier`) of its CoM against the functional
+    stability region (:func:`functional_region_planes`) of the stance it stands on, at its own hip height.
+
+    For every posture in ``particles`` (a name starting with ``left_q``, ``right_q`` or ``q``, ``[B, full_dof]``)
+    and its stance in ``achieved_stances`` (same name, ``[B, 2, 3]``), from one batched FK on the world's
+    ``site_kinematics("com")``. Returns ``{name: [B]}`` in m², differentiable through cuRobo's FK chain; other
+    particles (poses, grasps) are skipped, and no posture gives an empty dict.
+
+    Used by the ``FunctionalStability`` constraint (via :meth:`CostFunction.com_polygon_constraint`), once per
+    evaluation.
+    """
+    from cutamp.robots.t1 import hip_height_percent
+
+    conf_names = [
+        p for p in particles
+        if p.startswith(("left_q", "right_q", "q")) and particles[p].ndim == 2
+    ]
+    if not conf_names:
+        return {}
+    # One FK for all confs, on its own site (TAMPWorld.site_kinematics).
+    qs = [particles[name] for name in conf_names]
+    q_all = torch.cat(qs)
+    com_world = _fk_state(world, q_all, world.site_kinematics("com")).robot_com[..., :3].reshape(-1, 3)
+    soles = torch.cat([achieved_stances[name] for name in conf_names])
+    n, b = functional_region_planes(soles, world.model.sole_box, hip_height_percent(world.model, q_all))
+    pen = com_barrier(-margin_from_support_planes(com_world[..., :2], n, b))
+    return dict(zip(conf_names, pen.split([q.shape[0] for q in qs])))
+
+
+@lru_cache(maxsize=None)
+def _corner_signs(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """``[4, 2]``: the signs of a rectangle's four corners along its axes, made once per device and dtype (a tensor
+    from a Python list is a host-to-device copy, which fails a CUDA graph capture). Shared; never mutate or evict it:
+    a captured graph keeps reading its address."""
+    return torch.tensor([[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]], device=device, dtype=dtype)
+
+
+def _sole_corners(soles: torch.Tensor, sole_box: Tuple[float, float]) -> torch.Tensor:
+    """``[N, 2, 4, 2]``: the corners of each ``sole_box`` rectangle, centred on its sole frame."""
+    c, s = torch.cos(soles[..., 2]), torch.sin(soles[..., 2])
+    ex, ey = torch.stack([c, s], -1), torch.stack([-s, c], -1)
+    sg = _corner_signs(soles.device, soles.dtype)
+    return (soles[..., None, :2] + sg[:, 0, None] * (sole_box[0] / 2) * ex[..., None, :]
+            + sg[:, 1, None] * (sole_box[1] / 2) * ey[..., None, :])
+
+
+def physical_support_centroid(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, float]) -> torch.Tensor:
+    """Area centroid of the physical convex sole hull, in world XY.
+
+    Keep consecutive counterclockwise hull edges. Removing duplicate corners
+    and subdividing collinear faces avoids double-counting aligned soles. The
+    signed-area formula differentiates through both moving vertices of every
+    selected edge. Center the coordinates for numerical stability.
+    """
+    vertices = _sole_corners(soles_xyyaw, sole_box).flatten(-3, -2)
+    origin = vertices.mean(-2)
+    v = vertices - origin.unsqueeze(-2)
+    a, b = v.unsqueeze(-2), v.unsqueeze(-3)
+    delta = b - a
+    length = delta.norm(dim=-1)
+    tol = 8 * torch.finfo(v.dtype).eps * length.amax(dim=(-1, -2), keepdim=True)
+    distinct = ~(length <= tol).tril(-1).any(-1)
+    unit = delta / torch.where(length > tol, length, 1.0).unsqueeze(-1)
+    inward = torch.stack((-unit[..., 1], unit[..., 0]), dim=-1)
+    # [i,j,k] tests corner k against directed segment i→j.
+    side = (inward.unsqueeze(-2) * delta.unsqueeze(-3)).sum(-1)
+    along = (unit.unsqueeze(-2) * delta.unsqueeze(-3)).sum(-1)
+    eps = tol.unsqueeze(-1)
+    between = (side.abs() <= eps) & (along > eps) & (along < length.unsqueeze(-1) - eps)
+    edges = (length > tol) & distinct.unsqueeze(-1) & distinct.unsqueeze(-2)
+    edges &= (side.amin(dim=-1) >= -tol) & ~between.any(-1)
+    cross = (a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]).masked_fill(~edges, 0.0)
+    numerator = ((a + b) * cross.unsqueeze(-1)).sum(dim=(-2, -3))
+    return origin + numerator / (3 * cross.sum(dim=(-1, -2), keepdim=False).unsqueeze(-1))
+
+
+# --- The functional stability region (Sugama, Tonoike and Seo, "Investigation of the functional stability limits
+# while squatting", Hum. Factors Man. 30(3):195-203, 2020) ---
+# How far people can move their centre of pressure toward the edge of their base of support, as a share of the way
+# from its reference point to the edge, at eleven hip heights from the deepest squat (0%) to upright (100%):
+# digitized from the paper's Fig. 5 (its maximum proximity), sideways the mean of its left and right curves.
+#                            0%      10%     20%     30%     40%     50%     60%     70%     80%     90%     100%
+FUNCTIONAL_LIMIT_FORWARD = (0.187, 0.304, 0.363, 0.360, 0.420, 0.424, 0.451, 0.444, 0.457, 0.441, 0.407)
+FUNCTIONAL_LIMIT_SIDEWAYS = (0.4485, 0.5195, 0.4965, 0.4935, 0.4995, 0.521, 0.5665, 0.6375, 0.6855, 0.6725, 0.678)
+FUNCTIONAL_LIMIT_BACKWARD = (0.595, 0.565, 0.571, 0.599, 0.572, 0.570, 0.616, 0.650, 0.621, 0.628, 0.610)
+
+
+@lru_cache(maxsize=None)
+def _functional_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """``[11, 3]``: the limits forward, sideways and backward at 0, 10, ..., 100% hip height, made once per device and
+    dtype (a tensor from Python numbers is a host-to-device copy). Shared; never mutate or evict it: a captured CUDA
+    graph keeps reading its address."""
+    return torch.tensor([FUNCTIONAL_LIMIT_FORWARD, FUNCTIONAL_LIMIT_SIDEWAYS, FUNCTIONAL_LIMIT_BACKWARD], device=device,
+                        dtype=dtype).T.contiguous()
+
+
+def functional_limits(hip_percent: torch.Tensor) -> torch.Tensor:
+    """``[..., 3]``: the functional stability limits forward, sideways and backward, each a share (0 to 1) of the way
+    from the support's centre to its edge, at hip heights ``hip_percent`` ``[...]`` (0 the deepest squat, 100
+    upright; values outside are clamped). Linear between the table's heights, so it has a slope in the hip height."""
+    table = _functional_table(hip_percent.device, hip_percent.dtype)
+    x = (hip_percent / 10).clamp(0, 10)
+    low = x.detach().floor().clamp(max=9).long()
+    t = (x - low).unsqueeze(-1)
+    return table[low] * (1 - t) + table[low + 1] * t
+
+
+def functional_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float], hip_percent: torch.Tensor):
+    """``(n [..., 64, 2], b [..., 64])`` whose intersection ``n . p <= b`` is the functional stability region of a
+    posture at hip height ``hip_percent`` ``[...]`` standing on ``soles`` ``[..., 2, 3]``: the hull of the two soles
+    (:func:`physical_support_planes`) with each side pulled toward the hull's centroid until it is the functional
+    limit's share of its distance away. The limit is read in the direction the side faces, in the frame of the
+    stance's heading (the mean of the two soles' yaws): forward within 30 degrees of the heading, sideways within 30
+    degrees of across it, backward within 30 degrees of behind, and linear in the angle between. A slot that is not a
+    side of the hull keeps its ``+inf``. Differentiable in the soles and the hip height, with each side's direction
+    held."""
+    normals, bounds = physical_support_planes(soles, sole_box)
+    centre = physical_support_centroid(soles, sole_box)
+    with torch.no_grad():  # which way a side faces: read, not differentiated (an empty slot's normal is zero)
+        yaw = soles[..., 2]
+        heading = torch.atan2(yaw.sin().mean(-1), yaw.cos().mean(-1))
+        ahead = torch.stack((heading.cos(), heading.sin()), -1).unsqueeze(-2)
+        across = torch.stack((-heading.sin(), heading.cos()), -1).unsqueeze(-2)
+        degrees = torch.rad2deg(torch.atan2((normals * across).sum(-1).abs(), (normals * ahead).sum(-1)))  # 0 ahead
+    forward, sideways, backward = (limit.unsqueeze(-1) for limit in functional_limits(hip_percent).unbind(-1))
+    to_side = ((degrees - 30) / 30).clamp(0, 1)
+    to_back = ((degrees - 120) / 30).clamp(0, 1)
+    share = torch.where(degrees <= 60, forward + to_side * (sideways - forward), sideways + to_back * (backward - sideways))
+    at_centre = (normals * centre.unsqueeze(-2)).sum(-1)
+    side = bounds.isfinite()
+    # An empty slot's +inf is put back after the product: inf times a share has no finite slope.
+    pulled = at_centre + share * (torch.where(side, bounds, at_centre) - at_centre)
+    return normals, torch.where(side, pulled, bounds)
+
+
+def _perp_unit(d: torch.Tensor):
+    """Both unit normals of ``d`` ``[..., 2]`` (stacked on a new axis -2) and whether ``d`` is not degenerate."""
+    length = d.norm(dim=-1, keepdim=True)
+    u = d / length.clamp_min(1e-9)
+    n = torch.stack([torch.stack([u[..., 1], -u[..., 0]], -1), torch.stack([-u[..., 1], u[..., 0]], -1)], -2)
+    return n, (length > 1e-9).squeeze(-1)
+
+
+def support_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float], keyframe: bool):
+    """``(n [..., 552, 2], b [..., 552])`` whose intersection is the support region of ``soles`` ``[..., 2, 3]``.
+    The 552 candidate normals: the soles' 8 edges, the 32 segments from a corner of one sole to a corner of the other
+    (the hull's edges) and the 512 segments from a vertex of a L + (1 - a) R to one of (1 - a) L + a R (the load
+    guard's edges). For each, b is the smaller of the two sets' support values, the hull's moved in by
+    ``COM_SAFETY_MARGIN``: an intersection of convex sets is the intersection of their supporting half-planes, and
+    moving a set in by a distance lowers each support value by it. The keyframe region moves in by
+    ``COM_DYNAMIC_RESERVE`` more. A degenerate candidate gets b = +inf."""
+    lead = soles.shape[:-2]
+    soles = soles.reshape(-1, 2, 3)
+    N, a = soles.shape[0], LOAD_GUARD_A
+    V = _sole_corners(soles, sole_box)                                   # [N, 2, 4, 2]
+    VL, VR = V[:, 0], V[:, 1]
+    c, s = torch.cos(soles[..., 2]), torch.sin(soles[..., 2])
+    ex, ey = torch.stack([c, s], -1), torch.stack([-s, c], -1)          # [N, 2, 2]
+    n_edge = torch.cat([ex, -ex, ey, -ey], 1)                           # [N, 8, 2]
+    ok_edge = torch.ones(N, 8, dtype=torch.bool, device=soles.device)
+    n_h, ok_h = _perp_unit((VR[:, None, :, :] - VL[:, :, None, :]).reshape(N, 16, 2))
+    n_h, ok_h = n_h.reshape(N, 32, 2), ok_h[:, :, None].expand(N, 16, 2).reshape(N, 32)
+    A_ = (a * VL[:, :, None, :] + (1 - a) * VR[:, None, :, :]).reshape(N, 16, 2)
+    B_ = ((1 - a) * VL[:, :, None, :] + a * VR[:, None, :, :]).reshape(N, 16, 2)
+    n_s, ok_s = _perp_unit((B_[:, None, :, :] - A_[:, :, None, :]).reshape(N, 256, 2))
+    n_s, ok_s = n_s.reshape(N, 512, 2), ok_s[:, :, None].expand(N, 256, 2).reshape(N, 512)
+    n = torch.cat([n_edge, n_h, n_s], 1)                                 # [N, 552, 2]
+    ok = torch.cat([ok_edge, ok_h, ok_s], 1)
+    # The two sole rectangles' support values along every normal.
+    hx, hy = sole_box[0] / 2, sole_box[1] / 2
+    h = ((n[:, None] * soles[:, :, None, :2]).sum(-1) + hx * (n[:, None] * ex[:, :, None]).sum(-1).abs()
+         + hy * (n[:, None] * ey[:, :, None]).sum(-1).abs())             # [N, 2, K]
+    hL, hR = h[:, 0], h[:, 1]
+    h_guard = torch.maximum(a * hL + (1 - a) * hR, (1 - a) * hL + a * hR)
+    b = torch.minimum(h_guard, torch.maximum(hL, hR) - COM_SAFETY_MARGIN) - (COM_DYNAMIC_RESERVE if keyframe else 0.0)
+    b = torch.where(ok, b, torch.full_like(b, float("inf")))
+    return n.reshape(*lead, -1, 2), b.reshape(*lead, -1)
+
+
+def support_region_sides(normals: torch.Tensor, bounds: torch.Tensor) -> torch.Tensor:
+    """``bounds`` ``[..., K]`` with ``+inf`` on every plane of ``(normals [..., K, 2], bounds)`` (unit normals,
+    ``n . p <= b``, as :func:`support_region_planes` gives them) that is not a side of their region: a side touches
+    the region along a segment of positive length. :func:`support_region_planes`' candidates bound the region, but
+    most lie outside it or touch it at a vertex only; the GN solve holds a plane as an equality, which on such a plane
+    drags the CoM out through a side (:func:`cutamp.optimization.ik.projection._balanced_step`'s ``region``).
+
+    On plane k's line ``p(t) = b_k n_k + t d_k``, ``d_k`` its normal turned +90 degrees, every other plane j leaves
+    ``t (n_k x n_j) <= b_j - b_k (n_k . n_j)``: a bound on t from above or below by the sign of the cross product, and
+    a parallel plane leaves the whole line or none of it. Plane k is a side where what is left is a segment of positive
+    length. Tolerances as :func:`physical_support_planes`' (``8 eps`` of the data's scale): on the cross product of
+    unit normals, and in metres on the finite bounds' largest magnitude. Exact duplicates of a side all stay finite.
+    Pairwise over planes: ``[..., K, K]`` per tensor."""
+    finite = bounds.isfinite()
+    b = torch.where(finite, bounds, 0.0)
+    eps = 8 * torch.finfo(normals.dtype).eps
+    tol = eps * b.abs().amax(-1, keepdim=True)                                       # [..., 1], metres
+    n_k, n_j = normals.unsqueeze(-2), normals.unsqueeze(-3)                          # [..., K, 1, 2], [..., 1, K, 2]
+    cross = n_k[..., 0] * n_j[..., 1] - n_k[..., 1] * n_j[..., 0]                   # [..., K, K]: d_k . n_j
+    room = bounds.unsqueeze(-2) - b.unsqueeze(-1) * (n_k * n_j).sum(-1)              # +inf where plane j has no bound
+    parallel = cross.abs() <= eps
+    t = room / torch.where(parallel, 1.0, cross)
+    hi = torch.where(cross > eps, t, torch.inf).amin(-1)
+    lo = torch.where(cross < -eps, t, -torch.inf).amax(-1)
+    shut = (parallel & (room < -tol.unsqueeze(-1))).any(-1)
+    return torch.where(finite & ~shut & (hi - lo > tol), bounds, torch.inf)

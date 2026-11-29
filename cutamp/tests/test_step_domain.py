@@ -4,7 +4,7 @@ from itertools import product
 
 import pytest
 
-from cutamp import t1_domain as domain
+from cutamp.domain import t1_domain as domain
 from cutamp.tests.conftest import skeleton_through
 
 
@@ -19,7 +19,7 @@ def scene(objects=("block",)):
 
 
 def expand(skeleton, gaps, initial, goal):
-    from cutamp.task_planning.insert_steps import with_steps
+    from cutamp.tests.conftest import with_steps
 
     return with_steps(skeleton, gaps, initial, goal)
 
@@ -37,7 +37,7 @@ def test_every_pick_and_place_order(pick, place):
     for op in plan:
         meta = op.operator.metadata
         if meta.action_type == "step":
-            side = 0 if meta.foot == "left" else 1
+            side = 0 if op.operator.name == "LeftStep" else 1
             pending += "LR"[side]
             assert op.arg("sole_from") == soles[side]
             assert op.arg("sole_planted") == soles[1 - side]

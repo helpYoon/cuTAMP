@@ -35,7 +35,7 @@ def test_widths_are_checked():
         action_4dof_to_mat4x4(torch.zeros(3, 7))
 
 
-def test_frame_pins_the_top_down_grasp():  # design 7.8's frame test, 5 cm block
+def test_frame_pins_the_top_down_grasp():  # the frame test, 5 cm block
     sv, T = load_sweep_volume(), get_t1_tool_from_ee()[LEFT_TOOL_FRAME].cpu()
     R = torch.tensor([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])  # columns: X_G = +y_obj (closing), Y_G = +x_obj, Z_G = -z_obj (down)
     obj_from_G = torch.eye(4)

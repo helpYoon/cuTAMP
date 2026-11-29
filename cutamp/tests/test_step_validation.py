@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_accuracy import LANDING_BUNDLE
+from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.step_validation import StepStateAdapter
 from cutamp.tests.conftest import needs_cuda
@@ -89,7 +89,7 @@ def test_source_sole_frames_and_observed_handoffs():
 def rollout_scene():
     from curobo.types import DeviceCfg
 
-    from cutamp.envs.utils import get_env_dir, load_env
+    from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.landing_predictor import LandingPredictor
     from cutamp.robots import load_t1_container
     from cutamp.tamp_world import TAMPWorld
@@ -128,7 +128,7 @@ def test_checked_hold_prepares_actual_home_without_instantaneous_pose_reset(roll
 @needs_cuda
 @torch.no_grad()
 def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
-    """A hold's ``tracking_ok`` (contact and drift) still decides the hold (2026-11-23 design 4.4)."""
+    """A hold's ``tracking_ok`` (contact and drift) still decides the hold."""
     from dataclasses import replace
 
     from cutamp.step_validation import validate_step_geometry
@@ -210,14 +210,12 @@ def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
 def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scene):
     from types import SimpleNamespace
 
-    from cutamp.com_polygon_cost import ComOverAchievedStanceCost, ComOverBasePolygonCostCfg
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
     _, _, world, _, _, _ = rollout_scene
     q = world.q_init
     s = q.new_tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
-    cfg = ComOverBasePolygonCostCfg(
-        weight=[1.0], device_cfg=world.device_cfg, half_extents=q.new_ones(2), base_link_name=world.model.support.link
-    )
+    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=world.device_cfg)
     cost = ComOverAchievedStanceCost(cfg, s, world.model.sole_box)
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=q.new_zeros(1, 1, 4)))
     before = (cost.normals.data_ptr(), cost.bounds.data_ptr())
@@ -233,10 +231,10 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
 @needs_cuda
 def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_landing(rollout_scene):
     from cutamp.config import TAMPConfiguration
-    from cutamp.motion_solver import _hand_poses
-    from cutamp.particle_initialization import IKTol
-    from cutamp.step_validation import SteppedMotion
-    from cutamp.t1_domain import LeftPick, LeftPlace
+    from cutamp.motion.motion_solver import _hand_poses
+    from cutamp.optimization.objective.judging import IKTol
+    from cutamp.motion.step_preview import SteppedMotion
+    from cutamp.domain.t1_domain import LeftPick, LeftPlace
     from cutamp.utils.common import mat4x4_to_grasp_7dof
 
     predictor, adapter, world, _, start, command = rollout_scene
@@ -267,7 +265,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
 @needs_cuda
 def test_selected_model_evidence_replays_synthetic_preparation_from_its_true_first_frame(rollout_scene):
     from cutamp.landing_predictor import prediction_precision
-    from cutamp.step_loop import _evidence, _take
+    from cutamp.optimization.loop.plan_result import _evidence, _take
 
     predictor, adapter, world, context, _, command = rollout_scene
     q = world.q_init.repeat(2, 1)

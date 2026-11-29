@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-import cutamp.motion_solver as ms
+import cutamp.motion.motion_solver as ms
 from cutamp.tests.conftest import BLOCKS_T1_ACTIONS, needs_cuda, needs_graspgenx, standing_skeleton
 
 
@@ -80,8 +80,8 @@ def test_plan_arm_to_conf_raises_on_failure(monkeypatch):
 
 def _sole_errors(world, q: torch.Tensor):
     """``([T, 2] m, [T, 2] rad)``: each sole's pose error at the confs ``q`` ``[T, dof]`` against the stance."""
-    from cutamp.com_polygon_cost import _fk_state
-    from cutamp.costs import curobo_pose_error
+    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.utils.common import curobo_pose_error
     ks = _fk_state(world, q)
     soles = torch.stack([ks.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
                          for f in world.model.sole_frames], dim=1)
@@ -99,9 +99,9 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     # retract one segment: 16 in skeleton order, each tagged with its op, phase and gripper event, and every straight
     # segment saved still on its line.
     import cutamp.scripts.run_cutamp as rc
-    from cutamp.com_polygon_cost import soles_planted
+    from cutamp.optimization.objective.balance import soles_planted
     from cutamp.config import TAMPConfiguration
-    from cutamp.envs.utils import get_env_dir, load_env, raise_surface_height
+    from cutamp.problem.utils import get_env_dir, load_env, raise_surface_height
     from cutamp.robots.t1 import REAL_LEGS
     from cutamp.tests.test_real_legs_motion import _actuated
 

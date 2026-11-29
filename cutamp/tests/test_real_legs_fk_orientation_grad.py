@@ -50,7 +50,7 @@ def _real_confs(real_plan, gen: torch.Generator) -> torch.Tensor:
 
 @needs_cuda
 def test_real_legs_rollout_rotation_gradients_match_finite_differences(real_world, real_plan):
-    from cutamp.rollout import RolloutFunction
+    from cutamp.optimization.loop.rollout import RolloutFunction
 
     skeleton, particles = real_plan
     rollout_fn = RolloutFunction(skeleton, real_world)
@@ -72,8 +72,8 @@ def test_real_legs_rollout_rotation_gradients_match_finite_differences(real_worl
 @needs_cuda
 def test_real_legs_com_gradient_matches_finite_differences(real_world, real_plan):
     # A sanity check: the CoM is a position, which cuRobo's FK backward gets right. All 33 joints move,
-    # the floating base's six among them, on the FK that the ComPolygon constraint differentiates.
-    from cutamp.com_polygon_cost import _fk_state
+    # the floating base's six among them, on the FK that the FunctionalStability constraint differentiates.
+    from cutamp.optimization.objective.balance import _fk_state
 
     gen = torch.Generator(device=real_world.device).manual_seed(0)
     q0 = _real_confs(real_plan, gen)

@@ -1,4 +1,4 @@
-"""The planning model as data (design 7.2, 7.4; calls 11, 12, 15): the real legs' layout, the support rectangles,
+"""The planning model as data: the real legs' layout, the load guard,
 and the blocks_t1 world on the real legs, standing on the home stance. The GPU tests share conftest's module-scoped
 ``real_world``: one world per module."""
 
@@ -10,7 +10,7 @@ import pytest
 import torch
 import yaml
 
-from cutamp.com_polygon_cost import LOAD_GUARD_A, support_rectangles
+from cutamp.optimization.objective.balance import LOAD_GUARD_A
 from cutamp.config import TAMPConfiguration
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.tests.conftest import link_kinematics, needs_cuda
@@ -138,12 +138,6 @@ def test_cli_defaults_to_predicted_motion_and_allows_keyframes(monkeypatch):
     assert not _cli_config(monkeypatch, "--no-motion_plan").curobo_plan
 
 
-def test_support_rectangles():
-    gate, key = support_rectangles((0.2249, 0.100), 0.10625, 0.1)
-    assert gate == pytest.approx((0.09245, 0.135)) and key == pytest.approx((0.08745, 0.130))
-    assert REAL_LEGS.support == ("stance", gate, key)
-
-
 def test_load_guard_is_the_hull_of_its_32_sums():
     # Design 7.4: S_a = conv(a F_L + (1 - a) F_R  u  (1 - a) F_L + a F_R), over the two soles' corners.
     from scipy.spatial import ConvexHull
@@ -194,7 +188,7 @@ def test_home_clears_itself(real_world):
     kin, home = real_world.kinematics, _home(real_world)
     body = yaml.safe_load((T1_29DOF / "t1_29dof_spheres.yml").read_text())["collision_spheres"]
     assert _fk(kin, home).robot_spheres.shape[-2] == sum(map(len, body.values())) + 12  # 6 slots per attached object
-    assert _self_collision(kin, home) == 0.0  # the gripper clears the thighs (call 11)
+    assert _self_collision(kin, home) == 0.0  # the gripper clears the thighs
     gap = _leg_gap(kin, home)
     assert abs(gap - 0.0785) <= 0.005, gap  # gap between the facing feet's spheres at home (the thighs' is 0.092)
     crossed = hips_crossed(real_world)
@@ -280,7 +274,9 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
     soft = _yaml_soft_limits()
     for joint, (lo, hi) in REAL_LEGS.envelope.joint_ranges.items():
         soft[joint] = (max(soft[joint][0], lo), min(soft[joint][1], hi))
-    planner = get_t1_motion_planner(REAL_LEGS, real_world.world_cfg, use_cuda_graph=False)
+    s = real_world.stance_soles
+    soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
+    planner = get_t1_motion_planner(REAL_LEGS, real_world.world_cfg, use_cuda_graph=False, initial_soles=soles)
     builds = {"kinematics": real_world.kinematics, "kinematics_jac": real_world.kinematics_jac,
               "planner": planner.kinematics}
     for what, kin in builds.items():

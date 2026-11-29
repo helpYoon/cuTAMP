@@ -9,7 +9,7 @@ from cutamp.tests.conftest import needs_cuda
 @needs_cuda
 def test_real_legs_report_on_a_still_home_plan(tmp_path):
     # real_legs_report on a raw plan of two still segments at home: cuRobo's torques with the floor's push give
-    # design 7.4a's feet-on-the-floor statics (knees -4.57, ankle pitches +3.92 N m), the soles sit on the stance,
+    # the feet-on-the-floor statics (knees -4.57, ankle pitches +3.92 N m), the soles sit on the stance,
     # the Trunk's tilt is home's, and the margins come from overall_metrics. A plan of another schema beside it is
     # not a real-leg one.
     import pickle

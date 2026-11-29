@@ -43,7 +43,7 @@ def test_phase_checks_use_each_rows_deadline_and_ignore_padded_ticks():
 def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
     from types import SimpleNamespace
 
-    from cutamp.landing_predictor import LandingPredictor, LandingState, _intended_pair
+    from cutamp.landing_predictor import LandingPredictor, LandingState, intended_pair
 
     # Introduce 1.2 cm forward error on each swinging sole. R's second command
     # uses the achieved L foot, so the final world error accumulates to 2.4 cm.
@@ -54,7 +54,7 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
 
         def _step(self, state, side, command, hold_ticks):
             assert hold_ticks == (0 if side == 0 else self.hold_ticks)
-            issued = _intended_pair(state.tensors[0], side, command)
+            issued = intended_pair(state.tensors[0], side, command)
             achieved = issued.clone()
             achieved[:, side, 0] += 0.012
             xy, yaw, good = landing_errors(achieved, issued)

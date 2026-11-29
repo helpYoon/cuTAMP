@@ -10,7 +10,7 @@ import torch
 
 from cutamp.config import TAMPConfiguration
 from cutamp.tests.conftest import (
-    SpyVis, assert_bitwise, clone_particles, needs_cuda, plan_info, run_optimizer, step_outputs, twin_body,
+    SpyVis, assert_bitwise, clone_particles, needs_cuda, run_optimizer, step_outputs, twin_body,
     zero_step_plan,
 )
 
@@ -38,7 +38,7 @@ def _head_per_object_sum(x: torch.Tensor, counts: Tuple[int, ...]) -> torch.Tens
     return torch.stack([block.sum(-1) for block in x.split(counts, dim=1)], dim=1)
 
 
-# com_polygon_cost._fk_state as 447dae3 committed it, frozen: it keeps the identity reorder get_active_js.
+# balance._fk_state as 447dae3 committed it, frozen: it keeps the identity reorder get_active_js.
 def _head_fk_state(world, q_batch: torch.Tensor, kin=None):
     from curobo.types import JointState
     kin = world.kinematics if kin is None else kin
@@ -56,8 +56,8 @@ def _head_math(world):
     dense overlap is production's own, unpatched. Yields the shared :class:`_ResetFK`."""
     shared = _ResetFK(world.kinematics)
     with mock.patch.object(world, "site_kinematics", lambda name: shared), \
-            mock.patch("cutamp.cost_function._per_object_sum", _head_per_object_sum), \
-            mock.patch("cutamp.com_polygon_cost._fk_state", _head_fk_state):
+            mock.patch("cutamp.optimization.objective.cost_function._per_object_sum", _head_per_object_sum), \
+            mock.patch("cutamp.optimization.objective.balance._fk_state", _head_fk_state):
         yield shared
 
 
@@ -65,7 +65,7 @@ def _head_step(particles, steps, rollout_fn, cost_fn, cost_reducer, get_mask, co
                params: List[str], masks: Dict[str, torch.Tensor]) -> dict:
     """One Adam step as HEAD's loop runs it, with the plan's put-back before and hand-on after (``steps``), as
     :func:`step_outputs`; ``params`` names the optimized particles."""
-    from cutamp.conf_locking import apply_grad_masks
+    from cutamp.optimization.loop.conf_locking import apply_grad_masks
 
     steps.put_back(particles)
     rollout = rollout_fn(particles)
@@ -109,7 +109,7 @@ def _site_ptrs(world) -> dict:
 def _install_lockstep(monkeypatch, world) -> List[tuple]:
     """Check every ``_StepBody`` call at float32 tolerance against its twin and against :func:`_head_step` under
     :func:`_head_math`. Returns ``(names, outputs, site ptrs)`` per step."""
-    import cutamp.optimize_plan as optimize_plan
+    import cutamp.optimization.loop.adam_loop as optimize_plan
     from curobo.kinematics import Kinematics
 
     orig, orig_fk = optimize_plan._StepBody.__call__, Kinematics.compute_kinematics
@@ -132,9 +132,9 @@ def _install_lockstep(monkeypatch, world) -> List[tuple]:
         masks = {name_of[i]: m for i, m in self.grad_masks.items()}
         with _head_math(world) as shared:
             ref, ref_sites = site_fk(lambda: _head_step(
-                clone_particles(self.particles), self.steps, self.rollout_fn, self.cost_fn, self.cost_reducer,
+                clone_particles(self.particles), self.plan, self.plan.rollout_fn, self.plan, self.cost_reducer,
                 self.get_mask,
-                self.consider_types, names, masks))
+                optimize_plan.ADAM_CONSIDER_TYPES, names, masks))
         twin = twin_body(self)
         again, twin_sites = site_fk(lambda: step_outputs(*orig(twin), twin.params))
         (packed, vis), n_sites = site_fk(lambda: orig(self))
@@ -162,7 +162,7 @@ def test_step_lockstep_vs_head(real_world, monkeypatch):
     plan = zero_step_plan(world, num_opt_steps=50, early_stop_patience=0, cuda_graphs=False, enable_visualizer=False)
     steps = _install_lockstep(monkeypatch, world)
     # Not the no-op Visualizer, so the body returns vis and each step compares costs, mask and values too.
-    run_optimizer(plan_info(plan), plan.config, visualizer=SpyVis(plan.config))
+    run_optimizer(plan, plan.config, visualizer=SpyVis(plan.config))
     assert len(steps) == 50
     ptrs = [p for _, _, p in steps]
     assert {"rollout", "com", "config"} <= ptrs[0].keys()
@@ -176,7 +176,7 @@ def test_step_lockstep_vs_head(real_world, monkeypatch):
 def test_frozen_sum_matches_production(real_world, real_plan):
     # Dense inputs at the run's layouts and two more: production's goal_in_xy sum
     # equals the frozen copy bitwise, forward and grad with respect to x.
-    from cutamp.cost_function import CostFunction, _per_object_sum
+    from cutamp.optimization.objective.cost_function import CostFunction, _per_object_sum
 
     world, (skeleton, _) = real_world, real_plan
     layouts = CostFunction(skeleton, world, TAMPConfiguration(num_particles=64)

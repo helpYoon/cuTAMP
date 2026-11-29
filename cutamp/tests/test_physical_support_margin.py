@@ -1,13 +1,12 @@
 """Physical sole hull distances and comfort at a manipulation keyframe."""
 
 import math
-import sys
 
 import pytest
 import torch
 
-from cutamp.com_polygon_cost import physical_support_margin
-from cutamp.config import TAMPConfiguration, validate_tamp_config
+from cutamp.optimization.objective.balance import physical_support_margin
+from cutamp.config import TAMPConfiguration
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -65,28 +64,11 @@ def test_coincident_soles_and_invalid_rows():
     assert not (margin[1] >= 0)
 
 
-@pytest.mark.parametrize("threshold", [-.01, math.nan, math.inf, -math.inf])
-def test_comfort_margin_must_be_finite_and_nonnegative(threshold):
-    with pytest.raises(ValueError, match="com_comfort_margin_m"):
-        validate_tamp_config(TAMPConfiguration(com_comfort_margin_m=threshold))
-
-
-def test_cli_forwards_physical_margin_in_meters(monkeypatch):
-    from cutamp.scripts import run_cutamp as cli
-    assert TAMPConfiguration().com_comfort_margin_m == .05
-    validate_tamp_config(TAMPConfiguration(com_comfort_margin_m=0.))
-    seen = []
-    monkeypatch.setattr(sys, "argv", ["cutamp-demo", "--com_comfort_margin_m", ".036"])
-    monkeypatch.setattr(cli, "cutamp_demo", lambda env, config, **kw: seen.append(config))
-    cli.entrypoint()
-    assert seen[0].com_comfort_margin_m == .036
-
-
 @pytest.mark.parametrize("component", ["cost", "rollout"])
 def test_fixed_stance_evaluator_rejects_a_manually_inserted_step(component):
-    from cutamp.cost_function import CostFunction
-    from cutamp.rollout import RolloutFunction
-    from cutamp.t1_domain import LeftStep
+    from cutamp.optimization.objective.cost_function import CostFunction
+    from cutamp.optimization.loop.rollout import RolloutFunction
+    from cutamp.domain.t1_domain import LeftStep
 
     step = LeftStep.ground({p.name: p.name for p in LeftStep.parameters})
     with pytest.raises(NotImplementedError, match="LeftStep.*achieved sole"):
@@ -102,14 +84,14 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
 
     from curobo.types import DeviceCfg
 
-    from cutamp.cost_function import CostFunction
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.envs.utils import get_env_dir, load_env
+    from cutamp.optimization.objective.cost_function import CostFunction
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_t1_container
     from cutamp.robots.t1 import REAL_LEGS
-    from cutamp.rollout import RolloutFunction
+    from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult
-    from cutamp.t1_domain import LeftPick, LeftPlace, RightPick
+    from cutamp.domain.t1_domain import LeftPick, LeftPlace, RightPick
     from cutamp.tamp_world import TAMPWorld
     from cutamp.tests.conftest import default_checker, fixed_stances
 
@@ -135,9 +117,10 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     rollout = RolloutFunction(skeleton, world)(particles)
     cost_fn = CostFunction(skeleton, world, TAMPConfiguration())
     costs = cost_fn(rollout, particles, achieved_stances=fixed_stances(world, particles))
-    comfort = {"ComComfort": costs["ComComfort"]}
+    comfort = {"FunctionalStability": costs["FunctionalStability"]}
     checker = default_checker()
-    mask = checker.get_full_mask(comfort)["ComComfort"]["margin_shortfall_squared"]
+    masks = checker.get_full_mask(comfort)["FunctionalStability"]
+    mask = torch.stack([masks[name] for name in wrist_confs], 1)
     assert mask.tolist() == [[True, True, True], [False, True, True],
                              [True, False, True], [True, True, False]]
     assert checker.get_mask(comfort).tolist() == [True, False, False, False]

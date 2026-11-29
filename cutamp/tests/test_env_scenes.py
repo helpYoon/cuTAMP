@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 import yaml
 
-from cutamp.constraint_checker import ConstraintChecker
-from cutamp.cost_reduction import CostReducer
-from cutamp.envs.utils import (
+from cutamp.optimization.objective.judging import ConstraintChecker
+from cutamp.optimization.objective.judging import CostReducer
+from cutamp.problem.utils import (
     TABLE_THICKNESS,
     get_env_dict,
     get_env_dir,
@@ -16,7 +16,7 @@ from cutamp.envs.utils import (
     resolve_env_path,
 )
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.task_planning.constraints import StablePlacement
+from cutamp.domain.constraints import StablePlacement
 
 BLOCKS = os.path.join(get_env_dir(), "blocks_t1.yml")
 

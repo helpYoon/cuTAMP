@@ -14,8 +14,8 @@ from pathlib import Path
 import yaml
 
 from cutamp.config import TAMPConfiguration
-from cutamp.envs import TAMPEnvironment
-from cutamp.envs.utils import get_env_dict
+from cutamp.problem import TAMPEnvironment
+from cutamp.problem.utils import get_env_dict
 
 _log = logging.getLogger(__name__)
 

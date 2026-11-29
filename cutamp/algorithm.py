@@ -21,14 +21,14 @@ import torch
 from curobo.types import DeviceCfg
 
 from cutamp.config import TAMPConfiguration, validate_tamp_config
-from cutamp.constraint_checker import ConstraintChecker
-from cutamp.cost_reduction import CostReducer
-from cutamp.envs.utils import TAMPEnvironment
+from cutamp.optimization.objective.judging import ConstraintChecker
+from cutamp.optimization.objective.judging import CostReducer
+from cutamp.problem.utils import TAMPEnvironment
 from cutamp.experiment_logger import ExperimentLogger
-from cutamp.grasps import grasp_sets, start_sampler_load, wait_for_sampler_load
-from cutamp.motion_solver import play_curobo_motion
+from cutamp.sampling.grasps import grasp_sets, start_sampler_load, wait_for_sampler_load
+from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import REAL_LEGS, load_t1_container
-from cutamp.t1_domain import all_t1_operators
+from cutamp.domain.t1_domain import all_t1_operators
 from cutamp.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import file_version
@@ -39,26 +39,6 @@ _log = logging.getLogger(__name__)
 # setup_cutamp freezes the heap. Unfrozen at exit, the interpreter's collection before module teardown frees what frozen
 # garbage still holds: a MotionPlanner, whose __del__ raises ImportError ("Exception ignored") once teardown has begun.
 atexit.register(gc.unfreeze)
-
-
-def grasp_group_order(pool_idx, soft, all_hi, tilt, travel, margin, n: int) -> List[int]:
-    """Try order, as positions into the ``s`` satisfying particles, of ``pool_idx`` ``[s, P]`` (each particle's pool
-    row per pick); ``soft``, ``all_hi``, ``tilt``, ``travel`` and ``margin`` are ``[s]``. A group is the particles with
-    equal ``pool_idx`` rows, ordered inside by ``(soft, position)``. Groups go by their first particle's
-    ``(not all_hi, tilt, travel, -margin)``, then by ``tuple(pool_idx)``. The tries are every group's first particle in
-    that order, then every group's second, and so on, cut to ``n`` (G7, G8)."""
-    soft, hi, tilt, travel, margin = (t.tolist() for t in (soft, all_hi, tilt, travel, margin))
-    groups = {}
-    for i, row in enumerate(pool_idx.tolist()):
-        groups.setdefault(tuple(row), []).append(i)
-    ranked = []
-    for row, members in groups.items():
-        members.sort(key=lambda i: (soft[i], i))
-        f = members[0]
-        ranked.append(((not hi[f], tilt[f], travel[f], -margin[f]), row, members))
-    ranked.sort(key=lambda g: g[:2])
-    rounds = max(len(g[2]) for g in ranked)
-    return [g[2][r] for r in range(rounds) for g in ranked if r < len(g[2])][:n]
 
 
 def ungrasped(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> list:
@@ -153,7 +133,7 @@ _PREDICTOR_CACHE = local()  # A captured graph's mutable replay buffers belong t
 
 
 def _load_predictor(config):
-    from cutamp.landing_accuracy import LANDING_BUNDLE
+    from cutamp.landing_predictor import LANDING_BUNDLE
     from cutamp.landing_predictor import LandingPredictor
 
     path = LANDING_BUNDLE
@@ -172,20 +152,25 @@ def _load_predictor(config):
     return predictor
 
 
-def _refine_step_schedule(proposal, world, config, *args, **kwargs):
-    from cutamp.step_ik import stance_ik_graphs
-    from cutamp.step_loop import refine_stepped_plan
+def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, predictor, timer, visualizer, deadline):
+    """A proposed plan through the optimization and, with ``curobo_plan``, the arm-motion check on its valid rows."""
+    from cutamp.optimization.loop.plan_optimization import optimize_plan
+    from cutamp.motion.step_preview import check_arm_motion
 
-    with stance_ik_graphs(config.cuda_graphs):
-        return refine_stepped_plan(proposal, world, config, *args, **kwargs)
+    result = optimize_plan(proposal, world, config, reducer, checker, inputs=inputs, predictor=predictor, timer=timer,
+                           visualizer=visualizer, deadline=deadline)
+    if config.curobo_plan and result.rows:
+        result.diagnostics.update(
+            check_arm_motion(result.rows, proposal.skeleton, world, config, checker, timer=timer, deadline=deadline))
+    return result
 
 
 def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs):
     start = monotonic()
-    from cutamp.step_planner import StepInputs, StepResult, furthest_endpoint
+    from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, furthest_endpoint
 
     validate_tamp_config(config)
-    inputs = inputs if inputs is not None else StepInputs()
+    inputs = inputs if inputs is not None else PlanInputs()
     predictor = None
     if (getattr(env, "robot_start", "home") == "synthetic_standing"
             and q_init is None and inputs.initial_state is None):
@@ -210,7 +195,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         from cutamp.task_planning.landing_options import load_landing_options
 
         load_start = monotonic()
-        options, cache_info = load_landing_options(config, applicable=inputs.matches_accuracy_context(config.step_lag))
+        options, cache_info = load_landing_options()
         metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start)
         if deadline is not None and monotonic() >= deadline:
             return
@@ -245,12 +230,9 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
     if config.curobo_plan:
         metrics.update(motion_plan_success=False, motion_plan_failures=[], motion_plan_attempts=0)
     incumbent = None
-    center_first = config.com_center_weight != 0
 
     def plan_key(row, step_count):
-        if center_first:
-            return row.max_center_distance_m, step_count, row.effort
-        return 0.0, step_count, row.soft_cost
+        return row.max_center_distance_m, step_count, row.soft_cost
 
     winning_motion = None
     winning_evidence = None
@@ -292,24 +274,9 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             "rank_seconds": monotonic() - rank_start,
         }
         attempt["arm_approach_m"] = proposal.arm_approach_m
-        distances = [e.distance_m for e in proposal.schedule.edges]
-        attempt["missing_reach_evidence"] = None in distances
-        worst_gap = max((distance for distance in distances if distance is not None), default=0.)
-        attempt["search_priority"] = [proposal.arm_approach_m + worst_gap, *proposal.cost]
-        attempt["gaps"] = [
-            {
-                "incoming_soles": incoming if i == 0 else proposal.schedule.edges[i - 1].soles,
-                "commands": e.commands,
-                "outgoing_soles": e.soles,
-                "posture": e.posture,
-                "distance_m": e.distance_m,
-                "accuracy": e.accuracy,
-                "passes": e.passes,
-                "trials": e.trials,
-                "cost": e.cost,
-            }
-            for i, e in enumerate(proposal.schedule.edges)
-        ]
+        attempt["map_reaches"] = list(proposal.reach)  # per pick and place: False without a map answer
+        attempt["missing_reach_evidence"] = not all(proposal.reach)
+        attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
         metrics["step_attempts"].append(attempt)
         # Every plan, with or without steps, runs the stepped route, which needs the landing model.
         if predictor is None and unavailable is None:
@@ -318,7 +285,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
                 unavailable = str(e)
         if unavailable is not None:
-            result = StepResult([], None, "unavailable", unavailable)
+            result = PlanResult([], None, "unavailable", unavailable)
         else:
             if deadline is not None and monotonic() >= deadline:
                 attempt["status"] = "budget_exhausted"
@@ -359,18 +326,12 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         if not accepted:
             if result.rows:
                 # Keep evidence for a feasible model prediction whose subsequent motion was unavailable.
-                if center_first:  # picked as the accepted rows are, below
-                    best_model = min(result.rows, key=lambda row: row.order)
-                else:
-                    best_model = min(result.rows, key=lambda row: plan_key(row, proposal.step_count))
+                best_model = min(result.rows, key=lambda row: row.order)  # picked as the accepted rows are, below
                 attempt["particle_candidate"] = dict(
                     best_model.metrics, row_index=best_model.index, soft_cost=best_model.soft_cost
                 )
             continue
-        if center_first:  # within a task plan: 2026-11-23 design 4.5
-            row = min(accepted, key=lambda r: r.order)
-        else:
-            row = min(accepted, key=lambda r: plan_key(r, proposal.step_count))
+        row = min(accepted, key=lambda r: r.order)  # within a task plan
         key = plan_key(row, proposal.step_count)
         if incumbent is None or key < incumbent:
             if incumbent is None:
@@ -383,8 +344,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
                 for name, value in row.particle.items()
             }
             selected_metrics = dict(row.metrics)
-            if center_first:
-                selected_metrics["max_center_distance_m"] = row.max_center_distance_m
+            selected_metrics["max_center_distance_m"] = row.max_center_distance_m
             if "best_com_margin" in selected_metrics:
                 selected_metrics.setdefault("min_com_margin_m", selected_metrics["best_com_margin"])
             status = result.status
@@ -422,6 +382,6 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
     metrics["elapsed_s"] = monotonic() - start
     logger.log_dict("overall_metrics", metrics)
     logger.log_dict("timer_metrics", timer.get_summaries())
-    if center_first and winning_motion is not None:
+    if winning_motion is not None:
         play_curobo_motion(world, winning_motion, visualizer)
     return winning_motion, metrics["num_satisfying_final"], metrics

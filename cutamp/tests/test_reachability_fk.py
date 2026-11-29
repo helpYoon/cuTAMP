@@ -5,7 +5,7 @@ from cutamp.tests.conftest import needs_cuda
 
 @needs_cuda
 def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
-    from cutamp.reachability_fk import T1MapSampler
+    from cutamp.utils.reachability_fk import T1MapSampler
 
     sampler = T1MapSampler(samples=128, seed=3)
     soles = sampler.home_soles.copy()
@@ -15,7 +15,7 @@ def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
     assert "standing" in left and len(left) > 1
     heights = {}
     for posture, batch in left.items():
-        assert batch["margin"].min() >= .05
+        assert batch["margin"].min() >= 0  # inside the functional stability region
         q = sampler.cfg.to_device(batch["q"][0])
         state = sampler._fk(sampler.kin, q)
         np.testing.assert_allclose(sampler._contact(state, "left")[0].cpu(), batch["points"][0], atol=1e-5)
@@ -27,7 +27,7 @@ def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
 
 @needs_cuda
 def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
-    from cutamp.reachability_fk import T1MapSampler, _sole_transforms
+    from cutamp.utils.reachability_fk import T1MapSampler, _sole_transforms
 
     sampler = T1MapSampler(samples=16384, seed=7)
     center = np.array([.30, .18, .025])
@@ -45,7 +45,7 @@ def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
             np.testing.assert_allclose(sampler._feet(state)[0].cpu(), goals, atol=3e-4)
             spheres = state.robot_spheres
             assert (spheres[..., 2] - spheres[..., 3]).min() >= 0
-            assert batch["margin"][i] >= .05
+            assert batch["margin"][i] >= 0
             return
     raise AssertionError("No actual left-hand sample inside the 5 cm cube resting on the floor")
 
@@ -54,7 +54,7 @@ def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
 def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(monkeypatch):
     import torch
 
-    from cutamp.reachability_fk import T1MapSampler
+    from cutamp.utils.reachability_fk import T1MapSampler
 
     sampler = T1MapSampler(samples=2, seed=7)
     q = sampler.home.copy()

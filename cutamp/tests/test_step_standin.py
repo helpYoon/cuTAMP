@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from cutamp.stance import abs_pose, rel_pose
-from cutamp.step_refresh import StandIn
+from cutamp.optimization.loop.step_refresh import StandIn
 
 N = 3
 
@@ -63,7 +63,8 @@ def test_gradient_reaches_every_gaps_commands():
     assert g_first.abs().sum() > 0 and g_third.abs().sum() > 0
 
 
-from cutamp.step_refresh import as_commanded, command_rows
+from cutamp.optimization.loop.step_refresh import command_rows
+from cutamp.tests.conftest import as_commanded
 
 
 def test_rows_rise_outside_the_set_and_have_a_slope():
@@ -92,29 +93,7 @@ def test_the_rows_do_not_compare_the_landing_with_the_command():
     assert not any("precision" in key for key in rows) and all((v == 0).all() for v in rows.values())
 
 
-from cutamp.reachability import _rectangle_separation
-from cutamp.step_refresh import feet_clear, grid_commands
-
-
-def test_the_grid_is_the_half_foot_lattice_inside_the_limit():
-    half = np.array([0.224868, 0.10]) / 2  # the reach map's sole_box_m
-    grid = grid_commands(half, 0.2125)
-    assert grid.dtype == torch.float64 and grid.shape == (94, 3)
-    xs, ys, turns = (sorted({round(v, 9) for v in grid[:, a].tolist()}) for a in range(3))
-    assert xs == [round(k * 0.112434, 9) for k in (-2, -1, 0, 1, 2)]
-    assert ys == [round(0.1625 + 0.05 * k, 9) for k in range(7)]
-    assert turns == [0.0, round(math.radians(25), 9), round(math.radians(50), 9)]
-    full = {(round(x, 9), round(y, 9), round(t, 9)) for x in xs for y in ys for t in turns}
-    kept = {tuple(round(v, 9) for v in row) for row in grid.tolist()}
-    # Most of the narrowest stance and the sharpest turn at the next width: 6 more than the step set refused before
-    # the shanks' and feet's spheres were fitted (2026-11-26).
-    refused = {(x, 0.1625, t) for x in (-0.112434, 0.0, 0.112434) for t in (0, 25, 50)} - {(-0.112434, 0.1625, 25)}
-    refused |= {(0.224868, 0.1625, 50), (0.0, 0.2125, 50), (0.112434, 0.2125, 50)}
-    refused = {(round(x, 9), y, round(math.radians(t), 9)) for x, y, t in refused}
-    assert full - kept == refused
-    for x, y, t in grid.tolist():  # apply_command's static test (reachability.py:80-85) holds for every kept command
-        assert -0.33 <= x <= 0.33 and 0.14 <= y <= 0.48 and math.radians(-20) <= t <= math.radians(50)
-        assert _rectangle_separation([x, y], np.array([0.112434, 0.05]), np.array([0.112434, 0.05]), t) >= 0.02
+from cutamp.sampling.steps import feet_clear
 
 
 def test_feet_clear_follows_the_refresh_rule():
@@ -140,13 +119,20 @@ def test_feet_clear_follows_the_refresh_rule():
 
 import pytest
 
-from cutamp import step_refresh
-from cutamp.landing_predictor import _intended_pair
+from cutamp.landing_predictor import intended_pair
 from cutamp.stance import STEP_TRAVEL
 from cutamp.step_bound import planner_step_bound, travel
-from cutamp.step_refresh import NoStartingPath, draw_grid_paths
+from cutamp.sampling.steps import NoStartingPath
+from cutamp.sampling.steps import draw_step_paths as _draw_step_paths
+from cutamp.stance import STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
 
 FOOT_HALF = torch.tensor([0.1124, 0.05, 0.0218], dtype=torch.float64)
+
+
+def draw_step_paths(orders, inc, seed, *args, **kwargs):
+    """The sampler's draw after seeding torch's generators with ``seed``."""
+    torch.manual_seed(seed)
+    return _draw_step_paths(orders, inc, *args, **kwargs)
 
 
 def pad_at(n, xy, half):
@@ -171,7 +157,7 @@ def legal64(orders, inc, draws):
             t = travel(rel_pose(before[:, 1 - side], before[:, side]), c)
             left = torch.full((len(c),), side == 0)
             ok &= bool(((bound.g(c, left) <= 0) & (t >= STEP_TRAVEL[0]) & (t <= STEP_TRAVEL[1])).all())
-            before = _intended_pair(before, side, c)
+            before = intended_pair(before, side, c)
     return ok
 
 
@@ -187,107 +173,105 @@ def landings(orders, inc, draws):
     return torch.stack([after[j][:, k, "LR".index(f)] for j, order in enumerate(orders) for k, f in enumerate(order)], 1)
 
 
-def near_grid(draws, grid):
-    """Every command, as its left-swing equivalent (a right swing's y is negative), within half a cell of some grid row
-    on every axis (+1e-6)."""
-    half = torch.stack([grid[:, a].unique().diff().min() for a in range(3)]) / 2 + 1e-6
+def in_trained_range(draws):
+    """Every command, as its left-swing equivalent (a right swing's y is negative), inside the controller's trained
+    range on every axis."""
     u = torch.cat([d.reshape(-1, 3) for d in draws if d is not None]).double()
     u = torch.where(u[:, 1:2] < 0, u * torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64), u)
-    return bool(((u[:, None] - grid[None]).abs() <= half).all(-1).any(-1).all())
+    lo = torch.tensor([-STEP_X_MAX, STEP_Y_RANGE[0], STEP_YAW_RANGE[0]], dtype=torch.float64) - 1e-6
+    hi = torch.tensor([STEP_X_MAX, STEP_Y_RANGE[1], STEP_YAW_RANGE[1]], dtype=torch.float64) + 1e-6
+    return bool(((u >= lo) & (u <= hi)).all())
 
 
-def test_grid_paths_pass_their_tests_and_repeat():
+def lands_near(pairs, target, slack=0.03):
+    """Per pair, whether its left sole lands within ``slack`` metres of ``target`` (x, y) on both axes."""
+    return (np.abs(pairs[:, 0, :2] - target) < slack).all(1)
+
+
+def test_paths_pass_their_tests_and_repeat():
     orders, inc = ("LR", "", "R"), incoming().repeat(22, 1, 1)[:64].double()
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)  # incoming()'s soles stand 0.2 m apart
     pad = pad_at(64, (0.25, 0.35), (0.06, 0.06))
     reach = [lambda p: p[:, :, 0].mean(1) > 0.05, None, lambda p: p[:, :, 0].mean(1) > 0.10]
-    draw = lambda **kw: draw_grid_paths(orders, inc, torch.Generator().manual_seed(0), grid, reach, [pad, None, pad],
+    draw = lambda **kw: draw_step_paths(orders, inc, 0, reach, [pad, None, pad],
                                         FOOT_HALF, **kw)
     draws, info = draw()
     assert draws[1] is None and draws[0].shape == (64, 2, 3) and draws[2].shape == (64, 1, 3)
-    assert draws[0].dtype == torch.float32 and (info["rounds"], info["own"], info["reached"]) == (1, 64, True)
-    assert info["noisy"] > 0
+    assert draws[0].dtype == torch.float32 and info["own"] == 64 and info["reached"] and info["rounds"] >= 1
     assert (draws[0][:, 0, 1] > 0).all() and (draws[0][:, 1, 1] < 0).all()  # a right swing is the mirror image
-    assert legal64(orders, inc, draws) and near_grid(draws, grid)
+    assert legal64(orders, inc, draws) and in_trained_range(draws)
     ends = end_pairs(orders, inc, draws)
     assert reach[0](ends[0]).all() and reach[2](ends[2]).all()
     assert feet_clear(landings(orders, inc, draws), pad[0], pad[1], FOOT_HALF).all()
     again, _ = draw(deadline=monotonic() + 3600.0)  # a deadline far ahead changes nothing
     assert all(torch.equal(a, b) for a, b in zip(draws, again) if a is not None)
-    assert draws[0][:, 0, 0].std() > 0.05  # spread over the grid, not one path
+    assert draws[0][:, 0, 0].std() > 0.05  # spread over the range, not one path
+    assert len({tuple(row) for row in draws[0][:, 0].tolist()}) == 64  # every particle its own draw
 
 
 def test_rounds_stop_at_the_first_dry_round_and_share_paths():
-    inc, grid = incoming()[:1].repeat(16, 1, 1).double(), grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
-    calls, target = [], inc[0, 1].numpy() + [0.224868, 0.35, 0.0]  # from the planted right sole, as float32 put it
-    def one_path_once(pairs):  # passes only the landing of grid command (0.224868, 0.35, 0), and only in its first call
+    inc = incoming()[:1].repeat(16, 1, 1).double()
+    calls, target = [], inc[0, 1, :2].numpy() + [0.22, 0.35]  # a spot ahead of the planted right sole
+    def one_spot_once(pairs):  # passes only landings near the spot, and only in its first call
         calls.append(len(pairs))
-        hit = (np.abs(pairs[:, 0] - target) < 1e-9).all(1)
-        return hit & (len(calls) == 1)
-    draws, info = draw_grid_paths(("L",), inc, torch.Generator().manual_seed(0), grid, [one_path_once], [None], FOOT_HALF)
-    assert info["rounds"] == 2 and 0 < info["own"] < 16 and info["reached"] and info["noisy"] == 0
-    assert torch.allclose(draws[0], torch.tensor([0.224868, 0.35, 0.0]).expand(16, 1, 3))
+        return lands_near(pairs, target) & (len(calls) == 1)
+    draws, info = draw_step_paths(("L",), inc, 0, [one_spot_once], [None], FOOT_HALF)
+    assert info["rounds"] == 2 and 0 < info["own"] < 16 and info["reached"]
+    assert lands_near(end_pairs(("L",), inc, draws)[0], target).all()  # the rest took a kept path
+    assert len({tuple(row) for row in draws[0][:, 0].tolist()}) == info["own"]
 
 
 def test_a_shared_path_passes_the_receivers_own_tests():
-    inc, grid = incoming()[:1].repeat(16, 1, 1).double(), grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
-    far, near = inc[0, 1].numpy() + [0.224868, 0.35, 0.0], inc[0, 1].numpy() + [0.0, 0.35, 0.0]  # landings of 2 commands
+    inc = incoming()[:1].repeat(16, 1, 1).double()
+    far, near = inc[0, 1, :2].numpy() + [0.22, 0.35], inc[0, 1, :2].numpy() + [0.0, 0.35]  # two spots to land on
     scene = pad_at(16, (5.0, 5.0), (0.03, 0.03))
-    scene[0][8:, 0, :2, 3] = torch.from_numpy(far[:2])  # particles 8-15 have a pad where the far command lands
+    scene[0][8:, 0, :2, 3] = torch.from_numpy(far)  # particles 8-15 have a pad at the far spot
     calls = []
-    def two_paths_but_round_two(pairs):  # passes the two landings, except in its second call: round 2 is dry
+    def two_spots_but_round_two(pairs):  # passes the two spots, except in its second call: round 2 is dry
         calls.append(len(pairs))
-        hit = (np.abs(pairs[:, 0] - far) < 1e-9).all(1) | (np.abs(pairs[:, 0] - near) < 1e-9).all(1)
-        return hit & (len(calls) != 2)
-    draws, info = draw_grid_paths(("L",), inc, torch.Generator().manual_seed(1), grid, [two_paths_but_round_two],
-                                  [scene], FOOT_HALF)
-    assert info["rounds"] == 2 and 0 < info["own"] < 16 and info["noisy"] == 0
+        return (lands_near(pairs, far) | lands_near(pairs, near)) & (len(calls) != 2)
+    draws, info = draw_step_paths(("L",), inc, 1, [two_spots_but_round_two], [scene],
+                                  FOOT_HALF)
+    assert info["rounds"] == 2 and 0 < info["own"] < 16
     feet = landings(("L",), inc, draws)
-    assert (feet[:8, 0, 0] > 0.2).any()  # some kept path is the far one, which fails particles 8-15
+    assert (feet[:8, 0, 0] > 0.15).any()  # some kept path lands on the far spot, which fails particles 8-15
     assert feet_clear(feet, *scene, FOOT_HALF).all()  # so no particle of 8-15 was given it
 
 
 def test_a_later_gaps_incoming_pair_is_feet_tested():
     orders, inc = ("L", "", "R"), incoming()[:1].repeat(32, 1, 1).double()
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
     pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where gap 0's left sole often lands; in gap 2's scene only
-    draws, _ = draw_grid_paths(orders, inc, torch.Generator().manual_seed(0), grid, [None] * 3, [None, None, pad],
+    draws, _ = draw_step_paths(orders, inc, 0, [None] * 3, [None, None, pad],
                                FOOT_HALF)
     assert feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()
 
 
 def test_a_plan_where_nothing_reaches_starts_on_legal_clear_paths():
     orders, inc = ("RL",), incoming()[:1].repeat(32, 1, 1).double()
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
-    draws, info = draw_grid_paths(orders, inc, torch.Generator().manual_seed(0), grid,
+    draws, info = draw_step_paths(orders, inc, 0,
                                   [lambda p: np.zeros(len(p), bool)], [PAD32], FOOT_HALF)
     assert not info["reached"] and legal64(orders, inc, draws)
     assert feet_clear(landings(orders, inc, draws), *PAD32, FOOT_HALF).all()
 
 
-def test_no_clear_path_raises(monkeypatch):
-    monkeypatch.setattr(step_refresh, "REDRAW_ROUNDS", 2)
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
+def test_no_clear_path_raises():
     with pytest.raises(NoStartingPath):  # a 3 x 3 m pad, 1 cm tall, under every landing
-        draw_grid_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), torch.Generator().manual_seed(0),
-                        grid, [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF)
+        draw_step_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), 0,
+                        [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF)
 
 
-def test_the_draw_stops_at_the_deadline():  # REDRAW_ROUNDS stays 1,000: all of them would raise NoStartingPath
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
+def test_the_draw_stops_at_the_deadline():
     with pytest.raises(TimeoutError):  # a 3 x 3 m pad, 1 cm tall, under every landing
-        draw_grid_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), torch.Generator().manual_seed(0),
-                        grid, [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF, deadline=monotonic() - 1.0)
-    one_command = lambda p: (np.abs(p[:, 0, :2] - p[:, 1, :2] - [0.224868, 0.35]) < 1e-9).all(1)  # round 1 keeps some
+        draw_step_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), 0,
+                        [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF, deadline=monotonic() - 1.0)
+    one_spot = lambda p: (np.abs(p[:, 0, :2] - p[:, 1, :2] - [0.22, 0.35]) < 0.03).all(1)  # round 1 keeps some
     with pytest.raises(TimeoutError):
-        draw_grid_paths(("L",), incoming()[:1].repeat(16, 1, 1).double(), torch.Generator().manual_seed(0),
-                        grid, [one_command], [None], FOOT_HALF, deadline=monotonic() - 1.0)
+        draw_step_paths(("L",), incoming()[:1].repeat(16, 1, 1).double(), 0,
+                        [one_spot], [None], FOOT_HALF, deadline=monotonic() - 1.0)
 
 
 def test_the_start_pair_is_not_feet_tested():
-    grid = grid_commands(np.array([0.224868, 0.10]) / 2, 0.2)
     under_start = pad_at(8, (0.0, 0.0), (0.15, 0.16))  # under both starting soles, clear of the far landings
-    draws, info = draw_grid_paths(("L",), incoming()[:1].repeat(8, 1, 1).double(), torch.Generator().manual_seed(0),
-                                  grid, [None], [under_start], FOOT_HALF)  # would raise if the start pair were tested
+    draws, info = draw_step_paths(("L",), incoming()[:1].repeat(8, 1, 1).double(), 0,
+                                  [None], [under_start], FOOT_HALF)  # would raise if the start pair were tested
     inc = incoming()[:1].repeat(8, 1, 1).double()
     assert info["reached"] and feet_clear(landings(("L",), inc, draws), *under_start, FOOT_HALF).all()

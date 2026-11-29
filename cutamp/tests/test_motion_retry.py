@@ -5,7 +5,7 @@ import pytest
 import torch
 
 import cutamp.algorithm as alg
-import cutamp.motion_solver as ms
+import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
 from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
 

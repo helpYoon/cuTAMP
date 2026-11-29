@@ -1,0 +1,309 @@
+"""Grasps. ``grasp_sets`` makes each object shape's grasps with GraspGenX, in this process, when a
+skeleton first picks the object; the model loads once, on a background thread (``start_sampler_load``) when motion
+planning is on, else on the first call. Init chooses among them, after ``drop_grasps`` removes those the hand can't
+take. The motion solver's grasp geometry: each pick and place approaches along the grasp's axis and leaves the same
+way, or lifts and comes in from above.
+
+``world_from_ee`` is the hand's tool frame (``*_base_link``, ``robots/t1.py``), whose +x is GraspGenX's approach axis
+(G's +z). The knobs are search settings, not robot limits.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import functools
+import hashlib
+import importlib.util
+import logging
+import os
+import platform
+import random
+import threading
+from typing import Dict, NamedTuple, Optional, Sequence, Union
+
+import numpy as np
+import torch
+import trimesh
+from curobo.scene import Obstacle
+from curobo.types import DeviceCfg
+
+from cutamp.utils.collision import sphere_to_sphere_overlap
+from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_volume
+from cutamp.utils.common import mat4x4_to_grasp_7dof, transform_spheres
+
+if TYPE_CHECKING:
+    from cutamp.tamp_world import TAMPWorld
+    from cutamp.task_planning import PlanSkeleton
+
+_log = logging.getLogger(__name__)
+
+
+def drop_grasps(
+    obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float,
+) -> torch.Tensor:
+    """``[K]`` bool, True where the hand can take the grasp ``obj_from_G`` ``[K, 4, 4]`` (G in the object frame). With
+    the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame, ``*_base_link``) placed at the grasp, it is dropped
+    when either holds:
+
+    - a sphere's lowest point (z - r, in the object frame) is below ``obj_bottom_z``, the object's bottom face. Objects
+      stand upright on a support at every pick and place, so such a grasp goes into the support;
+    - a sphere overlaps one of the object's own spheres ``obj_spheres`` ``[M, 4]`` (object frame). GN's collision row
+      would push the hand off such a grasp's target, and the checker rejects the conf.
+    """
+    # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
+    # spheres by about 0.1 mm and flipped 3 of blocks_t1's 4,100 grasps per hand.
+    G_from_base = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]  # both hands share it
+    hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_base.double())  # [K, S, 4], obj frame
+    below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
+    touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0
+    return ~(below | touching)
+
+
+# ---- GraspGenX's grasps, made in-process for the objects a skeleton picks -----------------------------------------
+
+GRASP_SEED = 0
+"""Seeds each shape's surface sample, and every generator right before GraspGenX runs: every process, and a cold
+sampler as well as a warm one, then gives the same grasps."""
+
+_README_FOLDERS = {
+    "GRASPGENX_CHECKPOINT_DIR": "~/graspgenx-model/7c834043",
+    "GRASPGENX_GRIPPER_CFG_DIR": "~/graspgenx-model/no-gripper-descriptions",
+}
+"""Each variable's folder in README.md, Installation, the GraspGenX paragraph."""
+
+
+class GraspSet(NamedTuple):
+    """One object shape's GraspGenX grasps, every one kept with no threshold: a pick's particles take them in score
+    order (``sampling.plan.sample_grasps_and_placements``)."""
+
+    grasps: torch.Tensor
+    """``[K, 7]`` float32 on the device: GraspGenX's gripper frame G in the object frame, ``[x, y, z, qw, qx, qy, qz]``
+    (``utils.common.grasp_7dof_to_mat4x4``), with a unit quaternion."""
+    scores: torch.Tensor
+    """``[K]`` float32 in [0, 1]: GraspGenX's discriminator scores."""
+
+
+_SETS: dict[tuple, tuple[GraspSet, int, int]] = {}
+"""Per shape, checkpoint, device and budget: the grasp pool and its learned and box counts."""
+
+
+def mesh_sha256(obj: Obstacle) -> str:
+    """The sha256 of the mesh the sphere fitting uses, ``obj.get_trimesh_mesh()`` at the unit pose: its float64
+    vertices, then its int64 faces, both C-ordered. Same-shaped objects share it, whatever their poses."""
+    mesh = obj.get_trimesh_mesh()
+    digest = hashlib.sha256(np.ascontiguousarray(mesh.vertices, dtype=np.float64).tobytes())
+    digest.update(np.ascontiguousarray(mesh.faces, dtype=np.int64).tobytes())
+    return digest.hexdigest()
+
+
+def _checked_model_dir() -> str:
+    """The checked ``GRASPGENX_CHECKPOINT_DIR``. An unset or empty variable is set to its README folder
+    (``_README_FOLDERS``), and every value is made absolute in ``os.environ`` (``load_model_cfg`` doesn't expand ``~``),
+    so GraspGenX's first-import hook finds both folders and never clones."""
+    for var, folder in _README_FOLDERS.items():
+        os.environ[var] = os.path.abspath(os.path.expanduser(os.environ.get(var) or folder))
+    ckpt, grippers = os.environ["GRASPGENX_CHECKPOINT_DIR"], os.environ["GRASPGENX_GRIPPER_CFG_DIR"]
+    has_model = all(os.path.isfile(os.path.join(ckpt, "release", side, "config.yaml")) for side in ("gen", "dis"))
+    if not (has_model and os.path.isdir(grippers)):
+        raise RuntimeError(
+            f"GraspGenX's model folders are missing: GRASPGENX_CHECKPOINT_DIR ({ckpt}) must hold "
+            f"release/gen/config.yaml and release/dis/config.yaml, and GRASPGENX_GRIPPER_CFG_DIR ({grippers}) must be "
+            "an existing folder. See README.md, Installation, the GraspGenX paragraph."
+        )
+    return ckpt
+
+
+def _deterministic(fn):
+    """``fn`` with torch's deterministic algorithms on for each call; the caller's mode and warn-only flag come back
+    after it."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        mode = torch.are_deterministic_algorithms_enabled()
+        warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+        torch.use_deterministic_algorithms(True)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            torch.use_deterministic_algorithms(mode, warn_only=warn_only)
+
+    wrapper.cutamp_deterministic = True
+    return wrapper
+
+
+@functools.cache
+def _load_sampler(ckpt: str):
+    """Import GraspGenX, keeping its logging out of cuTAMP's; make PTv3's segment reduction deterministic; and build
+    the sampler on the T1 gripper's sweep volume (``load_sweep_volume``), which loads the model's weights onto the GPU
+    (538 MB). Cached: the sampler stays for the life of the process."""
+    root = logging.getLogger()
+    level, handlers = root.level, root.handlers[:]
+    try:  # graspgenx's import sets the root logger to INFO and adds a stdout handler (utils/logging_config.py)
+        import graspgenx  # noqa: F401
+        from graspgenx.grasp_server import GraspGenXSampler
+        from graspgenx.models.ptv3 import ptv3_vanilla
+        from graspgenx.serving.types import FLAT_FIELD_ORDER, SweepVolumeParams
+        from graspgenx.utils.checkpoint_io import load_model_cfg
+    finally:
+        root.setLevel(level)
+        root.handlers[:] = handlers
+    for name in ("graspgenx", "graspgenx.dataset.dataset"):  # dataset.py gives its logger its own INFO level
+        logging.getLogger(name).setLevel(logging.WARNING)
+    # PTv3's scatter_reduce_ (ptv3_vanilla.py:257-279) is nondeterministic on CUDA: seeded runs differ by up to 1.8 um.
+    # Its callers look the name up at each call, so the wrapper reaches all of them.
+    if not getattr(ptv3_vanilla.segment_csr_vanilla, "cutamp_deterministic", False):
+        ptv3_vanilla.segment_csr_vanilla = _deterministic(ptv3_vanilla.segment_csr_vanilla)
+    sv = load_sweep_volume()
+    flat = [x for field in FLAT_FIELD_ORDER for x in sv[field]]
+    cfg = load_model_cfg(f"{ckpt}/release/gen", f"{ckpt}/release/dis")  # the latest epoch_*.pth: gen 736, dis 1056
+    params = SweepVolumeParams.from_flat(flat, fingertip_depth=sv["fingertip_depth"])
+    # The model build draws its initial weights from torch's CPU generator, and from no other. Put back here, so a
+    # background load (start_sampler_load) leaves the generator as it found it. That holds only while no other thread
+    # draws from it during the load: run_cutamp's setup, which the load overlaps, draws nothing.
+    cpu_rng = torch.get_rng_state()
+    try:
+        return GraspGenXSampler.from_sweep_volume(cfg, params)
+    finally:
+        torch.set_rng_state(cpu_rng)
+
+
+_LOAD: Optional[threading.Thread] = None
+"""The background load ``start_sampler_load`` started, if any."""
+
+
+def start_sampler_load() -> None:
+    """Start loading GraspGenX's sampler (``_load_sampler``: the import and the model, about 2 s) on a background
+    thread, once per process, and return at once. ``grasp_sets`` waits for it and samples with that sampler, so the
+    model loads once. It changes no process-wide setting. It does copy the weights to the GPU, so the caller must
+    ``wait_for_sampler_load`` before any CUDA graph capture.
+
+    Does nothing when GraspGenX or its model folders are missing, and a load that fails is tried again by
+    ``grasp_sets``, which raises on its caller's thread."""
+    global _LOAD
+    if _LOAD is not None or importlib.util.find_spec("graspgenx") is None:
+        return
+
+    def load():
+        try:
+            _load_sampler(_checked_model_dir())
+        except Exception:  # noqa: BLE001 — grasp_sets loads again and raises there
+            pass
+
+    # Not a daemon: a process that ends without picking anything still waits for the load, not killed mid-copy.
+    _LOAD = threading.Thread(target=load, name="graspgenx-load")
+    _LOAD.start()
+
+
+def wait_for_sampler_load() -> None:
+    """Return once the background load, if one was started, has ended."""
+    if _LOAD is not None:
+        _LOAD.join()
+
+
+def _bounded_grasp_proposals(points, sampler, budget):
+    """Budget both source generators before the discriminator scores their outputs."""
+    from graspgenx.samplers.planner import run_planner_on_batch
+
+    # Five OBB face centers, one depth, evenly spaced wrist rotations. Other proposals
+    # come from one diffusion pass. The scalar API retries up to a minimum of 40.
+    yaws = budget // 8
+    return run_planner_on_batch(
+        [points], sampler, planner="graspmoe" if yaws else "diffusion",
+        num_grasps=budget - 5 * yaws, grasp_threshold=-1.0, topk_num_grasps=-1,
+        moe_obb_density="dense-topandside", moe_obb_position_spacing_cm=0.0,
+        moe_num_yaws=yaws, moe_z_offsets_cm=(0.0,),
+    )[0]
+
+
+def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
+               max_grasps: int, counts: dict | None = None) -> Dict[str, GraspSet]:
+    """Each object's GraspGenX grasps, keyed by name, made in this process.
+
+    Same-shaped objects (``mesh_sha256``) share one ``GraspSet``, and each shape is made once per process
+    (``_SETS``). A new shape samples 3,000 points of its unit-pose mesh, in the object frame.
+    Diffusion and geometric generation share ``max_grasps`` (the planner passes its particle count) before scoring.
+
+    The grasps repeat bit for bit across calls and processes: each run is seeded with ``GRASP_SEED`` and runs in FP32,
+    with PTv3's segment reduction deterministic. The caller's random state (Python's, numpy's, torch's CPU and every
+    CUDA generator) and both TF32 flags are restored afterwards.
+
+    Call it only from ``run_cutamp``, which makes a skeleton's grasps on the main thread with no other CUDA work
+    running, and in tests: deterministic mode and the TF32 pin are process-wide, which is safe only while no other CUDA
+    work runs. The sampler is loaded once per process: by ``start_sampler_load``'s background thread when
+    one was started, which a call that needs the sampler waits for, else by the first such call.
+
+    Every call first checks that GraspGenX is installed, which it is on x86_64 only (``pyproject.toml``), and then its
+    model folders (``_checked_model_dir``), before anything imports ``graspgenx`` or touches CUDA. Either check raises
+    ``RuntimeError`` naming the README.
+    """
+    if importlib.util.find_spec("graspgenx") is None:  # finds the package only: its first-import hook doesn't run
+        raise RuntimeError(
+            "GraspGenX is not installed, and planning needs it: every picked object's grasps come from it "
+            f"(cutamp/sampling/grasps.py). uv sync installs it on x86_64 only, and this machine is {platform.machine()}. "
+            "See README.md, Installation, the GraspGenX paragraph."
+        )
+    if type(max_grasps) is not int or max_grasps < 1:
+        raise ValueError("max_grasps must be a positive integer")
+    ckpt = _checked_model_dir()
+    shape_of = {obj.name: (mesh_sha256(obj), ckpt, str(device), max_grasps) for obj in objs}
+    new = {shape_of[obj.name]: obj for obj in objs if shape_of[obj.name] not in _SETS}
+    if new:
+        wait_for_sampler_load()  # before the random state is saved: a background load puts the CPU generator back
+        rng = random.getstate(), np.random.get_state(), torch.get_rng_state(), torch.cuda.get_rng_state_all()
+        tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+        try:
+            sampler = _load_sampler(ckpt)
+            for shape, obj in new.items():
+                mesh = obj.get_trimesh_mesh()
+                points = trimesh.sample.sample_surface(mesh, 3000, seed=GRASP_SEED)[0]  # not centred
+                # The model build draws from torch's CPU generator: seeding here makes a cold sampler match a warm one.
+                random.seed(GRASP_SEED)
+                np.random.seed(GRASP_SEED)
+                torch.manual_seed(GRASP_SEED)  # and every CUDA generator
+                grasps, scores, tags, _ = _bounded_grasp_proposals(points, sampler, max_grasps)
+                if len(grasps) > max_grasps:
+                    raise RuntimeError(f"GraspGenX returned {len(grasps)} poses for a budget of {max_grasps}")
+                candidates = GraspSet(
+                    mat4x4_to_grasp_7dof(torch.from_numpy(grasps).to(device)), torch.from_numpy(scores).to(device)
+                )
+                n_box, names = tags.count("obb"), ", ".join(n for n, s in shape_of.items() if s == shape)
+                _SETS[shape] = candidates, len(tags) - n_box, n_box
+                _log.debug(f"GraspGenX: {len(tags)} grasps for {names}, {len(tags) - n_box} diffusion and {n_box} box")
+        finally:
+            random.setstate(rng[0])
+            np.random.set_state(rng[1])
+            torch.set_rng_state(rng[2])
+            torch.cuda.set_rng_state_all(rng[3])
+            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
+    if counts is not None:
+        for name, shape in shape_of.items():
+            _, learned, geometric = _SETS[shape]
+            counts[name] = dict(requested=max_grasps, diffusion=learned, box=geometric,
+                                total=learned + geometric, cached=shape not in new)
+    return {name: _SETS[shape][0] for name, shape in shape_of.items()}
+
+
+class NoGraspCandidates(ValueError):
+    """The geometric gripper filters removed every grasp of the assigned hand."""
+
+
+def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, GraspSet]:
+    """Each pick's :class:`GraspSet` (grasps ``[m, 7]`` and scores ``[m]``), keyed by its grasp parameter: every grasp
+    its hand can take (``world.grasp_candidates``), top or side, from any direction. Raises
+    :class:`NoGraspCandidates` for a pick whose hand can take none."""
+    pools = {}
+    for idx, ground_op in enumerate(plan_skeleton):
+        if ground_op.operator.metadata.action_type != "pick":
+            continue
+        arm = ground_op.operator.metadata.arm
+        obj, grasp, _q = ground_op.values
+        if not world.has_object(obj):
+            raise ValueError(f"{obj=} not found in world")
+        candidates = world.grasp_candidates(obj, arm)
+        if not len(candidates.grasps):
+            raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {len(world.grasps[obj].grasps)} grasps "
+                                    f"is left for the {arm} hand: each reaches below its bottom face or touches it")
+        pools[grasp] = candidates
+    return pools

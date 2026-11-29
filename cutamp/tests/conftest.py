@@ -58,18 +58,84 @@ BLOCKS_T1_ACTIONS = (("LeftPick", "block3"), ("RightPick", "block2"), ("LeftPlac
 
 def skeleton_through(initial, goal, *actions):
     """The T1 task plan from ``initial`` to ``goal`` whose picks and places are ``actions`` in order, each an
-    ``(operator name, object)`` pair, with the motions ``ManipulationPrefix`` grounds before, between and after them."""
-    from cutamp.t1_domain import all_t1_operators
-    from cutamp.task_planning.plan_search import ManipulationPrefix
+    ``(operator name, object)`` pair, with the arm motions grounded before, between and after them. No steps, and no
+    reach test: a test names the plan it wants."""
+    from collections import deque
 
-    prefix = ManipulationPrefix(initial, goal, all_t1_operators)
+    from cutamp.domain.t1_domain import all_t1_operators
+    from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
+    from cutamp.task_planning.step_task import _search_key
+
+    def through_motions(node):
+        """The nodes reached from ``node`` by arm motions alone that end in a pick, a place or the goal."""
+        found, frontier, seen = [], deque([node]), {_search_key(node.state)}
+        while frontier:
+            at = frontier.popleft()
+            for op in sorted(get_valid_ground_operators(at, all_t1_operators), key=lambda op: op.name):
+                child = _Node(op.apply(at.state), at, op)
+                if op.operator.metadata.is_actionable or goal.issubset(child.state):
+                    found.append(child)
+                elif _search_key(child.state) not in seen:
+                    seen.add(_search_key(child.state))
+                    frontier.append(child)
+        return found
+
+    node = _Node(initial, None, None)
     for name, obj in actions:
-        (prefix,) = [p for p in prefix.choices()
-                     if p.action is not None and (p.action.operator.name, p.action.arg("obj")) == (name, obj)]
-    if not prefix.complete:
-        (prefix,) = prefix.choices()  # the closing motions, when the goal also asks for free hands
-    assert prefix.complete
-    return prefix.skeleton()
+        (node,) = [n for n in through_motions(node)
+                   if n.operator.operator.metadata.is_actionable and (n.operator.operator.name, n.operator.arg("obj")) == (name, obj)]
+    if not goal.issubset(node.state):
+        (node,) = through_motions(node)  # the closing motions, when the goal also asks for free hands
+    assert goal.issubset(node.state)
+    return node.extract_solution()
+
+
+GAP_CHOICES = {
+    "L": ("LeftStep",),
+    "R": ("RightStep",),
+    "LR": ("LeftStep", "RightStep"),
+    "RL": ("RightStep", "LeftStep"),
+}
+
+
+def with_steps(skeleton, gaps, initial, goal):
+    """``skeleton`` re-grounded with the steps of ``gaps`` (pick or place index -> ``L``, ``R``, ``LR`` or ``RL``) ahead of
+    the approaches to those picks and places: how a test builds a plan with chosen foot orders."""
+    from cutamp.domain.t1_domain import all_t1_operators, all_t1_step_operators
+    from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
+
+    actions = [i for i, op in enumerate(skeleton) if op.operator.metadata.action_type in ("pick", "place")]
+    prefixes = {}
+    for gap, order in gaps.items():
+        if not 0 <= gap < len(actions) or order not in GAP_CHOICES:
+            raise ValueError(f"Invalid step gap {gap}: {order!r}; expected a manipulation index and L, R, LR or RL")
+        approach = actions[gap] - 1
+        meta = skeleton[approach].operator.metadata if approach >= 0 else None
+        if meta is None or not meta.is_motion or meta.action_type is not None:
+            raise ValueError(f"Manipulation {gap} must follow an approach")
+        prefixes[approach] = GAP_CHOICES[order]
+
+    operators = {op.name: op for op in (*all_t1_operators, *all_t1_step_operators)}
+    wanted = []
+    for i, ground in enumerate(skeleton):
+        wanted.extend((name, {}) for name in prefixes.get(i, ()))
+        bindings = {p.name: ground.arg(p.name) for p in ground.operator.parameters if p.type in ("movable", "surface")}
+        wanted.append((ground.operator.name, bindings))
+
+    node = _Node(initial, None, None)
+    for name, bindings in wanted:
+        candidates = [
+            op
+            for op in get_valid_ground_operators(node, [operators[name]])
+            if all(op.arg(param) == value for param, value in bindings.items())
+        ]
+        if len(candidates) != 1:
+            raise ValueError(f"Expected one applicable grounding for {name} {bindings}, found {len(candidates)}")
+        op = candidates[0]
+        node = _Node(op.apply(node.state), node, op)
+    if not goal.issubset(node.state):
+        raise ValueError(f"Re-grounded skeleton misses goal facts {goal - node.state}")
+    return node.extract_solution()
 
 
 def make_blocks_t1_world():
@@ -81,8 +147,8 @@ def make_blocks_t1_world():
         pytest.skip(_NO_GRASPGENX)
     from curobo.types import DeviceCfg
     from cutamp.config import TAMPConfiguration
-    from cutamp.envs.utils import get_env_dir, load_env
-    from cutamp.grasps import grasp_sets
+    from cutamp.problem.utils import get_env_dir, load_env
+    from cutamp.sampling.grasps import grasp_sets
     from cutamp.robots import load_t1_container
     from cutamp.tamp_world import TAMPWorld
     dc = DeviceCfg()
@@ -130,38 +196,28 @@ def real_world(_real_world_slot):
 @functools.cache
 def landing_predictor():
     """The trained landing predictor the planner loads (``LANDING_BUNDLE``), loaded once per process."""
-    from cutamp.landing_accuracy import LANDING_BUNDLE
+    from cutamp.landing_predictor import LANDING_BUNDLE
     from cutamp.landing_predictor import LandingPredictor
     return LandingPredictor(LANDING_BUNDLE)
 
 
 def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, seed: int = 0, **config):
-    """The planner's plan without steps on ``world``, as ``refine_stepped_plan`` builds it: a ``SteppedPlan`` on the
+    """The planner's plan without steps on ``world``, as ``optimize_plan`` builds it: a ``PlanOptimization`` on the
     task plan through ``actions`` (:func:`skeleton_through`), standing where the robot stands, its starting particles
     drawn after ``torch.manual_seed(seed)``, on a ``TAMPConfiguration`` of ``num_particles`` and ``config``."""
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.particle_initialization import _pick_pools
+    from cutamp.optimization.objective.judging import CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult
-    from cutamp.step_loop import SteppedPlan
-    from cutamp.step_planner import StepInputs
-    from cutamp.task_planning.insert_steps import with_steps
-    from cutamp.task_planning.landing_options import ChosenLandings
+    from cutamp.optimization.loop.plan_optimization import start_optimization
+    from cutamp.optimization.loop.plan_result import PlanInputs
     from cutamp.task_planning.plan_search import RankedPlan
 
     initial, goal = world.initial_state, world.goal_state
     skeleton = with_steps(skeleton_through(initial, goal, *actions), {}, initial, goal)
-    proposal = RankedPlan(skeleton, ("none",) * len(actions), ChosenLandings((), (0, 0)), 0.0)
+    proposal = RankedPlan(skeleton, ("none",) * len(actions), 0.0)
     cfg = TAMPConfiguration(num_particles=num_particles, **config)
     torch.manual_seed(seed)
-    return SteppedPlan(proposal, world, cfg, landing_predictor(), StepInputs(), _pick_pools(world, skeleton),
-                       default_checker(), reducer=CostReducer(default_constraint_to_mult.copy()))
-
-
-def plan_info(plan) -> dict:
-    """The ``plan_info`` ``ParticleOptimizer.__call__`` reads for ``plan`` (a ``SteppedPlan``), as
-    ``refine_stepped_plan`` hands it over."""
-    return {"plan_skeleton": plan.arm_skeleton, "particles": plan.particles, "rollout_fn": plan.rollout,
-            "cost_fn": plan, "steps": plan}
+    return start_optimization(proposal, world, cfg, landing_predictor(), PlanInputs(),
+                      default_checker(), reducer=CostReducer(default_constraint_to_mult.copy()))
 
 
 @pytest.fixture(scope="module")
@@ -197,14 +253,12 @@ def standing_skeleton(monkeypatch, *actions):
     places are ``actions`` (:func:`skeleton_through`), with no chosen landings. Filtering the plan search for such a
     plan walks every stepped schedule its reach evidence ranks ahead first: on blocks_t1's floor it was still in
     ``LandingOptions.edges`` after 11 minutes (2026-11-21)."""
-    from cutamp.task_planning.landing_options import ChosenLandings
     from cutamp.task_planning import plan_search as search_module
-    from cutamp.task_planning.insert_steps import with_steps
 
     def propose(options, world, operators, incoming, **kwargs):
         initial, goal = world.initial_state, world.goal_state
         skeleton = with_steps(skeleton_through(initial, goal, *actions), {}, initial, goal)
-        yield search_module.RankedPlan(skeleton, ("none",) * len(actions), ChosenLandings((), (0, 0)), 0.0)
+        yield search_module.RankedPlan(skeleton, ("none",) * len(actions), 0.0)
 
     monkeypatch.setattr(search_module, "plan_search", propose)
 
@@ -224,16 +278,28 @@ def clone_particles(particles: dict) -> dict:
     return {k: v.detach().clone().requires_grad_(v.requires_grad) for k, v in particles.items()}
 
 
+def world_stances(world, n: int) -> torch.Tensor:
+    """``[n, 2, 3]``: the stance the world's robot stands on (left then right sole as x, y, yaw), once per row."""
+    s = world.stance_soles
+    return torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), -1).expand(n, -1, -1)
+
+
+def balanced(world, q) -> torch.Tensor:
+    """``[N]`` bool: each posture of ``q`` ``[N, dof]`` has its CoM inside the functional stability region of the
+    world's stance, by the planner's own balance constraint and its tolerance."""
+    from cutamp.optimization.objective.balance import COM_TOL, compute_com_polygon_penalties
+    return compute_com_polygon_penalties(world, {"q": q}, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
+
+
 def ik_check(world, q, world_from_ee, arms, movables, tol):
     """``(ok, safe, hand_err)``, each ``[N]``, from one FK of ``q`` ``[N, dof]``, with rows in ``arms``' dep-major
-    blocks (``gn_project_balanced``'s layout). ``safe``: the conf stands balanced (the CoM inside the support
-    rectangle, both soles on the stance within ``tol``), clear of the scene, of ``movables`` ``[N, M, 4]`` and of
+    blocks (``gn_project_balanced``'s layout). ``safe``: the conf stands balanced (:func:`balanced`, both soles on the stance within ``tol``), clear of the scene, of ``movables`` ``[N, M, 4]`` and of
     itself. ``ok``: safe, with the hand on ``world_from_ee`` within ``tol``. The GN tests' IK oracle."""
     from curobo.types import Pose
 
-    from cutamp.com_polygon_cost import _fk_state, com_polygon_mask_from_state
-    from cutamp.costs import curobo_pose_error
-    from cutamp.gn_refresh import _row_layout, _row_tool_pose, collision_penetration, soles_on_stance
+    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.utils.common import curobo_pose_error
+    from cutamp.optimization.ik.projection import _row_layout, _row_tool_pose, collision_penetration
 
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     _, is_left = _row_layout(world.model, arms, q.shape[0], q.shape[1], q.device, q.dtype)
@@ -242,7 +308,7 @@ def ik_check(world, q, world_from_ee, arms, movables, tol):
     pos_err, rot_err = curobo_pose_error(
         Pose(position=pos.contiguous(), quaternion=quat.contiguous()).get_matrix(), world_from_ee,
     )
-    safe = (com_polygon_mask_from_state(state, world.model.support)
+    safe = (balanced(world, q)
             & soles_on_stance(world, state, tol.sole_pos, tol.sole_rot)
             & (collision_penetration(world, state.robot_spheres, movables) <= 0))
     return safe & (pos_err <= tol.pos) & (rot_err <= tol.rot), safe, pos_err + rot_err
@@ -261,28 +327,27 @@ def fixed_stances(world, particles: dict) -> dict:
 
 def default_checker():
     """The ``ConstraintChecker`` on the default tolerances, as ``run_cutamp.py`` builds it."""
-    from cutamp.constraint_checker import ConstraintChecker
+    from cutamp.optimization.objective.judging import ConstraintChecker
     from cutamp.scripts.utils import default_constraint_to_tol
     return ConstraintChecker(default_constraint_to_tol.copy())
 
 
 def make_optimizer(config):
-    """A ``ParticleOptimizer`` on the default multipliers and tolerances, as
-    ``run_cutamp.py`` builds it."""
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.optimize_plan import ParticleOptimizer
+    """The Adam loop on the default multipliers and tolerances, as ``run_cutamp.py`` sets them: call it with
+    ``(plan, timer, visualizer)``."""
+    from cutamp.optimization.loop.adam_loop import run_adam_loop
+    from cutamp.optimization.objective.judging import CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult
-    return ParticleOptimizer(config, CostReducer(default_constraint_to_mult.copy()), default_checker())
+    reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
+    return lambda plan, timer, visualizer: run_adam_loop(plan, config, reducer, checker, timer, visualizer)
 
 
-def run_optimizer(plan_info: dict, config, optimizer=None, visualizer=None, timer=None) -> tuple:
-    """``(opt_metrics, timer)`` of one optimize call."""
+def run_optimizer(plan, config, optimizer=None, visualizer=None, timer=None) -> tuple:
+    """``(opt_metrics, timer)`` of one Adam loop on ``plan`` (a ``PlanOptimization``)."""
     from cutamp.utils.timer import TorchTimer
     from cutamp.utils.visualizer import Visualizer
     timer = timer or TorchTimer()
-    _, opt_metrics, _ = (optimizer or make_optimizer(config))(
-        plan_info, timer, visualizer or Visualizer(config, None),
-    )
+    _, opt_metrics, _ = (optimizer or make_optimizer(config))(plan, timer, visualizer or Visualizer(config, None))
     return opt_metrics, timer
 
 
@@ -405,7 +470,7 @@ def install_step_replay_spy(monkeypatch) -> list:
     list of compared replay indices per G_step graph, in capture order. Holds graphs weakly, so a release
     still frees them."""
     from cutamp.cuda_graphs import CapturedGraph
-    from cutamp.optimize_plan import _StepBody
+    from cutamp.optimization.loop.adam_loop import _StepBody
 
     orig, replays, of_graph = CapturedGraph.replay, [], weakref.WeakKeyDictionary()
 
@@ -434,3 +499,37 @@ def cupti_sync_events() -> dict:
         return {"experimental_config": torch._C._profiler._ExperimentalConfig(enable_cuda_sync_events=True)}
     except (AttributeError, TypeError):
         return {}
+
+
+def soles_on_stance(world, state, pos_tol: float, rot_tol: float) -> torch.Tensor:
+    """:func:`ik_check`'s sole test. ``[N]`` bool: both soles' pose errors against the stance
+    (``world.stance_soles``, the checker's metric) within ``pos_tol`` and ``rot_tol`` as the checker accepts them
+    (:func:`~cutamp.optimization.objective.balance.soles_planted`), on an FK ``state`` of ``world.kinematics`` or one
+    of its sites. A conf whose soles left the stance passes a
+    CoM check on a support polygon it no longer stands on."""
+    from cutamp.optimization.objective.balance import soles_planted
+    from cutamp.utils.common import curobo_pose_error
+
+    soles = torch.stack([state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix()
+                         for frame in world.model.sole_frames], dim=1)  # [N, 2, 4, 4]
+    sole_pos, sole_rot = curobo_pose_error(soles, world.stance_soles)
+    return soles_planted(sole_pos, sole_rot, pos_tol, rot_tol).all(-1)
+
+
+def as_commanded(orders, incoming, commands):
+    """:meth:`StandIn.stances`'s return shape for landings exactly where commanded: each step's pair is the intended
+    pair of its command on the pair before it, through the steps and the gaps."""
+    from cutamp.landing_predictor import intended_pair
+
+    after, final, before = [], [], incoming
+    for order, u in zip(orders, commands):
+        if not order:
+            after.append(None)
+        else:
+            pairs = []
+            for k, foot in enumerate(order):
+                before = intended_pair(before, "LR".index(foot), u[:, k])
+                pairs.append(before)
+            after.append(torch.stack(pairs, 1))
+        final.append(before)
+    return after, final

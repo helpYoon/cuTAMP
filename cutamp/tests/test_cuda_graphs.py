@@ -13,7 +13,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 
 from cutamp.tests.conftest import (
-    SpyVis, cupti_sync_events, install_step_replay_spy, make_optimizer, needs_cuda, plan_info, run_optimizer,
+    SpyVis, cupti_sync_events, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
     zero_step_plan,
 )
 from cutamp.tests.test_step_lockstep import _site_ptrs
@@ -107,7 +107,7 @@ def test_step_graph_lockstep(real_world, monkeypatch):
     plan = _graph_plan(real_world, num_opt_steps=25)
     config = plan.config
     replays, vis = install_step_replay_spy(monkeypatch), SpyVis(config)
-    m, _ = run_optimizer(plan_info(plan), config, visualizer=vis)
+    m, _ = run_optimizer(plan, config, visualizer=vis)
     assert m["capture_step"] == 0 and m["capture_s"] > 0
     assert replays == [list(range(25))]             # one graph; step 0 too: the capture itself runs nothing
     assert vis.opt_steps == [0, 10, 20, 24]
@@ -122,7 +122,7 @@ def test_second_optimize_call_recaptures(real_world, monkeypatch):
     from cutamp.cuda_graphs import CapturedGraph
     world = real_world
     plan = _graph_plan(world, num_opt_steps=10)
-    config, info, mem, sites, released = plan.config, plan_info(plan), [], [], []
+    config, mem, sites, released = plan.config, [], [], []
     orig, req = CapturedGraph.release, []            # req: the bytes the tensors request, after each call
 
     def release(self):                               # what each release must free; no strong refs kept
@@ -133,9 +133,9 @@ def test_second_optimize_call_recaptures(real_world, monkeypatch):
     monkeypatch.setattr(CapturedGraph, "release", release)
     opt = make_optimizer(config)
     for call in range(2):
-        m, _ = run_optimizer(info, config, optimizer=opt)
+        m, _ = run_optimizer(plan, config, optimizer=opt)
         assert Counter(n for n, _, _ in released) == {"G_step": call + 1}  # once per call
-        assert all(v.grad is None for v in info["particles"].values())
+        assert all(v.grad is None for v in plan.particles.values())
         gc.collect()
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
@@ -159,7 +159,7 @@ def test_short_and_early_stopped_calls(real_world, monkeypatch):
 
     def run(**kw):
         plan = _graph_plan(real_world, **kw)
-        return (*run_optimizer(plan_info(plan), plan.config), plan.particles)
+        return (*run_optimizer(plan, plan.config), plan.particles)
     m, _, _ = run(num_opt_steps=3)                                     # ends before refresh #1
     assert m["capture_step"] == 0 and released == ["G_step"]
     m, timer, parts = run(num_opt_steps=50, early_stop_patience=1)     # early stop
@@ -211,7 +211,7 @@ def test_loop_sync_audit(real_world):
         plan = _graph_plan(real_world, num_opt_steps=50, cuda_graphs=arm == "G")
         timer = _ProfilingTimer(range(40, 50))
         try:
-            m, _ = run_optimizer(plan_info(plan), plan.config, timer=timer)
+            m, _ = run_optimizer(plan, plan.config, timer=timer)
         finally:
             timer.close()
         assert sorted(timer.names) == list(range(40, 50))

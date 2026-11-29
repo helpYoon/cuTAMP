@@ -14,7 +14,8 @@ from pathlib import Path
 import torch
 from torch import Tensor
 
-from cutamp.landing_accuracy import CHECKPOINT_SHA256, SOURCE_SHA256
+#: The frozen step controller and world model the planner loads (models/t1_landing/README.md).
+LANDING_BUNDLE = Path(__file__).resolve().parents[1] / "models" / "t1_landing" / "landing-seed3.pt"
 
 SETTLING_TICKS = 25
 
@@ -213,7 +214,7 @@ def phase_checks(trace, heights, reference, side, clock, valid, profile):
     )
 
 
-def _intended_pair(soles, side, command):
+def intended_pair(soles, side, command):
     support = soles[:, 1 - side]
     yaw = support[:, 2]
     x, y, turn = command.unbind(-1)
@@ -290,11 +291,7 @@ class LandingPredictor:
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)
         self.metadata = json.loads(metadata["landing.json"])
-        if (
-            self.metadata["format"] != 2
-            or self.metadata["checkpoint_sha256"] != CHECKPOINT_SHA256
-            or any(self.metadata["source_sha256"].get(name) != digest for name, digest in SOURCE_SHA256.items())
-        ):
+        if self.metadata["format"] != 2:
             raise ValueError(f"Incompatible T1 landing bundle: {bundle}")
         self.device = self.model.home_joints.device
         self.hold_ticks = hold_ticks
@@ -333,7 +330,7 @@ class LandingPredictor:
         before = self.model.feet(physical[:6])[0]
         if not ((physical[-1][:, 0] > 0.5) & (physical[-1][:, 2:4] == 0).all(-1)).all():
             raise ValueError("A landing must be issued from an initialized HOLD")
-        reference = _intended_pair(before, side, command)
+        reference = intended_pair(before, side, command)
         issue = torch.cat((torch.ones_like(command[:, :1]), torch.full_like(command[:, :1], side), command), dim=-1)
         state = self.model(physical, issue, initial.dynamics)
         clock = state[-1][:, 2].detach().to(torch.long) + 1
@@ -413,7 +410,7 @@ class LandingPredictor:
         steps = []
         for j, foot in enumerate(order):
             side = "LR".index(foot)
-            intended = _intended_pair(intended, side, commands[:, j])
+            intended = intended_pair(intended, side, commands[:, j])
             hold_ticks = final_hold_ticks if j == len(order) - 1 else 0
             step = self._step(state, side, commands[:, j], hold_ticks)
             steps.append(step)

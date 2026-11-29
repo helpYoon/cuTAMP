@@ -1,4 +1,4 @@
-"""A plan's grasps come from its objects' GraspGenX grasps (design 7.8): the load-time drops of grasps whose hand
+"""A plan's grasps come from its objects' GraspGenX grasps: the load-time drops of grasps whose hand
 spheres reach below the object's bottom face or touch the object, per arm; each pick's pool of every grasp the hand can
 take; and the place yaw that follows the held grasp. The GPU tests share conftest's module-scoped ``real_world``."""
 
@@ -10,7 +10,8 @@ import torch
 from curobo.scene import Cuboid
 from curobo.types import DeviceCfg
 
-from cutamp.grasps import AZIMUTH_CONE, GraspSet, drop_grasps
+from cutamp.sampling.grasps import GraspSet, drop_grasps
+from cutamp.sampling.placements import AZIMUTH_CONE
 from cutamp.robots.t1 import get_t1_gripper_spheres, load_sweep_volume
 from cutamp.tests.conftest import needs_cuda
 from cutamp.utils.common import grasp_7dof_to_mat4x4, mat4x4_to_grasp_7dof
@@ -111,16 +112,16 @@ def test_drops_run_per_arm(real_world):
 def test_pick_pool_is_every_grasp_the_hand_can_take(real_world):
     # No approach cone (user, 2026-11-08: "Top grasps are not always a good grasp"): each pick judges every grasp
     # grasp_candidates keeps, top or side, from any direction. With the cone, blocks_t1's pools were 222 and 221.
-    from cutamp.particle_initialization import _pick_pools
+    from cutamp.sampling.grasps import pick_pools
 
     skeleton, _, _ = _first_plan(real_world)
-    pools = _pick_pools(real_world, skeleton)
+    pools = pick_pools(real_world, skeleton)
     picks = [op for op in skeleton if op.operator.metadata.action_type == "pick"]
     assert len(picks) == len(pools) == 2
     for op in picks:
         obj, grasp, _ = op.values
         want = real_world.grasp_candidates(obj, op.operator.metadata.arm)
-        assert torch.equal(pools[grasp][0], want.grasps) and torch.equal(pools[grasp][1], want.scores), obj
+        assert pools[grasp] is want, obj
 
 
 def _first_plan(world):
@@ -134,7 +135,7 @@ def _first_plan(world):
 
 @needs_cuda
 def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
-    from cutamp.particle_initialization import NoGraspCandidates, _pick_pools
+    from cutamp.sampling.grasps import NoGraspCandidates, pick_pools
 
     world, top = real_world, _top_down()
     # Two grasps beside the block and 4 cm low reach below its bottom face without touching it; three turned ones
@@ -147,7 +148,7 @@ def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
     monkeypatch.setattr(world, "_grasp_candidates", {})
     skeleton, obj, arm = _first_plan(world)
     with pytest.raises(NoGraspCandidates) as err:
-        _pick_pools(world, skeleton)
+        pick_pools(world, skeleton)
     message = str(err.value)
     assert obj in message and f"{arm} hand" in message, message
     assert "5 grasps" in message and "each reaches below its bottom face or touches it" in message, message
@@ -156,8 +157,9 @@ def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
 def test_place_yaw_follows_the_grasp():
     # blocks_t1's goal pad and stance. A side grasp whose approach Z_G is +x_obj approaches the placed object along the
     # placement's yaw, which must lie within AZIMUTH_CONE of the direction from the stance to the placement. A
-    # top-down grasp's yaw stays uniform. The scene is empty (zero collision), so each row keeps its first candidate.
-    from cutamp.particle_initialization import _draw_placements
+    # top-down grasp's yaw stays uniform. The scene is empty (zero collision), so each row keeps its first candidate,
+    # and the bounds are wide, so no candidate is moved after its yaw is set.
+    from cutamp.sampling.placements import draw_placements
 
     block, spheres = _block()
     goal = Cuboid(name="goal", pose=[0.55, 0.0, 0.005, 1.0, 0.0, 0.0, 0.0], dims=[0.45, 0.45, 0.01], device_cfg=CPU)
@@ -170,7 +172,8 @@ def test_place_yaw_follows_the_grasp():
     n = 256
     held = torch.stack([side, _top_down()]).repeat_interleave(n // 2, dim=0)
     torch.manual_seed(0)
-    placements = _draw_placements(world, block, spheres, goal, held)
+    wide = torch.tensor([[-10.0, -10.0, 0.0], [10.0, 10.0, 0.01]])
+    placements = draw_placements(world, spheres, goal, held, wide)
     assert placements.shape == (n, 4)
     toward = torch.atan2(placements[:, 1], placements[:, 0] - 0.0101)
     off = torch.remainder(placements[:, 3] - toward + math.pi, 2 * math.pi) - math.pi  # the side approach is the yaw

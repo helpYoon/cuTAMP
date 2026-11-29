@@ -1,10 +1,10 @@
-"""The new scenes (design 7.7): shelf_t1, cylinder_t1 and cup_t1, the procedural cup, and the fit of their held
+"""The new scenes: shelf_t1, cylinder_t1 and cup_t1, the procedural cup, and the fit of their held
 objects."""
 import numpy as np
 import pytest
 import yaml
 
-from cutamp.envs.utils import TABLE_THICKNESS, load_env, raise_surface_height, resolve_env_path
+from cutamp.problem.utils import TABLE_THICKNESS, load_env, raise_surface_height, resolve_env_path
 from cutamp.tests.conftest import needs_cuda
 
 #: Each new scene and the ``--surface_height`` run_cases.sh runs it at.
@@ -54,7 +54,7 @@ def test_held_fit(name, obj_name):
     reach within 2 cm of the bottom and top of the object's own posed mesh, so a hull in the wrong frame fails."""
     from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
 
-    from cutamp.motion_solver import held_fit_obstacle
+    from cutamp.motion.motion_solver import held_fit_obstacle
     from cutamp.robots.t1 import REAL_LEGS
 
     slots = yaml.safe_load(REAL_LEGS.cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]

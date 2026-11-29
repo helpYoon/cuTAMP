@@ -3,7 +3,7 @@ spheres go, and which blocks stay world obstacles."""
 import torch
 from curobo.types import JointState
 
-import cutamp.motion_solver as ms
+import cutamp.motion.motion_solver as ms
 from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
 
 
@@ -54,7 +54,7 @@ def _cup_world():
     """cup_t1 at its run height (0.5 m), with blocks_t1's block3 added on the floor for the other hand. Attaching needs
     no grasps, so the world is built without GraspGenX's."""
     from curobo.types import DeviceCfg
-    from cutamp.envs.utils import load_env, raise_surface_height, resolve_env_path
+    from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
     from cutamp.robots import REAL_LEGS, load_t1_container
     from cutamp.tamp_world import TAMPWorld
     env = raise_surface_height(load_env(resolve_env_path("cup_t1")), 0.5)

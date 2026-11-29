@@ -277,7 +277,7 @@ class HoldPrediction:
     initial: LandingState
 
 
-def _obb_gap(A, ah, B, bh):
+def obb_gap(A, ah, B, bh):
     """Signed separating-axis gap of two oriented boxes in 3D (positive = separated)."""
     # world_from_box; axes are the rotation matrix's columns.
     ar, br = torch.broadcast_tensors(A[..., :3, :3].transpose(-1, -2), B[..., :3, :3].transpose(-1, -2))
@@ -302,7 +302,7 @@ def _local_box(obj, like):
     return (a + b) / 2, (b - a) / 2
 
 
-def _object_box(obj, world_from_obj, local=None):
+def object_box(obj, world_from_obj, local=None):
     """``obj``'s box at ``world_from_obj``: the world pose of its centre and its half extents. ``local`` is
     :func:`_local_box`'s answer where the caller keeps it (a recorded Adam step cannot copy from the host)."""
     centre, half = _local_box(obj, world_from_obj) if local is None else local
@@ -340,7 +340,7 @@ def _physical_joint_excess(robot, names, positions):
 
 
 @lru_cache(maxsize=8)
-def _foot_half_extents(robot):
+def foot_half_extents(robot):
     from cutamp.step_set import _facts
 
     return tuple(size * 0.5 for size in _facts(robot)["foot_box"])
@@ -356,8 +356,8 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
     """
     from curobo.types import JointState
 
-    from cutamp.costs import sphere_to_sphere_overlap
-    from cutamp.gn_refresh import collision_penetration
+    from cutamp.utils.collision import sphere_to_sphere_overlap
+    from cutamp.optimization.ik.projection import collision_penetration
     from cutamp.robots.t1 import GRIPPER_JOINT_NAMES, t1_curobo_cfg
     from cutamp.utils.common import transform_spheres
 
@@ -392,7 +392,7 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
     like = world.q_init
     head_offset = like.new_tensor([0.0625, 0, 0.243 + 0.06185]).reshape(3, 1)
     physical_limits = like.new_tensor(_physical_joint_limits(adapter.robot, adapter.names))
-    half = like.new_tensor(_foot_half_extents(world.model))
+    half = like.new_tensor(foot_half_extents(world.model))
     objects = world.movables + world.statics
     local_spheres = {obj.name: world.get_collision_spheres(obj) for obj in objects
                      if obj in world.movables or obj.name in carried}
@@ -452,7 +452,7 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
                     held_world[arm].append(body_pose)
                 else:
                     body_pose = at(poses[obj.name], rows)
-                boxes[obj.name] = _object_box(obj, body_pose)
+                boxes[obj.name] = object_box(obj, body_pose)
                 if obj.name in local_spheres:
                     sphere_poses[obj.name] = transform_spheres(local_spheres[obj.name], body_pose)
             fixed = [s for name, s in sphere_poses.items() if name not in carried]
@@ -481,9 +481,9 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
                     # Floor boxes entirely at/below the support plane are accounted
                     # by the 5 mm contact band below. Elevated objects stay active.
                     top = box[..., 2, 3] + (box[..., 2, :3].abs() * oh).sum(-1)
-                    overlap = -_obb_gap(foot, half, box, oh)
+                    overlap = -obb_gap(foot, half, box, oh)
                     pen[f"{instr}_{obj.name}"] = torch.where(top <= 1e-6, 0.0, overlap).clamp_min(0)
-            pen["foot_to_foot_m"] = (-_obb_gap(feet[0], half, feet[1], half)).clamp_min(0)
+            pen["foot_to_foot_m"] = (-obb_gap(feet[0], half, feet[1], half)).clamp_min(0)
             for arm, box in zip(("left", "right"), feet):
                 # Mated ankle/leg is exempt; all upper body, opposite leg and arm
                 # poses use actual spheres. Transform those sphere centers into foot.
@@ -512,7 +512,7 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
             ok &= step.tracking_ok
             ok &= (step.sole_height.abs() <= 0.005).all((1, 2)) & (step.sole_tilt <= 0.05).all((1, 2))
             # Remain in double support during the preparatory HOLD.
-            from cutamp.com_polygon_cost import margin_from_support_planes, support_region_planes
+            from cutamp.optimization.objective.balance import margin_from_support_planes, support_region_planes
 
             com = torch.cat(moments).reshape(B, T, 2)
             support = support_region_planes(step.sole_trace[:, 0], world.model.sole_box, False)
@@ -627,57 +627,3 @@ def model_step_record(adapter, initial, step, command, row=0, *, preparation=Non
             "sole_drift_ok": bool(hold.tracking_ok[row]),
         }
     return record
-
-
-class SteppedMotion:
-    """State of one step/arm motion attempt; shared across grounded operators."""
-
-    def __init__(self, skeleton, predictions, adapter, world):
-        self.inputs, self.adapter, self.world = predictions, adapter, world
-        self.by_op = {}
-        self.last_state = None
-        self.stance = None
-        self.supported_kinematics = None
-        gap, offset = 0, 0
-        for idx, op in enumerate(skeleton):
-            typ = op.operator.metadata.action_type
-            if typ == "step":
-                self.by_op[idx] = (gap, offset)
-                offset += 1
-            elif typ in ("pick", "place"):
-                offset = 0
-                gap += 1
-
-    def initial_velocity(self):
-        initial, _, _, *preparations = self.inputs[0]
-        source = preparations[0].initial if preparations and preparations[0] is not None else initial
-        return self.adapter.planner(source.tensors[:6])[1]
-
-    def approach(self, idx, op, particle, object_poses, cfg, ik_tol):
-        """The pre and post postures of pick or place ``op`` on ``stance``, solved from its posture ``particle[q]``,
-        which the loop's last refresh left on that stance and which is taken as it is (design 7)."""
-        from cutamp.grasps import approach_targets, is_vertical
-        from cutamp.motion_solver import _hand_poses
-        from cutamp.step_ik import solve_stance_ik
-
-        kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
-        q = particle[op.arg("q")].reshape(1, -1)
-        s = self.stance.reshape(1, 2, 3)
-
-        def pose_ok(ik):
-            return (
-                ik.ok
-                & (ik.wrist_pos_error <= ik_tol.pos)
-                & (ik.wrist_rot_error <= ik_tol.rot)
-                & (ik.sole_pos_error <= ik_tol.sole_pos)
-                & (ik.sole_rot_error <= ik_tol.sole_rot)
-            )
-
-        hand = _hand_poses(self.world, q, arm)[0]
-        targets = torch.stack(approach_targets(hand, kind))
-        idle = self.world.model.right_arm if arm == "left" else self.world.model.left_arm
-        linked = solve_stance_ik(s.expand(2, -1, -1), targets, q.expand(2, -1), arm,
-                                 other_arm_reference=q[:, idle].expand(2, -1), kinematics=self.supported_kinematics)
-        if not pose_ok(linked).all():
-            raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
-        return linked.q[0].to(q).detach(), linked.q[1].to(q).detach(), is_vertical(hand)

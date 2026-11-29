@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import torch
 
-from cutamp.tests.conftest import assert_bitwise, bitwise_diffs, clone_particles, make_optimizer, needs_cuda, plan_info
+from cutamp.tests.conftest import assert_bitwise, bitwise_diffs, clone_particles, make_optimizer, needs_cuda
 from cutamp.tests.test_cuda_graphs import _graph_plan
 
 _TIMING = ("elapsed", "opt_start_to_first_sol")
@@ -22,12 +22,12 @@ def _install_recorder(monkeypatch) -> dict:
     """Record one optimize call into ``box["rec"]``, the same in both modes and with no eager body
     (a replay bypasses ``_StepBody.__call__``, so the hook is ``_BestSnapshot.update``, on each judged step): each
     judged step's packed scalars, particles and grads."""
-    import cutamp.optimize_plan as op
+    import cutamp.optimization.loop.adam_loop as op
     box = {"rec": None}
     update = op._BestSnapshot.update
 
     def update_spy(self, step, num_satisfying, min_loss):
-        loop = sys._getframe(1).f_locals  # ParticleOptimizer.__call__'s frame
+        loop = sys._getframe(1).f_locals  # run_adam_loop's frame
         box["rec"]["steps"].append({
             "packed": loop["packed"].clone(), "num_satisfying": num_satisfying, "min_cost": min_loss,
             "particles": clone_particles(loop["particles"]),
@@ -53,10 +53,10 @@ def test_graph_calls_give_the_eager_result(real_world, monkeypatch):
         np.random.set_state(rng[2])
         random.setstate(rng[3])
         plan = _graph_plan(real_world, num_opt_steps=100, cuda_graphs=cuda_graphs)
-        config, info = plan.config, plan_info(plan)
+        config = plan.config
         box["rec"] = rec = {"steps": []}
-        found, m, exceeded = make_optimizer(config)(info, TorchTimer(), Visualizer(config, None))
-        rec.update(final=clone_particles(info["particles"]), found=found, exceeded=exceeded,
+        found, m, exceeded = make_optimizer(config)(plan, TorchTimer(), Visualizer(config, None))
+        rec.update(final=clone_particles(plan.particles), found=found, exceeded=exceeded,
                    metrics={k: v for k, v in m.items() if k not in _TIMING + _CAPTURE + ("steps",)})
         rec["metrics"]["steps"] = {k: v for k, v in m["steps"].items() if k != "refresh_s"}  # its refreshes' times
         rec["capture"] = m.get("capture_step", "absent")

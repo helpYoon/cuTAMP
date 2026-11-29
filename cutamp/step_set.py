@@ -1,4 +1,4 @@
-"""The kinematic set of a step: which relative stances the legs can stand in and swing to (design 5.5).
+"""The kinematic set of a step: which relative stances the legs can stand in and swing to.
 
 A relative stance ``c = (x, y, yaw)`` is the swung (left) sole's pose in the planted (right) sole's frame; a right swing
 reads the mirror. The set is computed from the planner's own model (``REAL_LEGS``) on a grid and stored as a signed
@@ -9,7 +9,7 @@ from other ones.
 
 Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). A damped Gauss-Newton on weighted
 rows with an active set on the joint limits solves a stance: both soles on their targets, the centre of mass inside the
-support region (:func:`~cutamp.com_polygon_cost._region_halfplanes`, keyframe), no overlap of the legs, foot boxes and
+support region (:func:`~cutamp.optimization.objective.balance._region_halfplanes`, keyframe), no overlap of the legs, foot boxes and
 floor; small-weight rows choose among the solutions. A cell is in a set only when a configuration found passes
 :func:`_check`, which recomputes every condition from forward kinematics (an existence proof). The sets: ``planner``
 (the full test) and ``lift25`` (the left sole flat 2.5 cm up, no centre-of-mass test). The kinematic set K is the cells in
@@ -32,8 +32,8 @@ from curobo.config_io import load_yaml
 from curobo.kinematics import Kinematics
 from curobo.types import JointState
 
-from cutamp.com_polygon_cost import COM_DYNAMIC_RESERVE, COM_SAFETY_MARGIN, LOAD_GUARD_A
-from cutamp.gn_refresh import _rotmat_to_rotvec
+from cutamp.optimization.objective.balance import COM_DYNAMIC_RESERVE, COM_SAFETY_MARGIN, LOAD_GUARD_A
+from cutamp.optimization.ik.projection import _rotmat_to_rotvec
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.t1 import REAL_LEGS, T1Model, get_t1_kinematics, t1_curobo_cfg
 from cutamp.stance import STEP_LIFT
@@ -42,7 +42,7 @@ DEFAULT_STEP_SET = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "s
 
 #: m per rad: a yaw change counted as travel of the sole's toe; a robot fact (the sole's half length).
 RHO = REAL_LEGS.sole_box[0] / 2
-#: Tolerances of the exact test, tighter than the planner's sole tolerance (com_polygon_cost.SOLE_POS_TOL / ROT_TOL).
+#: Tolerances of the exact test, tighter than the planner's sole tolerance (balance.SOLE_POS_TOL / ROT_TOL).
 TOL_POS, TOL_ROT, TOL_PEN = 5e-4, 2e-3, 1e-6
 #: Weights of the small rows, which choose among the solutions.
 W_SOFT = dict(centre=0.05, upright=0.05, yaw=0.02, z=0.01, posture=0.003)
@@ -263,7 +263,7 @@ class _Legs:
     def regions(self, L, R, planes: int = 32):
         """Keyframe support planes (n [N, planes, 2], b [N, planes]) of the stances whose soles are L, R [N, 4]
         (x, y, z, yaw), padded to ``planes`` rows by repeating the first: the facets of the region the planner's confs are
-        held to (the study's construction, which :func:`~cutamp.com_polygon_cost._region_halfplanes` shares its zero set
+        held to (the study's construction, which :func:`~cutamp.optimization.objective.balance._region_halfplanes` shares its zero set
         with): the hull of the load-guard points S_a and the hull of both soles, shrunk by COM_SAFETY_MARGIN, then every
         plane by COM_DYNAMIC_RESERVE."""
         N = len(L)

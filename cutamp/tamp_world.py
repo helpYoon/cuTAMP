@@ -11,7 +11,7 @@
 
 The world wraps a TAMPEnvironment with: collision Scene and T1 Kinematics, on the planning model
 ``world.model``; ``motion_solver.build_motion_planner`` builds the MotionPlanner from it. The IK projection is GN's
-(``gn_refresh.gn_project_balanced``), on these kinematics. T1 exposes two tool frames in
+(``projection.gn_project_balanced``), on these kinematics. T1 exposes two tool frames in
 ``robot_container.tool_frames``.
 """
 
@@ -24,12 +24,12 @@ from curobo.kinematics import Kinematics
 from curobo.scene import Obstacle, Scene
 from curobo.types import DeviceCfg, JointState, Pose
 
-from cutamp.envs import TAMPEnvironment
-from cutamp.floor_wrench import SegmentTorques
-from cutamp.grasps import GraspSet, drop_grasps
+from cutamp.problem import TAMPEnvironment
+from cutamp.motion.floor_wrench import SegmentTorques
+from cutamp.sampling.grasps import GraspSet, drop_grasps
 from cutamp.robots import RobotContainer
 from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM, T1Model
-from cutamp.t1_domain import get_initial_state
+from cutamp.domain.t1_domain import get_initial_state
 from cutamp.task_planning import State
 from cutamp.utils.collision import WorldCollisionCost
 from cutamp.utils.common import (
@@ -43,10 +43,9 @@ from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 _log = logging.getLogger(__name__)
 
-#: The Adam loop's FK sites, each on its own Kinematics (TAMPWorld.site_kinematics). "retract_motion" is the real
-#: legs' retract confs for the motion constraints (cost_function.motion_costs). A plan with steps adds two:
-#: "stepped_scene" (cost_function.stepped_scene_costs in the loop) and "retract_soles" (its retract confs' soles).
-FK_SITES = ("rollout", "retract", "com", "gate", "retract_motion", "stepped_scene", "retract_soles")
+#: The Adam loop's FK sites, each on its own Kinematics (TAMPWorld.site_kinematics). "retract_motion" is the
+#: retract confs' (cost_function._retract_values); "stepped_scene" is cost_function.stepped_scene_costs in the loop.
+FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
 
 
 class TAMPWorld:
@@ -272,7 +271,7 @@ class TAMPWorld:
         (rows 0-2 linear / 3-5 angular, world frame; verified against finite
         differences). Separate instance because the flag is
         baked into the kernel buffers at construction. Used by the GN reIK
-        refresh (``cutamp/gn_refresh.py``).
+        refresh (``cutamp/optimization/ik/projection.py``).
         """
         if self._kinematics_jac is None:
             self._kinematics_jac = Kinematics(self.kinematics.config, compute_com=True, compute_jacobian=True)
@@ -281,7 +280,7 @@ class TAMPWorld:
     @property
     def segment_torques(self) -> SegmentTorques:
         """cuRobo's two RNEA passes with the floor's push on a plan's frames
-        (:class:`cutamp.floor_wrench.SegmentTorques`, lazily built): the balance gate's torque, speed and ZMP
+        (:class:`cutamp.motion.floor_wrench.SegmentTorques`, lazily built): the balance gate's torque, speed and ZMP
         (``floor``) checks, which set each segment's pace."""
         if self._segment_torques is None:
             self._segment_torques = SegmentTorques(self.model, self.kinematics.config)

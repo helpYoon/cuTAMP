@@ -1,4 +1,4 @@
-"""A plan's starting particles on the stance (design 7.3). On the real legs:
+"""A plan's starting particles on the stance. On the real legs:
 - every pick, place and retract conf of a plan without steps (``real_plan``) stands on the stance, each pick and place
   with its CoM in the keyframe rectangle;
 - the tests' noisy start (:func:`_noisy_start`) stands on the stance, its base re-solved there (the stance is the
@@ -32,7 +32,7 @@ def _poses(world, q: torch.Tensor, frame: str) -> torch.Tensor:
 
 def _sole_errors(world, q: torch.Tensor):
     """``([B, 2] m, [B, 2] rad)``: each sole's pose error at ``q`` against its stance pose."""
-    from cutamp.costs import curobo_pose_error
+    from cutamp.utils.common import curobo_pose_error
     soles = torch.stack([_poses(world, q, frame) for frame in world.model.sole_frames], dim=1)
     return curobo_pose_error(soles, world.stance_soles.expand_as(soles))
 
@@ -84,9 +84,10 @@ def _stand_on_the_stance(world, seed: torch.Tensor, lower: torch.Tensor, upper: 
     legs the other sole's pose relative to the first is unchanged, so it lands on its stance pose too. A row whose
     ``B'`` leaves the base joints' limits takes home's base and body, keeping only its arm's noise."""
     from curobo.types import JointState
-    from cutamp.particle_initialization import _BASE_JOINTS
     model = world.model
-    assert tuple(model.joint_names[model.base]) == _BASE_JOINTS, model.joint_names[model.base]
+    # The floating base's joints in ``model.base`` order: x, y, z, then YXZ Euler (build_planner_model.py's ``BASE``).
+    base = ("base_j_x", "base_j_y", "base_j_z", "base_j_pitch", "base_j_roll", "base_j_yaw")
+    assert tuple(model.joint_names[model.base]) == base, model.joint_names[model.base]
     kin = world.kinematics
     state = kin.compute_kinematics(JointState.from_position(seed, joint_names=list(kin.joint_names)))
     # get_matrix copies the pose out of the FK state: cuRobo reuses its output buffers.
@@ -141,7 +142,7 @@ def test_noisy_starts_stand_on_the_stance(real_world):
 def test_real_leg_locks(real_plan):
     # On the real legs every pick, place and retract conf locks its idle arm only: the put-back holds a retract on
     # its stance.
-    from cutamp.conf_locking import get_conf_locked_dofs
+    from cutamp.optimization.loop.conf_locking import get_conf_locked_dofs
     skeleton, _ = real_plan
     retracts, reaches = _ops(skeleton, "retract"), _ops(skeleton, "pick", "place")
     assert retracts and reaches
@@ -153,10 +154,10 @@ def test_real_leg_locks(real_plan):
 @needs_cuda
 def test_retract_confs_join_the_motion_constraints(real_world, real_plan):
     from cutamp.config import TAMPConfiguration
-    from cutamp.cost_function import CostFunction
-    from cutamp.rollout import RolloutFunction
+    from cutamp.optimization.objective.cost_function import CostFunction
+    from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_tol
-    from cutamp.task_planning.constraints import ComPolygon, Motion
+    from cutamp.domain.constraints import FunctionalStability, Motion
     from cutamp.tests.conftest import clone_particles, fixed_stances
     skeleton, particles = real_plan
     retracts = [conf for _, conf in _ops(skeleton, "retract")]
@@ -170,7 +171,7 @@ def test_retract_confs_join_the_motion_constraints(real_world, real_plan):
         cost_dict = CostFunction(skeleton, real_world, config)(
             RolloutFunction(skeleton, real_world)(particles), particles,
             achieved_stances=fixed_stances(real_world, particles))
-    assert ComPolygon.type in cost_dict  # the CoM is a hard constraint at every conf
+    assert FunctionalStability.type in cost_dict  # the CoM is a hard constraint at every conf
     values = cost_dict[Motion.type]["values"]
     joint_limit, self_collision = values["retract_joint_limit"], values["retract_self_collision"]
     assert joint_limit.shape == self_collision.shape == (64, len(retracts))

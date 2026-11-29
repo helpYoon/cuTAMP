@@ -34,7 +34,7 @@ class TAMPConfiguration:
     # The whole search's budget in seconds, timed from planner entry (_run_step_planner's deadline). None: no cap.
     max_loop_dur: Optional[float] = None
 
-    # The refresh interval: every reik_interval Adam steps the plan refreshes (SteppedPlan.refresh): the world model
+    # The refresh interval: every reik_interval Adam steps the plan refreshes (PlanOptimization.refresh): the world model
     # runs at the current commands, and each pick and place posture goes through the balance-first IK projection
     # (gn_project_balanced) on the stance it then stands on, the CoM in the support region, both soles on the stance
     # and the robot clear of collision first, the pose least squares inside it. A plan's particles are judged only
@@ -54,7 +54,7 @@ class TAMPConfiguration:
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
     # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order: the rank (whole units of
-    # side lean, then of centring), then joint effort; round the grasp groups with com_center_weight 0. Up to this
+    # side lean, then of centring), then joint effort. Up to this
     # many rows in all (1 = no retry). Mitigates per-particle trajopt failures that look feasible but never converge.
     # 10 (the user, 2026-11-05): a stage 3 gate run on the real legs first planned on its 6th candidate.
     motion_plan_max_retries: int = 10
@@ -71,11 +71,8 @@ class TAMPConfiguration:
     # Root directory for logging experiments
     experiment_root: str = "/tmp/cutamp-experiments"
 
-    # Minimum projected CoM clearance from the physical sole hull at each pick and place.
-    com_comfort_margin_m: float = 0.05
-    # Positive values enable centered pick/place stance IK and center-first plan selection.
-    # Their magnitude weights the outer Adam objective. IK uses its own calibrated pose/CoM ratio.
-    # Zero restores step-count/effort selection.
+    # The weight of the centring preference in the Adam objective; positive. Pick and place postures are always
+    # solved centred and plans always chosen centre-first. IK uses its own calibrated pose/CoM ratio.
     com_center_weight: float = 1.0
 
 
@@ -102,11 +99,9 @@ def validate_tamp_config(config: TAMPConfiguration):
     # Task Planning and subgraph caching
     if config.num_initial_plans <= 0:
         raise ValueError(f"num_initial_plans must be positive, not {config.num_initial_plans}")
-    if not math.isfinite(config.com_comfort_margin_m) or config.com_comfort_margin_m < 0:
-        raise ValueError(f"com_comfort_margin_m must be finite and >= 0, got {config.com_comfort_margin_m}")
 
     weight = config.com_center_weight
-    if weight is None or not math.isfinite(weight) or weight < 0:
-        raise ValueError(f"com_center_weight must be finite and nonnegative, got {config.com_center_weight}")
+    if weight is None or not math.isfinite(weight) or weight <= 0:
+        raise ValueError(f"com_center_weight must be finite and positive, got {config.com_center_weight}")
     if type(config.step_lag) is not int or config.step_lag < 0:
         raise ValueError("step_lag must be a nonnegative integer physics-step count")

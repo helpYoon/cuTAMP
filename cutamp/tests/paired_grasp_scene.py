@@ -8,13 +8,13 @@ from curobo.scene import Cuboid
 from curobo.types import DeviceCfg
 
 from cutamp import algorithm
-from cutamp.envs import TAMPEnvironment
-from cutamp.grasps import GraspSet
-from cutamp.landing_accuracy import LANDING_BUNDLE
+from cutamp.problem import TAMPEnvironment
+from cutamp.sampling.grasps import GraspSet
+from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.landing_predictor import LandingPredictor
 from cutamp.robots.t1 import get_t1_tool_from_ee
-from cutamp.step_planner import StepInputs
-from cutamp.t1_domain import all_t1_fluents
+from cutamp.optimization.loop.plan_result import PlanInputs
+from cutamp.domain.t1_domain import all_t1_fluents
 from cutamp.utils.common import mat4x4_to_grasp_7dof
 
 FIXTURE = Path(__file__).parent / "fixtures/t1_paired_grasps.json"
@@ -56,4 +56,4 @@ def paired_setup(label, monkeypatch):
     d[:, -5:] = -1.0
     start = predictor.standing_start(d)
     q, _ = StepStateAdapter(predictor).planner(start.tensors[:6])
-    return env, q[0].tolist(), StepInputs(initial_state=start)
+    return env, q[0].tolist(), PlanInputs(initial_state=start)

@@ -1,4 +1,4 @@
-"""Each pick and place as an approach, a straight insert and a leave along the grasp's axis (design 7.8): the pre and
+"""Each pick and place as an approach, a straight insert and a leave along the grasp's axis: the pre and
 post hand targets, the FK line check, the active hand's criteria row and the held block's gap to the floor the lift
 starts from. blocks_t1's segments end to end are test_motion_anchor's plan audit."""
 
@@ -27,7 +27,7 @@ def _moved(pose: torch.Tensor, offset) -> torch.Tensor:
 
 
 def test_approach_targets():
-    from cutamp.grasps import VERTICAL_CONE, approach_targets, is_vertical
+    from cutamp.approach import VERTICAL_CONE, approach_targets, is_vertical
 
     # Top-down, the hand's +x straight down: the pick comes in from 5 cm straight above and leaves the same way.
     top = _hand((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (0.40, 0.10, 0.55))
@@ -54,7 +54,7 @@ def test_approach_targets():
 def test_check_line():
     # A straight 5 cm insert: a straight path passes; a 6 mm sideways bulge, a 2 mm backtrack and a stop 6 mm short
     # each raise, naming the frame; 4 mm, 0.5 mm and 4 mm pass.
-    from cutamp.motion_solver import check_line
+    from cutamp.motion.motion_solver import check_line
 
     start, end = torch.tensor([0.40, 0.10, 0.60]), torch.tensor([0.40, 0.10, 0.55])
     line = end - start
@@ -83,7 +83,7 @@ def test_check_line():
 @pytest.fixture(scope="module")
 def planner(real_world):
     """``real_world``'s motion planner as solve_curobo builds it, built once."""
-    from cutamp.motion_solver import build_motion_planner
+    from cutamp.motion.motion_solver import build_motion_planner
     with build_motion_planner(real_world) as mp:
         yield mp
 
@@ -113,7 +113,7 @@ def test_line_motion_restores_the_row(planner):
     # Inside _line_motion the active hand's row is the line; the other hand's and the soles' rows never change. After
     # a normal exit, and after an exception inside the block, the hand's row is t1's terminal-only hand tracking again.
     from curobo.types import ToolPoseCriteria
-    from cutamp.motion_solver import _line_motion
+    from cutamp.motion.motion_solver import _line_motion
 
     default = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=0.0, device_cfg=planner.device_cfg)
     hand = "left_base_link"
@@ -145,7 +145,7 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
     # blocks_t1 on the floor (h 0.0): with the first pick's block attached at its grasp conf, where the lift starts,
     # the RRT's feasibility check (on the planner's spheres) passes. The same spheres moved just into the floor fail
     # it, so the RRT that seeds the graph-seeded attempts sees the held block and the floor.
-    import cutamp.motion_solver as ms
+    import cutamp.motion.motion_solver as ms
     from curobo.types import JointState
     from cutamp.tests.test_real_legs_gn import _first_pick
 

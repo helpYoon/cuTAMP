@@ -21,7 +21,7 @@ def _min_jerk(T, n):
 def test_retime_preserves_endpoints():
     from curobo.types import JointState
 
-    from cutamp.motion_solver import _retime
+    from cutamp.motion.motion_solver import _retime
     _, p, v, a = _min_jerk(1.0, 41)
     col = lambda x: torch.tensor(x, dtype=torch.float32).view(-1, 1)  # noqa: E731
     js = JointState(position=col(p), velocity=col(v), acceleration=col(a), joint_names=["j"])
@@ -42,7 +42,7 @@ def test_retime_without_slowdown_is_the_motion_planners_timing():
     # played s times slower (frame 2k of a 2x slowdown is frame k, with velocity / 2 and acceleration / 4).
     from curobo.types import JointState
 
-    from cutamp.motion_solver import _retime
+    from cutamp.motion.motion_solver import _retime
     _, p, v, a = _min_jerk(1.0, 41)
     col = lambda x: torch.tensor(x, dtype=torch.float32).view(-1, 1)  # noqa: E731
     js = JointState(position=col(p), velocity=col(v), acceleration=col(a), joint_names=["j"])

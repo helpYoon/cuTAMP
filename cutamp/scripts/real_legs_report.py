@@ -1,4 +1,4 @@
-"""The real-leg plans' torque, speed and balance report (design 7.4a and section 8).
+"""The real-leg plans' torque, speed and balance report.
 
 For every real-leg raw plan (``run_cutamp --save_plan``, schema ``stage3-raw`` or ``stage4-raw``) under a study
 directory, it runs cuRobo's two RNEA passes with the floor's push (``SegmentTorques``) on every segment at its saved
@@ -40,6 +40,14 @@ def find_plans(study: Path) -> list:
     return plans
 
 
+def trunk_tilt_cosine(q, pitch_index: int, roll_index: int):
+    """``q.shape[:-1]``: ``cos(pitch) cos(roll)``, the cosine of the Trunk's tilt from the vertical.
+
+    The base's chain is pitch, then roll, then yaw (YXZ), so the Trunk's z axis keeps ``cos(pitch) cos(roll)``
+    of the vertical, whatever the yaw. ``q`` is ``[..., dof]``. Capture-safe."""
+    return torch.cos(q[..., pitch_index]) * torch.cos(q[..., roll_index])
+
+
 class _RealLegs:
     """cuRobo's view of the real legs: the balance gate's torques (``SegmentTorques``) and FK of the soles, the
     stance soles at home, and each joint's effort, velocity limit and knee speed."""
@@ -47,7 +55,7 @@ class _RealLegs:
     def __init__(self, device_cfg=None):
         from curobo.types import DeviceCfg
 
-        from cutamp.floor_wrench import SegmentTorques
+        from cutamp.motion.floor_wrench import SegmentTorques
         from cutamp.robots.t1 import REAL_LEGS, T1_29DOF_DIR, get_t1_kinematics
 
         device_cfg = DeviceCfg() if device_cfg is None else device_cfg
@@ -80,8 +88,7 @@ class _RealLegs:
     def planted(self, q: torch.Tensor):
         """The largest sole drift from the stance (m, rad) and Trunk tilt from the vertical (rad) over confs ``q``.
         The tilt is the base's (``trunk_tilt_cosine``), in float64."""
-        from cutamp.costs import curobo_pose_error
-        from cutamp.joint_limit_cost import trunk_tilt_cosine
+        from cutamp.utils.common import curobo_pose_error
 
         soles = self._soles(q)
         pos, rot = curobo_pose_error(soles, self.stance.expand_as(soles))

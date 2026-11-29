@@ -1,4 +1,4 @@
-"""Write the cup of ``cup_t1`` (design 7.7), ``cutamp/envs/assets/meshes/cup.obj``: a revolved, watertight solid,
+"""Write the cup of ``cup_t1``, ``cutamp/problem/meshes/cup.obj``: a revolved, watertight solid,
 5 cm across like the standing cylinder (the hand spheres open 65.1 mm, and the cup's own 5 mm surface spheres add
 1 cm). Its frame is at its centre, z up, like cuRobo's Cylinder.
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import trimesh
 
-OUT = Path(__file__).resolve().parents[1] / "envs" / "assets" / "meshes" / "cup.obj"
+OUT = Path(__file__).resolve().parents[1] / "problem" / "meshes" / "cup.obj"
 OUTER_DIAMETER, WALL, HEIGHT, BASE = 0.05, 0.004, 0.10, 0.005  # m
 
 

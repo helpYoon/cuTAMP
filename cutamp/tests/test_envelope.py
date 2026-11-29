@@ -1,4 +1,4 @@
-"""Route A's envelope (design 7.10, call 22): the pinned file and the cut of the real legs' limits to it (each joint
+"""Route A's envelope: the pinned file and the cut of the real legs' limits to it (each joint
 range at either end of its soft range on its own, never widening one; route A's caps both ankle pitches at home)."""
 
 import dataclasses

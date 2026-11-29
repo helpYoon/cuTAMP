@@ -4,22 +4,17 @@ from cutamp.tests.conftest import needs_cuda
 
 
 @needs_cuda
-def test_stepped_pick_reports_signed_self_collision_and_its_gradient(real_world):
-    from cutamp.config import TAMPConfiguration
-    from cutamp.cost_function import CostFunction
-    from cutamp.t1_domain import LeftPick
+def test_self_overlap_is_signed_and_has_its_gradient(real_world):
+    from curobo.types import JointState
+    from cutamp.optimization.ik.projection import self_sphere_overlaps
     from cutamp.tests.test_t1_real_legs_model import hips_crossed
 
-    obj = real_world.movables[0].name
-    pick = LeftPick.ground({"obj": obj, "grasp": "g", "q": "q"})
-    grasp = real_world.grasps[obj].grasps[:1]
-    costs = CostFunction([pick], real_world, TAMPConfiguration())
+    kin = real_world.kinematics
     home, crossed = real_world.q_init.flatten(), hips_crossed(real_world)
 
     def self_overlap(poses):
-        values = costs.stepped_scene_costs({"q": poses, "g": grasp.expand(len(poses), -1)}, [pick])["values"]
-        assert "self_collision" in values
-        return values["self_collision"][:, 0]
+        spheres = kin.compute_kinematics(JointState.from_position(poses)).robot_spheres.reshape(len(poses), 1, -1, 4)
+        return self_sphere_overlaps(kin, spheres).amax(-1)[:, 0]
 
     q = torch.stack([home, crossed]).requires_grad_()
     overlap = self_overlap(q)
@@ -34,10 +29,12 @@ def test_stepped_pick_reports_signed_self_collision_and_its_gradient(real_world)
 
 
 def test_guard_transports_physical_stance_and_matches_home_region():
-    from cutamp.com_polygon_cost import margin_from_support_planes, support_rectangles, support_region_planes
+    from cutamp.optimization.objective.balance import margin_from_support_planes, support_region_planes
 
     soles = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=torch.float64)
-    _, half = support_rectangles((0.22, 0.10), 0.10, 0.10)
+    # Side by side, the keyframes' region is a rectangle about the mid-sole: the hull (0.11, 0.15) less the 2 cm
+    # margin, in y the load guard's 0.13 (0.15 - 2 * 0.10 * 0.10), and the 5 mm reserve.
+    half = (0.085, 0.125)
     x = torch.tensor([[0.02, 0.07]], dtype=soles.dtype)
     margin = margin_from_support_planes(x, *support_region_planes(soles, (0.22, 0.10), True))
     torch.testing.assert_close(margin, torch.tensor([min(half[0] - 0.02, half[1] - 0.07)], dtype=x.dtype))
@@ -60,7 +57,7 @@ def test_real_step_grid_has_model_fingerprint_and_supports_paired_seed():
 def test_hull_area_centroid_matches_independent_polygon_and_command_derivative():
     import numpy as np
     from scipy.spatial import ConvexHull
-    from cutamp.com_polygon_cost import physical_support_centroid
+    from cutamp.optimization.objective.balance import physical_support_centroid
 
     box = (0.22, 0.10)
     stance = torch.tensor(

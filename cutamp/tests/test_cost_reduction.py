@@ -1,7 +1,7 @@
 """Tests for CostReducer multiplier lookup semantics."""
 import torch
 
-from cutamp.cost_reduction import CostReducer
+from cutamp.optimization.objective.judging import CostReducer
 
 
 def test_default_multiplier_fallback_used_when_name_missing():

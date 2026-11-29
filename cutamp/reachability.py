@@ -9,6 +9,8 @@ from pathlib import Path
 
 import numpy as np
 
+from cutamp.step_set import RHO
+
 #: The nominal-stance hand reach map the landing options load by default (``t1_reachability build --nominal-only``).
 REACH_MAP = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
 
@@ -85,7 +87,7 @@ def apply_command(soles, side, command):
         return None
     support = old[1 - idx]
     dest = np.r_[support[:2] + np.array([x, y]) @ _rot(support[2]), _wrap(support[2] + yaw)]
-    travel = np.linalg.norm(dest[:2] - old[idx, :2]) + 0.1124 * abs(_wrap(dest[2] - old[idx, 2]))
+    travel = np.linalg.norm(dest[:2] - old[idx, :2]) + RHO * abs(_wrap(dest[2] - old[idx, 2]))  # step_bound.travel
     if not 0.05 <= travel <= 0.60:
         return None
     pair = old.copy()

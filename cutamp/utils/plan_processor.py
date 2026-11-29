@@ -1,5 +1,5 @@
 """The plan ``--save_plan`` writes: :func:`raw_motion_plan` saves a ``solve_curobo`` plan as planned, schema
-``"stage4-raw"``, until stage 6's schema-4 export (design 7.6). See its docstring for the layout."""
+``"stage4-raw"``, until stage 6's schema-4 export. See its docstring for the layout."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ RAW_SCHEMA_VERSION = "stage4-raw"
 
 
 def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "T1Model") -> Dict[str, Any]:
-    """A ``solve_curobo`` plan as planned (decision 9), until stage 6's schema-4 export (design 7.6)::
+    """A ``solve_curobo`` plan as planned (decision 9), until stage 6's schema-4 export::
 
         {
             "schema_version": "stage4-raw",

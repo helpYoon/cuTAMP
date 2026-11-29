@@ -1,6 +1,5 @@
-"""Every balance check on the model's support (design 7.4, call 5): the masks, margins, penalties and the multibody
-ZMP measure the CoM in the stance frame, against S_a inside the soles' hull shrunk by 2 cm. The GPU tests share
-conftest's module-scoped ``real_world``: one world per module."""
+"""The multibody ZMP and the CoM it is compared with are measured in the stance frame. The GPU
+tests share conftest's module-scoped ``real_world``: one world per module."""
 
 import torch
 
@@ -17,39 +16,11 @@ def _mid_sole_xy(world) -> torch.Tensor:
 
 
 @needs_cuda
-def test_home_margin_on_the_stance(real_world):
-    # Home's CoM sits 1.20 cm ahead of the mid-sole, centred in y: 8.745 - 1.20 cm to the keyframes' front edge.
-    from cutamp.com_polygon_cost import compute_com_margin, compute_com_polygon_mask
-    home = _home(real_world)
-    margin = compute_com_margin(real_world, home).item()
-    assert abs(margin - 0.0754) <= 5e-4, margin
-    assert bool(compute_com_polygon_mask(real_world, home).item())
-
-
-@needs_cuda
-def test_mask_matches_a_brute_force_rectangle(real_world):
-    # The mask against the keyframes' rectangle about the home mid-sole, measured in world xy: the stance frame is
-    # the mid-sole, unrotated, whatever the floating base does.
-    from cutamp.com_polygon_cost import _fk_state, compute_com_polygon_mask
-    lo, hi = real_world.kinematics.get_joint_limits().position
-    u = torch.rand(512, lo.shape[0], generator=torch.Generator().manual_seed(0)).to(lo)
-    q = (lo + u * (hi - lo)).contiguous()
-    mask = compute_com_polygon_mask(real_world, q)
-    com_xy = _fk_state(real_world, q).robot_com[..., :2].reshape(-1, 2)
-    offset = (com_xy - _mid_sole_xy(real_world)).abs()
-    half = offset.new_tensor(real_world.model.support.keyframe_half)
-    inside = (offset <= half).all(-1)
-    clear = ((offset - half).abs() > 1e-6).all(-1)  # rows on an edge, to float error, may go either way
-    assert int(clear.sum()) >= 500 and 0 < int(inside[clear].sum()) < int(clear.sum()), (clear.sum(), inside.sum())
-    assert torch.equal(mask[clear], inside[clear])
-
-
-@needs_cuda
 def test_zmp_frame_is_the_stance(real_world):
     # At rest the multibody ZMP is the CoM, and both are measured from the stance: the home mid-sole, z = 0 on the
     # sole plane. The stance is massless, so it moves neither.
     from curobo.types import JointState
-    from cutamp.com_polygon_cost import _fk_state, com_zmp_in_support
+    from cutamp.optimization.objective.balance import _fk_state, com_zmp_in_support
     home = _home(real_world)
     rest = torch.zeros_like(home.expand(3, -1))
     com, zmp = com_zmp_in_support(real_world, JointState(position=home.expand(3, -1), velocity=rest, acceleration=rest,

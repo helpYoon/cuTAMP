@@ -33,7 +33,7 @@ def _grads(out):
 
 @needs_cuda
 def test_per_object_sum_is_fixed_order():
-    from cutamp.cost_function import _per_object_sum
+    from cutamp.optimization.objective.cost_function import _per_object_sum
     for counts, b in _CASES:
         g = torch.Generator(device="cuda").manual_seed(b + len(counts))
         x = torch.rand(b, sum(counts), device="cuda", generator=g)
@@ -56,7 +56,7 @@ def test_per_object_sum_is_fixed_order():
 
 @needs_cuda
 def test_per_object_sum_replays_like_eager():
-    from cutamp.cost_function import _per_object_sum
+    from cutamp.optimization.objective.cost_function import _per_object_sum
     g, side = torch.Generator(device="cuda").manual_seed(0), torch.cuda.Stream()
     for counts in ((50, 50), (200, 56)):     # the second has a block over 128 columns
         n, k = sum(counts), len(counts)
@@ -87,11 +87,11 @@ def test_per_object_sum_replays_like_eager():
 @needs_cuda
 def test_cost_function_is_run_to_run_bitwise(real_world, real_plan, monkeypatch):
     from cutamp.config import TAMPConfiguration
-    from cutamp.constraint_checker import ConstraintChecker
-    from cutamp.cost_function import CostFunction, _per_object_sum
-    from cutamp.cost_reduction import CostReducer
-    from cutamp.optimize_plan import ADAM_CONSIDER_TYPES
-    from cutamp.rollout import RolloutFunction
+    from cutamp.optimization.objective.judging import ConstraintChecker
+    from cutamp.optimization.objective.cost_function import CostFunction, _per_object_sum
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.optimization.loop.adam_loop import ADAM_CONSIDER_TYPES
+    from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 
     world, (skeleton, particles) = real_world, real_plan
@@ -133,7 +133,7 @@ def test_cost_function_is_run_to_run_bitwise(real_world, real_plan, monkeypatch)
         return result
 
     with monkeypatch.context() as m:
-        m.setattr("cutamp.cost_function._per_object_sum", recording)
+        m.setattr("cutamp.optimization.objective.cost_function._per_object_sum", recording)
         with torch.no_grad():
             values = cost_fn(rollout_fn(particles), particles,
                              achieved_stances=fixed_stances(world, particles))["StablePlacement"]["values"]

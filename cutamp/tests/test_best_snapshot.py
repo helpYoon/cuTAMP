@@ -4,7 +4,7 @@ CPU-only: exercises the bookkeeping, not the optimizer.
 """
 import torch
 
-from cutamp.optimize_plan import _BestSnapshot, _FeasibleArchive
+from cutamp.optimization.loop.adam_loop import _BestSnapshot, _FeasibleArchive
 
 
 def _particles(val: float) -> dict:
@@ -16,21 +16,18 @@ def _no_valid_plan() -> _FeasibleArchive:
     return _FeasibleArchive(_particles(0.), *torch.zeros(3, 4))
 
 
-def test_patience_ignores_noise_but_resets_on_meaningful_progress():
+def test_before_a_valid_plan_only_a_loss_drop_restarts_the_countdown():
     snap, archive = _BestSnapshot(), _no_valid_plan()
-    snap.update(0, 100, 5.0)
-    # +1 count records are noise: they must NOT reset patience.
-    snap.update(10, 101, 5.0)
-    assert snap.best_sat == 101
+    snap.update(0, 0, 5.0)
+    # A drop below the threshold is noise, and so is the count of valid particles: neither resets patience.
+    snap.update(10, 3, 5.0 - 0.5 * _BestSnapshot.MIN_LOSS_DELTA)
+    assert snap.best_sat == 3
     assert snap.last_improve_step == 0
     assert snap.should_stop(51, 50, archive)
-    # A >= MIN_DELTA jump resets the clock.
-    snap.update(60, 100 + _BestSnapshot.MIN_DELTA, 5.0)
+    # The best particle's loss dropping by the threshold resets the clock.
+    snap.update(60, 3, 5.0 - 2 * _BestSnapshot.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 60
     assert not snap.should_stop(100, 50, archive)
-    # Best-particle loss improvement also resets it.
-    snap.update(120, 90, 5.0 - 2 * _BestSnapshot.MIN_LOSS_DELTA)
-    assert snap.last_improve_step == 120
 
 
 def test_patience_zero_disables_early_stop():
@@ -57,8 +54,8 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
     archive.observe(p, feasible, *keys)
     snap.update(4, 1, 10.)
     assert not stop(4)
-    snap.update(5, 1 + _BestSnapshot.MIN_DELTA, 10. - 2 * _BestSnapshot.MIN_LOSS_DELTA)
-    assert snap.last_improve_step == 5                  # a count jump and a loss drop no longer restart it
+    snap.update(5, 6, 10. - 2 * _BestSnapshot.MIN_LOSS_DELTA)
+    assert snap.last_improve_step == 5                  # more valid particles and a loss drop no longer restart it
     assert not stop(6) and stop(7)
     score[0] = 5.                                       # a valid plan of a lower score does, from its step
     archive.observe(p, feasible, *keys)
@@ -83,11 +80,11 @@ def test_for_a_plan_a_lower_effort_alone_does_not_restart_the_countdown():
         archive.observe(p, feasible, score, score, effort)
         snap.update(step, 1, 10.)
         assert stop(step) == (step == 3)
-    assert archive.effort[0] == effort[0]                       # the record took each lower effort
+    assert archive.keys[-1][0] == effort[0]                       # the record took each lower effort
 
 
 def test_the_record_keeps_the_lower_score_then_the_lower_rank_then_the_lower_effort():
-    from cutamp.optimize_plan import _quality
+    from cutamp.optimization.loop.adam_loop import _quality
     p = _particles(0.)
     cost = {"soft": {"type": "cost", "values": {}, "score": torch.tensor([5., 5., 5., 5.]),
                      "rank": torch.zeros(4), "effort": torch.tensor([.3, .3, .3, .3]),
@@ -103,9 +100,9 @@ def test_the_record_keeps_the_lower_score_then_the_lower_rank_then_the_lower_eff
     assert archive.score.tolist() == [4., 5., 6., inf]             # the record starts every particle at infinity
     archive.observe(p, valid, torch.tensor([4., 5., 7., 0.]), rank, torch.tensor([.5, .1, .0, .0]))
     assert archive.score.tolist() == [4., 5., 6., inf]             # a higher score never replaces a lower one
-    torch.testing.assert_close(archive.effort, torch.tensor([.5, .1, .1, inf]))   # all else the same, the lower effort
+    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, .1, .1, inf]))   # all else the same, the lower effort
     archive.observe(p, valid, torch.tensor([4., 5., 6., 0.]), torch.tensor([2., 0., 1., 0.]), torch.ones(4))
-    torch.testing.assert_close(archive.effort, torch.tensor([.5, 1., .1, inf]))   # at one score, a lower rank first
+    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, 1., .1, inf]))   # at one score, a lower rank first
     assert archive.best() == [4., 1., .5]                         # the best plan on record: lowest score, then rank
 
 
@@ -114,11 +111,10 @@ def test_preserve_best_feasible_center_for_each_particle():
     archive = _FeasibleArchive(p, torch.zeros(3), torch.zeros(3))
     archive.observe(p, torch.tensor([True, True, False]), torch.tensor([.1, .3, .0]), torch.tensor([8., 1., 0.]))
     p["q"] += 10
-    archive.observe(p, torch.tensor([True, True, True]), torch.tensor([.2, .3, .6]), torch.tensor([0., .9, 10.]))
+    archive.observe(p, torch.tensor([True, True, False]), torch.tensor([.2, .3, .6]), torch.tensor([0., .9, 10.]))
     p["q"] += 10
-    # A failed constraint rules out even perfect centering. Recheck the last iterate before restoring.
-    restored = archive.restore(p, torch.tensor([False, True, True]), torch.tensor([0., .4, .5]), torch.zeros(3))
-    assert restored
+    # Every particle with a valid state on record goes back to its best one; one that was never valid stays.
+    assert archive.restore(p)
     assert p["q"].flatten().tolist() == [1., 12., 23.]
 
 

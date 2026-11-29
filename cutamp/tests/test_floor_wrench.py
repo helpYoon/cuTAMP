@@ -1,4 +1,4 @@
-"""The floor's push on the planted soles (design 7.4a): the split between the soles, the base-joint
+"""The floor's push on the planted soles: the split between the soles, the base-joint
 map, and RNEA's second pass against virtual work, on a 12-DoF biped hung from a 6-DoF virtual base."""
 
 import copy
@@ -9,7 +9,7 @@ import pytest
 import torch
 from scipy.spatial.transform import Rotation
 
-from cutamp.floor_wrench import base_wrench, install_floor_wrench, make_floor_wrench_fn, split_between_soles
+from cutamp.motion.floor_wrench import base_wrench, install_floor_wrench, make_floor_wrench_fn, split_between_soles
 from cutamp.tests.conftest import needs_cuda
 
 BASE = [("x", "X_PRISM"), ("y", "Y_PRISM"), ("z", "Z_PRISM"), ("pitch", "Y_ROT"), ("roll", "X_ROT"), ("yaw", "Z_ROT")]

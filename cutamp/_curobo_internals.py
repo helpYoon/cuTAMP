@@ -16,7 +16,7 @@ the cuRobo functions the patches wrap, and those whose behavior cuTAMP relies on
 v0.9.0 source they were written against, so an upgrade fails loudly instead of running with half-applied fixes.
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
-``BaseCostCfg`` (com_polygon_cost), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
+``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
 ``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench), and ``SceneCollision``, ``SceneCollisionCfg`` and
 ``CollisionBuffer`` (utils/collision).
 

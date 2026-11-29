@@ -10,37 +10,34 @@
 import logging
 import sys
 
-from cutamp.task_planning.constraints import (
-    ComComfort,
-    ComPolygon,
+from cutamp.domain.constraints import (
+    FunctionalStability,
     KinematicConstraint,
     StablePlacement,
     Collision,
     Motion,
+    StepCommand,
+    StepTests,
 )
-from cutamp.task_planning.costs import TrajectoryLength
-from cutamp.com_polygon_cost import COM_TOL, SOLE_POS_TOL, SOLE_ROT_TOL
+from cutamp.domain.costs import TrajectoryLength
+from cutamp.optimization.objective.balance import COM_TOL, SOLE_POS_TOL, SOLE_ROT_TOL
 
 
 default_constraint_to_mult = {
-    # sole_*: the soles against the stance at every conf (design 7.4), weighted as the hand is.
+    # sole_*: the soles against the stance at every conf, weighted as the hand is.
     KinematicConstraint.type: {"pos_err": 1.0, "rot_err": 5.0, "sole_pos_err": 1.0, "sole_rot_err": 5.0},
     StablePlacement.type: {"*_support": 2.0},
     TrajectoryLength.type: {"traj_length": 1e-3},
-    # ComPolygon penalty values are O(1e-4 to 1e-3) in m²; multiplier 10
+    # FunctionalStability penalty values are O(1e-4 to 1e-3) in m²; multiplier 10
     # puts the COM gradient contribution to Adam's loss on par with KinematicConstraint
     # pos_err (mult 1.0 × value O(1e-2)). "default" applies to every
     # per-conf name — relies on CostReducer's (type, "default") fallback.
-    ComPolygon.type: {"default": 10.0},
-    ComComfort.type: {"margin_shortfall_squared": 10.0},
+    FunctionalStability.type: {"default": 10.0},
     # A stepped plan's commands: the travel range and step bound rows (step_refresh.command_rows).
-    "StepCommand": {"default": 1.0},
-    # The pass-or-fail tests read from the world model's rollout at each refresh (call 12): read by the checker,
+    StepCommand.type: {"default": 1.0},
+    # The pass-or-fail tests read from the world model's rollout at each refresh: read by the checker,
     # nothing added to the loss.
-    "StepTests": {"refresh_tests": 0.0},
-    "soft": {
-        "com_center_distance_squared": 1.0,  # CostFunction applies the configured coefficient.
-    },
+    StepTests.type: {"refresh_tests": 0.0},
 }
 
 
@@ -49,13 +46,13 @@ default_constraint_to_tol = {
     # cuRobo v0.9.0's defaults (MotionPlannerCfg.create's position_tolerance and orientation_tolerance):
     # https://github.com/NVlabs/curobo/blob/v0.9.0/curobo/_src/motion/motion_planner_cfg.py#L137-L138
     # Can lower position for high precision, but should be fine for now.
-    # sole_*: the soles against the stance (design 7.4), on the hand's tolerances; the balance gate holds
+    # sole_*: the soles against the stance, on the hand's tolerances; the balance gate holds
     # every trajectory frame to the same two.
     KinematicConstraint.type: {
         "pos_err": 0.005, "rot_err": 0.05, "sole_pos_err": SOLE_POS_TOL, "sole_rot_err": SOLE_ROT_TOL,
         "retract_sole_pos_err": SOLE_POS_TOL, "retract_sole_rot_err": SOLE_ROT_TOL,
     },
-    # retract_*: the retract confs, which join the motion constraints (design 7.3).
+    # retract_*: the retract confs, which join the motion constraints.
     Motion.type: {
         "joint_limit": 0.0,
         "self_collision": 0.0,
@@ -67,16 +64,15 @@ default_constraint_to_tol = {
         "*_in_xy": 1e-3,
         "*_support": 1e-2,
     },
-    # ComPolygon per-conf values are continuous penalty in m² from
+    # FunctionalStability per-conf values are continuous penalty in m² from
     # compute_com_polygon_penalties. With the max-over-axes barrier, the
     # on-boundary penalty (edge OR corner) == COM_TOL == COM_INSIDE_WEIGHT *
     # COM_INSIDE_MARGIN² = 4e-4, so "at the boundary or inside" satisfies and any
     # excursion past an edge fails. "default" applies to every per-conf name
     # (left_q0, right_q1, ...).
-    ComPolygon.type: {"default": COM_TOL},
-    ComComfort.type: {"margin_shortfall_squared": 0.0, "margin_shortfall": 0.0},
-    "StepCommand": {"default": 0.0},
-    "StepTests": {"refresh_tests": 0.0},
+    FunctionalStability.type: {"default": COM_TOL},
+    StepCommand.type: {"default": 0.0},
+    StepTests.type: {"refresh_tests": 0.0},
 }
 
 

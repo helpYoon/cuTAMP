@@ -1,14 +1,14 @@
-"""``gn_project_balanced`` on a stance per row (design 2026-11-23, section 4). GPU: conftest's ``real_world``."""
+"""``gn_project_balanced`` on a stance per row. GPU: conftest's ``real_world``."""
 import math
 
 import torch
 
-from cutamp.com_polygon_cost import (_fk_com_and_base, margin_from_support_planes, physical_support_centroid,
+from cutamp.optimization.objective.balance import (_fk_state, margin_from_support_planes, physical_support_centroid,
                                      support_region_planes, support_region_sides)
-from cutamp.costs import curobo_pose_error
-from cutamp.gn_refresh import gn_project_balanced, stance_sole_goals
+from cutamp.utils.common import curobo_pose_error
+from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
 from cutamp.robots.t1 import REAL_LEGS
-from cutamp.step_loop import _planar
+from cutamp.optimization.loop.plan_optimization import _planar
 from cutamp.tests.conftest import needs_cuda
 from cutamp.tests.test_real_legs_gn import FAR, _first_pick, _hand_error, _moved_targets, _tilt
 from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _poses
@@ -36,7 +36,7 @@ def _sole_errors(world, q, stances):
 
 
 def _margin(world, q, stances):
-    com, _ = _fk_com_and_base(world, q)
+    com = _fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
     return margin_from_support_planes(com[..., :2], *support_region_planes(stances, world.model.sole_box, keyframe=True))
 
 
@@ -78,12 +78,12 @@ def test_the_side_by_side_stance_has_four_sides():
 
 
 @needs_cuda
-def test_the_worlds_stance_region_is_the_keyframe_rectangle(real_world):
-    # Passes before the change: it pins the fact the stance path relies on (spec 4, "Checked").
+def test_the_worlds_stance_region_at_home_is_a_rectangle(real_world):
+    # Side by side at home the keyframes' region is a rectangle about the mid-sole, 8.745 by 13.0 cm half-widths.
     home = _home(real_world, 1)
     centre = home[0, :, :2].mean(0)
     normals, bounds = support_region_planes(home, real_world.model.sole_box, keyframe=True)
-    hx, hy = real_world.model.support.keyframe_half
+    hx, hy = 0.08745, 0.130
     for dx, dy, inside in ((hx, hy, True), (-hx, -hy, True), (hx + 1e-4, 0.0, False), (0.0, hy + 1e-4, False)):
         point = centre + torch.tensor([dx, dy], device=centre.device)
         margin = float(margin_from_support_planes(point[None], normals, bounds))
@@ -93,15 +93,6 @@ def test_the_worlds_stance_region_is_the_keyframe_rectangle(real_world):
 @needs_cuda
 def test_the_worlds_stance_as_sole_goals(real_world):
     torch.testing.assert_close(stance_sole_goals(_home(real_world, 1))[0], real_world.stance_soles, rtol=0, atol=1e-5)
-
-
-@needs_cuda
-def test_on_the_worlds_stance_levels_1_and_2_match(real_world, real_plan):
-    arm, _, q0 = _first_pick(real_world, real_plan)
-    targets, _ = _moved_targets(real_world, q0, arm)
-    want = gn_project_balanced(real_world, q0, targets, arm, collision=False)
-    got = gn_project_balanced(real_world, q0, targets, arm, collision=False, stances=_home(real_world, len(q0)))
-    torch.testing.assert_close(got, want, rtol=0, atol=1e-4)
 
 
 @needs_cuda
@@ -173,19 +164,3 @@ def test_feet_in_line_give_finite_postures(real_world, real_plan):
     stances = _home(real_world, len(q))
     stances[:, 1, :2] = stances[:, 0, :2] + torch.tensor([0.25, 0.0], device=q.device)
     assert bool(gn_project_balanced(real_world, q, targets, arm, collision=False, stances=stances).isfinite().all())
-
-
-@needs_cuda
-def test_without_stances_no_region_is_built(real_world, real_plan, monkeypatch):
-    import cutamp.com_polygon_cost as com_polygon_cost
-    import cutamp.gn_refresh as gn_refresh
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("the one-stance path builds no support region")
-
-    for module in (com_polygon_cost, gn_refresh):
-        if hasattr(module, "support_region_planes"):
-            monkeypatch.setattr(module, "support_region_planes", refuse)
-    arm, _, q0 = _first_pick(real_world, real_plan)
-    targets, _ = _moved_targets(real_world, q0, arm)
-    gn_project_balanced(real_world, q0, targets, arm)
