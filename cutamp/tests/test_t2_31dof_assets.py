@@ -399,3 +399,16 @@ def test_editor_undo_takes_back_one_action_at_a_time(tmp_path):
     s.delete("trunk", 1)                                  # a deleted pair comes back
     assert len(s.rows["trunk"]) == len(start["trunk"]) - 2
     assert s.undo() and s.rows == start
+
+
+def test_editor_highlight_survives_a_delete_at_the_end_of_the_list(tmp_path):
+    """Deleting the last sphere of a link leaves the selection pointing past the end; the redraw must cope."""
+    module = _module("sphere_editor")
+    s, _ = _editor(tmp_path)
+    last = len(s.rows["trunk"]) - 1
+    s.delete("trunk", last)                               # with its twin, if it has one
+    picked, mate = module.marks(s, "trunk", "trunk", last)
+    assert picked == len(s.rows["trunk"]) - 1 and mate == s.twin("trunk", picked)
+    assert module.marks(s, "head_pitch_link", "trunk", last) == (None, None)   # another link shows no selection
+    s.rows["trunk"].clear()
+    assert module.marks(s, "trunk", "trunk", 0) == (None, None)                # nor does an emptied link

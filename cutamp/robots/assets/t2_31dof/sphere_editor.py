@@ -161,6 +161,17 @@ class Spheres:
         self.path.write_text(text)
 
 
+def marks(spheres: Spheres, name: str, link: str, i: int) -> tuple:
+    """Which of link ``name``'s spheres to highlight when sphere ``i`` of ``link`` is selected: the picked one and its
+    twin, each an index or None. ``i`` may be stale: after a delete it can point past the end, and then it means the
+    last sphere."""
+    count = len(spheres.rows.get(name, []))
+    if name != link or not count:
+        return None, None
+    i = min(i, count - 1)
+    return i, spheres.twin(name, i)
+
+
 def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     """Serve the editor until interrupted."""
     import viser
@@ -194,9 +205,9 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
         for handle in sum(drawn.pop(name, ([], [])), []):
             handle.remove()
         own, mirror = [], []
+        chosen_one, its_twin = marks(spheres, name, state["link"], state["i"])
         for i, (x, y, z, r) in enumerate(spheres.rows.get(name, [])):
-            picked = name == state["link"] and i == state["i"]
-            mate = name == state["link"] and not picked and spheres.twin(name, state["i"]) == i
+            picked, mate = i == chosen_one, i == its_twin
             colour = (255, 140, 0) if picked else (255, 200, 60) if mate else (40, 110, 240)
             handle = server.scene.add_icosphere(f"/spheres/{name}/{i}", radius=r, color=colour, position=world(name, (x, y, z)),
                                                 opacity=0.6 if picked or mate else 0.38)
@@ -232,6 +243,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
         state["busy"] = False
 
     def select(name: str, i: int) -> None:
+        i = max(min(i, len(spheres.rows.get(name, [])) - 1), 0)  # after a delete the old index may be past the end
         before, state["link"], state["i"] = state["link"], name, i
         state["busy"] = True
         chosen.value = name
@@ -375,7 +387,8 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     for name in editable:
         draw(name)
     show()
-    print(f"editor at http://127.0.0.1:{port} (Ctrl-C to stop)", flush=True)
+    # The port viser really took: it moves on to the next one when the port asked for is busy.
+    print(f"editor at http://127.0.0.1:{server.get_port()} (Ctrl-C to stop)", flush=True)
     while True:
         time.sleep(1.0)
 
