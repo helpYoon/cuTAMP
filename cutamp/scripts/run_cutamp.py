@@ -81,7 +81,7 @@ def cutamp_demo(
                   f"to {out_path}")
     elif config.curobo_plan and curobo_plan is None:
         details = ["No complete motion was found."]
-        budget = metrics.get("effective_search_budget_s")
+        budget = metrics.get("search_budget_s")
         if metrics.get("time_limit_reached") and budget is not None:
             details.append(f"The search reached its {budget:g} s deadline.")
         failures = metrics.get("motion_plan_failures") or [
@@ -124,12 +124,8 @@ def entrypoint():
              "Smaller K bounds KinematicConstraint drift but does more refreshes.",
     )
     parser.add_argument(
-        "--cuda_graphs", dest="cuda_graphs", action="store_true",
-        help="Replay the Adam step, the landing model and the stance IK as CUDA graphs. On by default.",
-    )
-    parser.add_argument(
         "--no_cuda_graphs", dest="cuda_graphs", action="store_false",
-        help="Run them eagerly.",
+        help="Run the Adam step and the landing model eagerly, not replayed as CUDA graphs.",
     )
     parser.set_defaults(cuda_graphs=_defaults.cuda_graphs)
 

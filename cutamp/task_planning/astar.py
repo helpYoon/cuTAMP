@@ -1,7 +1,7 @@
 """A* search as a generator of goal nodes, after pyperplan's ``astar_search`` (pyperplan/search/a_star.py).
 
 It differs from pyperplan's in three ways: a successor carries its own cost so far (actions need not cost 1), a node
-may put fields before and after ``g + h`` in its heap entry, and the search does not stop at the first goal: it yields
+may put fields after ``g + h`` in its heap entry, and the search does not stop at the first goal: it yields
 every goal node, in the order they leave the heap.
 """
 
@@ -16,8 +16,8 @@ def astar(task, *, deadline=None):
 
     ``task`` offers ``initial_node``, ``goal_reached(node)``, ``successors(node)`` (nodes) and ``heuristic(node)`` (a
     lower bound of the cost still to come; ``inf`` drops the node). A node offers ``g`` (its cost so far), ``key``
-    (hashable: nodes with equal keys are the same state, and only the cheapest is expanded) and the tuples ``before``
-    and ``after``. The heap entry is ``(*before, g + h, *after, insertion count, node)``. A goal node is yielded and
+    (hashable: nodes with equal keys are the same state, and only the cheapest is expanded) and the tuple ``after``.
+    The heap entry is ``(g + h, *after, insertion count, node)``. A goal node is yielded and
     not expanded. ``deadline`` is a ``time.monotonic()`` value after which the generator ends.
     """
     serial = count()
@@ -26,7 +26,7 @@ def astar(task, *, deadline=None):
     heap = []
 
     def push(node, h):
-        heappush(heap, (*node.before, node.g + h, *node.after, next(serial), node))
+        heappush(heap, (node.g + h, *node.after, next(serial), node))
 
     h = task.heuristic(root)
     if h != inf:

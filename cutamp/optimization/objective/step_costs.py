@@ -5,7 +5,7 @@ import torch
 from curobo.types import JointState
 from torch import Tensor
 
-from cutamp.stance import UNIT_M, UNIT_RAD
+from cutamp.stance import UNIT_M, UNIT_RAD, stance_heading
 from cutamp.optimization.loop.step_refresh import NUDGE
 
 GROWTH = 2.0  # a violated requirement's weight at each refresh
@@ -13,14 +13,18 @@ WEIGHT_CAP = 1e6  # times the weight a row starts at
 RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off centre
 
 
+def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
+    """The base's pitch and roll in postures ``q`` and the mean heading of ``stance`` (:func:`stance_heading`)."""
+    p = q[..., model.joint_names.index("base_j_pitch")]
+    r = q[..., model.joint_names.index("base_j_roll")]
+    return p, r, stance_heading(stance[..., 2].to(q))
+
+
 def side_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     """The sine of the side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's
     x, y, yaw): the trunk's own up axis (``base_j_pitch``, ``base_j_roll``) along the left of the two soles' mean
     heading. Positive toward the robot's left."""
-    p = q[..., model.joint_names.index("base_j_pitch")]
-    r = q[..., model.joint_names.index("base_j_roll")]
-    yaw = stance[..., 2].to(q)
-    h = torch.atan2(yaw.sin().mean(-1), yaw.cos().mean(-1))
+    p, r, h = _trunk_angles(q, stance, model)
     return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin()
 
 
@@ -29,10 +33,7 @@ def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     of its part along the heading over its vertical part. Positive forward (a bow), negative leaning back. An angle, not
     a sine as :func:`side_lean`'s: a sine is 0 again with the trunk upside down, and past 90 degrees its slope points
     there (blocks_t1 folded a place 120 degrees back on it, 2026-11-25)."""
-    p = q[..., model.joint_names.index("base_j_pitch")]
-    r = q[..., model.joint_names.index("base_j_roll")]
-    yaw = stance[..., 2].to(q)
-    h = torch.atan2(yaw.sin().mean(-1), yaw.cos().mean(-1))
+    p, r, h = _trunk_angles(q, stance, model)
     return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos())
 
 

@@ -1,4 +1,4 @@
-"""``--cuda_graphs``: the Adam step, captured as G_step and replayed, each replay against its eager counterpart
+"""``cuda_graphs``: the Adam step, captured as G_step and replayed, each replay against its eager counterpart
 bitwise, on a plan without steps (:func:`~cutamp.tests.conftest.zero_step_plan`)."""
 
 import gc
@@ -13,7 +13,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 
 from cutamp.tests.conftest import (
-    SpyVis, cupti_sync_events, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
+    SpyVis, cupti_sync_events, default_checker, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
     zero_step_plan,
 )
 from cutamp.tests.test_step_lockstep import _site_ptrs
@@ -21,11 +21,11 @@ from cutamp.utils.timer import TorchTimer
 
 
 def test_cli_defaults_on(monkeypatch):
-    # --cuda_graphs restates the default; --no_cuda_graphs turns the graphs off.
+    # The graphs are on by default; --no_cuda_graphs turns them off.
     import cutamp.scripts.run_cutamp as rc
     seen = []
     monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append(config))
-    for argv, graphs in (([], True), (["--cuda_graphs"], True), (["--no_cuda_graphs"], False)):
+    for argv, graphs in (([], True), (["--no_cuda_graphs"], False)):
         monkeypatch.setattr(sys, "argv", ["run_cutamp", *argv])
         rc.entrypoint()
         assert seen[-1].cuda_graphs == graphs, argv
@@ -131,9 +131,15 @@ def test_second_optimize_call_recaptures(real_world, monkeypatch):
         orig(self)
 
     monkeypatch.setattr(CapturedGraph, "release", release)
+    from cutamp.optimization.loop.plan_result import final_rows
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.scripts.utils import default_constraint_to_mult
     opt = make_optimizer(config)
     for call in range(2):
         m, _ = run_optimizer(plan, config, optimizer=opt)
+        # What optimize_plan runs next. Its eager cost reallocates the buffers cuRobo's Dynamics last allocated in
+        # the recording (SegmentTorques), so the recording's pool is free once it returns.
+        final_rows(plan, plan.particles, CostReducer(default_constraint_to_mult.copy()), default_checker())
         assert Counter(n for n, _, _ in released) == {"G_step": call + 1}  # once per call
         assert all(v.grad is None for v in plan.particles.values())
         gc.collect()
@@ -211,14 +217,12 @@ def test_loop_sync_audit(real_world):
         plan = _graph_plan(real_world, num_opt_steps=50, cuda_graphs=arm == "G")
         timer = _ProfilingTimer(range(40, 50))
         try:
-            m, _ = run_optimizer(plan, plan.config, timer=timer)
+            run_optimizer(plan, plan.config, timer=timer)
         finally:
             timer.close()
         assert sorted(timer.names) == list(range(40, 50))
-        # The step where num_satisfying first turns positive adds the first-solution sync.
-        first = next((s for s, k in enumerate(m["num_satisfying"]) if k > 0), None)
         for step, names in sorted(timer.names.items()):
-            if step == first or step in (44, 49):
+            if step in (44, 49):
                 continue
             got = {
                 "Synchronize": Counter(n for n in names if "Synchronize" in n),

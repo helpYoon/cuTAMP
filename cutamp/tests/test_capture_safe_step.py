@@ -6,8 +6,7 @@ import torch
 from torch.optim import Adam
 from torch.profiler import ProfilerActivity, profile
 
-from cutamp.utils.collision import _sphere_to_sphere_overlap, get_aabb_from_spheres
-from cutamp.tests.conftest import SpyVis, needs_cuda, run_optimizer, sync_debug_error, zero_step_plan
+from cutamp.tests.conftest import SpyVis, needs_cuda, run_optimizer, zero_step_plan
 
 pytestmark = pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype feature:UserWarning")
 
@@ -64,81 +63,6 @@ def test_rollout_viewer_takes_the_conf_and_the_gripper_state(real_world):
     assert len(want) > 2 and vis.shown == want
 
 
-# cfa7a46's sphere_to_sphere_overlap, frozen: the masked AABB form, which syncs on intersect.any().
-def _head_sphere_to_sphere_overlap(
-    spheres_1: torch.Tensor,
-    spheres_2: torch.Tensor,
-    activation_distance: float | None = None,
-    use_aabb_check: bool = False,
-) -> torch.Tensor:
-    if not use_aabb_check:
-        return _sphere_to_sphere_overlap(spheres_1, spheres_2, activation_distance)
-
-    aabb_1 = get_aabb_from_spheres(spheres_1)  # [b, *h, 2, 3]
-    aabb_2 = get_aabb_from_spheres(spheres_2)  # [b, *h, 2, 3]
-
-    min_1, max_1 = aabb_1.unbind(-2)
-    min_2, max_2 = aabb_2.unbind(-2)
-    intersect = (min_1 <= max_2).all(-1) & (max_1 >= min_2).all(-1)  # [b, *h]
-
-    output = torch.zeros_like(intersect, dtype=torch.float32)  # [b, *h]
-    if intersect.any():
-        output[intersect] = _sphere_to_sphere_overlap(spheres_1[intersect], spheres_2[intersect], activation_distance)
-    return output
-
-
-def _spheres(k=None, seed=0):
-    """[64, 3, 50, 4] sphere pairs, and the [64, 3] rows whose AABBs intersect: the first ``k`` of the
-    192 rows in row-major order, or about half of them at random when ``k`` is None."""
-    g = torch.Generator(device="cuda").manual_seed(seed)
-
-    def make():
-        return torch.cat([0.1 * torch.randn(64, 3, 50, 3, device="cuda", generator=g),
-                          0.02 + 0.03 * torch.rand(64, 3, 50, 1, device="cuda", generator=g)], -1)
-    s1, s2 = make(), make()
-    if k is None:
-        near = torch.rand(64, 3, 1, device="cuda", generator=g) < 0.5
-    else:
-        near = (torch.arange(64 * 3, device="cuda") < k).view(64, 3, 1)
-    s2[..., 0] += torch.where(near, 0.05, 3.0)  # the far rows' AABBs are metres apart
-    return s1, s2, near.squeeze(-1)
-
-
-@needs_cuda
-def test_dense_aabb_overlap_matches_masked(monkeypatch):
-    # Not bitwise: the masked form ran the overlap on only the intersecting rows, so TF32 cdist and the
-    # reduction batch differently (grads ~1e-4 relative). Non-intersecting rows are exactly 0.
-    from cutamp.utils.collision import sphere_to_sphere_overlap
-
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", True)   # the loop's regime
-    # Own generator: the global one's state depends on the tests run before, and some weights fail rtol.
-    gen = torch.Generator(device="cuda").manual_seed(0)
-    for k in (None, 1, 2, 5):
-        s1, s2, near = _spheres(k)
-        if k is None:
-            assert 0.3 < near.float().mean() < 0.7                  # mixed rows, not the trivial case
-        for act in (None, 0.0, 0.02):
-            case = f"k={k}, activation {act}"
-            a, b = s1.clone().requires_grad_(), s2.clone().requires_grad_()
-            want = _head_sphere_to_sphere_overlap(a, b, act, use_aabb_check=True)
-            assert torch.equal(want > 0, near), case                # the near rows overlap, the far ones don't
-            w = torch.rand(want.shape, device=want.device, generator=gen)
-            gw = torch.autograd.grad((want * w).sum(), (a, b))
-            with sync_debug_error():
-                got = sphere_to_sphere_overlap(a, b, act, use_aabb_check=True)
-                gg = torch.autograd.grad((got * w).sum(), (a, b))
-            assert (got[~near] == 0).all() and all((g[~near] == 0).all() for g in gg), case
-            for name, x, y in (("out", got, want), ("grad 1", gg[0], gw[0]), ("grad 2", gg[1], gw[1])):
-                torch.testing.assert_close(x, y, rtol=1e-3, atol=1e-3 * y.abs().max().item(),
-                                           msg=lambda m: f"{case}, {name}: {m}")
-    s1, s2, _ = _spheres()
-    a = s1.clone().requires_grad_()
-    b = (s2 + torch.tensor([10.0, 0, 0, 0], device="cuda")).requires_grad_()
-    miss = sphere_to_sphere_overlap(a, b, use_aabb_check=True)
-    assert torch.equal(miss, torch.zeros_like(miss))
-    assert all(torch.equal(g, torch.zeros_like(g)) for g in torch.autograd.grad(miss.sum(), (a, b)))
-
-
 @needs_cuda
 def test_com_fk_skips_identity_reorder(real_world):
     from curobo.types import JointState
@@ -161,10 +85,9 @@ def test_com_fk_skips_identity_reorder(real_world):
 
 
 def test_constant_builders_never_evict():
-    from cutamp.optimization.objective.cost_function import _device_const
     from cutamp.optimization.ik.projection import _row_layout
 
-    assert [f.cache_info().maxsize for f in (_row_layout, _device_const)] == [None] * 2
+    assert _row_layout.cache_info().maxsize is None
 
 
 @needs_cuda

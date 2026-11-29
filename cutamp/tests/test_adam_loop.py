@@ -53,7 +53,7 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
                 "soft": soft}
 
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
-                        lambda cost, verbose: torch.zeros(3, dtype=torch.bool), params=[x],
+                        lambda cost: torch.zeros(3, dtype=torch.bool), params=[x],
                         grad_masks={}, keep_vis=False,
                         archive=op._FeasibleArchive({"x": x}, *torch.zeros(3, 3)), judge=torch.tensor(True))
     assert body()[0][2] == 0.25                     # the published total, its row that is not a number skipped
@@ -72,7 +72,7 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
 
     archive = op._FeasibleArchive({"x": x}, *torch.zeros(3, 3))
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
-                        lambda cost, verbose: torch.tensor([True, False, True]), params=[x],
+                        lambda cost: torch.tensor([True, False, True]), params=[x],
                         grad_masks={}, keep_vis=False, archive=archive, judge=torch.tensor(False))
     body()
     assert archive.score.isinf().all() and archive.keys[-1].isinf().all()   # not judged: nothing is kept
@@ -140,11 +140,11 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
     monkeypatch.setattr(CapturedGraph, "replay", spy)
     metrics, _ = run_optimizer(steps, plan.config)
     assert steps.refreshes == 3            # after steps 4 and 9, then the last one after the restore
-    assert steps.put_backs == 4            # in Python: three warm-ups and the recording, which runs nothing
-    assert int(steps.capped) == 12         # on the device: once before each Adam step's body, the warm-ups undone
+    assert steps.put_backs == 5            # in Python: three warm-ups, the recording, which runs nothing, and the last
+    assert int(steps.capped) == 13         # on the device: once before each Adam step's body, the warm-ups undone,
+                                           # and once after the last refresh
     assert [k for k, on in enumerate(judged) if on] == [0, 5, 10]   # the record is taken on these replays only
     assert metrics["capture_step"] == 0
-    assert metrics["steps"] is steps.stats
     particles = plan.particles
     assert particles["step_commands_0"].requires_grad
     assert all(particles[name].requires_grad for name in plan.gap_of)   # every posture stays an Adam variable

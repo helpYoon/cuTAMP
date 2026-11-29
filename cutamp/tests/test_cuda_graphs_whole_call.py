@@ -1,4 +1,4 @@
-"""``--cuda_graphs`` against eager, one whole optimize call at a time on a plan without steps: nothing eager runs in
+"""``cuda_graphs`` against eager, one whole optimize call at a time on a plan without steps: nothing eager runs in
 a graph call. Adam moves the postures, whose gradients come from cuRobo's kinematics backward, which sums with
 shared-memory atomicAdd (kinematics_backward_kernel.cuh:180-215): two calls part at rounding from the first update
 and Adam carries it on, so the calls match at float32 tolerance on their first judged step, recorded before any
@@ -14,7 +14,7 @@ import torch
 from cutamp.tests.conftest import assert_bitwise, bitwise_diffs, clone_particles, make_optimizer, needs_cuda
 from cutamp.tests.test_cuda_graphs import _graph_plan
 
-_TIMING = ("elapsed", "opt_start_to_first_sol")
+_TIMING = ("elapsed",)
 _CAPTURE = ("capture_s", "capture_step")  # G-only keys
 
 
@@ -55,10 +55,10 @@ def test_graph_calls_give_the_eager_result(real_world, monkeypatch):
         plan = _graph_plan(real_world, num_opt_steps=100, cuda_graphs=cuda_graphs)
         config = plan.config
         box["rec"] = rec = {"steps": []}
-        found, m, exceeded = make_optimizer(config)(plan, TorchTimer(), Visualizer(config, None))
-        rec.update(final=clone_particles(plan.particles), found=found, exceeded=exceeded,
-                   metrics={k: v for k, v in m.items() if k not in _TIMING + _CAPTURE + ("steps",)})
-        rec["metrics"]["steps"] = {k: v for k, v in m["steps"].items() if k != "refresh_s"}  # its refreshes' times
+        m, exceeded = make_optimizer(config)(plan, TorchTimer(), Visualizer(config, None))
+        rec.update(final=clone_particles(plan.particles), exceeded=exceeded,
+                   metrics={k: v for k, v in m.items() if k not in _TIMING + _CAPTURE})
+        rec["metrics"]["steps"] = {k: v for k, v in plan.stats.items() if k != "refresh_s"}  # its refreshes' times
         rec["capture"] = m.get("capture_step", "absent")
         return rec
 
@@ -70,5 +70,4 @@ def test_graph_calls_give_the_eager_result(real_world, monkeypatch):
                             ("E2 vs E1", e2, e1),       # the graph call leaves no state behind
                             ("G2 vs G1", g2, g1)):      # a recaptured call gives the same result
         assert_bitwise(got["steps"][0], want["steps"][0], f"{name}, step 0", close=True)
-        assert (list(got["metrics"]), got["found"], got["exceeded"]) == (
-            list(want["metrics"]), want["found"], want["exceeded"]), name
+        assert (list(got["metrics"]), got["exceeded"]) == (list(want["metrics"]), want["exceeded"]), name

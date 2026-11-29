@@ -4,7 +4,7 @@ import torch
 from curobo.types import JointState
 
 import cutamp.motion.motion_solver as ms
-from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
+from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda, world_stances
 
 
 def _home_js(world):
@@ -17,7 +17,7 @@ def test_attached_spheres_sit_on_the_block():
     # Attach each arm's block at q, then FK at the same q: the link-local
     # spheres must land back on the block, not ~0.5 m off the hand.
     world = make_blocks_t1_world()
-    planner = ms.build_motion_planner(world)
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     kp = planner.attachment_manager.kinematics_params
     js = _home_js(world)
     for arm, block in (("left", "block3"), ("right", "block2")):
@@ -35,7 +35,7 @@ def test_place_reenables_only_the_placed_block():
     # Both arms hold a block, as after RightPick. Placing the left one must
     # re-enable block3 only: block2 is still in the right hand.
     world = make_blocks_t1_world()
-    planner = ms.build_motion_planner(world)
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     cub = planner.scene_collision_checker.data.cuboids
     js = _home_js(world)
     ms._attach_object(planner, "block3", js, "left")
@@ -79,7 +79,7 @@ def test_held_cup_sits_in_its_hull_and_its_place_reenables_only_it():
     # at the attach conf puts every fitted sphere inside the cup's hull. The cup is out of the scene while held, and
     # its place re-enables it alone: the right hand's block stays out until its own place.
     world = _cup_world()
-    planner = ms.build_motion_planner(world)
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     kp = planner.attachment_manager.kinematics_params
     js, before = _home_js(world), _enabled(planner)
     assert set(before) >= {"cup", "block3", "table", "goal", "floor"} and all(before.values())

@@ -8,22 +8,18 @@ from torch import Tensor
 from cutamp.landing_predictor import intended_pair
 from cutamp.stance import STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
 from cutamp.step_bound import planner_step_bound, travel
-from cutamp.utils.common import check_deadline
+from cutamp.utils.common import action_4dof_to_mat4x4, check_deadline
 from cutamp.step_validation import obb_gap, object_box
 
 
 def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -> Tensor:
     """``[m]`` bool: no foot of ``feet`` ``[m, k, 3]`` (planar sole poses x, y, yaw) overlaps a box of ``boxes``
     ``[m, b, 4, 4]`` (world from box, half extents ``halves`` ``[b, 3]``) by more than 1e-6 m; boxes whose top is at
-    most 1e-6 m are ignored. The refresh's own rule (:func:`cutamp.step_validation._step_geometry`): the foot box of
-    half extents ``foot_half`` ``[3]`` lifted to stand on the floor, the same :func:`obb_gap`, skip and tolerance, one
-    box at a time as it takes one object at a time."""
-    cos, sin = feet[..., 2].cos(), feet[..., 2].sin()
-    foot = torch.zeros(*feet.shape[:-1], 4, 4, dtype=feet.dtype, device=feet.device)
-    foot[..., 0, 0], foot[..., 0, 1], foot[..., 1, 0], foot[..., 1, 1] = cos, -sin, sin, cos
-    foot[..., 2, 2] = foot[..., 3, 3] = 1.0
-    foot[..., :2, 3] = feet[..., :2]
-    foot[..., 2, 3] = foot_half[2]
+    most 1e-6 m are ignored. The refresh's own rule (:func:`cutamp.step_validation.validate_step_geometry`): the foot
+    box of half extents ``foot_half`` ``[3]`` lifted to stand on the floor, the same :func:`obb_gap`, skip and
+    tolerance, one box at a time as it takes one object at a time."""
+    foot = action_4dof_to_mat4x4(torch.cat((feet[..., :2], foot_half[2].to(feet).expand(*feet.shape[:-1], 1),
+                                            feet[..., 2:3]), -1))
     clear = torch.ones(feet.shape[0], dtype=torch.bool, device=feet.device)
     for i in range(boxes.shape[1]):
         box, oh = boxes[:, i], halves[i]
@@ -34,8 +30,8 @@ def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -
 
 
 def foot_scene(world, poses: dict, held: dict, n: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """The refresh's foot scene (:func:`cutamp.step_validation._step_geometry`) without its carried objects, the scene
-    the starting draw keeps the feet clear of: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
+    """The refresh's foot scene (:func:`cutamp.step_validation.validate_step_geometry`) without its carried objects,
+    the scene the starting draw keeps the feet clear of: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
     of ``world.movables + world.statics`` except the objects ``held`` (arm -> (name, grasp)) carries, each posed by
     ``poses`` (name -> ``[n, 4, 4]``) or else ``world.get_object_pose`` and boxed by :func:`object_box`. The refresh
     also tests the object in the hand; the draw cannot, as the hand's pose is not known there."""

@@ -17,6 +17,16 @@ STEP_KIN_MARGIN = 0.03  # m; measured: the kinematic grid's error
 STEP_LIFT = 0.025  # m; placeholder: the study's tested height of the swung sole in the lifted set
 
 
+def planar(soles: torch.Tensor) -> torch.Tensor:
+    """``[..., 3]``: the floor pose (x, y, yaw) of each sole matrix of ``soles`` ``[..., 4, 4]``."""
+    return torch.cat((soles[..., :2, 3], torch.atan2(soles[..., 1, 0], soles[..., 0, 0]).unsqueeze(-1)), dim=-1)
+
+
+def stance_heading(yaw: torch.Tensor) -> torch.Tensor:
+    """``[...]``: the two soles' mean heading, of their yaws ``yaw`` ``[..., 2]``."""
+    return torch.atan2(yaw.sin().mean(-1), yaw.cos().mean(-1))
+
+
 def rel_pose(planted: torch.Tensor, sole: torch.Tensor) -> torch.Tensor:
     """``[N, 3]``: ``sole``'s floor pose (x, y, yaw) in ``planted``'s frame, yaw wrapped to [-pi, pi). Torch, differentiable."""
     d = sole[:, :2] - planted[:, :2]

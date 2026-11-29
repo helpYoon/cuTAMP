@@ -7,14 +7,14 @@ import torch
 import cutamp.algorithm as alg
 import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
-from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
+from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda, world_stances
 
 
 def test_demo_reports_why_no_motion_can_be_displayed(tmp_path, caplog, monkeypatch):
     from cutamp.scripts import run_cutamp as cli
 
     metrics = {
-        "time_limit_reached": True, "effective_search_budget_s": 9.5,
+        "time_limit_reached": True, "search_budget_s": 9.5,
         "motion_plan_failures": ["Controller history cannot be issued from the actual arriving configuration",
                                  "T1 step refinement exceeded the planner deadline"],
     }
@@ -42,6 +42,7 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
     class Recording(alg.Visualizer):
         def __init__(self):
             self.events = []
+            self.robot = SimpleNamespace(set_grippers=lambda **grippers: None)
 
         def set_time_seconds(self, timeline, val):
             self.events.append((timeline, val))
@@ -52,7 +53,7 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
         def log_mat4x4(self, name, pose):
             self.events.append((name, float(pose[0, 3])))
 
-        def log_joint_trajectory_with_mat4x4s(self, traj, mat4x4s, timeline, start_time, dt):
+        def log_joint_trajectory_with_mat4x4s(self, traj, mat4x4s, timeline, start_time, dt, *, head):
             self.events.append((timeline, start_time, dt, traj.tolist(), mat4x4s["world/part"][:, 0, 3].tolist()))
 
     start_pose = torch.eye(4)
@@ -62,7 +63,7 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
     world = SimpleNamespace(kinematics=SimpleNamespace(joint_names=["b", "a"]),
                             movables=[SimpleNamespace(name="part")], get_object_pose=lambda part: start_pose)
     plan = SimpleNamespace(position=torch.tensor([[1., 2.], [3., 4.]]), joint_names=["a", "b"])
-    entries = [{"plan": plan, "dt": .02, "held_objs": {"left": ("part", object_path)}}]
+    entries = [{"plan": plan, "dt": .02, "arm": None, "held_objs": {"left": ("part", object_path)}, "head": None}]
     viewer = Recording()
     ms.play_curobo_motion(world, entries, viewer)
     assert viewer.events == [("curobo", 0.), ("start", [2., 1.]), ("world/part", .5),
@@ -103,7 +104,7 @@ def test_reset_puts_placed_blocks_back():
     from curobo.types import Pose
 
     world = make_blocks_t1_world()
-    planner = ms.build_motion_planner(world, use_cuda_graph=False)
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     cuboids = planner.scene_collision_checker.data.cuboids
 
     def offset(obj):  # start-pose center in the obstacle's frame; 0 = obstacle at start pose

@@ -70,7 +70,8 @@ def _transition_torques(tm, js) -> torch.Tensor:
 def planner(real_world):
     """``real_world``'s motion planner as solve_curobo builds it, built once."""
     from cutamp.motion.motion_solver import build_motion_planner
-    with build_motion_planner(real_world) as mp:
+    from cutamp.tests.conftest import world_stances
+    with build_motion_planner(real_world, initial_soles=world_stances(real_world, 1)[0]) as mp:
         yield mp
 
 
@@ -158,9 +159,8 @@ def _plan_reach(world, real_plan, planner):
 def test_segment_torques_equal_trajopt_s(real_world, real_plan, planner):
     # The gate re-runs cuRobo's own two passes: on a planned home -> reach segment, SegmentTorques equals the torque
     # every trajopt transition computes, the cost's and the metrics'.
-    from cutamp.motion.motion_solver import _interp_plan
     names = list(real_world.model.joint_names)
-    plan = planner.kinematics.get_active_js(_interp_plan(_plan_reach(real_world, real_plan, planner)))
+    plan = planner.kinematics.get_active_js(_plan_reach(real_world, real_plan, planner).get_interpolated_plan())
     tau = real_world.segment_torques(plan)
     assert tau.shape == (plan.position.shape[-2], len(names))
     assert float(tau[:, real_world.model.body].abs().max()) > 1.0  # the legs carry the robot: not a vacuous match
@@ -350,9 +350,11 @@ def test_gate_names_torque_in_every_torque_form():
 
     n = len(REAL_LEGS.joint_names)
 
-    class Torques:  # world.segment_torques's interface: [T, dof] torques, and an effort and a speed limit per joint
+    class Torques:  # world.segment_torques's interface: [T, dof] torques, an effort and a speed limit per joint,
+        # and the joints outside the base
         def __init__(self, tau):
             self.tau, self.effort, self.velocity = tau, torch.ones(n), torch.ones(n)
+            self.limbs = torch.tensor([j for j in range(n) if j not in range(n)[REAL_LEGS.base]])
 
         def __call__(self, js):
             return torch.full((getattr(js, "position", torch.zeros(3, n)).shape[0], n), self.tau)
@@ -362,9 +364,9 @@ def test_gate_names_torque_in_every_torque_form():
 
     rest = torch.zeros(3, n)
     js = SimpleNamespace(position=rest, velocity=rest + 2 * RETIME_MAX, acceleration=rest,
-                         joint_names=list(REAL_LEGS.joint_names))  # twice the speed limit at the slowdown cap
+                         joint_names=list(REAL_LEGS.joint_names))  # 8x the speed limit
     raised = []
-    for check, args in ((_check_torques, (world(2.0), None)), (_check_velocity, (world(0.5), js, RETIME_MAX))):
+    for check, args in ((_check_torques, (world(2.0), None)), (_check_velocity, (world(0.5), js))):
         with pytest.raises(RuntimeError) as e:
             check(*args)
         raised.append(str(e.value))

@@ -81,9 +81,10 @@ class _RealLegs:
         """``[T, 2, 4, 4]`` world poses of the model's sole frames at confs ``q`` ``[T, dof]``."""
         from curobo.types import JointState
 
+        from cutamp.utils.common import sole_matrices
+
         ks = self.torques.kin.compute_kinematics(JointState.from_position(q, joint_names=self.names))
-        return torch.stack([ks.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
-                            for f in self.model.sole_frames], dim=1)
+        return sole_matrices(ks.tool_poses, self.model.sole_frames, -1)
 
     def planted(self, q: torch.Tensor):
         """The largest sole drift from the stance (m, rad) and Trunk tilt from the vertical (rad) over confs ``q``.

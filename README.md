@@ -547,9 +547,7 @@ provenance.
 Each test file's docstring says what it checks; shared fixtures and helpers
 live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
 `uv run python -m pytest -q cutamp/tests`
-(GPU required for the integration tests). `CUTAMP_SLOW=1` also runs the slow
-live `--cuda_graphs` runs in
-[`test_cuda_graphs_live.py`](cutamp/tests/test_cuda_graphs_live.py).
+(GPU required for the integration tests).
 
 ### 📁 [`cutamp/scripts/`](cutamp/scripts/)
 

@@ -86,18 +86,15 @@ def test_per_object_sum_replays_like_eager():
 
 @needs_cuda
 def test_cost_function_is_run_to_run_bitwise(real_world, real_plan, monkeypatch):
-    from cutamp.config import TAMPConfiguration
     from cutamp.optimization.objective.judging import ConstraintChecker
     from cutamp.optimization.objective.cost_function import CostFunction, _per_object_sum
     from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.optimization.loop.adam_loop import ADAM_CONSIDER_TYPES
     from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 
     world, (skeleton, particles) = real_world, real_plan
     where = f"skeleton {' | '.join(map(str, skeleton))}; PYTHONHASHSEED={os.environ.get('PYTHONHASHSEED')}"
-    config = TAMPConfiguration(num_particles=64)
-    rollout_fn, cost_fn = RolloutFunction(skeleton, world), CostFunction(skeleton, world, config)
+    rollout_fn, cost_fn = RolloutFunction(skeleton, world), CostFunction(skeleton, world)
     reducer = CostReducer(default_constraint_to_mult.copy())
     checker = ConstraintChecker(default_constraint_to_tol.copy())
 
@@ -107,8 +104,8 @@ def test_cost_function_is_run_to_run_bitwise(real_world, real_plan, monkeypatch)
         with torch.no_grad():
             cost_dict = cost_fn(rollout_fn(particles), particles, achieved_stances=fixed_stances(world, particles))
             out = {(c, n): v.clone() for c, e in cost_dict.items() for n, v in e["values"].items()}
-            out["costs"] = reducer(cost_dict, consider_types=ADAM_CONSIDER_TYPES).clone()
-            out["mask"] = checker.get_mask(cost_dict, verbose=False).clone()
+            out["costs"] = reducer(cost_dict).clone()
+            out["mask"] = checker.get_mask(cost_dict).clone()
         return out
 
     outputs()                                   # warm-up: TorchScript's profiling run
@@ -145,10 +142,10 @@ def test_cost_function_is_run_to_run_bitwise(real_world, real_plan, monkeypatch)
     def grad_outputs():  # with grad, on fresh leaf clones: TorchScript specializes on requires_grad
         leaves = {k: v.detach().clone().requires_grad_(v.is_floating_point()) for k, v in particles.items()}
         cost_dict = cost_fn(rollout_fn(leaves), leaves, achieved_stances=fixed_stances(world, leaves))
-        costs = reducer(cost_dict, consider_types=ADAM_CONSIDER_TYPES)
+        costs = reducer(cost_dict)
         out = {(c, n): v.detach().clone() for c, e in cost_dict.items() for n, v in e["values"].items()}
         out["costs"] = costs.detach().clone()
-        out["mask"] = checker.get_mask(cost_dict, verbose=False).clone()
+        out["mask"] = checker.get_mask(cost_dict).clone()
         costs.mean().backward()                 # the Adam loop's loss
         out.update({("grad", k): v.grad.clone() for k, v in leaves.items() if v.grad is not None})
         return out

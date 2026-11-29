@@ -27,14 +27,9 @@ from cutamp.utils.common import (
     Particles,
     action_4dof_to_mat4x4,
     grasp_7dof_to_mat4x4,
+    sole_matrices,
     transform_spheres,
 )
-
-
-def require_fixed_stance(plan_skeleton: PlanSkeleton) -> None:
-    for op in plan_skeleton:
-        if op.operator.metadata.action_type == "step":
-            raise NotImplementedError(f"{op.operator.name} requires achieved sole poses in particle refinement")
 
 
 def get_conf_parameters(plan_skeleton: PlanSkeleton) -> List[str]:
@@ -118,7 +113,6 @@ class Rollout(TypedDict):
     com_xy: torch.Tensor  # [num_particles, *h, 2], world-frame CoM at each wrist keyframe
     world_from_ee_desired: torch.Tensor  # [num_particles, *h, 4, 4]
     gripper_close: List[bool]
-    action_params: List[str]
     obj_to_pose: Dict[str, torch.Tensor]  # each [num_particles, *h, 4, 4]
     action_to_pose_ts: Dict[str, int]
     ts_to_pose_ts: Dict[int, int]
@@ -132,7 +126,6 @@ class RolloutFunction:
     """
 
     def __init__(self, plan_skeleton: PlanSkeleton, world: TAMPWorld):
-        require_fixed_stance(plan_skeleton)
         self.plan_skeleton = plan_skeleton
         self.world = world
         self.conf_params = get_conf_parameters(plan_skeleton)
@@ -170,10 +163,7 @@ class RolloutFunction:
         )
         # Both soles at every conf, for the kinematic constraint's check against the stance. Adam
         # differentiates its sole_rot_err.
-        world_from_soles = torch.stack([
-            ee_pose.get_link_pose(frame, make_contiguous=True).get_matrix().view(*confs.shape[:2], 4, 4)
-            for frame in self.world.model.sole_frames
-        ], dim=2)
+        world_from_soles = sole_matrices(ee_pose, self.world.model.sole_frames, *confs.shape[:2])
 
         # Robot spheres: shared across tool frames; reshape directly.
         robot_spheres = kin_state.robot_spheres.view(num_particles, confs.shape[1], -1, 4)
@@ -232,11 +222,7 @@ class RolloutFunction:
                 gripper_close.append(False)
                 action_params.append(place_name)
                 action_to_pose_ts[place_name] = pose_ts
-                ts_to_pose_ts[ts] = pose_ts
                 action_to_arm[place_name] = arm
-
-            else:
-                raise ValueError(f"Unsupported operator {ground_op.operator.name}")
 
             ts_to_pose_ts[ts] = pose_ts
             ts += 1
@@ -264,7 +250,6 @@ class RolloutFunction:
             com_xy=kin_state.robot_com[..., :2].reshape(*confs.shape[:2], 2),
             world_from_ee_desired=world_from_ee_desired,
             gripper_close=gripper_close,
-            action_params=action_params,
             obj_to_pose=obj_to_pose,
             action_to_pose_ts=action_to_pose_ts,
             ts_to_pose_ts=ts_to_pose_ts,

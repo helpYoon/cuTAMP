@@ -7,6 +7,7 @@
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
 
+from contextlib import contextmanager
 from typing import Dict
 
 import torch
@@ -38,6 +39,25 @@ def pose_list_to_mat4x4(pose: list[float] | None) -> torch.Tensor:
         quat_xyzw = quat_wxyz_to_xyzw(quat_wxyz)
         mat4x4[:3, :3] = unitquat_to_rotmat(quat_xyzw)
     return mat4x4
+
+
+@contextmanager
+def strict_fp32():
+    """Matmuls and convolutions in plain float32, without TF32, restored on exit: a process is unchanged."""
+    saved = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+    try:
+        yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = saved
+
+
+def sole_matrices(tool_poses, frames, *lead) -> torch.Tensor:
+    """``[*lead, len(frames), 4, 4]``: the world matrices of ``frames`` in an FK state's ``tool_poses``, each reshaped
+    to ``lead`` (none: one conf) and stacked after it. ``get_matrix`` builds a new tensor, so the next FK call cannot
+    overwrite them."""
+    return torch.stack([tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(*lead, 4, 4)
+                        for f in frames], dim=len(lead))
 
 
 def action_4dof_to_mat4x4(action_4dof: torch.Tensor) -> torch.Tensor:

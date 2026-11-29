@@ -39,6 +39,7 @@ from curobo.scene import Scene
 from curobo.types import DeviceCfg
 
 from cutamp.robots.envelope import Envelope, load_envelope
+from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
 
 # =============================================================================
@@ -242,8 +243,7 @@ def get_t1_kinematics(model: T1Model, device_cfg: DeviceCfg = None, *, robot_cfg
         cfg = t1_curobo_cfg(model)
         parameters = cfg["robot_cfg"]["kinematics"]
         paths = (parameters["urdf_path"], parameters.get("collision_spheres"))
-        stats = [Path(p).stat() for p in paths if isinstance(p, str)]
-        versions = tuple((s.st_dev, s.st_ino, s.st_mtime_ns, s.st_size) for s in stats)
+        versions = tuple(file_version(Path(p)) for p in paths if isinstance(p, str))
         kin_cfg = copy.deepcopy(_nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions))
     else:
         cfg = robot_cfg if robot_cfg is not None else t1_curobo_cfg(model)
@@ -512,7 +512,7 @@ class T1RerunRobot:
     the others the planner locks (the head) at their locked values, 0.
     """
 
-    def __init__(self, name: str, urdf: URDF, model: T1Model, q_neutral=None, load_mesh: bool = True):
+    def __init__(self, name: str, urdf: URDF, model: T1Model, load_mesh: bool = True):
         self.name = name
         self.urdf = urdf
         self.model = model
@@ -523,9 +523,7 @@ class T1RerunRobot:
         if unset:
             raise ValueError(f"URDF joints {sorted(unset)} are neither in the {model.name} model nor locked")
         rr.log(self.urdf.base_link, rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
-        log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, static=False, add_mesh=load_mesh)
-        if q_neutral is not None:
-            self.set_joint_positions(q_neutral)
+        log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, add_mesh=load_mesh)
 
     def set_grippers(self, left=GRIPPER_OPEN, right=GRIPPER_OPEN) -> None:
         self._left_gripper = tuple(left)
@@ -559,7 +557,7 @@ class T1RerunRobot:
         q = self._real_legs_conf(joint_positions)
         self._log_base_transform(q)
         self.urdf.update_cfg(self._real_legs_urdf_cfg(q))
-        log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, static=False, add_mesh=False)
+        log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, add_mesh=False)
 
     def get_rr_columns(self, joint_positions: torch.Tensor, *, head=None) -> Dict[str, rr.Transform3D.columns]:
         """
@@ -612,7 +610,7 @@ class T1RerunRobot:
 
 
 def load_t1_rerun(model: T1Model, load_mesh: bool = True) -> T1RerunRobot:
-    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization, at home."""
+    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization."""
     urdf_path = Path(t1_curobo_cfg(model)["robot_cfg"]["kinematics"]["urdf_path"])
     if not urdf_path.exists():
         raise FileNotFoundError(f"T1 URDF not found at {urdf_path}")
@@ -622,4 +620,4 @@ def load_t1_rerun(model: T1Model, load_mesh: bool = True) -> T1RerunRobot:
         return str(full_path) if full_path.exists() else fname
 
     urdf = URDF.load(str(urdf_path), filename_handler=_locate_t1_asset)
-    return T1RerunRobot("t1", urdf, model, q_neutral=model.home, load_mesh=load_mesh)
+    return T1RerunRobot("t1", urdf, model, load_mesh=load_mesh)

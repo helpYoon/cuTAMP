@@ -9,7 +9,7 @@
 
 import itertools
 from collections import defaultdict
-from functools import cached_property, lru_cache
+from functools import cached_property
 from typing import Dict, Tuple, Union
 
 import torch
@@ -19,11 +19,10 @@ from curobo.types import JointState
 
 from cutamp.optimization.ik.projection import stance_sole_goals
 from cutamp.optimization.objective.balance import compute_com_polygon_penalties
-from cutamp.config import TAMPConfiguration
 from cutamp.utils.placement import PLACEMENT_SUPPORT_GAP_M
 from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.stance import stance_joint_limits
-from cutamp.optimization.loop.rollout import Rollout, get_retract_parameters, require_fixed_stance
+from cutamp.optimization.loop.rollout import Rollout, get_retract_parameters
 from cutamp.tamp_world import TAMPWorld
 from cutamp.task_planning import PlanSkeleton
 from cutamp.domain.constraints import (
@@ -33,8 +32,9 @@ from cutamp.domain.constraints import (
     Motion,
     StablePlacement,
 )
-from cutamp.domain.costs import TrajectoryLength
-from cutamp.utils.common import action_4dof_to_mat4x4, grasp_7dof_to_mat4x4, transform_spheres, curobo_pose_error
+from cutamp.utils.common import (
+    action_4dof_to_mat4x4, curobo_pose_error, grasp_7dof_to_mat4x4, sole_matrices, transform_spheres,
+)
 
 
 def trajectory_length(confs: torch.Tensor) -> torch.Tensor:
@@ -55,14 +55,6 @@ def dist_from_bounds_jit(vals, lower, upper):
     return dists
 
 
-@lru_cache(maxsize=None)
-def _device_const(values: tuple, device, dtype=None) -> torch.Tensor:
-    """``values`` on ``device``, made once: ``torch.tensor`` from a Python
-    sequence is a blocking host-to-device copy. Shared; never mutate. Never
-    evicted, since a captured CUDA graph keeps reading its address."""
-    return torch.tensor(values, device=device, dtype=dtype)
-
-
 def _per_object_sum(x: torch.Tensor, counts: Tuple[int, ...]) -> torch.Tensor:
     """``[B, len(counts)]``: sums of ``x`` ``[B, sum(counts)]`` over consecutive column blocks of
     ``counts[i]`` columns. A fixed-order reduction, bitwise run to run and under graph replay, unlike
@@ -71,17 +63,19 @@ def _per_object_sum(x: torch.Tensor, counts: Tuple[int, ...]) -> torch.Tensor:
     return torch.stack([block.sum(-1) for block in x.split(counts, dim=1)], dim=1)
 
 
+#: The cost type of the trajectory length (CostFunction.trajectory_costs), a key of the cost multipliers.
+TRAJECTORY_LENGTH = "TrajectoryLength"
+
+
 class CostFunction:
     """
     Cost Function for a given plan skeleton. Given a rollout, we compute the constraints and costs.
     The __init__ function precomputes the plan's static placement grouping and retract confs.
     """
 
-    def __init__(self, plan_skeleton: PlanSkeleton, world: TAMPWorld, config: TAMPConfiguration):
-        require_fixed_stance(plan_skeleton)
+    def __init__(self, plan_skeleton: PlanSkeleton, world: TAMPWorld):
         self.plan_skeleton = plan_skeleton
         self.world = world
-        self.config = config
 
         self.retract_info = get_retract_parameters(plan_skeleton)
         self._body_ids: dict[str, torch.Tensor] = {}  # per arm, _body_spheres' answer
@@ -173,8 +167,7 @@ class CostFunction:
         stances = torch.stack([achieved_stances[name] for name in names], dim=1)
         joint_limits = stance_joint_limits(stances, *self.world.joint_limits)
         self.retract_self_collision_cost_fn.setup_batch_tensors(n, r)
-        soles = torch.stack([kin_state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix()
-                             .view(n, r, 4, 4) for frame in self.world.model.sole_frames], dim=2)
+        soles = sole_matrices(kin_state.tool_poses, self.world.model.sole_frames, n, r)
         sole_pos, sole_rot = curobo_pose_error(soles, stance_sole_goals(stances))
         return {
             "retract_joint_limit": dist_from_bounds_jit(q, joint_limits[0], joint_limits[1]),
@@ -232,9 +225,9 @@ class CostFunction:
     @cached_property
     def _foot_half(self) -> torch.Tensor:
         """A foot's half extents ``[3]``, built once: a recorded Adam step cannot copy from the host."""
-        from cutamp.step_set import _facts
+        from cutamp.step_validation import foot_half_extents
 
-        return self.world.q_init.new_tensor(_facts(self.world.model)["foot_box"]) / 2
+        return self.world.q_init.new_tensor(foot_half_extents(self.world.model))
 
     @cached_property
     def _movables(self) -> dict:
@@ -245,18 +238,14 @@ class CostFunction:
         poses = {obj.name: self.world.get_object_pose(obj) for obj in self.world.movables}
         return {obj.name: (poses[obj.name], _local_box(obj, poses[obj.name])) for obj in self.world.movables}
 
-    def _body_spheres(self, kp, arm: str, count: int) -> torch.Tensor:
-        """The indices, among the robot's ``count`` spheres, of those outside ``arm``'s hand (its tool frame, its hand
-        link and its gripper links): what an object that arm carries is checked against. Found once per arm and kept:
-        finding them waits on the device, and a selection by a mask does too."""
+    def _body_spheres(self, kp, arm: str) -> torch.Tensor:
+        """The indices of the robot's spheres outside ``arm``'s hand (:func:`~cutamp.step_validation.payload_body_ids`):
+        what an object that arm carries is checked against. Found once per arm and kept: finding them waits on the
+        device, and a selection by a mask does too."""
         if arm not in self._body_ids:
-            from cutamp.robots.t1 import GRIPPER_JOINT_NAMES
+            from cutamp.step_validation import payload_body_ids
 
-            keep = torch.ones(count, dtype=torch.bool, device=kp.link_sphere_idx_map.device)
-            for link in (self.world.tool_frame_for_arm(arm), f"{arm}_hand_link", *GRIPPER_JOINT_NAMES[arm]):
-                if link in kp.link_name_to_idx_map:
-                    keep[kp.get_sphere_index_from_link_name(link).long()] = False
-            self._body_ids[arm] = keep.nonzero().flatten()
+            self._body_ids[arm] = payload_body_ids(self.world, kp, arm)
         return self._body_ids[arm]
 
     def stepped_scene_costs(self, particles):
@@ -298,7 +287,7 @@ class CostFunction:
                     frame = self.world.tool_frame_for_arm(owner)
                     ee = fk.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(b, h, 4, 4)
                     pose = ee[:, t] @ ee_from_obj
-                    spheres = spheres.index_select(1, self._body_spheres(kp, owner, spheres.shape[1]))
+                    spheres = spheres.index_select(1, self._body_spheres(kp, owner))
                 else:
                     pose = loose[name]
                 obj_s = transform_spheres(self.world.get_collision_spheres(obj), pose)
@@ -343,7 +332,7 @@ class CostFunction:
                 cost_dict[k_] = v_
 
         traj_cost = self.trajectory_costs(rollout)
-        add_cost(TrajectoryLength.type, traj_cost)
+        add_cost(TRAJECTORY_LENGTH, traj_cost)
 
         # Get collision spheres for movable objects
         obj_to_spheres = {}

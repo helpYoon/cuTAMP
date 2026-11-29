@@ -14,10 +14,10 @@ from pathlib import Path
 import torch
 from torch import Tensor
 
+from cutamp.stance import abs_pose
+
 #: The frozen step controller and world model the planner loads (models/t1_landing/README.md).
 LANDING_BUNDLE = Path(__file__).resolve().parents[1] / "models" / "t1_landing" / "landing-seed3.pt"
-
-SETTLING_TICKS = 25
 
 
 def nominal_landing_dynamics(like, batch_size, lag):
@@ -63,11 +63,6 @@ def landing_errors(achieved, reference):
     xy = torch.linalg.vector_norm(d[..., :2], dim=-1)
     yaw = _wrap(d[..., 2]).abs()
     return xy, yaw, ((xy < 0.020) & (yaw < math.radians(1))).all(dim=-1)
-
-
-def near_rest(max_joint_rms, max_root_speed):
-    """Diagnostic over the last 25 HOLD ticks, independent of all acceptance masks."""
-    return (max_joint_rms < 0.010) & (max_root_speed < 0.020)
 
 
 def _sole_trajectory(model, physical):
@@ -162,15 +157,9 @@ class LandingProfile:
     hold_xy: float = 0.02
     hold_yaw: float = 0.10
 
-    def __post_init__(self):
-        if any(v < 0 or not math.isfinite(v) for v in vars(self).values()):
-            raise ValueError("Landing phase tolerances must be finite and nonnegative")
-
 
 @dataclass
 class PhaseChecks:
-    deadline_xy: Tensor
-    deadline_yaw: Tensor
     deadline_height: Tensor
     support_xy: Tensor
     support_yaw: Tensor
@@ -185,9 +174,6 @@ def phase_checks(trace, heights, reference, side, clock, valid, profile):
     """The issued STEP produces frames 1..clock, then HOLD ends at the last valid frame."""
     rows = torch.arange(len(clock), device=clock.device)
     deadline = trace[rows, clock - 1]
-    delta = deadline[:, side] - reference[:, side]
-    arrival_xy = delta[:, :2].norm(dim=-1)
-    arrival_yaw = _wrap(delta[:, 2]).abs()
     height = heights[rows, clock - 1, side]
 
     ticks = torch.arange(1, trace.shape[1] + 1, device=clock.device)
@@ -201,8 +187,6 @@ def phase_checks(trace, heights, reference, side, clock, valid, profile):
     hold_xy = drift[..., :2].norm(dim=-1).masked_fill(~during_hold[:, :, None], 0).amax(1)
     hold_yaw = _wrap(drift[..., 2]).abs().masked_fill(~during_hold[:, :, None], 0).amax(1)
     return PhaseChecks(
-        arrival_xy,
-        arrival_yaw,
         height,
         support_xy,
         support_yaw,
@@ -216,16 +200,8 @@ def phase_checks(trace, heights, reference, side, clock, valid, profile):
 
 def intended_pair(soles, side, command):
     support = soles[:, 1 - side]
-    yaw = support[:, 2]
-    x, y, turn = command.unbind(-1)
-    swing = torch.stack(
-        (
-            support[:, 0] + yaw.cos() * x - yaw.sin() * y,
-            support[:, 1] + yaw.sin() * x + yaw.cos() * y,
-            _wrap(yaw + turn),
-        ),
-        dim=-1,
-    )
+    swing = abs_pose(support, command)
+    swing = torch.cat((swing[:, :2], _wrap(swing[:, 2:])), dim=-1)
     return torch.stack((swing, support) if side == 0 else (support, swing), dim=1)
 
 
@@ -247,9 +223,6 @@ class StepPrediction:
     xy_error: Tensor
     yaw_error: Tensor
     tracking_ok: Tensor
-    max_joint_rms: Tensor | None
-    max_root_speed: Tensor | None
-    near_rest: Tensor | None  # Requires a 25-tick post-landing HOLD window.
     terminal: LandingState
     # Batches can finish on different ticks. Padding holds the handoff state.
     trajectory: tuple[Tensor, ...]  # root p,R,v,w, joints q,qd; [B,T,...]
@@ -265,27 +238,16 @@ class StepPrediction:
 class LandingPrediction:
     steps: tuple[StepPrediction, ...]
     terminal: LandingState
-    intended_final: Tensor
     final_xy_error: Tensor
     final_yaw_error: Tensor
     tracking_ok: Tensor  # precision only, full manipulation/motion feasibility is assessed by the caller
 
 
 class LandingPredictor:
-    def __init__(
-        self,
-        bundle: Path,
-        device="cuda",
-        hold_ticks=75,
-        profile=None,
-        *,
-        use_cuda_graph=False,
-    ):
+    def __init__(self, bundle: Path, device="cuda", *, use_cuda_graph=False):
         device = torch.device(device)
         if device.type != "cuda" or (device.index if device.index is not None else torch.cuda.current_device()) != 0:
             raise ValueError("The seed-3 bundle requires logical CUDA device 0 (its FK uses traced device constants)")
-        if type(hold_ticks) is not int or hold_ticks < SETTLING_TICKS:
-            raise ValueError("HOLD must cover the 25-tick diagnostic window")
         metadata = {"landing.json": ""}
         self.model = torch.jit.load(str(bundle), map_location=device, _extra_files=metadata).eval()
         for parameter in self.model.parameters():
@@ -294,8 +256,8 @@ class LandingPredictor:
         if self.metadata["format"] != 2:
             raise ValueError(f"Incompatible T1 landing bundle: {bundle}")
         self.device = self.model.home_joints.device
-        self.hold_ticks = hold_ticks
-        self.profile = LandingProfile() if profile is None else profile
+        self.hold_ticks = 75
+        self.profile = LandingProfile()
         self._hold_graphs = {} if use_cuda_graph else None
 
     @torch.no_grad()
@@ -311,19 +273,24 @@ class LandingPredictor:
         p[:, 2] = 0.688
         R = torch.eye(3, device=q.device).expand(batch, -1, -1).contiguous()
         v = torch.zeros_like(p)
-        qd = torch.zeros_like(q)
-        previous = q.new_zeros(batch, 2 * q.shape[1])
-        raw = torch.cat((qd, qd, v, -R[:, 2, :], qd), dim=-1)
-        history = raw[:, None].repeat(1, self.metadata["history_ticks"], 1)
-        tensors = (p, R, v, v, q, qd, previous, history, q.new_zeros(batch, 8))
-        if self._hold_graphs is not None:
-            counts = torch.full((batch,), 50, dtype=torch.long, device=q.device)
-            tensors, _, _ = _hold_trace(self, tensors, dynamics, counts, 50)
-        else:
-            hold = q.new_zeros(batch, 5)
-            for _ in range(50):
-                tensors = self.model(tensors, hold, dynamics)
+        counts = torch.full((batch,), 50, dtype=torch.long, device=q.device)
+        tensors, _, _ = _hold_trace(self, self.hold_start((p, R, v, v, q, torch.zeros_like(q))), dynamics, counts, 50)
         return LandingState(tensors, dynamics, "synthetic_home_50_hold")
+
+    def observation(self, R, w, joints, rates, previous):
+        """The controller's raw observation row: joints from home, joint rates, the body-frame angular velocity, the
+        body-frame down axis and the newest previous action."""
+        body_w = (R.transpose(-1, -2) @ w.unsqueeze(-1)).squeeze(-1)
+        latest = previous[:, : joints.shape[-1]]
+        return torch.cat((joints - self.model.home_joints, rates, body_w, -R[:, 2, :], latest), -1)
+
+    def hold_start(self, physical):
+        """A HOLD-ready state at ``physical`` (p, R, v, w, joints, rates): no previous actions, its observation as the
+        whole history, a zero clock."""
+        _, R, _, w, joints, rates = physical
+        previous = joints.new_zeros(len(joints), 2 * joints.shape[-1])
+        history = self.observation(R, w, joints, rates, previous)[:, None].repeat(1, self.metadata["history_ticks"], 1)
+        return (*physical, previous, history, joints.new_zeros(len(joints), 8))
 
     def _step(self, initial, side, command, hold_ticks):
         physical = initial.tensors
@@ -348,13 +315,6 @@ class LandingPredictor:
         sole_trace, sole_height, sole_tilt = _sole_trajectory(self.model, trajectory)
         achieved = sole_trace[:, -1]
         xy, yaw, tracks = landing_errors(achieved, reference)
-        joint_rms = root_speed = settled = None
-        if hold_ticks >= SETTLING_TICKS:
-            window = valid & (times[None, :] > end[:, None] - SETTLING_TICKS)
-            with torch.no_grad():
-                joint_rms = trajectory[5].square().mean(-1).sqrt().masked_fill(~window, 0).amax(1)
-                root_speed = trajectory[2].norm(dim=-1).masked_fill(~window, 0).amax(1)
-                settled = near_rest(joint_rms, root_speed)
         terminal = LandingState(state, initial.dynamics, initial.history_source)
         return StepPrediction(
             "LR"[side],
@@ -364,9 +324,6 @@ class LandingPredictor:
             xy,
             yaw,
             tracks,
-            joint_rms,
-            root_speed,
-            settled,
             terminal,
             trajectory,
             sole_trace,
@@ -390,8 +347,6 @@ class LandingPredictor:
         module's first invocation consumes an externally supplied state and a
         differentiable command. Its forward values then still match deployment.
         """
-        if order == "none":  # exact-order name emitted by the search
-            order = ""
         if order not in ("", "L", "R", "LR", "RL"):
             raise ValueError(f"Unsupported step order {order!r}")
         if final_hold_ticks is None:
@@ -418,4 +373,4 @@ class LandingPredictor:
             achieved = step.achieved
             accurate = accurate & step.tracking_ok
         xy, yaw, final_ok = landing_errors(achieved, intended)
-        return LandingPrediction(tuple(steps), state, intended, xy, yaw, accurate & final_ok)
+        return LandingPrediction(tuple(steps), state, xy, yaw, accurate & final_ok)

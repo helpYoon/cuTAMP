@@ -21,6 +21,7 @@ from cutamp.utils.common import check_deadline
 from cutamp.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
 from cutamp.optimization.loop.plan_result import _take
+from cutamp.optimization.objective.balance import hand_poses
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.step_validation import (
     HEAD_JOINTS,
@@ -37,13 +38,9 @@ def _read_yaml(path):
     return yaml.safe_load(Path(path).read_text())
 
 
-def _kinematics_cfg(cfg):
-    return cfg["robot_cfg"]["kinematics"] if "robot_cfg" in cfg else cfg
-
-
 def set_stance_base_limits(cfg, soles):
-    """Transport the builder's per-leg XY reach boxes and intersect their world-axis bounds."""
-    cfg = _kinematics_cfg(cfg)
+    """Transport the builder's per-leg XY reach boxes and intersect their world-axis bounds into the kinematics
+    ``cfg``'s virtual-base limits."""
     geometry = _read_yaml(REAL_LEGS.asset_root / "sole_base_reach.json")
     soles = np.asarray(soles)
     if soles.shape != (2, 3) or not np.isfinite(soles).all():
@@ -67,7 +64,7 @@ def set_stance_base_limits(cfg, soles):
 def _check_issued_landings(predictor, initial, order, commands, prediction):
     """Check the searched controller domain and the phase and landing requirements again at issue."""
     before = predictor.model.feet(initial.tensors[:6])[0]
-    rows, phase_ok, _ = landing_constraint_rows(predictor, before, order, commands, prediction)
+    rows, phase_ok = landing_constraint_rows(predictor, before, order, commands, prediction)
     if not phase_ok.all() or not (torch.cat([v.flatten() for v in rows.values()]) <= 0).all():
         raise ValueError("Reissued commands violate the controller domain, phase or landing limits")
 
@@ -76,15 +73,19 @@ def _check_issued_landings(predictor, initial, order, commands, prediction):
 APPROACH_ITERS = 10
 
 
-class SteppedMotion:
-    """State of one step/arm motion attempt; shared across grounded operators."""
+class PredictedSteppedMotion:
+    """One model-only step/arm motion attempt, shared across the grounded operators. All mutable FK and obstacle
+    state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own."""
 
-    def __init__(self, skeleton, predictions, adapter, world):
-        self.inputs, self.adapter, self.world = predictions, adapter, world
-        self.neutral_world = world  # the planner's own world, where a subclass keeps a private copy in ``world``
+    direct_dt = MOTION_INTERPOLATION_DT
+
+    def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
+        self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model)
+        self.world = copy(world)
+        self.world._site_kinematics = {}
+        self.neutral_world = world
         self.by_op = {}
         self.last_state = None
-        self.stance = None
         gap, offset = 0, 0
         for idx, op in enumerate(skeleton):
             typ = op.operator.metadata.action_type
@@ -94,13 +95,21 @@ class SteppedMotion:
             elif typ in ("pick", "place"):
                 offset = 0
                 gap += 1
+        self.skeleton = skeleton
+        self.bindings = particle
+        self.deadline = deadline
+        self.charts = t1_curobo_cfg(world.model)
+        self.replayed = {}
+        self.physical_cfg = None
+        self._fallback = None
+        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
 
     def initial_velocity(self):
         initial, _, _, *preparations = self.inputs[0]
         source = preparations[0].initial if preparations and preparations[0] is not None else initial
         return self.adapter.planner(source.tensors[:6])[1]
 
-    def approach(self, idx, op, particle, object_poses, cfg, ik_tol):
+    def approach(self, op, particle, ik_tol):
         """The pre and post postures of pick or place ``op`` on ``stance``, from its posture ``particle[q]``, which
         the loop's last refresh left on that stance and which is taken as it is: the planner's IK
         projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the hand to each of the two
@@ -111,9 +120,10 @@ class SteppedMotion:
         from cutamp.optimization.ik import held
         from cutamp.optimization.ik.projection import gn_project_balanced
 
+        self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
         q = particle[op.arg("q")].reshape(1, -1)
-        hand = ms._hand_poses(self.world, q, arm)[0]
+        hand = hand_poses(self.world, q, arm)[0]
         targets = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
         linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
@@ -126,26 +136,6 @@ class SteppedMotion:
         if not reached.all():
             raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
         return linked[0].detach(), linked[1].detach(), is_vertical(hand)
-
-
-class PredictedSteppedMotion(SteppedMotion):
-    """One model-only attempt. All mutable FK and obstacle state belongs to this attempted trajectory."""
-
-    direct_dt = MOTION_INTERPOLATION_DT
-
-    def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
-        private_world = copy(world)
-        private_world._site_kinematics = {}
-        super().__init__(skeleton, inputs, StepStateAdapter(adapter.predictor, world.model), private_world)
-        self.neutral_world = world
-        self.skeleton = skeleton
-        self.bindings = particle
-        self.deadline = deadline
-        self.charts = t1_curobo_cfg(world.model)
-        self.replayed = {}
-        self.physical_cfg = None
-        self._fallback = None
-        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
 
     def get_planner(self):
         world = self.world
@@ -191,7 +181,7 @@ class PredictedSteppedMotion(SteppedMotion):
         planner.attachment_manager.kinematics_params.link_spheres.copy_(self.attachment_manager.kinematics_params.link_spheres)
         return planner
 
-    def configure_stance(self, q, object_poses, held):
+    def configure_stance(self, held):
         world = self.world
         angles = self.last_state.tensors[4][0, self.adapter.columns]
         cfg = deepcopy(self.charts)
@@ -301,18 +291,13 @@ class PredictedSteppedMotion(SteppedMotion):
         self.bindings[op.arg("q_land")] = plan.position[-1]
         self.bindings[op.arg("sole_to")] = self.stance["LR".index(step.side)]
         if j + 1 == len(prediction.steps):
-            self.configure_stance(plan.position[-1:], object_poses, held)
+            self.configure_stance(held)
         return segments
 
-    def approach(self, idx, op, particle, object_poses, cfg, ik_tol):
-        self.check_supported_start()
-        return super().approach(idx, op, particle, object_poses, cfg, ik_tol)
 
 
 @torch.no_grad()
-def plan_predicted_step_motion(
-    skeleton, row, predictions, adapter, world, config, *, timer, visualizer, ik_tol, deadline
-):
+def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline):
     """Return and label a model-only preview after actual handoff, geometry and supported motion checks."""
     from cutamp.optimization.loop.plan_result import _evidence
 
@@ -320,15 +305,7 @@ def plan_predicted_step_motion(
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline)
     try:
         plan, metrics = ms.solve_curobo(
-            skeleton,
-            bindings,
-            motion.world,
-            config,
-            timer,
-            None,
-            step_motion=motion,
-            get_planner=motion.get_planner,
-            ik_tol=ik_tol,
+            skeleton, bindings, motion.world, timer, motion.get_planner, step_motion=motion, ik_tol=ik_tol
         )
     except (ValueError, RuntimeError, TimeoutError) as exc:
         return None, {"motion_validation": "rejected", "reason": str(exc)}
@@ -358,14 +335,12 @@ def plan_predicted_step_motion(
         else:
             series = head.expand(entry["plan"].position.reshape(-1, entry["plan"].position.shape[-1]).shape[0], -1)
         entry["head"] = series
-    ms.play_curobo_motion(motion.world, plan, visualizer)
     row.particle.update(bindings)
     row.evidence = _evidence(motion.adapter, motion.replayed)
     return plan, {
         **metrics,
         "motion_validation": "model_predicted",
         "independent_motion": "untested",
-        "com_center_distances_m": centers,
         "connected_motion_gaps": connected,
         # None: a plan without steps predicts no landing.
         "max_predicted_landing_xy_m": max(
@@ -378,8 +353,6 @@ def plan_predicted_step_motion(
              for _, _, pred, _ in motion.replayed.values()),
             default=None,
         ),
-        "com_margins_m": margins,
-        "best_com_margin": min(margins),
     }
 
 
@@ -414,8 +387,8 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
     def attempt(row):
         adapter, saved = row.motion_inputs
         traces = {gap: _take(trace, 0, world.q_init.device) for gap, trace in saved.items()}
-        return plan_predicted_step_motion(skeleton, row, traces, adapter, world, config, timer=timer,
-                                          visualizer=None, ik_tol=ik_tol, deadline=deadline)
+        return plan_predicted_step_motion(skeleton, row, traces, adapter, world, timer=timer, ik_tol=ik_tol,
+                                          deadline=deadline)
 
     with prediction_precision():  # the precision the motion stage ran at before the loop took stepped plans
         return _validate_motion_rows(rows, config, attempt, deadline=deadline)

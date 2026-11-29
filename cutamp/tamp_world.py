@@ -11,8 +11,8 @@
 
 The world wraps a TAMPEnvironment with: collision Scene and T1 Kinematics, on the planning model
 ``world.model``; ``motion_solver.build_motion_planner`` builds the MotionPlanner from it. The IK projection is GN's
-(``projection.gn_project_balanced``), on these kinematics. T1 exposes two tool frames in
-``robot_container.tool_frames``.
+(``projection.gn_project_balanced``), on these kinematics. T1 has two tool frames, one per arm
+(``robots.t1.TOOL_FRAME_FOR_ARM``).
 """
 
 import logging
@@ -22,7 +22,7 @@ import torch
 
 from curobo.kinematics import Kinematics
 from curobo.scene import Obstacle, Scene
-from curobo.types import DeviceCfg, JointState, Pose
+from curobo.types import DeviceCfg, JointState
 
 from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
@@ -37,6 +37,7 @@ from cutamp.utils.common import (
     get_world_cfg,
     grasp_7dof_to_mat4x4,
     pose_list_to_mat4x4,
+    sole_matrices,
     transform_spheres,
 )
 from cutamp.utils.shapes import sample_greedy_surface_spheres
@@ -110,17 +111,8 @@ class TAMPWorld:
         }
 
         # A fixed-feet action locks both planted soles to the supplied initial configuration.
-        stance_sole_poses: Dict[str, Pose] = {}
         stance_ks = home_ks
-        for frame in self.model.sole_frames:
-            pose = stance_ks.tool_poses.get_link_pose(frame, make_contiguous=True)
-            # Copies: a single conf's pose is a view of cuRobo's FK buffers, which the next FK call rewrites.
-            stance_sole_poses[frame] = Pose(
-                position=pose.position.detach().clone(), quaternion=pose.quaternion.detach().clone(),
-            )
-        self._stance_soles: torch.Tensor = torch.stack([
-            pose.get_matrix().reshape(4, 4) for pose in stance_sole_poses.values()
-        ])
+        self._stance_soles: torch.Tensor = sole_matrices(stance_ks.tool_poses, self.model.sole_frames).detach()
 
         kp = self.kinematics.kinematics_config
         self._hand_spheres: Dict[str, torch.Tensor] = {}
@@ -148,18 +140,9 @@ class TAMPWorld:
         """Single Kinematics for the robot (covers all tool frames)."""
         return self.robot_container.kinematics
 
-    @property
-    def tool_frames(self) -> List[str]:
-        return self.robot_container.tool_frames
-
-    def tool_frame_for_arm(self, arm: Union[str, None]) -> str:
-        """Resolve an arm name ("left"/"right") to its tool-frame name.
-
-        ``arm=None`` falls back to the left tool frame.
-        """
-        if arm is None:
-            return self.tool_frames[0]
-        return TOOL_FRAME_FOR_ARM.get(arm, self.tool_frames[0])
+    def tool_frame_for_arm(self, arm: str) -> str:
+        """The tool-frame name of an arm, "left" or "right"."""
+        return TOOL_FRAME_FOR_ARM[arm]
 
     @property
     def tool_from_ee(self) -> Dict[str, torch.Tensor]:
@@ -302,12 +285,11 @@ class TAMPWorld:
         return self._site_kinematics[name]
 
 
-def check_tamp_world_not_in_collision(world: TAMPWorld, collision_tol: float = 1e-6):
-    """Sanity check: no movable starts inside a collision."""
+def check_tamp_world_not_in_collision(world: TAMPWorld):
+    """Sanity check: no movable starts inside a collision (a cost over 1e-6)."""
     for obj in world.movables:
-        mat4x4 = pose_list_to_mat4x4(obj.pose).to(world.device)
-        spheres = transform_spheres(world.get_collision_spheres(obj), mat4x4)
+        spheres = transform_spheres(world.get_collision_spheres(obj), world.get_object_pose(obj))
         spheres = spheres[None, None].contiguous()
         coll_cost = world.collision_fn(spheres).sum()
-        if coll_cost > collision_tol:
+        if coll_cost > 1e-6:
             raise ValueError(f"Initial state in collision for object '{obj.name}' with cost {coll_cost}")

@@ -65,13 +65,12 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "T1Model") -> Dict
     segments = []
     for entry in curobo_plan:
         fast = entry.get("planner_timing")
-        segments.append({"arm": entry.get("arm"), "dt": float(entry["dt"]), "op_idx": entry["op_idx"],
+        segments.append({"arm": entry["arm"], "dt": float(entry["dt"]), "op_idx": entry["op_idx"],
                          "phase": entry["phase"], "gripper": entry["gripper"], **frames(entry["plan"]),
                          "planner_timing": None if fast is None else frames(fast["plan"])})
         if "motion_source" in entry:
             segments[-1]["motion_source"] = entry["motion_source"]
-        if "head" in entry:
-            segments[-1]["head"] = entry["head"].detach().cpu().numpy().copy()
+        segments[-1]["head"] = entry["head"].detach().cpu().numpy().copy()
         if "step" in entry:
             # Preserve the exact command, landing errors and source.
             segments[-1]["step"] = {

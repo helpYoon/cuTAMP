@@ -20,7 +20,6 @@ import hashlib
 import math
 import time
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -37,6 +36,7 @@ from cutamp.optimization.ik.projection import _rotmat_to_rotvec
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.t1 import REAL_LEGS, T1Model, get_t1_kinematics, t1_curobo_cfg
 from cutamp.stance import STEP_LIFT
+from cutamp.utils.common import action_4dof_to_mat4x4, strict_fp32
 
 DEFAULT_STEP_SET = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "step_set.npz"
 
@@ -85,6 +85,16 @@ def load_step_set(path: Path = DEFAULT_STEP_SET) -> StepSetGrid:
 
 
 @lru_cache(maxsize=4)
+def hard_joint_limits(model: T1Model) -> dict:
+    """``{joint: (lower, upper)}``: the hard limits of the joints of the model's t1_planner.urdf that have them."""
+    return {
+        j.get("name"): (float(j.find("limit").get("lower")), float(j.find("limit").get("upper")))
+        for j in ET.parse(str(model.asset_root / "t1_planner.urdf")).getroot().findall("joint")
+        if j.find("limit") is not None
+    }
+
+
+@lru_cache(maxsize=4)
 def _facts(model: T1Model) -> dict:
     """The robot facts the set needs, read from the model's files."""
     block = load_yaml(str(model.cfg_path))["cutamp"]
@@ -98,17 +108,6 @@ def _facts(model: T1Model) -> dict:
         home_width=2.0 * float(block["sole_y"]),
         mid_x=float(block["home_mid_sole"][0]),
     )
-
-
-@contextmanager
-def _strict_fp32():
-    """The solver's float32 FK runs without TF32 (the study's setting); restored on exit, so a process is unchanged."""
-    saved = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
-    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
-    try:
-        yield
-    finally:
-        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = saved
 
 
 # ------------------------------------------------------------------------------------------------------ geometry
@@ -126,53 +125,6 @@ def _stance_world(c, mid_x, lift=0.0):
     )
 
 
-def _pose_mat(p, dev, dtype=torch.float32):
-    """[N, 4] (x, y, z, yaw) -> [N, 4, 4] flat sole poses."""
-    p = torch.as_tensor(p, dtype=torch.float64)
-    T = torch.eye(4, dtype=torch.float64).repeat(p.shape[0], 1, 1)
-    c, s = torch.cos(p[:, 3]), torch.sin(p[:, 3])
-    T[:, 0, 0], T[:, 0, 1], T[:, 1, 0], T[:, 1, 1] = c, -s, s, c
-    T[:, :3, 3] = p[:, :3]
-    return T.to(dev, dtype)
-
-
-def _rect_gap(c, sole_box):
-    """Signed gap [m] between the two sole rectangles of relative stances c [N, 3]: positive apart, negative overlapping.
-    Separating-axis test on the 4 edge directions; exact for the overlap depth, and for the distance unless the closest
-    features are two corners (then a lower bound)."""
-    c = np.atleast_2d(np.asarray(c, float))
-    N = len(c)
-    hl, hw = sole_box[0] / 2, sole_box[1] / 2
-    loc = np.array([[sx * hl, sy * hw] for sx in (-1, 1) for sy in (-1, 1)])
-    cs, sn = np.cos(c[:, 2]), np.sin(c[:, 2])
-    Rl = np.stack([np.stack([cs, -sn], -1), np.stack([sn, cs], -1)], -2)
-    A = np.broadcast_to(loc, (N, 4, 2))
-    B = np.einsum("nij,kj->nki", Rl, loc) + c[:, None, :2]
-    axes = np.concatenate([np.broadcast_to(np.eye(2), (N, 2, 2)), Rl.transpose(0, 2, 1)], 1)
-    pa, pb = np.einsum("nki,nai->nak", A, axes), np.einsum("nki,nai->nak", B, axes)
-    best = np.maximum(pb.min(-1) - pa.max(-1), pa.min(-1) - pb.max(-1)).max(-1)
-    out = best.copy()
-    idx = np.flatnonzero(best > 0)
-    if len(idx):
-        out[idx] = _poly_dist(A[idx], B[idx])
-    return out
-
-
-def _poly_dist(A, B):
-    """Exact distance between disjoint rectangles A, B [M, 4, 2] (corner order (-,-), (-,+), (+,-), (+,+))."""
-    order = [0, 1, 3, 2]
-    A, B = A[:, order], B[:, order]
-
-    def pt_seg(P, Q):
-        d = np.roll(Q, -1, axis=1) - Q
-        w = P[:, :, None, :] - Q[:, None, :, :]
-        t = np.clip((w * d[:, None]).sum(-1) / (d * d).sum(-1)[:, None], 0, 1)
-        cl = Q[:, None] + t[..., None] * d[:, None]
-        return np.linalg.norm(P[:, :, None, :] - cl, axis=-1).min((1, 2))
-
-    return np.minimum(pt_seg(A, B), pt_seg(B, A))
-
-
 # ------------------------------------------------------------------------------------------------------ the solver
 class _Legs:
     """The planner's model with Jacobians: the solver's state. Arms and Waist stay at the model's home; the 6 base joints
@@ -186,11 +138,7 @@ class _Legs:
         self.dof = len(self.names)
         self.home = torch.tensor(model.home, dtype=torch.float32, device=d)
         self.lim = kinematics.get_joint_limits().position.clone()  # [2, dof]: the planner's limits
-        hard = {
-            j.get("name"): (float(j.find("limit").get("lower")), float(j.find("limit").get("upper")))
-            for j in ET.parse(str(model.asset_root / "t1_planner.urdf")).getroot().findall("joint")
-            if j.find("limit") is not None
-        }
+        hard = hard_joint_limits(model)
         self.lim_hard = self.lim.clone()  # the URDF's hard limits, where it has them
         for i, n in enumerate(self.names):
             if n in hard:
@@ -468,7 +416,7 @@ def _try(rb, cells, q0, use_com, lift, iters=50, use_coll=True, lim=None):
     """Solve ``cells`` [N, 3] numpy from ``q0`` [N, dof]; returns (pass [N] bool tensor, q [N, dof])."""
     d = rb.dev
     L, R = _stance_world(cells, rb.facts["mid_x"], lift=lift)
-    TL, TR = _pose_mat(L, d), _pose_mat(R, d)
+    TL, TR = (action_4dof_to_mat4x4(torch.as_tensor(p, dtype=torch.float64)).to(d, torch.float32) for p in (L, R))
     hn, hb = rb.regions(L, R) if use_com else (None, None)
     q = _solve(rb, q0, TL, TR, hn, hb, iters=iters, use_com=use_com, use_coll=use_coll, lim=lim)
     soles, lim_ok, com_ok, coll_ok = _check(rb, q, TL, TR, hn, hb, use_coll=use_coll, lim=lim)
@@ -496,7 +444,9 @@ def _search_set(
         # Autograd retains one 3-D offset per pose and active sphere pair. With the full T1
         # geometry, 2,048 poses already give nearly seven million offsets per solver iteration.
         chunk = min(chunk, 2048)
-    gap = _rect_gap(cells, rb.facts["sole_box"])
+    from cutamp.step_bound import sole_gap  # step_bound imports this module
+
+    gap = sole_gap(torch.as_tensor(cells, dtype=torch.float64)).numpy()
     dom_idx = np.flatnonzero((gap > 0) if domain is None else ((gap > 0) & domain.ravel()))
     pos = -np.ones(len(cells), np.int64)
     pos[dom_idx] = np.arange(len(dom_idx))
@@ -575,7 +525,8 @@ def build_step_set(out_path: Path, log=print) -> None:
     from scipy import ndimage
 
     t0 = time.time()
-    with _strict_fp32():
+    # The solver's float32 FK runs without TF32 (the study's setting).
+    with strict_fp32():
         kin0 = get_t1_kinematics(REAL_LEGS)
         rb = _Legs(REAL_LEGS, Kinematics(kin0.config, compute_com=True, compute_jacobian=True))
         xs, ys, ps = _grid()

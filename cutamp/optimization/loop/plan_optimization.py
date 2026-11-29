@@ -11,7 +11,7 @@ import roma
 import torch
 
 from cutamp.optimization.ik import held
-from cutamp.optimization.objective.balance import _fk_state, physical_support_centroid
+from cutamp.optimization.objective.balance import hand_poses, physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
 from cutamp.optimization.ik.projection import GN_ITERS, gn_project_balanced
 from cutamp.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
@@ -21,7 +21,7 @@ from cutamp.sampling.plan import sample_plan
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
-from cutamp.stance import STEP_TRAVEL, UNIT_M, UNIT_RAD, abs_pose, rel_pose, stance_joint_limits
+from cutamp.stance import STEP_TRAVEL, UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.step_bound import planner_step_bound, travel
 from cutamp.optimization.objective.step_costs import (
     GROWTH,
@@ -42,11 +42,11 @@ from cutamp.domain.constraints import StepCommand, StepTests
 from cutamp.utils.common import check_deadline
 
 
-def _batch(value, first, stop, tail, like):
+def _batch(value, stop, tail, like):
     x = torch.as_tensor(value, dtype=like.dtype, device=like.device)
     if x.shape[1:] != tail or (len(x) != 1 and len(x) < stop):
         raise ValueError(f"Expected particle rows of shape {tail}; got {tuple(x.shape)}")
-    return x.expand(stop - first, *tail) if len(x) == 1 else x[first:stop]
+    return x.expand(stop, *tail) if len(x) == 1 else x[:stop]
 
 
 def targets_of_values(groups, world, pools, values, *, project=True, poses=None):
@@ -69,20 +69,6 @@ def targets_of_values(groups, world, pools, values, *, project=True, poses=None)
                                            world.get_aabb(op.arg("surface")))
 
     return walk_targets(groups, world, len(values["left_q0"]), grasp_of, placement_of, poses)
-
-
-def _planar(soles):
-    return torch.cat((soles[..., :2, 3], torch.atan2(soles[..., 1, 0], soles[..., 0, 0]).unsqueeze(-1)), dim=-1)
-
-
-def _hand_poses(world, q, arms):
-    """``[N, 4, 4]``: the hand's tool-frame pose at each row of ``q`` ``[N, dof]``, the rows in ``len(arms)`` equal
-    blocks, block ``i`` on ``arms[i]``."""
-    state = _fk_state(world, q)
-    pose = {arm: state.tool_poses.get_link_pose(world.tool_frame_for_arm(arm), make_contiguous=True)
-            .get_matrix().reshape(-1, 4, 4) for arm in set(arms)}  # get_matrix builds a new tensor
-    n = len(q) // len(arms)
-    return torch.cat([pose[arm][i * n:(i + 1) * n] for i, arm in enumerate(arms)])
 
 
 def _between(start, target, fraction):
@@ -113,37 +99,33 @@ def landing_constraint_rows(predictor, incoming, order, u, pred):
         rows[prefix + "min_travel"] = (STEP_TRAVEL[0] - t) / UNIT_M
         rows[prefix + "max_travel"] = (t - STEP_TRAVEL[1]) / UNIT_M
         rows[prefix + "command_bound"] = bounds.g(c, foot) / UNIT_M
-        dest = abs_pose(before[:, 1 - s], c)
-        pair = torch.stack((dest, before[:, 1]) if s == 0 else (before[:, 0], dest), dim=1)
-        if pred is not None:
-            step = pred.steps[j]
-            pair = step.achieved
-            ph = step.phases
-            profile = predictor.profile
-            for key, unit in (
-                ("deadline_height", UNIT_M),
-                ("support_xy", UNIT_M),
-                ("support_yaw", UNIT_RAD),
-                ("hold_xy", UNIT_M),
-                ("hold_yaw", UNIT_RAD),
-            ):
-                rows[prefix + key] = (getattr(ph, key) - getattr(profile, key)) / unit
-            rows[prefix + "terminal_sole_height"] = (step.sole_height[:, -1].abs() - 0.02) / UNIT_M
-            rows[prefix + "terminal_sole_tilt"] = (step.sole_tilt[:, -1] - 0.10) / UNIT_RAD
-            hard = hard & ph.deadline_ok & ph.hold_ok & ph.support_ok
+        step = pred.steps[j]
+        pair = step.achieved
+        ph = step.phases
+        profile = predictor.profile
+        for key, unit in (
+            ("deadline_height", UNIT_M),
+            ("support_xy", UNIT_M),
+            ("support_yaw", UNIT_RAD),
+            ("hold_xy", UNIT_M),
+            ("hold_yaw", UNIT_RAD),
+        ):
+            rows[prefix + key] = (getattr(ph, key) - getattr(profile, key)) / unit
+        rows[prefix + "terminal_sole_height"] = (step.sole_height[:, -1].abs() - 0.02) / UNIT_M
+        rows[prefix + "terminal_sole_tilt"] = (step.sole_tilt[:, -1] - 0.10) / UNIT_RAD
+        hard = hard & ph.deadline_ok & ph.hold_ok & ph.support_ok
         actual = rel_pose(pair[:, 1 - s], pair[:, s])
         rows[prefix + "achieved_bound"] = bounds.g(actual, foot) / UNIT_M
         before = pair
-    return rows, hard, before
+    return rows, hard
 
 
-def _gap_stances(standin, j, before, u):
-    """Gap ``j`` of ``standin`` placed on the pair ``before`` it starts from: its ``(after_steps, final)`` entries, as
-    :meth:`StandIn.stances` gives them."""
+def _gap_final(standin, j, before, u):
+    """Gap ``j`` of ``standin`` placed on the pair ``before`` it starts from: its final pair, as
+    :meth:`StandIn.stances` gives it."""
     gap = slice(j, j + 1)
     one = StandIn(standin.orders[gap], standin.relative[gap], standin.slope[gap], standin.at[gap])
-    after, final = one.stances(before, [u])
-    return after[0], final[0]
+    return one.stances(before, [u])[1][0]
 
 
 def _check_line(line, u):
@@ -252,8 +234,8 @@ class PlanOptimization:
         for j, (steps, _) in enumerate(self.groups[:-1]):
             self._start_of.append(retract_of.get(j, steps[-1].arg("q_land") if steps else self._start_of[j]))
 
-        self.cost_function = CostFunction(self.arm_skeleton, world, config)
-        self.checker, self._retract_of, self._inputs = checker, retract_of, inputs
+        self.cost_function = CostFunction(self.arm_skeleton, world)
+        self._retract_of, self._inputs = retract_of, inputs
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
 
     def settle(self, values, objects, held, *, deadline=None):
@@ -265,13 +247,13 @@ class PlanOptimization:
         observed = None
         if self._inputs.initial_state is not None:
             full = self._inputs.initial_state
-            ts = tuple(_batch(x, 0, n, tuple(x.shape[1:]), like) for x in full.tensors)
-            observed = LandingState(ts, _batch(full.dynamics, 0, n, (38,), like), full.history_source)
+            ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
+            observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
             d = observed.dynamics
         self._dynamics = d
         check_deadline(deadline, "T1 step refinement exceeded the planner deadline")
         self._first = None
-        self.incoming = _planar(world.stance_soles).expand(n, -1, -1).clone()
+        self.incoming = planar(world.stance_soles).expand(n, -1, -1).clone()
         if self.groups[0][0]:
             rest = values["left_q0"]
             qd = self.adapter.planner(observed.tensors[:6])[1] if observed is not None else torch.zeros_like(rest)
@@ -369,7 +351,7 @@ class PlanOptimization:
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)
         feet = self.predictor.model.feet(start.state.tensors[:6])[0]
-        rows, hard, _ = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies)
+        rows, hard = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies)
 
         def check(chosen):
             # The geometry of those rows of the rollout, each in its own particle's scene. per_copy first: it lays a
@@ -385,7 +367,7 @@ class PlanOptimization:
         passed = start.compatible & hard[:n] & (torch.cat([v[:n].reshape(n, -1) for v in rows.values()], 1) <= 0).all(1)
         passed &= valid
         miss = self._set_checks(j, rows, penetration, refreshed, finite)
-        _, after = _gap_stances(self.standin, j, before, u)
+        after = _gap_final(self.standin, j, before, u)
         head = prediction.terminal.tensors[4][:, self.adapter.columns]
         return passed & own, after, torch.where(own[:, None], head, 0), miss  # a diverged row hands on a zero head
 
@@ -439,8 +421,7 @@ class PlanOptimization:
         began = monotonic()
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
-            commands = [particles[self.command_names[j]] if j in self.command_names else None
-                        for j in range(len(self.groups))]
+            commands = self._commands(particles)
             read, _ = self.standin.stances(self.incoming, commands)  # what the costs read until now
             moves = [(u - self.standin.at[j])[..., :2].norm(dim=-1).amax()
                      for j, u in enumerate(commands) if u is not None]
@@ -528,10 +509,7 @@ class PlanOptimization:
                     hand = None, None
                 q_new, jac, capped = held.put_back(self.world, q.detach(), table[name], *hand)
                 q.copy_(q_new)
-                if name in self.held_jac:
-                    self.held_jac[name].copy_(jac)
-                else:
-                    self.held_jac[name] = jac.clone()
+                _write(self.held_jac, name, jac)
                 self.capped.add_(capped.sum())
 
     def project(self, particles: dict, gaps: Iterable[int], iters: int = GN_ITERS, stages: int = 1) -> None:
@@ -563,7 +541,7 @@ class PlanOptimization:
                 # A hand far from its target is led there in stages: aimed straight at a target half a metre away,
                 # the projection stalled with the hand 12 to 45 cm short on a third of a stepped plan's starting
                 # postures (2026-11-28).
-                start, new = _hand_poses(self.world, q, arms).to(target) if stages > 1 else None, q
+                start, new = hand_poses(self.world, q, arms).to(target) if stages > 1 else None, q
                 for stage in range(1, stages + 1):
                     goal = target if stage == stages else _between(start, target, stage / stages)
                     new = gn_project_balanced(self.world, new, goal, arms, stances=stance, iters=iters // stages,
@@ -628,13 +606,12 @@ class PlanOptimization:
             if grad is not None:
                 leaf.grad.add_(grad.nan_to_num(0.0, posinf=0.0, neginf=0.0))
 
-    def step(self, optimizer, params, particles: dict) -> torch.Tensor:
+    def step(self, optimizer, params, particles: dict) -> None:
         """The Adam update, after the step body's :meth:`put_back`, backward and
         :meth:`hand_on`: :func:`_finite_step`, then without a gradient each
         posture clamped to its stand-in stance's joint limits (:func:`stance_joint_limits`) and each placement put
-        back on its support (:func:`project_supported_placement`); a row that would not be finite keeps its value.
-        Returns :func:`_finite_step`'s held rows."""
-        rows = _finite_step(optimizer, params)
+        back on its support (:func:`project_supported_placement`); a row that would not be finite keeps its value."""
+        _finite_step(optimizer, params)
         with torch.no_grad():
             table = self.stance_table(particles)
             for name in self.gap_of:
@@ -646,7 +623,6 @@ class PlanOptimization:
                     pose = particles[op.arg("placement")]
                     _keep_finite(pose, project_supported_placement(pose, self.world.get_collision_spheres(op.arg("obj")),
                                                                    self.world.get_aabb(op.arg("surface"))))
-        return rows
 
     def __call__(self, rollout, particles: dict) -> dict:
         """The cost the Adam loop reads: today's cost on the stand-in's stances, the balance cost as the
@@ -681,13 +657,16 @@ class PlanOptimization:
         effort = joint_effort(self.world, q)
         weight = self.config.com_center_weight
         worst = distance.detach().amax(1)
-        soft = cost["soft"] = {"type": "cost", "max_center_distance_m": worst}
+        # Detached per posture, for final_rows' report: the stances, the CoM's distance to the centroid, the side
+        # lean's sine, the forward lean and the joint effort.
+        soft = cost["soft"] = {"type": "cost", "stances": stances.detach(), "distance": distance.detach(),
+                               "lean": lean.detach(), "effort_per_posture": effort.detach()}
         soft["values"] = {"side_lean": (lean / UNIT_RAD).square().sum(1),
                           "off_centre": weight * (distance / UNIT_M).sum(1),
                           "joint_effort": effort.sum(1)}
         tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
         soft["rank"] = plan_rank(tilt, worst)
-        bow = forward_lean(q.detach(), stances.detach(), self.world.model)
+        bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model)
         soft["score"] = plan_score(tilt, worst, bow.abs().amax(1))
         soft["effort"] = effort.detach().amax(1)
         self.weights.apply(cost)
@@ -730,8 +709,8 @@ def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, 
     except ValueError as e:
         return PlanResult([], None, "unresolved", str(e))
     began = monotonic()
-    _, opt_metrics, time_exceeded = run_adam_loop(plan, config, cost_reducer, constraint_checker, timer, visualizer,
-                                                  deadline=deadline)
+    opt_metrics, time_exceeded = run_adam_loop(plan, config, cost_reducer, constraint_checker, timer, visualizer,
+                                               deadline=deadline)
     seconds = monotonic() - began
     result = final_rows(plan, plan.particles, cost_reducer, constraint_checker)
     if time_exceeded and not result.rows:

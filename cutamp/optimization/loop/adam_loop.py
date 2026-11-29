@@ -29,10 +29,6 @@ from cutamp.utils.visualizer import Visualizer
 _log = logging.getLogger(__name__)
 
 
-#: Cost types in the Adam loss: the hard constraints and the soft costs.
-ADAM_CONSIDER_TYPES = frozenset(("constraint", "cost"))
-
-
 def _adam_param_groups(params: List[Tuple[torch.Tensor, bool]], conf_lr: float) -> List[dict]:
     """One Adam group per learning rate, non-Confs at ``lr`` then Confs at ``conf_lr``, empty ones dropped:
     Adam launches its foreach kernels once per group, and each element's update is unchanged."""
@@ -120,14 +116,6 @@ def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return soft["score"], soft["rank"], soft["effort"]
 
 
-def _fixed_row_quality(cost_dict, total_cost, soft_cost):
-    """Scores of the final rows: the costs, the centring distance, and the score, the rank and the worst joint
-    effort, which choose the row."""
-    soft = cost_dict["soft"]
-    return {"best_cost": total_cost, "best_soft_cost": soft_cost, "max_center_distance_m": soft["max_center_distance_m"],
-            "score": soft["score"], "rank": soft["rank"], "joint_effort": soft["effort"]}
-
-
 def _best_fixed_row(quality, passing):
     """The passing row of the lowest score, then of the lowest rank, then of the lowest joint effort."""
     for key in ("score", "rank"):
@@ -139,7 +127,7 @@ def _best_fixed_row(quality, passing):
 @dataclass
 class _StepBody:
     """One Adam step's device work, run eagerly or captured as G_step: the put-back, the forward, the per-step
-    scalars stacked into ``packed`` (satisfying count, loss, min cost, then the best satisfying soft cost), the backward
+    scalars stacked into ``packed`` (satisfying count, loss, min cost), the backward
     with the grad masks and the gradients' hand-on. The min cost is the smallest ``cost_at_start_weights`` where the
     cost publishes it, since the weights grow. Returns ``(packed, vis)``; ``vis`` is ``None`` unless ``keep_vis``."""
     particles: dict
@@ -163,8 +151,8 @@ class _StepBody:
         self.plan.put_back(self.particles)
         rollout = self.plan.rollout_fn(self.particles)
         cost_dict = self.plan(rollout, self.particles)
-        costs = self.cost_reducer(cost_dict, consider_types=ADAM_CONSIDER_TYPES)
-        satisfying_mask = self.get_mask(cost_dict, verbose=False)
+        costs = self.cost_reducer(cost_dict)
+        satisfying_mask = self.get_mask(cost_dict)
         self.archive.observe(self.particles, satisfying_mask & self.judge, *_quality(cost_dict))
         loss = costs.mean()
         # Every per-step scalar in one tensor, so the loop reads them in one
@@ -175,13 +163,11 @@ class _StepBody:
             scalars[2] = at_start.nan_to_num(nan=float("inf")).min()
         else:  # a row whose refresh diverged holds NaN costs: else the min is NaN and the loss clock never resets
             scalars[2] = costs.nan_to_num(nan=float("inf")).min()
-        soft_costs = self.cost_reducer.soft_costs(cost_dict)
-        scalars.append(soft_costs.masked_fill(~satisfying_mask, float("inf")).min())
         packed = torch.stack(scalars).detach()
         # The backward runs before the loop's bookkeeping, so elapsed[s] and the first-solution times include
         # it. It writes only .grad, which the bookkeeping doesn't read.
         loss.backward()
-        apply_grad_masks([{"params": self.params}], self.grad_masks)
+        apply_grad_masks(self.params, self.grad_masks)
         self.plan.hand_on(self.particles)
         return packed, ((rollout, cost_dict, costs, satisfying_mask) if self.keep_vis else None)
 
@@ -322,9 +308,10 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
 
 
 def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, constraint_checker: ConstraintChecker,
-                  timer: TorchTimer, visualizer: Visualizer, *, deadline=None) -> Tuple[bool, dict, bool]:
+                  timer: TorchTimer, visualizer: Visualizer, *, deadline=None) -> Tuple[dict, bool]:
     """Optimize the particles of ``plan`` (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`),
-    with or without steps. Returns ``(solution_found, opt_metrics, time_exceeded)``.
+    with or without steps. Returns ``(opt_metrics, time_exceeded)``: ``opt_metrics`` holds each step's satisfying
+    count, loss and time, the capture's time and step under ``cuda_graphs``, and the step the loop stopped early at.
 
     The plan names the particles Adam moves (``plan.variables``): its postures, placements and commands. It
     refreshes every ``reik_interval`` steps, its particles are judged only on the step right after a refresh, and it
@@ -335,15 +322,8 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     gradients' hand-on."""
     particles, world, plan_skeleton = plan.particles, plan.world, plan.arm_skeleton
     get_satisfying_mask = constraint_checker.get_mask
-    opt_metrics = {
-        "plan_skeleton": [str(op) for op in plan_skeleton],
-        "num_particles": config.num_particles,
-    }
 
     timer.start("setup_optimizer")
-    for name in plan.landing_confs:  # the posture a step lands in is the world model's, written by a refresh
-        if name in particles:
-            particles[name].requires_grad = False
     variables = plan.variables(particles)  # (name, is a posture) per particle Adam moves
     for name, _ in variables:
         particles[name].requires_grad = True
@@ -355,18 +335,11 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     grad_masks = build_grad_masks(plan_skeleton, {name: particles[name] for name, posture in variables if posture},
                                   world.model)
 
-    found_solution = False
     timer.stop("setup_optimizer")
-
-    # Setup some more metrics
-    opt_metrics["num_satisfying"] = []
-    opt_metrics["loss"] = []
-    opt_metrics["best_soft_costs"] = []
-    opt_metrics["elapsed"] = []
+    opt_metrics = {"num_satisfying": [], "loss": [], "elapsed": []}
 
     vis_every = config.opt_viz_interval
     num_steps = config.num_opt_steps
-    opt_metrics["num_steps"] = num_steps
 
     # Adam: find satisfying particles and descend the soft
     # costs. Adam runs even when the starting values already satisfy, since the
@@ -374,13 +347,6 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     # start's satisfying particles are step 0's count.
     with torch.no_grad():
         init_cost_dict = plan(plan.rollout(particles), particles)
-        init_satisfying = get_satisfying_mask(init_cost_dict, verbose=False)
-        init_num = init_satisfying.sum().item()
-    if init_num > 0:
-        # First-solution timing semantics: we already have a solution
-        # from the starting values, so stamp 0.0 even though Adam is about to run.
-        opt_metrics["opt_start_to_first_sol"] = 0.0
-        found_solution = True
 
     pbar = tqdm(range(num_steps))
     start_time = time.perf_counter()
@@ -417,19 +383,10 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             else:
                 optimizer.zero_grad()
                 packed, vis = body()
-            num_satisfying, loss_val, min_cost, best_soft = packed.tolist()
+            num_satisfying, loss_val, min_cost = packed.tolist()
             num_satisfying = int(num_satisfying)
             opt_metrics["num_satisfying"].append(num_satisfying)
-
-            if num_satisfying > 0 and not found_solution and judged:
-                torch.cuda.synchronize()
-                opt_metrics["opt_start_to_first_sol"] = time.perf_counter() - start_time
-                found_solution = True
-
             opt_metrics["loss"].append(loss_val)
-
-            # Soft costs are recorded even if we don't optimize them.
-            opt_metrics["best_soft_costs"].append(best_soft if num_satisfying > 0 else None)
 
             torch.cuda.synchronize()
             opt_metrics["elapsed"].append(time.perf_counter() - start_time)
@@ -476,36 +433,21 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             body.clear_autograd()
 
     # The current state was last judged on a stand-in, so every archived state goes back.
-    restored = archive.restore(particles)
-    # The last refresh: the final check below reads the world model's values. No command moves after it, so
+    archive.restore(particles)
+    # The last refresh: final_rows reads the world model's values. No command moves after it, so
     # it measures no slope: the particles' own rows only, without their nudged copies (2026-11-24).
     plan.refresh(particles, slopes=False)
-    opt_metrics["best_num_satisfying"] = best_snapshot.best_sat
-    # What Adam added over step 0, which measures the untouched start (None if no step ran:
-    # best_sat stays -1), and whether the reported particles are a restored record.
-    opt_metrics["adam_gain"] = (
-        best_snapshot.best_sat - opt_metrics["num_satisfying"][0] if best_snapshot.best_sat >= 0 else None
-    )
-    opt_metrics["restored"] = restored
-
-    # Now we've finished the optimization loop. Check the satisfying particles and compute their costs.
     with torch.no_grad():
-        rollout = plan.rollout(particles)
-        cost_dict = plan(rollout, particles)
-        costs = cost_reducer(cost_dict, consider_types=ADAM_CONSIDER_TYPES)
-        soft_costs = cost_reducer.soft_costs(cost_dict)
-        satisfying_mask = get_satisfying_mask(cost_dict, verbose=True)
-    num_satisfying = satisfying_mask.sum().item()
-    _log.info(f"{num_satisfying}/{config.num_particles} satisfying after optimization")
-    opt_metrics["num_satisfying_final"] = num_satisfying
-
-    quality = _fixed_row_quality(cost_dict, costs, soft_costs)
-    best_idx = _best_fixed_row(quality, satisfying_mask) if num_satisfying else int(costs.argmin())
-    opt_metrics.update({k: float(v[best_idx]) if num_satisfying else None for k, v in quality.items()})
-    opt_metrics["steps"] = plan.stats
-
-    timer.start("visualize_rollout")
-    if body.keep_vis:
-        _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx)
-    timer.stop("visualize_rollout")
-    return num_satisfying > 0, opt_metrics, time_exceeded
+        # A put-back on the refreshed values: the postures final_rows judges, which its own put-back moves again.
+        plan.put_back(particles)
+        if body.keep_vis:
+            with timer.time("visualize_rollout"):
+                rollout = plan.rollout_fn(particles)
+                cost_dict = plan(rollout, particles)
+                satisfying_mask = get_satisfying_mask(cost_dict)
+                soft = cost_dict["soft"]
+                best_idx = (_best_fixed_row({"score": soft["score"], "rank": soft["rank"],
+                                             "joint_effort": soft["effort"]}, satisfying_mask)
+                            if satisfying_mask.any() else int(cost_reducer(cost_dict).argmin()))
+                _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx)
+    return opt_metrics, time_exceeded

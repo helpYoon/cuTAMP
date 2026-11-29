@@ -88,8 +88,12 @@ def harness(monkeypatch, tmp_path):
     # the menu's one command ahead of it (up to four steps, 0.42 m of stance travel), so plans with steps are
     # proposed too.
     reach = atlas(points=[(.3 - .06 * i, .005, z) for i in range(8) for z in (.555, .655)])
-    monkeypatch.setattr(landing_options, "load_landing_options",
-                        lambda *a, **kw: (Search(reach, commands=((0.12, 0.21, 0),)), {}))
+    def options(*a, **kw):
+        with monkeypatch.context() as m:  # the menu's one command, while the options are built
+            m.setattr(landing_options, "COMMANDS", ((0.12, 0.21, 0),))
+            return Search(reach), {}
+
+    monkeypatch.setattr(landing_options, "load_landing_options", options)
     monkeypatch.setattr(landing_predictor, "LANDING_BUNDLE", tmp_path / "no-checkpoint")
     cfg = {
         "num_initial_plans": 1,
@@ -198,7 +202,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
         name=name, dims=(.1, .1, .1), pose=(*(pick if name == "block" else pad), 1., 0., 0., 0.)
     )
     soles = ((0., .1, 0.), (0., -.1, 0.))
-    atlas = ReachMap(.01, {"home_soles": soles})
+    atlas = ReachMap(.01, {"home_soles": soles, "sole_box_m": [0.224868, 0.10], "foot_height_m": 0.04366})
     layers = []
     for arm in homes:
         dx = -1.2 if arm == near_arm and not near_can_reach else 0.
@@ -207,7 +211,9 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
             "points": [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)],
         })
     atlas.add_stance(soles, layers)
-    search = LandingOptions(atlas, commands=((.12, .2, 0),))
+    with monkeypatch.context() as m:  # a one-command menu, while the options are built
+        m.setattr(landing_options, "COMMANDS", ((.12, .2, 0),))
+        search = LandingOptions(atlas)
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *args, **kwargs: (search, {}))
     # Always declare the expected winner last, so declaration order alone cannot pass.
     winner = near_arm if near_can_reach else far_arm
@@ -235,7 +241,9 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
     world.get_object = lambda name: SimpleNamespace(name=name, pose=(*pick, 1., 0., 0., 0.))
     homes = {"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])}
     world.arm_home_ee_world = homes
-    search = LandingOptions(atlas(), commands=())
+    with monkeypatch.context() as m:  # no step menu
+        m.setattr(landing_options, "COMMANDS", ())
+        search = LandingOptions(atlas())
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 2)
@@ -356,7 +364,7 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
             (4, [.001, .001], .001, .001, 0., None),
         ]
         rows = [
-            PlanRow(i, {}, soft, {"gaps": [{"center_distance_m": x} for x in ds], 
+            PlanRow(i, {}, soft, {"com_center_distances_m": ds, 
                                   "score": rank, "rank": rank, "joint_effort": effort}, motion)
             for i, ds, soft, effort, rank, motion in candidates
         ]
@@ -389,7 +397,7 @@ def test_logs_only_the_final_accepted_rows_model_evidence(harness, monkeypatch, 
         if proposal.orders[1] != "none" or proposal.orders[0] not in costs:
             return PlanResult([], None, "unresolved")
         side = proposal.orders[0]
-        row = PlanRow(2, {}, costs[side], {"gaps": [{"center_distance_m": .04}], 
+        row = PlanRow(2, {}, costs[side], {"com_center_distances_m": [.04], 
                                            "score": 8., "rank": 8., "joint_effort": costs[side]},
                       evidence=lambda: evidence_calls.append(side) or {"side": side})
         return PlanResult([row], None, "model_feasible")
@@ -460,11 +468,11 @@ def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path, mon
     with pytest.raises(ValueError, match="Reach map"):
         landing_options.load_landing_options()
     home = [[0, 0.1, 0], [0, -0.1, 0]]
-    ReachMap(0.01, {"home_soles": home}).save(path)
+    ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(path)
     first, info = landing_options.load_landing_options()
     assert info == {"map": str(path)}
     assert landing_options.load_landing_options()[0] is first
-    ReachMap(0.01, {"home_soles": home}).save(tmp_path / "regenerated.npz")
+    ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(tmp_path / "regenerated.npz")
     os.replace(tmp_path / "regenerated.npz", path)
     second, _ = landing_options.load_landing_options()
     assert second is not first

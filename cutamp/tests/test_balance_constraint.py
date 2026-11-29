@@ -63,7 +63,7 @@ def test_constraint_checker_filters_com_violators():
             },
         },
     }
-    mask = checker.get_mask(cost_dict, verbose=False)
+    mask = checker.get_mask(cost_dict)
     assert mask.tolist() == [True, False, True, False], (
         f"Expected COM-violators (idx 1, 3) filtered; got mask={mask.tolist()}"
     )

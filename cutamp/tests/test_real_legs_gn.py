@@ -273,7 +273,6 @@ def test_movable_spheres_are_where_the_rollout_puts_the_objects(real_world, real
 def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
     # One particle's pick conf shifted 1 cm by base_j_x: its two soles' sole_pos_err read 1 cm, and on the sole values
     # ConstraintChecker drops that particle only.
-    from cutamp.config import TAMPConfiguration
     from cutamp.optimization.objective.judging import ConstraintChecker
     from cutamp.optimization.objective.cost_function import CostFunction
     from cutamp.optimization.objective.judging import CostReducer
@@ -288,8 +287,7 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
     assert [reducer._get_multiplier(kc, n) for n in ("sole_pos_err", "sole_rot_err")] == [1.0, 5.0]
 
     skeleton, particles = real_plan
-    config = TAMPConfiguration(num_particles=64)
-    rollout_fn, cost_fn = RolloutFunction(skeleton, real_world), CostFunction(skeleton, real_world, config)
+    rollout_fn, cost_fn = RolloutFunction(skeleton, real_world), CostFunction(skeleton, real_world)
     checker = ConstraintChecker(default_constraint_to_tol.copy())
     _, conf, _ = _first_pick(real_world, real_plan)
     t = rollout_fn.conf_params.index(conf)
@@ -300,7 +298,7 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
             values = cost_fn(rollout, p, achieved_stances=fixed_stances(real_world, p))[kc]["values"]
         assert rollout["world_from_soles"].shape == (64, len(rollout_fn.conf_params), 2, 4, 4)
         soles = {n: values[n] for n in ("sole_pos_err", "sole_rot_err")}
-        return soles, checker.get_mask({kc: {"type": "constraint", "values": soles}}, verbose=False)
+        return soles, checker.get_mask({kc: {"type": "constraint", "values": soles}})
 
     before, mask_before = sole_values(particles)
     assert before["sole_pos_err"].shape == before["sole_rot_err"].shape == (64, 2 * len(rollout_fn.conf_params))

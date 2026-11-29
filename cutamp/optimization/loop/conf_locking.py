@@ -78,16 +78,9 @@ def build_grad_masks(plan_skeleton: PlanSkeleton, confs: Dict[str, torch.Tensor]
     return masks
 
 
-def apply_grad_masks(
-    param_groups: list, masks: Dict[int, torch.Tensor]
-) -> None:
+def apply_grad_masks(params: list, masks: Dict[int, torch.Tensor]) -> None:
     """Zero out grads on locked DOFs in-place."""
-    if not masks:
-        return
-    for group in param_groups:
-        for p in group["params"]:
-            if p.grad is None:
-                continue
-            mask = masks.get(id(p))
-            if mask is not None:
-                p.grad.mul_(mask)
+    for p in params:
+        mask = masks.get(id(p))
+        if mask is not None and p.grad is not None:
+            p.grad.mul_(mask)

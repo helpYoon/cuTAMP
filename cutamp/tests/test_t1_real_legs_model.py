@@ -261,7 +261,7 @@ def test_world_on_real_legs(real_world):
     assert m is REAL_LEGS and real_world.joint_limits.shape == (2, 33)
     assert torch.equal(real_world.q_init, home) and bool(((lo <= home) & (home <= hi)).all())
     assert {"left_sole_link", "right_sole_link", "stance"} <= set(real_world.kinematics.tool_frames)
-    assert real_world.tool_frames == ["left_base_link", "right_base_link"]
+    assert [real_world.tool_frame_for_arm(arm) for arm in ("left", "right")] == ["left_base_link", "right_base_link"]
     assert real_world.stance_soles.shape == (2, 4, 4)
 
 

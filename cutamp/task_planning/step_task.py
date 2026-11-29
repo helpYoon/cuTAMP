@@ -46,8 +46,6 @@ class SearchNode(_Node):
     d: float = 0.0
     key: tuple = field(default=(), repr=False)
 
-    before = ()
-
     @property
     def after(self):
         return (self.missing_reach, self.approach, self.d)
@@ -77,13 +75,7 @@ class SearchNode(_Node):
 
     def targets(self):
         """The target of each pick and place on the path, in order."""
-        found = []
-        node = self
-        while node.parent is not None:
-            if node.target is not None:
-                found.append(node.target)
-            node = node.parent
-        return tuple(reversed(found))
+        return tuple(node.target for node in self._actions() if node.target is not None)
 
 
 def _search_key(state):

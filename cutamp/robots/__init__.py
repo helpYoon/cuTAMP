@@ -6,7 +6,7 @@ its kinematics + per-tool-frame gripper spheres / tool transforms.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Dict
 
 import torch
 
@@ -17,7 +17,6 @@ from .t1 import (
     LEFT_TOOL_FRAME,
     REAL_LEGS,
     RIGHT_TOOL_FRAME,
-    TOOL_FRAMES as T1_TOOL_FRAMES,
     T1Model,
     get_t1_gripper_spheres,
     get_t1_kinematics,
@@ -38,7 +37,6 @@ class RobotContainer:
     model: T1Model
     kinematics: Kinematics
     joint_limits: torch.Tensor  # [2, d]
-    tool_frames: List[str]
     tool_from_ee: Dict[str, torch.Tensor]  # each [4, 4]
     gripper_spheres: Dict[str, torch.Tensor]  # each [n, 4]
 
@@ -59,7 +57,6 @@ def load_t1_container(model: T1Model, device_cfg: DeviceCfg) -> RobotContainer:
         model=model,
         kinematics=kin,
         joint_limits=joint_limits,
-        tool_frames=list(T1_TOOL_FRAMES),
         tool_from_ee=tool_from_ee,
         gripper_spheres=spheres,
     )

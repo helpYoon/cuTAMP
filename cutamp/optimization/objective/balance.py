@@ -29,6 +29,8 @@ import torch
 from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 
+from cutamp.stance import stance_heading
+
 
 # --- The support region's margins, the CoM penalty's barrier and the balance tolerances ---
 # The trajectory's region (support_region_planes) shrinks the soles' hull by COM_SAFETY_MARGIN for the model and
@@ -90,6 +92,19 @@ class ComOverAchievedStanceCost(BaseCost):
 
 
 ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
+
+
+def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:
+    """``[N, 4, 4]``: the hand's tool-frame pose (``*_base_link``, whose +x is the approach) at each conf of ``q``
+    ``[N, dof]`` (the model's joint order), by one FK on ``world.kinematics``: every row on ``arms`` if a ``str``, else
+    the rows in ``len(arms)`` equal blocks, block ``i`` on ``arms[i]``. ``get_matrix`` builds a new tensor, so the next
+    FK call cannot overwrite it."""
+    arms = (arms,) if isinstance(arms, str) else arms
+    state = _fk_state(world, q)
+    pose = {arm: state.tool_poses.get_link_pose(world.tool_frame_for_arm(arm), make_contiguous=True)
+            .get_matrix().reshape(-1, 4, 4) for arm in set(arms)}
+    n = len(q) // len(arms)
+    return torch.cat([pose[arm][i * n:(i + 1) * n] for i, arm in enumerate(arms)])
 
 
 def _fk_state(world, q_batch: torch.Tensor, kin=None):
@@ -295,8 +310,7 @@ def functional_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float],
     normals, bounds = physical_support_planes(soles, sole_box)
     centre = physical_support_centroid(soles, sole_box)
     with torch.no_grad():  # which way a side faces: read, not differentiated (an empty slot's normal is zero)
-        yaw = soles[..., 2]
-        heading = torch.atan2(yaw.sin().mean(-1), yaw.cos().mean(-1))
+        heading = stance_heading(soles[..., 2])
         ahead = torch.stack((heading.cos(), heading.sin()), -1).unsqueeze(-2)
         across = torch.stack((-heading.sin(), heading.cos()), -1).unsqueeze(-2)
         degrees = torch.rad2deg(torch.atan2((normals * across).sum(-1).abs(), (normals * ahead).sum(-1)))  # 0 ahead

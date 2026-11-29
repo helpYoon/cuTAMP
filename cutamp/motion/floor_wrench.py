@@ -20,18 +20,22 @@ if TYPE_CHECKING:
     from cutamp.robots.t1 import T1Model
 
 
+def base_axes(pitch: torch.Tensor, roll: torch.Tensor):
+    """``(a, b, c)``, each ``[..., 3]``: the world axes of the base's serial pitch (y), roll (x) and yaw (z) joints."""
+    cp, sp, cr, sr = pitch.cos(), pitch.sin(), roll.cos(), roll.sin()
+    zero = torch.zeros_like(pitch)
+    return (torch.stack([zero, zero + 1, zero], -1), torch.stack([cp, zero, -sp], -1),
+            torch.stack([cr * sp, -sr, cr * cp], -1))
+
+
 def base_wrench(q_base: torch.Tensor, tau_base: torch.Tensor):
     """The wrench the six base joints apply, in the world frame: ``(F, M, P)``, each ``[..., 3]``.
 
     The joints are x, y, z (prismatic along the world axes), then pitch (y), roll (x), yaw (z), all
     turning about the pelvis point ``P = q[..., :3]``. ``F`` is the force and ``M`` the moment about P.
     """
-    pitch, roll = q_base[..., 3], q_base[..., 4]
-    cp, sp, cr, sr = pitch.cos(), pitch.sin(), roll.cos(), roll.sin()
-    zero = torch.zeros_like(pitch)
-    a = torch.stack([zero, zero + 1, zero], -1)       # the pitch, roll and yaw axes in the world
-    b = torch.stack([cp, zero, -sp], -1)
-    c = torch.stack([cr * sp, -sr, cr * cp], -1)
+    a, b, c = base_axes(q_base[..., 3], q_base[..., 4])
+    cr = q_base[..., 4].cos()
     t = tau_base[..., 3:]
     # Solves [a b c]^T M = tau_rot in closed form (no linalg call, so it captures in a CUDA graph): a . (b x c) is
     # -cos(roll). Singular at |roll| = 90 deg, the Trunk on its side, which planted soles never reach (the base's

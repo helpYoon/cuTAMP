@@ -1,9 +1,8 @@
 import math
 
-import pytest
 import torch
 
-from cutamp.landing_predictor import LandingProfile, landing_errors, near_rest, phase_checks
+from cutamp.landing_predictor import LandingProfile, landing_errors, phase_checks
 
 
 def test_strict_radial_and_wrapped_tracking_is_independent_of_settling():
@@ -17,10 +16,6 @@ def test_strict_radial_and_wrapped_tracking_is_independent_of_settling():
     assert good.tolist() == [False, False, False, True]
     assert abs(yaw[3, 0].item() - 0.005) < 1.0e-12
     assert xy[0, 0] > 0.020
-    # The last row tracks despite its elevated final-window velocities.
-    assert not near_rest(torch.tensor(0.0128), torch.tensor(0.0082)).item()
-    assert not near_rest(torch.tensor(0.01), torch.tensor(0.001)).item()
-    assert near_rest(torch.tensor(0.009), torch.tensor(0.019)).item()
 
 
 def test_phase_checks_use_each_rows_deadline_and_ignore_padded_ticks():
@@ -85,8 +80,7 @@ def test_a_step_is_done_when_the_foot_is_down_at_its_last_tick():
     heights[1, 1, 0] = 0.03            # still 3 cm up at its last tick
     checks = phase_checks(trace, heights, reference, 0, clock, valid, LandingProfile())
     assert checks.deadline_ok.tolist() == [True, False]
-    assert checks.deadline_xy[0] == pytest.approx(0.20) and checks.hold_ok[0]
-    assert not hasattr(LandingProfile(), "deadline_xy") and not hasattr(LandingProfile(), "deadline_yaw")
+    assert checks.hold_ok[0]
 
 
 def test_a_values_only_call_keeps_the_fuser_and_a_differentiable_one_does_not():

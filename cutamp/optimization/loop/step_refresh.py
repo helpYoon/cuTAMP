@@ -23,8 +23,8 @@ NUDGE = 1.0e-3  # m and rad: the distance over which the slope is measured
 @dataclass
 class GapRefresh:
     prediction: LandingPrediction  # the n particles' own rows, with their traces
-    landed: Tensor         # [n, s, 2, 3] sole pair after each step, world (x, y, yaw); the last one at the end of the settling hold
-    relative: Tensor       # [n, s, 2, 3] the same pairs in the frame of `anchor`
+    relative: Tensor       # [n, s, 2, 3] the sole pair after each step (world x, y, yaw; the last one at the end of
+                           # the settling hold) in the frame of `anchor`
     slope: Tensor          # [n, s, 2, 3, 3 * s] change of `relative` per unit of each command number
     commands: Tensor       # [n, s, 3] the commands it ran at (a detached copy)
     ticks_changed: Tensor  # [n, 3 * s] bool: nudging that number changed some step's tick count
@@ -95,7 +95,7 @@ def refresh_gap(predictor, start: LandingState, order: str, commands: Tensor, an
         relative = _relative(big_anchor, landed)
         if not nudges:
             same_ticks = torch.zeros(n, k, dtype=torch.bool, device=u.device)
-            return GapRefresh(out, landed.clone(), relative.clone(), previous_slope, u, same_ticks, out, big_u)
+            return GapRefresh(out, relative.clone(), previous_slope, u, same_ticks, out, big_u)
         slope = _slope(relative, rows)
         clocks = torch.stack([step.clock for step in out.steps], -1).reshape(rows, n, s)
         ticks_changed = (clocks[1:] != clocks[:1]).any(-1).T
@@ -107,7 +107,7 @@ def refresh_gap(predictor, start: LandingState, order: str, commands: Tensor, an
                 pairs.append(pair)
             fallback = _slope(_relative(big_anchor, torch.stack(pairs, 1)), rows)
         slope = torch.where(ticks_changed[:, None, None, None], fallback, slope)
-    return GapRefresh(_first(out, n), landed[:n].clone(), relative[:n].clone(), slope, u, ticks_changed, out, big_u)
+    return GapRefresh(_first(out, n), relative[:n].clone(), slope, u, ticks_changed, out, big_u)
 
 
 @dataclass

@@ -153,7 +153,6 @@ def test_real_leg_locks(real_plan):
 
 @needs_cuda
 def test_retract_confs_join_the_motion_constraints(real_world, real_plan):
-    from cutamp.config import TAMPConfiguration
     from cutamp.optimization.objective.cost_function import CostFunction
     from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_tol
@@ -161,14 +160,13 @@ def test_retract_confs_join_the_motion_constraints(real_world, real_plan):
     from cutamp.tests.conftest import clone_particles, fixed_stances
     skeleton, particles = real_plan
     retracts = [conf for _, conf in _ops(skeleton, "retract")]
-    config = TAMPConfiguration(num_particles=64)
     names = list(real_world.model.joint_names)
     particles = clone_particles(particles)
     z = names.index("base_j_z")
     with torch.no_grad():
         particles[retracts[0]][0] = hips_crossed(real_world)
         particles[retracts[0]][1, z] = real_world.joint_limits[0][z] - 0.05  # under the base's floor, the legs' reach
-        cost_dict = CostFunction(skeleton, real_world, config)(
+        cost_dict = CostFunction(skeleton, real_world)(
             RolloutFunction(skeleton, real_world)(particles), particles,
             achieved_stances=fixed_stances(real_world, particles))
     assert FunctionalStability.type in cost_dict  # the CoM is a hard constraint at every conf

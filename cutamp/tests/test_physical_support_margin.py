@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from cutamp.optimization.objective.balance import physical_support_margin
-from cutamp.config import TAMPConfiguration
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -64,20 +63,6 @@ def test_coincident_soles_and_invalid_rows():
     assert not (margin[1] >= 0)
 
 
-@pytest.mark.parametrize("component", ["cost", "rollout"])
-def test_fixed_stance_evaluator_rejects_a_manually_inserted_step(component):
-    from cutamp.optimization.objective.cost_function import CostFunction
-    from cutamp.optimization.loop.rollout import RolloutFunction
-    from cutamp.domain.t1_domain import LeftStep
-
-    step = LeftStep.ground({p.name: p.name for p in LeftStep.parameters})
-    with pytest.raises(NotImplementedError, match="LeftStep.*achieved sole"):
-        if component == "cost":
-            CostFunction([step], None, TAMPConfiguration())
-        else:
-            RolloutFunction([step], None)
-
-
 @needs_cuda
 def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     from pathlib import Path
@@ -115,7 +100,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
         particles[name] = q.requires_grad_()
 
     rollout = RolloutFunction(skeleton, world)(particles)
-    cost_fn = CostFunction(skeleton, world, TAMPConfiguration())
+    cost_fn = CostFunction(skeleton, world)
     costs = cost_fn(rollout, particles, achieved_stances=fixed_stances(world, particles))
     comfort = {"FunctionalStability": costs["FunctionalStability"]}
     checker = default_checker()

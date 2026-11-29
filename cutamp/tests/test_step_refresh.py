@@ -13,6 +13,11 @@ from cutamp.tests.conftest import needs_cuda
 COMMANDS = [[[0.12, 0.21, 0.0], [0.10, -0.21, 0.0]], [[0.24, 0.21, 0.0], [0.06, -0.21, 0.0]]]
 
 
+def landed(refresh):
+    """``[n, s, 2, 3]``: the sole pair after each step of ``refresh``'s own rows."""
+    return torch.stack([step.achieved for step in refresh.prediction.steps], 1)
+
+
 @pytest.fixture(scope="module")
 def predictor():
     return LandingPredictor(Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE)), use_cuda_graph=True)
@@ -34,7 +39,7 @@ def test_first_rows_are_the_particles_own_rollout(predictor):
     with torch.no_grad():
         plain = predictor.rollout(start, "LR", u)
     for k in range(2):
-        torch.testing.assert_close(r.landed[:, k], plain.steps[k].achieved, rtol=0, atol=2e-5)
+        torch.testing.assert_close(r.prediction.steps[k].achieved, plain.steps[k].achieved, rtol=0, atol=2e-5)
         assert torch.equal(r.prediction.steps[k].clock, plain.steps[k].clock)
     assert r.prediction.steps[-1].trajectory[0].shape[0] == 2
     assert r.slope.shape == (2, 2, 2, 3, 6) and r.ticks_changed.shape == (2, 6)
@@ -101,7 +106,7 @@ def test_a_wild_row_does_not_change_its_neighbours(predictor):
     wild[1, 0] = torch.tensor([0.9, 0.9, 1.5], device="cuda")  # far outside the allowed set
     a = refresh_gap(predictor, start, "LR", u, feet[:, 1])
     b = refresh_gap(predictor, start, "LR", wild, feet[:, 1])
-    torch.testing.assert_close(b.landed[0], a.landed[0], rtol=0, atol=2e-5)
+    torch.testing.assert_close(landed(b)[0], landed(a)[0], rtol=0, atol=2e-5)
     torch.testing.assert_close(b.slope[0], a.slope[0], rtol=0, atol=2e-2)
 
 
@@ -112,7 +117,7 @@ def test_a_refresh_without_nudges_runs_the_particles_own_rows_and_keeps_the_slop
     full = refresh_gap(predictor, start, "LR", u, feet[:, 1])
     plain = refresh_gap(predictor, start, "LR", u, feet[:, 1], full.slope, nudges=False)
     assert len(plain.copy_commands) == 2 and plain.copies.steps[0].trajectory[0].shape[0] == 2   # no nudged copy ran
-    torch.testing.assert_close(plain.landed, full.landed, rtol=0, atol=2e-5)
+    torch.testing.assert_close(landed(plain), landed(full), rtol=0, atol=2e-5)
     torch.testing.assert_close(plain.relative, full.relative, rtol=0, atol=2e-5)
     assert plain.slope is full.slope and not plain.ticks_changed.any() and plain.ticks_changed.shape == (2, 6)
     assert torch.equal(plain.commands, u)

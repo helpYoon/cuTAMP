@@ -193,7 +193,7 @@ SHANK_SPHERES = 6
 # A foot is a slab: FOOT_GRID spheres, across its width by along its length, all of one size, each over the middle of
 # its piece of the mesh and resting SOLE_CLEARANCE above the sole, so a planted or landing foot's never meet the
 # floor: the sole contact band (5 mm) plus the landed tilt (0.05 rad) over half the sole's length,
-# step_validation._step_geometry's two tolerances. The size is the smallest that reaches every piece, less FIT_GAP.
+# step_validation.validate_step_geometry's two tolerances. The size is the smallest that reaches every piece, less FIT_GAP.
 # The slab below the clearance is left to that function's foot boxes.
 FOOT_GRID = (2, 4)
 SOLE_CLEARANCE = 0.005 + 0.05 * 0.2249 / 2  # m

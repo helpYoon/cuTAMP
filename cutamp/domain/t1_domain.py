@@ -21,7 +21,6 @@ from typing import Sequence
 
 from cutamp.task_planning import Fluent, OperatorMetadata, Parameter, TAMPOperator, State
 from cutamp.domain.constraints import KinematicConstraint, Motion, StablePlacement, StepCommand, StepTests
-from cutamp.domain.costs import TrajectoryLength
 
 # Types
 Conf = "conf"
@@ -127,7 +126,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
         constraints=[Motion(q_start, traj, q_end)],
-        costs=[TrajectoryLength(q_start, traj, q_end)],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
@@ -138,7 +136,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
         constraints=[Motion(q_start, traj, q_end)],
-        costs=[TrajectoryLength(q_start, traj, q_end)],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
@@ -149,7 +146,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[holding(obj), holding_grasp(obj, grasp), just_picked(), LeftFootFresh(), RightFootFresh()],  # JustPicked triggers the retract
         del_effects=[empty(), just_moved(), HasNotPickedUp(obj)],
         constraints=[KinematicConstraint(q, grasp)],
-        costs=[],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_actionable=True, action_type="pick", arm=arm),
     )
@@ -160,7 +156,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[empty(), just_placed(), On(obj, surface), LeftFootFresh(), RightFootFresh()],  # JustPlaced triggers the retract
         del_effects=[holding(obj), holding_grasp(obj, grasp), just_moved()],
         constraints=[KinematicConstraint(q, placement), StablePlacement(obj, grasp, placement, surface)],
-        costs=[],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_actionable=True, action_type="place", arm=arm),
     )
@@ -173,7 +168,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_picked(), StandingAt(q_stand)],
         constraints=[Motion(q_start, traj, q_retract)],
-        costs=[],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
@@ -184,7 +178,6 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_placed(), StandingAt(q_stand)],
         constraints=[Motion(q_start, traj, q_retract)],
-        costs=[],
         context_defaults=_HOME_STANCE,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
@@ -226,7 +219,6 @@ def _step_operator(foot: str) -> TAMPOperator:
             StepCommand(sole_from, sole_planted, sole_to),
             StepTests(q_stand, q_land, *landed),
         ],
-        costs=[],
         metadata=OperatorMetadata(action_type="step"),
     )
 

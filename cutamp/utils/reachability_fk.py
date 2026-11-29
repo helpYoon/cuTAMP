@@ -1,12 +1,10 @@
 """Offline, grasp-independent FK sampling for T1 hand reachability on planted soles."""
 
 import hashlib
-import xml.etree.ElementTree as ET
 from typing import NamedTuple
 
 import numpy as np
 import torch
-import yaml
 from curobo._src.cost.cost_self_collision import SelfCollisionCost
 from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
 from curobo.kinematics import Kinematics
@@ -20,13 +18,17 @@ from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.t1 import (
     GRIPPER_JOINT_NAMES,
+    HIP_POINT_IN_TRUNK,
     REAL_LEGS,
     SWEEP_VOLUME_PATH,
     TOOL_FRAME_FOR_ARM,
     hip_height_percent,
     get_t1_kinematics,
     load_sweep_volume,
+    t1_curobo_cfg,
 )
+from cutamp.step_set import _facts
+from cutamp.utils.common import sole_matrices
 
 
 class PostureSeed(NamedTuple):
@@ -104,16 +106,12 @@ class T1MapSampler:
         self.sole_idx = tuple(self.kin.tool_frames.index(link) for link in self.model.sole_frames)
         home_poses = self._feet(self._fk(self.kin, self.cfg.to_device(self.home)))[0].cpu().numpy()
         self.home_soles = np.column_stack((home_poses[:, :2, 3], np.arctan2(home_poses[:, 1, 0], home_poses[:, 0, 0])))
-        robot_config = yaml.safe_load(self.model.cfg_path.read_text())
-        self.sole_box = robot_config["cutamp"]["sole_box"]
-        locked = robot_config["robot_cfg"]["kinematics"]["lock_joints"]
+        self.sole_box = self.model.sole_box
+        locked = t1_curobo_cfg(self.model)["robot_cfg"]["kinematics"]["lock_joints"]
         hulls, mesh_assets = _gripper_hulls(self.model, locked)
         self.gripper_hulls = {arm: torch.as_tensor(points, device=self.device) for arm, points in hulls.items()}
         self.waist_index = self.joint_names.index("Waist")
-        urdf = ET.parse(self.model.asset_root / "t1_planner.urdf")
-        waist = urdf.find("joint[@name='Waist']")
-        foot_box = urdf.find("link[@name='left_foot_link']/collision/geometry/box")
-        self.waist_origin = self.cfg.to_device(np.fromstring(waist.find("origin").get("xyz"), sep=" "))
+        self.waist_origin = self.cfg.to_device(HIP_POINT_IN_TRUNK)
         asset = load_sweep_volume()
         self.contact_offset = self.cfg.to_device((np.array(asset["base_from_G"]) @ [*asset["offset_mid"], 1.0])[:3])
         self.draws = torch.quasirandom.SobolEngine(8, scramble=True, seed=seed).draw(self.samples).to(self.device)
@@ -128,7 +126,7 @@ class T1MapSampler:
             "gripper_hull_vertices": {arm: len(points) for arm, points in hulls.items()},
             "balance": "the CoM inside the functional stability region (cutamp.optimization.objective.balance.functional_region_planes)",
             "sole_box_m": self.sole_box,
-            "foot_height_m": float(foot_box.get("size").split()[2]),
+            "foot_height_m": _facts(self.model)["foot_box"][2],
             "sole_position_tolerance_m": SOLE_POS_TOL_M, "sole_angle_tolerance_rad": SOLE_ANGLE_TOL_RAD,
             "asset_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in assets},
         }
@@ -138,8 +136,7 @@ class T1MapSampler:
                                                                 joint_names=self.joint_names))
 
     def _feet(self, state):
-        return torch.stack([state.tool_poses.get_link_pose(link, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-                            for link in self.model.sole_frames], dim=1)
+        return sole_matrices(state.tool_poses, self.model.sole_frames, -1)
 
     def _planted_pose(self, goals, posture):
         # Close the sagittal chain for a flat foot, then refit both legs for the requested split and yaw.

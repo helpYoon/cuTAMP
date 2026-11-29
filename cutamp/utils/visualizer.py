@@ -24,7 +24,6 @@ class Visualizer:
     """No-op visualizer base. Use directly when visualization is disabled."""
 
     def __init__(self, config: TAMPConfiguration, q_init: Optional[torch.Tensor]):
-        self.config = config
         if q_init is not None:
             self.set_joint_positions(q_init)
 
@@ -35,9 +34,6 @@ class Visualizer:
         pass
 
     def set_joint_positions(self, q: Union[torch.Tensor, np.ndarray, list]):
-        pass
-
-    def log_joint_trajectory(self, traj: torch.Tensor, timeline: str, start_time: float, dt: float):
         pass
 
     def log_joint_trajectory_with_mat4x4s(
@@ -94,9 +90,6 @@ class RerunVisualizer(Visualizer):
             q = q.tolist()
         self.robot.set_joint_positions(q)
 
-    def log_joint_trajectory(self, traj: torch.Tensor, timeline: str, start_time: float, dt: float):
-        return self.log_joint_trajectory_with_mat4x4s(traj, {}, timeline, start_time, dt)
-
     def log_joint_trajectory_with_mat4x4s(
         self,
         traj: torch.Tensor,
@@ -112,7 +105,7 @@ class RerunVisualizer(Visualizer):
                 raise ValueError(f"Trajectory and mat4x4 for {key} must have the same length.")
         frame_times = start_time + np.arange(len(traj)) * dt
         times = [rr.TimeColumn(timeline, duration=frame_times)]
-        key_to_columns = self.robot.get_rr_columns(traj, head=head) if head is not None else self.robot.get_rr_columns(traj)
+        key_to_columns = self.robot.get_rr_columns(traj, head=head)
 
         for mat4x4_key, mat in mat4x4s.items():
             if mat4x4_key in key_to_columns:
@@ -148,13 +141,13 @@ class RerunVisualizer(Visualizer):
                 self.log_scalar(f"{cost_type}/{name}", vals.mean().item())
 
 
-def rr_log_tamp_world(world: TAMPWorld, log_spheres: bool = True, log_arrows: bool = True):
+def rr_log_tamp_world(world: TAMPWorld):
     """Log TAMPWorld in rerun."""
     # Log movables
     for obj in world.movables:
-        log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=log_arrows)
+        log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=True)
         # Log mesh under subkey and as static since it's not changing
-        rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh(), compute_vertex_normals=True), static=True)
+        rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh()), static=True)
 
         # Get average color for the object
         if isinstance(obj, Mesh):
@@ -163,13 +156,12 @@ def rr_log_tamp_world(world: TAMPWorld, log_spheres: bool = True, log_arrows: bo
             rgb = obj.color
 
         # Log collision spheres under subkey
-        if log_spheres:
-            spheres = world.get_collision_spheres(obj)
-            rr.log(
-                f"world/{obj.name}/spheres",
-                rr.Points3D(positions=spheres[:, :3].cpu(), radii=spheres[:, 3].cpu(), colors=rgb),
-                static=True,
-            )
+        spheres = world.get_collision_spheres(obj)
+        rr.log(
+            f"world/{obj.name}/spheres",
+            rr.Points3D(positions=spheres[:, :3].cpu(), radii=spheres[:, 3].cpu(), colors=rgb),
+            static=True,
+        )
 
     # Static objects
     for obj in world.statics:

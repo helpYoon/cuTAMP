@@ -38,7 +38,6 @@ class ExperimentLogger:
         path = self.exp_dir / f"{name}.json"
         if path.exists():
             raise ValueError(f"File {path} already exists")
-        path.parent.mkdir(parents=True, exist_ok=True)
 
         # Save as JSON, YAML is too slow to load
         with open(path, "w") as f:

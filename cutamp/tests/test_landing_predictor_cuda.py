@@ -66,12 +66,10 @@ def test_reference_single_step_and_nonsettled_precision_pass(predictor):
     out = predictor.rollout(start, "L", commands)
     step = out.steps[0]
     assert out.tracking_ok.tolist() == [True]
-    assert step.near_rest.tolist() == [False]
     assert step.clock.tolist() == [46]
     # Independent eager bfm_wm/Python 3.13 evaluation of this fixture in paired-model.json.
     expected = commands.new_tensor([[[0.1539695, 0.0938335, 0.0220075], [0.0423440, -0.1177292, 0.0288627]]])
     torch.testing.assert_close(step.achieved, expected, rtol=0, atol=2e-5)
-    assert abs(step.max_joint_rms.item() - 0.0127628) < 5e-5
     (grad,) = torch.autograd.grad(step.achieved[0, 0, 0], commands)
     torch.testing.assert_close(grad[0, 0], commands.new_tensor([0.899625, -0.016141, 0.011681]), rtol=0.006, atol=3e-4)
     assert all(not p.requires_grad for p in predictor.model.parameters())
@@ -101,8 +99,6 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(order, predictor):
     rows = torch.arange(len(a.clock), device=a.clock.device)
     torch.testing.assert_close(a.achieved, a.sole_trace[rows, a.clock - 1])
     assert (a.terminal.tensors[-1][:, 4] == 1).all()  # The very next issue reads the deadline's foot anchors.
-    assert a.max_joint_rms is None and a.max_root_speed is None and a.near_rest is None
-    assert b.near_rest is not None
     support = "LR".index(order[0])
     torch.testing.assert_close(b.reference[:, support], a.achieved[:, support])
     with prediction_precision():
@@ -147,7 +143,7 @@ def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
         commands = torch.tensor([edge.commands], device=predictor.device)
         prediction = predictor.rollout(start, edge.order, commands)
         assert prediction.tracking_ok.item()
-        assert predictor.rollout(start, "none", commands[:, :0]).terminal is start
+        assert predictor.rollout(start, "", commands[:, :0]).terminal is start
 
 
 @needs_cuda

@@ -8,7 +8,6 @@ from unittest import mock
 
 import torch
 
-from cutamp.config import TAMPConfiguration
 from cutamp.tests.conftest import (
     SpyVis, assert_bitwise, clone_particles, needs_cuda, run_optimizer, step_outputs, twin_body,
     zero_step_plan,
@@ -61,7 +60,7 @@ def _head_math(world):
         yield shared
 
 
-def _head_step(particles, steps, rollout_fn, cost_fn, cost_reducer, get_mask, consider_types,
+def _head_step(particles, steps, rollout_fn, cost_fn, cost_reducer, get_mask,
                params: List[str], masks: Dict[str, torch.Tensor]) -> dict:
     """One Adam step as HEAD's loop runs it, with the plan's put-back before and hand-on after (``steps``), as
     :func:`step_outputs`; ``params`` names the optimized particles."""
@@ -70,17 +69,15 @@ def _head_step(particles, steps, rollout_fn, cost_fn, cost_reducer, get_mask, co
     steps.put_back(particles)
     rollout = rollout_fn(particles)
     cost_dict = cost_fn(rollout, particles)
-    costs = cost_reducer(cost_dict, consider_types=consider_types)
-    satisfying_mask = get_mask(cost_dict, verbose=False)
+    costs = cost_reducer(cost_dict)
+    satisfying_mask = get_mask(cost_dict)
     loss = costs.mean()
     scalars = [satisfying_mask.sum().to(costs.dtype), loss, costs.min()]
     at_start = cost_dict["soft"].get("cost_at_start_weights")  # the min cost production reports, as it reads it
     scalars[2] = (costs if at_start is None else at_start).nan_to_num(nan=float("inf")).min()
-    soft_costs = cost_reducer.soft_costs(cost_dict)
-    scalars.append(soft_costs.masked_fill(~satisfying_mask, float("inf")).min())
     packed = torch.stack(scalars)
     loss.backward()
-    apply_grad_masks([{"params": [particles[n] for n in params]}], {id(particles[n]): m for n, m in masks.items()})
+    apply_grad_masks([particles[n] for n in params], {id(particles[n]): m for n, m in masks.items()})
     steps.hand_on(particles)
     return step_outputs(packed, (rollout, cost_dict, costs, satisfying_mask), [particles[n] for n in params])
 
@@ -133,8 +130,7 @@ def _install_lockstep(monkeypatch, world) -> List[tuple]:
         with _head_math(world) as shared:
             ref, ref_sites = site_fk(lambda: _head_step(
                 clone_particles(self.particles), self.plan, self.plan.rollout_fn, self.plan, self.cost_reducer,
-                self.get_mask,
-                optimize_plan.ADAM_CONSIDER_TYPES, names, masks))
+                self.get_mask, names, masks))
         twin = twin_body(self)
         again, twin_sites = site_fk(lambda: step_outputs(*orig(twin), twin.params))
         (packed, vis), n_sites = site_fk(lambda: orig(self))
@@ -179,8 +175,7 @@ def test_frozen_sum_matches_production(real_world, real_plan):
     from cutamp.optimization.objective.cost_function import CostFunction, _per_object_sum
 
     world, (skeleton, _) = real_world, real_plan
-    layouts = CostFunction(skeleton, world, TAMPConfiguration(num_particles=64)
-                           ).surface_to_sphere_counts.values()
+    layouts = CostFunction(skeleton, world).surface_to_sphere_counts.values()
     g = torch.Generator("cuda").manual_seed(0)
     for counts in [*layouts, (37, 50, 13), (200, 56)]:
         x = torch.rand(64, sum(counts), device="cuda", generator=g, requires_grad=True)

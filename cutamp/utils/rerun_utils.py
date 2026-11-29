@@ -71,7 +71,6 @@ def log_scene(
     scene: trimesh.Scene,
     node: str,
     path: Union[str, None] = None,
-    static: bool = False,
     add_mesh: bool = True,
 ) -> None:
     """Log a trimesh scene to rerun."""
@@ -95,7 +94,6 @@ def log_scene(
                     mat3x3=world_from_mesh[:3, :3],
                     axis_length=0.0,
                 ),
-                static=static,
             )
 
         # Log this node's mesh, if it has one.
@@ -107,10 +105,10 @@ def log_scene(
 
     if children:
         for child in children:
-            log_scene(scene, child, path, static, add_mesh)
+            log_scene(scene, child, path, add_mesh)
 
 
-def curobo_to_rerun(entity: CuroboMesh, compute_vertex_normals: bool = True) -> Union[rr.Mesh3D, rr.Asset3D]:
+def curobo_to_rerun(entity: CuroboMesh) -> Union[rr.Mesh3D, rr.Asset3D]:
     """Convert a cuRobo entity to a rerun entity that can be logged."""
     if not isinstance(entity, CuroboMesh):
         raise NotImplementedError(f"Entity of {type(entity)} not supported yet")
@@ -122,7 +120,7 @@ def curobo_to_rerun(entity: CuroboMesh, compute_vertex_normals: bool = True) -> 
         rr_mesh = rr.Asset3D(path=mesh.file_path)
     else:
         # The vertices and triangles are already in the mesh
-        if not mesh.vertex_normals and compute_vertex_normals:
+        if not mesh.vertex_normals:
             # Compute vertex normals, so we can get a prettier looking mesh
             vertex_normals = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False).vertex_normals
         else:
@@ -155,8 +153,6 @@ def log_curobo_pose_to_rerun(key: str, obj: Obstacle, static_transform: bool, lo
     )
 
 
-def log_curobo_mesh_to_rerun(
-    key: str, mesh: CuroboMesh, static_transform: bool, static_mesh: bool = True, log_arrows: bool = False
-):
-    log_curobo_pose_to_rerun(key, mesh, static_transform, log_arrows)
-    rr.log(key, curobo_to_rerun(mesh, compute_vertex_normals=True), static=static_mesh)
+def log_curobo_mesh_to_rerun(key: str, mesh: CuroboMesh, static_transform: bool):
+    log_curobo_pose_to_rerun(key, mesh, static_transform)
+    rr.log(key, curobo_to_rerun(mesh), static=True)

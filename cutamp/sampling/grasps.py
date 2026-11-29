@@ -30,7 +30,7 @@ from curobo.types import DeviceCfg
 
 from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_volume
-from cutamp.utils.common import mat4x4_to_grasp_7dof, transform_spheres
+from cutamp.utils.common import mat4x4_to_grasp_7dof, strict_fp32, transform_spheres
 
 if TYPE_CHECKING:
     from cutamp.tamp_world import TAMPWorld
@@ -251,32 +251,32 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
     if new:
         wait_for_sampler_load()  # before the random state is saved: a background load puts the CPU generator back
         rng = random.getstate(), np.random.get_state(), torch.get_rng_state(), torch.cuda.get_rng_state_all()
-        tf32 = torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
-        torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
-        try:
-            sampler = _load_sampler(ckpt)
-            for shape, obj in new.items():
-                mesh = obj.get_trimesh_mesh()
-                points = trimesh.sample.sample_surface(mesh, 3000, seed=GRASP_SEED)[0]  # not centred
-                # The model build draws from torch's CPU generator: seeding here makes a cold sampler match a warm one.
-                random.seed(GRASP_SEED)
-                np.random.seed(GRASP_SEED)
-                torch.manual_seed(GRASP_SEED)  # and every CUDA generator
-                grasps, scores, tags, _ = _bounded_grasp_proposals(points, sampler, max_grasps)
-                if len(grasps) > max_grasps:
-                    raise RuntimeError(f"GraspGenX returned {len(grasps)} poses for a budget of {max_grasps}")
-                candidates = GraspSet(
-                    mat4x4_to_grasp_7dof(torch.from_numpy(grasps).to(device)), torch.from_numpy(scores).to(device)
-                )
-                n_box, names = tags.count("obb"), ", ".join(n for n, s in shape_of.items() if s == shape)
-                _SETS[shape] = candidates, len(tags) - n_box, n_box
-                _log.debug(f"GraspGenX: {len(tags)} grasps for {names}, {len(tags) - n_box} diffusion and {n_box} box")
-        finally:
-            random.setstate(rng[0])
-            np.random.set_state(rng[1])
-            torch.set_rng_state(rng[2])
-            torch.cuda.set_rng_state_all(rng[3])
-            torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = tf32
+        with strict_fp32():
+            try:
+                sampler = _load_sampler(ckpt)
+                for shape, obj in new.items():
+                    mesh = obj.get_trimesh_mesh()
+                    points = trimesh.sample.sample_surface(mesh, 3000, seed=GRASP_SEED)[0]  # not centred
+                    # The model build draws from torch's CPU generator: seeding here makes a cold sampler match a
+                    # warm one.
+                    random.seed(GRASP_SEED)
+                    np.random.seed(GRASP_SEED)
+                    torch.manual_seed(GRASP_SEED)  # and every CUDA generator
+                    grasps, scores, tags, _ = _bounded_grasp_proposals(points, sampler, max_grasps)
+                    if len(grasps) > max_grasps:
+                        raise RuntimeError(f"GraspGenX returned {len(grasps)} poses for a budget of {max_grasps}")
+                    candidates = GraspSet(
+                        mat4x4_to_grasp_7dof(torch.from_numpy(grasps).to(device)), torch.from_numpy(scores).to(device)
+                    )
+                    n_box, names = tags.count("obb"), ", ".join(n for n, s in shape_of.items() if s == shape)
+                    _SETS[shape] = candidates, len(tags) - n_box, n_box
+                    _log.debug(f"GraspGenX: {len(tags)} grasps for {names}, {len(tags) - n_box} diffusion and "
+                               f"{n_box} box")
+            finally:
+                random.setstate(rng[0])
+                np.random.set_state(rng[1])
+                torch.set_rng_state(rng[2])
+                torch.cuda.set_rng_state_all(rng[3])
     if counts is not None:
         for name, shape in shape_of.items():
             _, learned, geometric = _SETS[shape]

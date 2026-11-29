@@ -10,7 +10,7 @@ from cutamp.motion.step_preview import set_stance_base_limits
 
 
 def test_transported_base_chart_intersects_both_leg_workspaces():
-    cfg = deepcopy(t1_curobo_cfg(REAL_LEGS))
+    cfg = deepcopy(t1_curobo_cfg(REAL_LEGS))["robot_cfg"]["kinematics"]
     feet = np.array([[0.1, 0.15, 0.3], [0.08, -0.14, -0.1]])
     limits = set_stance_base_limits(cfg, feet)
     shifted = set_stance_base_limits(cfg, feet + [0.5, -0.2, 0])

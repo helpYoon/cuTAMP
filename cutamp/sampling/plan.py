@@ -23,14 +23,13 @@ class SampledPlan:
     placement, the commands of each group of steps (``step_commands_<j>``), and the two arms' starting postures.
     ``objects``, ``held_before``: per pick or place, where every movable is then (name -> ``[n, 4, 4]``) and what
     each hand holds before it (arm -> (name, grasp)).
-    ``incoming``: ``[n, 2, 3]``, the feet the first step starts from. ``pools``: each pick's grasps and their scores,
+    ``pools``: each pick's grasps and their scores,
     by grasp name (:func:`cutamp.sampling.grasps.pick_pools`). ``draw``: the step-command draw's report
     (:func:`cutamp.sampling.steps.draw_step_paths`), ``None`` for a plan without steps."""
 
     values: dict
     objects: list
     held_before: list
-    incoming: torch.Tensor
     pools: dict
     draw: dict | None = None
 
@@ -66,7 +65,7 @@ def sample_plan(proposal, world, n, *, settle, deadline=None):
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
-    return SampledPlan(values, objects, held_before, incoming, pools, draw)
+    return SampledPlan(values, objects, held_before, pools, draw)
 
 
 def sample_grasps_and_placements(groups, world, pools, n):

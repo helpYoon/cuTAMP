@@ -29,6 +29,7 @@ from cutamp.sampling.grasps import grasp_sets, start_sampler_load, wait_for_samp
 from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import REAL_LEGS, load_t1_container
 from cutamp.domain.t1_domain import all_t1_operators
+from cutamp.stance import planar
 from cutamp.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import file_version
@@ -64,8 +65,7 @@ def setup_cutamp(
     gc.collect()
     gc.freeze()
 
-    # Validate args and setup experiment logger
-    validate_tamp_config(config)
+    # The experiment logger (the caller validated the config)
     exp_logger = ExperimentLogger(name=experiment_id, config=config)
     exp_logger.save_env(env)
 
@@ -187,10 +187,8 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
     logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id)
     deadline = start + budget if budget is not None else None
     timer.start("start_optimization")
-    incoming = None
 
     def proposals():
-        nonlocal incoming
         from cutamp.task_planning.plan_search import plan_search
         from cutamp.task_planning.landing_options import load_landing_options
 
@@ -199,15 +197,12 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start)
         if deadline is not None and monotonic() >= deadline:
             return
-        soles = world.stance_soles
-        yaw = torch.atan2(soles[..., 1, 0], soles[..., 0, 0])
-        incoming = torch.cat((soles[..., :2, 3], yaw[:, None]), -1).detach().cpu().tolist()
+        incoming = planar(world.stance_soles).detach().cpu().tolist()
         admitted = {}
         for proposal in plan_search(options, world, all_t1_operators, incoming,
                                     max_base_plans=config.num_initial_plans, admitted=admitted, deadline=deadline):
             metrics["num_symbolic_skeletons"] = len(admitted)
-            if step_cap is None or proposal.step_count <= step_cap:
-                yield proposal
+            yield proposal
 
     metrics = {
         "found_solution": False,
@@ -219,8 +214,6 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         "step_attempts": [],
         "step_search": {},
         "search_budget_s": budget,
-        "improvement_budget_s": None,
-        "search_budget_start": "planner_entry",
         "grasp_generation_calls": 0,
         "grasp_proposals_by_object": {},
         "best_cost": None,
@@ -259,8 +252,6 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         if deadline is not None and monotonic() >= deadline:
             break
         rank_start = monotonic()
-        # A shorter schedule can rule out longer ones only at the lower bound of the primary objective.
-        step_cap = incumbent[1] if incumbent is not None and incumbent[0] == 0 else None
         proposal = next(candidates, None)
         if proposal is None:
             break
@@ -345,11 +336,8 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             }
             selected_metrics = dict(row.metrics)
             selected_metrics["max_center_distance_m"] = row.max_center_distance_m
-            if "best_com_margin" in selected_metrics:
-                selected_metrics.setdefault("min_com_margin_m", selected_metrics["best_com_margin"])
-            status = result.status
-            if config.curobo_plan:
-                status = "model_predicted_motion" if row.metrics.get("motion_validation") == "model_predicted" else "motion_feasible"
+            # Under curobo_plan an accepted row's motion is the model-predicted one (step_preview).
+            status = "model_predicted_motion" if config.curobo_plan else result.status
             selected_metrics.update(
                 found_solution=True,
                 status=status,
@@ -373,7 +361,6 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
         metrics["model_evidence_path"] = str(artifact.resolve())
         del winning_evidence
     metrics["time_limit_reached"] = deadline is not None and search_end >= deadline
-    metrics["effective_search_budget_s"] = budget
     if not metrics["time_limit_reached"] and metrics["step_attempts"] and all(
         a["status"] == "unavailable" for a in metrics["step_attempts"]
     ):

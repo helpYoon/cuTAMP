@@ -208,7 +208,7 @@ def test_the_side_lean_row_reads_the_heading():
     stance = torch.zeros(B, 2, 3)
     stance[..., 2] = heading[:, None]
     rows, target = _side_lean_row(q, UPRIGHT, torch.ones(B, dof), heading)
-    d = _null_space_step(torch.zeros(B, 1, dof), torch.zeros(B, 6, dof), rows, target, own_complement=True).to(q.dtype)
+    d = _null_space_step(torch.zeros(B, 1, dof), torch.zeros(B, 6, dof), rows, target).to(q.dtype)
     before, after = side_lean(q, stance, REAL_LEGS).abs(), side_lean(q + d, stance, REAL_LEGS).abs()
     assert bool((after < 0.2 * before).all())
     assert float(d[0, UPRIGHT[0]]) == 0 and float(d[0, UPRIGHT[1]]) < 0

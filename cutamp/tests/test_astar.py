@@ -11,7 +11,6 @@ class N:
     n: int
     g: float = 0.0
     path: tuple = ()
-    before: tuple = ()
     after: tuple = ()
 
     @property
@@ -61,16 +60,6 @@ def test_ties_break_by_the_after_fields_then_insertion_order():
                 yield N(12, 1, ("second",), after=(1,))
 
     assert [node.path[0] for node in astar(Tied(start=0))] == ["first", "second", "late"]
-
-
-def test_before_fields_outrank_cost():
-    class Flagged(Toy):
-        def successors(self, node):
-            if node.n == 0:
-                yield N(10, 1, ("cheap, flagged",), before=(True,))
-                yield N(11, 5, ("dear, unflagged",), before=(False,))
-
-    assert [node.path[0] for node in astar(Flagged(start=0))] == ["dear, unflagged", "cheap, flagged"]
 
 
 def test_an_infinite_heuristic_drops_the_node():

@@ -103,7 +103,7 @@ def collision_penetration(world, spheres: torch.Tensor, movables: Optional[torch
     pen = world.collision_fn(spheres.unsqueeze(1).contiguous()).reshape(-1)
     if movables is not None:
         from cutamp.utils.collision import sphere_to_sphere_overlap
-        pen = pen + sphere_to_sphere_overlap(spheres, movables, activation_distance=0.0)
+        pen = pen + sphere_to_sphere_overlap(spheres, movables)
     return pen + self_sphere_overlaps(world.kinematics, spheres).relu().sum(-1)
 
 
@@ -262,7 +262,7 @@ def _prioritized_step(jac_com, com, active, com_target, jac, r, damping, jac_sol
     return dq1.to(dtype), dq2.to(dtype), ja
 
 
-def _null_space_step(ja, jac, rows, target, extra=None, own_complement=False):
+def _null_space_step(ja, jac, rows, target, extra=None):
     """``[B, dof]`` float64: damped least squares of ``rows`` ``[B, m, dof]`` toward ``target`` ``[B, m]`` in the null
     space of level 1's rows ``ja`` ``[B, k, dof]``, of the hand rows ``jac`` ``[B, 6, dof]`` and, given, of
     ``extra`` ``[B, e, dof]``, a level's between the hand and this one, every Jacobian on this level's columns: the
@@ -280,10 +280,9 @@ def _null_space_step(ja, jac, rows, target, extra=None, own_complement=False):
     ``sqrt(eps) / 2`` per unit step; there it was under 1.5e-5 against 1.3e-3 at levels 1-2's 1e-6, and at 1e-12 the
     16-row inverse lost 1.5e-2 to rounding (2026-11-06).
 
-    With ``own_complement`` the level's own solve is on its Schur complement too, ``rows N rows^T``: its rows then
-    move by ``M (M + damping)^-1`` of ``target``, ``M = rows N rows^T``, whose eigenvalues are below 1, so they never
-    pass it. Without it (level 3, bitwise its step before level 4) the solve is on ``rows N^2 rows^T``, whose gain
-    can pass 1 where ``N`` is not idempotent; no real-legs replay met that (2026-11-06)."""
+    The level's own solve is on its Schur complement too, ``rows N rows^T``: its rows then move by
+    ``M (M + damping)^-1`` of ``target``, ``M = rows N rows^T``, whose eigenvalues are below 1, so they never pass
+    it."""
     f64, eps = torch.float64, 1e-9
 
     def eye(n):
@@ -305,12 +304,11 @@ def _null_space_step(ja, jac, rows, target, extra=None, own_complement=False):
         en = off(extra)
         rows = rows - ((rows @ extra.mT) @ torch.linalg.inv_ex(en @ extra.mT + eps * eye(extra.shape[1]))[0]) @ en
     damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
-    y = torch.linalg.solve_ex(rows @ (rows0 if own_complement else rows).mT + damping * eye(rows.shape[1]),
-                              target.unsqueeze(-1))[0]
+    y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye(rows.shape[1]), target.unsqueeze(-1))[0]
     return (rows.mT @ y).squeeze(-1)
 
 
-def _centring_step(ja, jac, jac_com, com_lin, extra=None):
+def _centring_step(ja, jac, jac_com, com_lin, extra):
     """The CoM toward the support's centre from ``com_lin`` ``[B, 2]``, the CoM about that centre (metres) after the
     levels above, linear on every column, in the null space of level 1's rows ``ja`` ``[B, k, dof]`` and of the hand
     rows ``jac`` ``[B, 6, dof]`` (:func:`_null_space_step`), every Jacobian on this level's columns. The step lowers
@@ -322,10 +320,9 @@ def _centring_step(ja, jac, jac_com, com_lin, extra=None):
     (2026-11-06).
 
     ``extra`` ``[B, e, dof]`` puts the level below another one, whose rows those are: the step is then in their null
-    space too, on its own complement (:func:`_null_space_step`)."""
+    space too (:func:`_null_space_step`)."""
     f64 = torch.float64
-    return _null_space_step(ja, jac, jac_com.to(f64), -com_lin.to(f64), extra=extra,
-                            own_complement=extra is not None).to(jac_com.dtype)
+    return _null_space_step(ja, jac, jac_com.to(f64), -com_lin.to(f64), extra=extra).to(jac_com.dtype)
 
 
 def _side_lean_row(q, cols, free, heading):
@@ -554,8 +551,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
             # the CoM toward the centre from where levels 1-3 leave it (linear), in the side lean's null space too.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
             q12 = q + _scaled_step(q, dq1, dq2, lower, upper)
-            dq3 = _null_space_step(ja * f3c, jac * f3c, *_side_lean_row(q12, upright, free3, heading),
-                                   own_complement=True).to(jac.dtype)
+            dq3 = _null_space_step(ja * f3c, jac * f3c, *_side_lean_row(q12, upright, free3, heading)).to(jac.dtype)
             dq4 = _centring_step(ja * f4c, jac * f4c, jac_com * f4c, com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1),
                                  extra=_side_lean_row(q12, upright, free4, heading)[0])
             # Level 5, the last preference: the Trunk upright, the forward lean (:func:`_forward_lean_row`) toward 0
@@ -564,7 +560,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
             q4 = q + _scaled_step(q, dq1, dq2, lower, upper, dq3, dq4)
             above = torch.cat([_side_lean_row(q12, upright, free5, heading)[0], (jac_com * f5c).double()], 1)
             dq5 = _null_space_step(ja * f5c, jac * f5c, *_forward_lean_row(q4, upright, free5, heading),
-                                   extra=above, own_complement=True).to(jac.dtype)
+                                   extra=above).to(jac.dtype)
         blocked = ((q >= upper - 1e-5) & (dq > 0)) | ((q <= lower + 1e-5) & (dq < 0))
         blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
         blocked &= free.bool()
@@ -679,7 +675,7 @@ def gn_project_balanced(
     """
     from cutamp.optimization.objective.balance import functional_region_planes, physical_support_centroid, support_region_sides
     from cutamp.robots.t1 import hip_height_percent
-    from cutamp.stance import stance_joint_limits
+    from cutamp.stance import stance_heading, stance_joint_limits
 
     N = q_full.shape[0]
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
@@ -687,7 +683,7 @@ def gn_project_balanced(
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in world.model.sole_frames)
     upright = (joint_names.index("base_j_pitch"), joint_names.index("base_j_roll"))
     with torch.no_grad():
-        heading = torch.atan2(stances[..., 2].sin().mean(-1), stances[..., 2].cos().mean(-1))
+        heading = stance_heading(stances[..., 2])
         goals = stance_sole_goals(stances)
         lower, upper = stance_joint_limits(stances, lower, upper)
         centroid = physical_support_centroid(stances, world.model.sole_box)

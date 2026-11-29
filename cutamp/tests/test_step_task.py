@@ -3,12 +3,14 @@
 from itertools import islice
 from math import dist
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import torch
 
 from cutamp.domain import t1_domain
 from cutamp.reachability import ReachMap, apply_command
+from cutamp.task_planning import landing_options
 from cutamp.task_planning.astar import astar
 from cutamp.task_planning.landing_options import LandingOptions, _tuples
 from cutamp.task_planning.step_task import StepTask
@@ -30,10 +32,12 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), commands
         get_object=lambda name: SimpleNamespace(name=name, pose=(*poses[name], 1, 0, 0, 0), dims=dims),
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
     )
-    atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08]})
+    atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=CELLS, q=[[0.0]] * 2, margin=[0.06] * 2)
                             for arm in arms])
-    return StepTask(LandingOptions(atlas, commands=commands), world, t1_domain.all_t1_operators, HOME)
+    with mock.patch.object(landing_options, "COMMANDS", commands):  # the menu the options are built on
+        options = LandingOptions(atlas)
+    return StepTask(options, world, t1_domain.all_t1_operators, HOME)
 
 
 def follow(task, node, *names):

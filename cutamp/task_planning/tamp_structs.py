@@ -17,27 +17,20 @@ from .base_structs import Operator, GroundOperator
 @dataclass(frozen=True)
 class TAMPOperator(Operator):
     constraints: Sequence["Constraint"] = field(default_factory=list)
-    costs: Sequence["Cost"] = field(default_factory=list)
     # Note: metadata is inherited from Operator, can be overridden with default_factory
 
     def ground(self, substitutions: dict[str, str]) -> "GroundTAMPOperator":
         ground_operator: GroundOperator = super().ground(substitutions)
         if ground_operator.context:
             substitutions = {**substitutions, **ground_operator.context}
-        # Ground constraints and costs
         ground_constraints = [con.ground(substitutions) for con in self.constraints]
-        ground_costs = [cost.ground(substitutions) for cost in self.costs]
-
-        ground_tamp_operator = GroundTAMPOperator(
-            **ground_operator.__dict__, constraints=ground_constraints, costs=ground_costs
-        )
+        ground_tamp_operator = GroundTAMPOperator(**ground_operator.__dict__, constraints=ground_constraints)
         return ground_tamp_operator
 
 
 @dataclass(frozen=True)
 class GroundTAMPOperator(GroundOperator):
     constraints: Sequence["Constraint"]
-    costs: Sequence["Cost"]
 
 
 PlanSkeleton = List[GroundTAMPOperator]
@@ -65,6 +58,3 @@ class Constraint(ABC):
         name = self.__class__.__name__
         return f"{name}({', '.join(map(str, self.params))})"
 
-
-class Cost(Constraint):
-    """A cost on an operator's parameters; it grounds and prints as a constraint does."""

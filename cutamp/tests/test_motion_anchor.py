@@ -48,8 +48,7 @@ def test_plan_arm_to_conf_targets_the_conf(monkeypatch):
 
     conf = torch.arange(33.0)
     with torch.no_grad():  # as the stepped preview calls it (step_preview.plan_predicted_step_motion)
-        res = ms._plan_arm_to_conf(FakePlanner(), conf, last_js="LAST", disable_obstacle=None, ground_op="OP",
-                                   max_attempts=2)
+        res = ms._plan_arm_to_conf(FakePlanner(), conf, last_js="LAST", disable_obstacle=None, ground_op="OP")
     assert res == "FAKE_RESULT"
     assert calls["grad"]  # cuRobo's trajopt differentiates its cost and never turns grad on itself
     # planned to the conf, at rest, in the planner's joint order, not to a pose
@@ -57,7 +56,7 @@ def test_plan_arm_to_conf_targets_the_conf(monkeypatch):
     assert torch.equal(target.position, conf[None]) and not target.velocity.any()
     assert target.joint_names == _NAMES
     assert calls["last_js"] == "LAST"
-    assert calls["max_attempts"] == 2  # the caller's budget reaches plan_cspace
+    assert calls["max_attempts"] == 20  # cuRobo's default budget reaches plan_cspace
 
 
 def test_plan_arm_to_conf_raises_on_failure(monkeypatch):
@@ -99,7 +98,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     # retract one segment: 16 in skeleton order, each tagged with its op, phase and gripper event, and every straight
     # segment saved still on its line.
     import cutamp.scripts.run_cutamp as rc
-    from cutamp.optimization.objective.balance import soles_planted
+    from cutamp.optimization.objective.balance import hand_poses, soles_planted
     from cutamp.config import TAMPConfiguration
     from cutamp.problem.utils import get_env_dir, load_env, raise_surface_height
     from cutamp.robots.t1 import REAL_LEGS
@@ -164,7 +163,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
                 assert timing[key].dtype == np.float32 and timing[key].shape == (n, 33), (k, key)
         np.testing.assert_array_equal(seg["position"], ms._full_positions(world, entry["plan"]).cpu().numpy())
         if seg["phase"] in ("insert", "lift", "back_out"):
-            palm = ms._hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
+            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])
         if k:
             np.testing.assert_allclose(seg["position"][0], segments[k - 1]["position"][-1], rtol=0, atol=1e-5,

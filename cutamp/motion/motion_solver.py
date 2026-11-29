@@ -30,7 +30,7 @@ import collections
 import contextlib
 import logging
 import math
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import List, Optional
 
 import roma
 import torch
@@ -42,8 +42,7 @@ from curobo.scene import Mesh, Obstacle
 from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
-from cutamp.optimization.objective.balance import soles_planted
-from cutamp.config import TAMPConfiguration
+from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, TOOL_FRAME_FOR_ARM, get_t1_motion_planner
@@ -53,6 +52,7 @@ from cutamp.utils.common import (
     action_4dof_to_mat4x4,
     get_world_cfg,
     grasp_7dof_to_mat4x4,
+    sole_matrices,
     transform_spheres,
 )
 from cutamp.utils.timer import TorchTimer
@@ -76,7 +76,6 @@ def _plan_arm_to_conf(
     *,
     disable_obstacle: Optional[str],
     ground_op,
-    max_attempts: int = 20,
 ):
     """Plan a collision-free trajectory whose TERMINAL is the COM-safe particle
     conf ``conf`` (``[n]``, in the planner's joint order), via ``plan_cspace`` — so the executed
@@ -86,7 +85,7 @@ def _plan_arm_to_conf(
     gripper-block / held-block-surface contact isn't rejected. Returns the
     cuRobo result; raises ``RuntimeError`` if it fails.
 
-    One call: plan_cspace makes up to ``max_attempts`` attempts (cuRobo's default 20; all but the first graph-seeded,
+    One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded,
     each with one finetune pass). On the fork, which made 5, calling it again with the same start and goal returned
     the same trajectory (blocks_t1: 54 of 54 repeats bit-identical, none succeeded).
     """
@@ -94,7 +93,7 @@ def _plan_arm_to_conf(
     # _disabled_world_obstacle no-ops on name=None. cuRobo's trajopt differentiates its cost with autograd and never
     # turns grad on itself; the stepped preview calls this under no_grad (step_preview.plan_predicted_step_motion).
     with _disabled_world_obstacle(planner, disable_obstacle), torch.enable_grad():
-        result = planner.plan_cspace(target_js, last_js, max_attempts=max_attempts)
+        result = planner.plan_cspace(target_js, last_js, max_attempts=20)
     if not _cspace_plan_succeeded(result):
         error = RuntimeError(f"cspace-anchored plan failed for {ground_op}")
         raise error
@@ -119,24 +118,6 @@ def _disabled_world_obstacle(planner, name):
         yield
     finally:
         sc.enable_obstacle(name=name, enable=True)
-
-
-def _hand_poses(world: TAMPWorld, q: torch.Tensor, arms: Union[str, Sequence[str]]) -> torch.Tensor:
-    """``[N, 4, 4]``: the hand's tool-frame pose (``*_base_link``, whose +x is the approach) at each conf of ``q``
-    ``[N, dof]`` (the model's joint order), row i on ``arms[i]`` (a bare ``str``: every row's), by one FK on
-    ``world.kinematics``."""
-    from cutamp.optimization.objective.balance import _fk_state
-
-    state = _fk_state(world, q)
-
-    def pose(arm):  # get_matrix builds a new tensor, so the next FK call cannot overwrite it
-        frame = world.tool_frame_for_arm(arm)
-        return state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-
-    if isinstance(arms, str):
-        return pose(arms)
-    is_left = torch.tensor([arm == "left" for arm in arms], device=q.device).view(-1, 1, 1)
-    return torch.where(is_left, pose("left"), pose("right"))
 
 
 @contextlib.contextmanager
@@ -184,16 +165,6 @@ def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> No
     miss = float((palm[-1] - end).norm())
     if not miss <= LINE_END_TOL:
         raise RuntimeError(f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
-
-
-def _interp_plan(result):
-    """Return the trimmed interpolated trajectory from a planner result.
-
-    cuRobo's ``interpolated_trajectory`` is padded to a fixed horizon by
-    repeating the last pose; ``get_interpolated_plan`` trims that tail so
-    playback doesn't show a "wait" between consecutive operators.
-    """
-    return None if result is None else result.get_interpolated_plan()
 
 
 # attached_object_{left,right} extra_link names from t1_29dof.yml. Each has build_planner_model.py's
@@ -320,27 +291,22 @@ def _held_obj_poses(world: TAMPWorld, planner, held: dict, plan: JointState) -> 
     return out
 
 
-def build_motion_planner(world: TAMPWorld, use_cuda_graph: bool = True, *, initial_soles=None, robot_cfg=None) -> MotionPlanner:
+def build_motion_planner(world: TAMPWorld, *, initial_soles, robot_cfg=None) -> MotionPlanner:
     """Build the trajopt planner on ``world.model``, colliding with the world's Scene with the movables included
     (so attached objects are part of the collision world during planning).
 
     No ``planner.warmup()``: the first ``plan_cspace`` captures its CUDA graphs
     instead (~1 s); every later segment has the same shape and replays. The RRT
-    captures its own (always, whatever ``use_cuda_graph``) on its first
+    captures its own on its first
     graph-seeded attempts: ~0.9 s, plus ~20 s the first time a machine compiles
-    its kernels, which Warp caches on disk. ``initial_soles`` (``[2, 3]``; ``None``: where the world's robot stands)
-    is the stance its balance cost starts on.
+    its kernels, which Warp caches on disk. ``initial_soles`` (``[2, 3]``) is the stance its balance cost starts on.
     """
-    if initial_soles is None:
-        s = world.stance_soles
-        initial_soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
     return get_t1_motion_planner(
         world.model,
         get_world_cfg(world.env, include_movables=True),
-        use_cuda_graph=use_cuda_graph,
         device_cfg=world.device_cfg,
         initial_soles=initial_soles,
-        **({"robot_cfg": robot_cfg} if robot_cfg is not None else {}),
+        robot_cfg=robot_cfg,
     )
 
 
@@ -423,8 +389,7 @@ def _direct_supported_path(start, target, kin, model, dt):
 
     # Each sole's goal along the motion: from its pose at the start to its pose at the end.
     poses = fk(q).tool_poses
-    sole = torch.stack([poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(count, 4, 4)
-                        for frame in model.sole_frames], dim=1)  # [count, 2, 4, 4]; get_matrix builds a new tensor
+    sole = sole_matrices(poses, model.sole_frames, count)  # [count, 2, 4, 4]
     first, last = sole[:1], sole[-1:]
     t = torch.linspace(0, 1, count, device=q.device, dtype=q.dtype)[:, None]
     s = (t.pow(3) * (10 - 15 * t + 6 * t.square()))[:, :, None]
@@ -463,32 +428,23 @@ def _direct_supported_path(start, target, kin, model, dt):
     )
 
 
-def _motion_collisions(planner, world, self_collision, q, dt=None):
-    """Collision of each candidate configuration or the swept trajectory with its actual attachments."""
+def _motion_collisions(planner, world, self_collision, q, dt):
+    """Self-collision of each configuration of ``q`` and swept scene collision of the trajectory at step ``dt``, with
+    its actual attachments."""
     from curobo._src.geom.collision.buffer_collision import CollisionBuffer
 
     spheres = planner.kinematics.compute_kinematics(JointState.from_position(q.contiguous())).robot_spheres
     self_collision.setup_batch_tensors(*spheres.shape[:2])
     robot = ~(self_collision.forward(spheres).reshape(-1) <= 0)
-    scene = planner.scene_collision_checker
-    if dt is None:
-        collided = scene.get_sphere_distance_raw(
-            spheres,
-            CollisionBuffer.from_shape(spheres.shape, world.device_cfg),
-            q.new_ones(1),
-            q.new_zeros(1),
-            return_loss=True,
-        )
-    else:
-        spheres = spheres.reshape(1, len(q), -1, 4).contiguous()
-        collided = scene.get_swept_sphere_distance_raw(
-            spheres,
-            CollisionBuffer.from_shape(spheres.shape, world.device_cfg),
-            q.new_ones(1),
-            q.new_zeros(1),
-            q.new_tensor([dt]),
-            return_loss=True,
-        )
+    spheres = spheres.reshape(1, len(q), -1, 4).contiguous()
+    collided = planner.scene_collision_checker.get_swept_sphere_distance_raw(
+        spheres,
+        CollisionBuffer.from_shape(spheres.shape, world.device_cfg),
+        q.new_ones(1),
+        q.new_zeros(1),
+        q.new_tensor([dt]),
+        return_loss=True,
+    )
     return robot, ~(collided.reshape(len(q), -1) <= 0).all(1)
 
 
@@ -525,9 +481,7 @@ def solve_curobo(
     plan_skeleton,
     best_particle: Particles,
     world: TAMPWorld,
-    config: TAMPConfiguration,
     timer: TorchTimer,
-    visualizer: Visualizer,
     get_planner,
     *,
     ik_tol: IKTol,
@@ -542,8 +496,6 @@ def solve_curobo(
 
     with timer.time("curobo_motion_gen_warmup", log_callback=_log.debug):
         planner = get_planner()
-        if not hasattr(planner, "set_support_stance"):
-            raise ValueError("A stepped motion planner must track the achieved support in trajopt")
 
     # Defensive reset in case a prior solve_curobo aborted mid-plan and left the
     # planner with stale attached objects, disabled world obstacles, or placed
@@ -598,8 +550,8 @@ def solve_curobo(
             _check_supported_path_geometry(planner, world, self_collision, accepted, dt)
             _check_path_rates(planner, accepted)
             if line:
-                palm = _hand_poses(world, _full_positions(world, accepted), arm)[:, :3, 3]
-                check_line(palm, palm[0], _hand_poses(world, conf.reshape(1, -1), arm)[0, :3, 3])
+                palm = hand_poses(world, _full_positions(world, accepted), arm)[:, :3, 3]
+                check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm)[0, :3, 3])
             return accepted, stats, fast
 
         try:
@@ -616,13 +568,13 @@ def solve_curobo(
                     _log.debug("Direct path for %s rejected: %s", what, exc)
                 if solved is None:
                     fallback = step_motion.fallback_planner(obj_to_current_pose, held)
-                    contact = disable if fallback is not planner else None
                     with _line_motion(fallback, arm, direction) if line else contextlib.nullcontext():
                         with timer.time("curobo_planning"):
                             result = _plan_arm_to_conf(
-                                fallback, conf, last_js, disable_obstacle=contact, ground_op=what,
+                                fallback, conf, last_js, disable_obstacle=disable, ground_op=what,
                             )
-                    path = _interp_plan(result)
+                    # get_interpolated_plan trims the padding that repeats the last pose to the fixed horizon.
+                    path = result.get_interpolated_plan()
                     opposite = "right" if arm == "left" else "left"
                     if opposite not in held:
                         idle = getattr(world.model, opposite + "_arm")
@@ -655,82 +607,77 @@ def solve_curobo(
 
         # Both arms stay in the collision checks, except against the obstacle a pick or place segment disables for
         # the whole robot (the grasped block, or the support surface; _plan_arm_to_conf).
-        try:
-            if metadata.action_type in ("pick", "place"):
-                approach[idx] = step_motion.approach(idx, ground_op, best_particle, obj_to_current_pose, config, ik_tol)
-            if metadata.action_type == "step":
-                for plan, record in step_motion.step_segments(idx, last_js, obj_to_current_pose, held):
-                    accum_plans.append({"arm": None, "dt": record["dt"], "op_idx": idx, "phase": record["phase"],
-                                        "gripper": None, "plan": plan, "step": record,
-                                        "held_objs": _held_obj_poses(world, planner, held, plan)})
-                planner.set_support_stance(step_motion.stance)
-                last_js = JointState(position=plan.position[-1:], velocity=plan.velocity[-1:],
-                                     acceleration=plan.acceleration[-1:], joint_names=plan.joint_names)
-            elif metadata.is_motion and metadata.action_type is None:
-                # MoveFree / MoveHolding — no trajectory; pick/place chain
-                # from the previous trajectory's terminal state via last_js.
-                pass
+        if metadata.action_type in ("pick", "place"):
+            approach[idx] = step_motion.approach(ground_op, best_particle, ik_tol)
+        if metadata.action_type == "step":
+            for plan, record in step_motion.step_segments(idx, last_js, obj_to_current_pose, held):
+                accum_plans.append({"arm": None, "dt": record["dt"], "op_idx": idx, "phase": record["phase"],
+                                    "gripper": None, "plan": plan, "step": record,
+                                    "held_objs": _held_obj_poses(world, planner, held, plan)})
+            planner.set_support_stance(step_motion.stance)
+            last_js = JointState(position=plan.position[-1:], velocity=plan.velocity[-1:],
+                                 acceleration=plan.acceleration[-1:], joint_names=plan.joint_names)
+        elif metadata.is_motion and metadata.action_type is None:
+            # MoveFree / MoveHolding — no trajectory; pick/place chain
+            # from the previous trajectory's terminal state via last_js.
+            pass
 
-            elif metadata.action_type == "retract":
-                segment(ground_op, idx, arm, best_particle[ground_op.values[-1]].clone(), "retract")
+        elif metadata.action_type == "retract":
+            segment(ground_op, idx, arm, best_particle[ground_op.values[-1]].clone(), "retract")
 
-            elif metadata.action_type == "pick":
-                obj_name, grasp_name, q_name = ground_op.values
-                obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
-                q_grasp = best_particle[q_name].clone()
-                q_pre, q_post, vertical = approach[idx]
+        elif metadata.action_type == "pick":
+            obj_name, grasp_name, q_name = ground_op.values
+            obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
+            q_grasp = best_particle[q_name].clone()
+            q_pre, q_post, vertical = approach[idx]
 
-                # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
-                # target block disabled so gripper-block contact at the grasp isn't rejected; gripper-table and
-                # gripper-other-block collision stay enforced. The block attaches AT the grasp conf, tracked from
-                # there by inverse(obj_from_grasp).
-                segment(ground_op, idx, arm, q_pre, "approach")
-                segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True)
-                _attach_object(planner, obj_name, last_js, arm)
-                held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
-                segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical else up)
+            # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
+            # target block disabled so gripper-block contact at the grasp isn't rejected; gripper-table and
+            # gripper-other-block collision stay enforced. The block attaches AT the grasp conf, tracked from
+            # there by inverse(obj_from_grasp).
+            segment(ground_op, idx, arm, q_pre, "approach")
+            segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True)
+            _attach_object(planner, obj_name, last_js, arm)
+            held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
+            segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical else up)
 
-            elif metadata.action_type == "place":
-                obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
-                world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
-                q_place = best_particle[q_name].clone()
-                q_pre, q_post, vertical = approach[idx]
+        elif metadata.action_type == "place":
+            obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
+            world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
+            q_place = best_particle[q_name].clone()
+            q_pre, q_post, vertical = approach[idx]
 
-                # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the
-                # pre conf are checked against the statics here.
-                frame = world.tool_frame_for_arm(arm)
-                world_from_obj = (_hand_poses(world, q_pre.reshape(1, -1), arm)[0]
-                                  @ torch.inverse(world.tool_from_ee[frame]) @ held[arm][1])
-                spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
-                penetration = float(world.collision_fn(spheres[None, None].contiguous()).sum())
-                if not penetration <= 0:
-                    raise RuntimeError(f"{ground_op} approach: the held {obj_name} collides with the statics at the "
-                                       f"pre conf ({penetration:.4g})")
+            # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the
+            # pre conf are checked against the statics here.
+            frame = world.tool_frame_for_arm(arm)
+            world_from_obj = (hand_poses(world, q_pre.reshape(1, -1), arm)[0]
+                              @ torch.inverse(world.tool_from_ee[frame]) @ held[arm][1])
+            spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
+            penetration = float(world.collision_fn(spheres[None, None].contiguous()).sum())
+            if not penetration <= 0:
+                raise RuntimeError(f"{ground_op} approach: the held {obj_name} collides with the statics at the "
+                                   f"pre conf ({penetration:.4g})")
 
-                # The insert ends at the COM-safe particle conf with the placement surface disabled, since the held
-                # block sits ON it there; the gripper stays checked against everything else. Then the block is
-                # detached, which re-enables it as a world obstacle at its original pickup pose, so it moves to its
-                # placement before the back-out, which disables it.
-                segment(ground_op, idx, arm, q_pre, "approach")
-                segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
-                        direction=None if vertical else down)
-                obj_to_current_pose[obj_name] = world_from_obj_target
-                held.pop(arm, None)
-                _detach_object(planner, obj_name, arm)
-                planner.scene_collision_checker.update_obstacle_pose(
-                    name=obj_name, w_obj_pose=Pose.from_matrix(world_from_obj_target),
-                )
-                segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True)
+            # The insert ends at the COM-safe particle conf with the placement surface disabled, since the held
+            # block sits ON it there; the gripper stays checked against everything else. Then the block is
+            # detached, which re-enables it as a world obstacle at its original pickup pose, so it moves to its
+            # placement before the back-out, which disables it.
+            segment(ground_op, idx, arm, q_pre, "approach")
+            segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
+                    direction=None if vertical else down)
+            obj_to_current_pose[obj_name] = world_from_obj_target
+            held.pop(arm, None)
+            _detach_object(planner, obj_name, arm)
+            planner.scene_collision_checker.update_obstacle_pose(
+                name=obj_name, w_obj_pose=Pose.from_matrix(world_from_obj_target),
+            )
+            segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True)
 
-            else:
-                raise NotImplementedError(f"Unsupported operator {ground_op.operator.name}")
-
-        except RuntimeError:
-            raise
+        else:
+            raise NotImplementedError(f"Unsupported operator {ground_op.operator.name}")
 
         _log.info(f"{idx + 1}. {ground_op.name}")
 
-    play_curobo_motion(world, accum_plans, visualizer)
     metrics = {"plan_duration_s": sum((e["plan"].position.shape[-2] - 1) * e["dt"] for e in accum_plans)}
     metrics["supported_motion_sources"] = dict(collections.Counter(
         entry["motion_source"] for entry in accum_plans if "motion_source" in entry
@@ -744,15 +691,14 @@ def solve_curobo(
     return accum_plans, metrics
 
 
-def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualizer | None) -> None:
+def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualizer) -> None:
     """Publish the selected trajectory and its original scene on the curobo timeline."""
-    if visualizer is None or type(visualizer) is Visualizer or not accum_plans:
+    if type(visualizer) is Visualizer or not accum_plans:
         return
     visualizer.set_time_seconds("curobo", 0.0)
-    rr_robot = getattr(visualizer, "robot", None)
+    rr_robot = visualizer.robot
     grippers = {"left": list(GRIPPER_OPEN), "right": list(GRIPPER_OPEN)}
-    if rr_robot is not None and hasattr(rr_robot, "set_grippers"):
-        rr_robot.set_grippers(**grippers)
+    rr_robot.set_grippers(**grippers)
     visualizer.set_joint_positions(_full_positions(world, accum_plans[0]["plan"])[0])
     for obj in world.movables:
         visualizer.log_mat4x4(f"world/{obj.name}", world.get_object_pose(obj))
@@ -760,33 +706,22 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
     # Play back the accumulated trajectories on the visualizer's "curobo" axis, frame by frame, in the model's full
     # cspace (its 33 joints, the form T1RerunRobot takes: _full_positions), so Rerun shows the legs and arms animating.
     def _set_gripper(arm_name, closed):
-        if rr_robot is None or not hasattr(rr_robot, "set_grippers"):
-            return
         grippers[arm_name] = list(GRIPPER_CLOSED if closed else GRIPPER_OPEN)
         rr_robot.set_grippers(left=grippers["left"], right=grippers["right"])
 
     cur_t = 0.0
     for entry in accum_plans:
         plan = entry["plan"]
-        dt = entry.get("dt", 0.05)
-        traj_arm = entry.get("arm")
-        held_objs = entry.get("held_objs", {})
+        dt, traj_arm, held_objs = entry["dt"], entry["arm"], entry["held_objs"]
         pos = _full_positions(world, plan)
 
         if traj_arm in ("left", "right"):
             _set_gripper(traj_arm, traj_arm in held_objs)
 
         mat4x4s = {f"world/{obj_name}": poses for obj_name, poses in held_objs.values()}
-        head = entry.get("head")
-        if mat4x4s or head is not None:
-            visualizer.log_joint_trajectory_with_mat4x4s(
-                traj=pos, mat4x4s=mat4x4s, timeline="curobo",
-                start_time=cur_t, dt=dt, **({"head": head} if head is not None else {}),
-            )
-        else:
-            visualizer.log_joint_trajectory(
-                traj=pos, timeline="curobo", start_time=cur_t, dt=dt,
-            )
+        visualizer.log_joint_trajectory_with_mat4x4s(
+            traj=pos, mat4x4s=mat4x4s, timeline="curobo", start_time=cur_t, dt=dt, head=entry["head"],
+        )
         cur_t += (pos.shape[0] - 1) * dt
 
 
@@ -864,28 +799,26 @@ def _model_frames(world: TAMPWorld, plan_js: JointState) -> JointState:
     return JointState(position=q, velocity=v, acceleration=a, joint_names=names)
 
 
-def _check_velocity(world: TAMPWorld, js: JointState, s: float = 1.0) -> Tuple[float, str]:
-    """``(s_v, joint)``: the smallest uniform time scale at which every actuated joint of ``js`` (``[T, n]``, the
-    model's order) keeps |velocity| / s within cuRobo's limit (``world.segment_torques.velocity``), exactly, and the
-    joint that sets it. The base's six joints are virtual and go unchecked. Raises a RuntimeError naming that joint if
-    ``s`` is under s_v: on the frames the gate returns (``s`` 1), or at the slowdown cap. A NaN velocity fails."""
+def _check_velocity(world: TAMPWorld, js: JointState) -> None:
+    """Raise a RuntimeError naming the joint unless every actuated joint of ``js`` (``[T, n]``, the model's order) keeps
+    |velocity| within cuRobo's limit (``world.segment_torques.velocity``). The base's six joints are virtual and go
+    unchecked. A NaN velocity fails."""
     torques, names = world.segment_torques, list(world.model.joint_names)
-    base = range(len(names))[world.model.base]
-    act = [j for j in range(len(names)) if j not in base]
+    act = torques.limbs
     peak = (js.velocity[:, act].abs() / torques.velocity[act]).amax(0).nan_to_num(nan=math.inf)
     k = int(peak.argmax())
-    s_v, j = float(peak[k]), act[k]
-    if not s_v <= s:
-        limit = f"{names[j]}'s {float(torques.velocity[j]):.2f} rad/s limit"
-        raise _gate_error(f"velocity {names[j]}",
-                          f"retimed trajectory velocity passes {limit} by {100 * (s_v - 1):.1f}%" if s == 1.0
-                          else f"trajectory velocity passes {limit} at the {s}x slowdown cap")
-    return s_v, names[j]
+    s_v, j = float(peak[k]), int(act[k])
+    if not s_v <= 1.0:
+        raise _gate_error(f"velocity {names[j]}", f"retimed trajectory velocity passes {names[j]}'s "
+                          f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
 
 
 def _supported_segment_gate(world, plan, dt, stance):
     """Check the actual achieved support hull, whole trajectory speeds and RNEA, including any retiming."""
-    from cutamp.optimization.objective.balance import _fk_state, com_zmp_in_support, margin_from_support_planes, support_region_planes
+    from cutamp.optimization.ik.projection import stance_sole_goals
+    from cutamp.optimization.objective.balance import (
+        _fk_state, com_zmp_in_support, margin_from_support_planes, support_region_planes,
+    )
     from cutamp.utils.common import curobo_pose_error
 
     s = stance.reshape(2, 3)
@@ -897,21 +830,12 @@ def _supported_segment_gate(world, plan, dt, stance):
         .reshape(4, 4)
     )
     origin = xy_to_world[:2, 3]
-    goal = torch.eye(4, device=s.device, dtype=s.dtype).expand(2, -1, -1).clone()
-    c, sin = s[:, 2].cos(), s[:, 2].sin()
-    goal[:, 0, 0], goal[:, 0, 1], goal[:, 1, 0], goal[:, 1, 1] = c, -sin, sin, c
-    goal[:, :2, 3] = s[:, :2]
+    goal = stance_sole_goals(s)
 
     def verify(path):
         model = _model_frames(world, path)
         ks = _fk_state(world, model.position)
-        soles = torch.stack(
-            [
-                ks.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-                for f in world.model.sole_frames
-            ],
-            dim=1,
-        )
+        soles = sole_matrices(ks.tool_poses, world.model.sole_frames, -1)
         if not soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all():
             raise _gate_error("soles", "Supported motion leaves the achieved stance")
         com, zmp = com_zmp_in_support(world, model)

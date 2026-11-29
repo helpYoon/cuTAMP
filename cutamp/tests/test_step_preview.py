@@ -14,7 +14,7 @@ from cutamp.tests.conftest import needs_cuda
 def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
     from cutamp.motion import step_preview
     monkeypatch.setattr(step_preview, "landing_constraint_rows",
-                        lambda *a: ({"row": torch.zeros(1)}, torch.ones(1, dtype=torch.bool), None))
+                        lambda *a: ({"row": torch.zeros(1)}, torch.ones(1, dtype=torch.bool)))
     predictor = SimpleNamespace(model=SimpleNamespace(feet=lambda tensors: (torch.zeros(1, 2, 3),)))
     start = SimpleNamespace(tensors=(None,) * 6)
     step_preview._check_issued_landings(predictor, start, "LR", None,

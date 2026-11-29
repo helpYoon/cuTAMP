@@ -173,20 +173,17 @@ class _HandIndex:
 class LandingOptions:
     """One immutable map and menu shared by all queries in a planning run."""
 
-    def __init__(self, atlas, *, commands=COMMANDS):
+    def __init__(self, atlas):
         meta = atlas.metadata
         if "home_soles" not in meta:
             raise ValueError("a transported map requires the nominal home_soles in its metadata")
         self.home = _tuples(meta["home_soles"])
-        self.sole_half = np.asarray(meta.get("sole_box_m", (0.224868, 0.10)), dtype=float) / 2
-        # Older T1 maps record only the planar footprint. Their URDF foot box is 43.66 mm tall.
-        self.foot_height = float(meta.get("foot_height_m", 0.04366))
+        self.sole_half = np.asarray(meta["sole_box_m"], dtype=float) / 2
+        self.foot_height = float(meta["foot_height_m"])
         self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
         if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
             raise ValueError("invalid sole footprint")
-        template = _tuples(commands)
-        if any(len(row) != 3 or not np.isfinite(row).all() for row in template):
-            raise ValueError("a command requires finite x, y, yaw")
+        template = _tuples(COMMANDS)
         #: The step menu per swing foot: the commands as given for the left, mirrored (x, -y, -yaw) for the right.
         self.commands = {"L": template, "R": tuple((x, -y, -yaw) for x, y, yaw in template)}
 

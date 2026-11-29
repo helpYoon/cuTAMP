@@ -10,7 +10,9 @@
 """How a cost dict is judged: the weighted sum Adam descends (:class:`CostReducer`) and the pass or fail of its
 requirements (:class:`ConstraintChecker`), each from a table of numbers by requirement type and name."""
 
+import functools
 import logging
+import operator
 from typing import Dict, NamedTuple, Optional, Set
 
 import torch
@@ -37,7 +39,6 @@ class CostReducer:
     """Reduces the cost dictionary to a single cost per particle by applying a weighted sum of costs."""
 
     def __init__(self, cost_config: Dict[str, Dict[str, float]]):
-        self.cost_config = cost_config
         # Flatten the nested config for fast lookup
         self.cost_to_multiplier = {
             (cost_type, name): multiplier
@@ -86,9 +87,7 @@ class CostReducer:
 class ConstraintChecker:
     """Checks the constraints in a cost dict against the desired tolerances."""
 
-    def __init__(self, constraint_config: Dict[str, Dict[str, float]], default_tol: float = 0.0):
-        self.constraint_config = constraint_config
-        self.default_tol = default_tol
+    def __init__(self, constraint_config: Dict[str, Dict[str, float]]):
         # Map from (constraint_type, name) to tolerance for quicker indexing
         self.constraint_to_tol = {}
         for constraint_type, constraint_info in constraint_config.items():
@@ -97,15 +96,15 @@ class ConstraintChecker:
         self._warned_default_tol = set()
 
     def _get_tol(self, constraint_type: str, name: str) -> float:
-        """``name``'s tolerance (:func:`_lookup`), or ``default_tol`` with one warning where the table has none."""
+        """``name``'s tolerance (:func:`_lookup`), or 0 with one warning where the table has none."""
         tol = _lookup(self.constraint_to_tol, constraint_type, name)
         if tol is not None:
             return tol
         key = (constraint_type, name)
         if key not in self._warned_default_tol:
-            _log.warning(f"No tolerance found for {constraint_type} {name}, using default {self.default_tol}")
+            _log.warning(f"No tolerance found for {constraint_type} {name}, using default 0.0")
             self._warned_default_tol.add(key)
-        return self.default_tol
+        return 0.0
 
     def get_full_mask(self, cost_dict: Dict[str, dict]) -> Dict[str, Dict[str, torch.Tensor]]:
         """Get the "full" mask that maps the constraints to the satisfying masks."""
@@ -120,29 +119,17 @@ class ConstraintChecker:
             }
         return mask_dict
 
-    def get_mask(self, cost_dict: Dict[str, dict], verbose: bool = True) -> torch.Tensor:
-        """Get the satisfying mask for the constraints given the costs."""
-        overall_mask = None
-        for cost_type, cost_info in cost_dict.items():
-            # Ignore non-constraints
-            if cost_info["type"] != "constraint":
-                continue
+    def get_mask(self, cost_dict: Dict[str, dict]) -> torch.Tensor:
+        """The particles that satisfy every constraint (:func:`all_satisfied` of :meth:`get_full_mask`)."""
+        return all_satisfied(self.get_full_mask(cost_dict))
 
-            for name, values in cost_info["values"].items():
-                tol = self._get_tol(cost_type, name)
-                mask = values <= tol
-                if mask.ndim == 2:
-                    mask = mask.all(dim=1)  # satisfy over time dimension
-                overall_mask = mask if overall_mask is None else overall_mask & mask
 
-                if verbose:
-                    _log.debug(
-                        f"[{cost_type}] {name} <= {tol} has {mask.sum()}/{mask.shape[0]} satisfying, "
-                        f"{overall_mask.sum()} remaining"
-                    )
-
-        assert overall_mask is not None, "No constraints found in cost dict"
-        return overall_mask
+def all_satisfied(mask_dict: dict[str, dict[str, torch.Tensor]]) -> torch.Tensor:
+    """``[n]``: the particles that satisfy every mask of ``mask_dict`` (:meth:`ConstraintChecker.get_full_mask`), a
+    time series at every step."""
+    masks = [m.all(dim=1) if m.ndim == 2 else m for d in mask_dict.values() for m in d.values()]
+    assert masks, "No constraints found in cost dict"
+    return functools.reduce(operator.and_, masks)
 
 
 class IKTol(NamedTuple):

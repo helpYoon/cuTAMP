@@ -22,7 +22,7 @@ def test_stances_with_identical_frames_reuse_the_same_hand_map_query(monkeypatch
         calls.append(1)
         return box_gaps(*args)
     monkeypatch.setattr(landing_options, "_box_gaps", measured)
-    search = LandingOptions(atlas(), commands=())
+    search = LandingOptions(atlas())
     region = target(0.005)
     home = search.reach_miss(region, HOME)
     initial_count = len(calls)
@@ -34,7 +34,7 @@ def test_stances_with_identical_frames_reuse_the_same_hand_map_query(monkeypatch
 
 
 def atlas(points=((0.005, 0.005, 0.505),), arm="left"):
-    m = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08]})
+    m = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     m.add_stance(
         HOME,
         [
@@ -55,7 +55,7 @@ def target(x, **kwargs):
 
 
 def test_the_reach_miss_moves_with_the_stance_and_has_no_answer_without_a_map_or_bounds():
-    search = LandingOptions(atlas(), commands=())  # the left hand reaches one cell at (0.005, 0.005, 0.505)
+    search = LandingOptions(atlas())  # the left hand reaches one cell at (0.005, 0.005, 0.505)
     assert search.reach_miss(target(0.005), HOME) == 0
     assert search.reach_miss(target(0.065), HOME) == pytest.approx(0.053)  # box edge 0.063, cell edge 0.010
     stepped = _tuples(apply_command(HOME, "L", FWD))  # the stance frame moves 0.06 m forward
@@ -65,14 +65,14 @@ def test_the_reach_miss_moves_with_the_stance_and_has_no_answer_without_a_map_or
 
 
 def test_only_objects_that_intersect_the_sole_height_band_block_a_landing():
-    search = LandingOptions(atlas(), commands=())
+    search = LandingOptions(atlas())
     for bottom, expected in ((0.006, ("L",)), (0.05, ()), (-0.08, ())):
         cube = TargetRegion("left", (0.0, 0.1, bottom + 0.025), (0.05,) * 3, solid_pick=True)
         assert search.blocked_feet(HOME, cube) == expected
 
 
 def test_floor_pick_uses_oriented_sole_and_box_interiors():
-    search = LandingOptions(atlas(), commands=())
+    search = LandingOptions(atlas())
     # A thin box crosses the thin left sole at right angles without containing any
     # of its vertices. Translating by .11 m leaves only an edge in contact.
     for shift, expected in ((0, ("L",)), (0.11, ())):
@@ -86,7 +86,7 @@ def test_floor_pick_uses_oriented_sole_and_box_interiors():
 
 
 def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
-    search = LandingOptions(atlas(points=((0.005, 0.005, 0.505), (0.155, 0.005, 0.505))), commands=())
+    search = LandingOptions(atlas(points=((0.005, 0.005, 0.505), (0.155, 0.005, 0.505))))
     a = 0.731
     R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
     feet = tuple((*((R @ np.array(s[:2])) + [0.43, 0.2]), a) for s in HOME)

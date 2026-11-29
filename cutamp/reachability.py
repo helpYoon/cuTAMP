@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from cutamp.stance import STEP_SOLE_GAP, STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
 from cutamp.step_set import RHO
 
 #: The nominal-stance hand reach map the landing options load by default (``t1_reachability build --nominal-only``).
@@ -79,16 +80,17 @@ def apply_command(soles, side, command):
     idx = 0 if side == "L" else 1
     x, y, yaw = command
     sign = 1 if idx == 0 else -1
-    if not (-0.33 <= x <= 0.33 and 0.14 <= sign * y <= 0.48 and math.radians(-20) <= sign * yaw <= math.radians(50)):
+    if not (-STEP_X_MAX <= x <= STEP_X_MAX and STEP_Y_RANGE[0] <= sign * y <= STEP_Y_RANGE[1]
+            and STEP_YAW_RANGE[0] <= sign * yaw <= STEP_YAW_RANGE[1]):
         return None
     # bfm_wm/src/landing.py::_separated, in the planted sole's frame.
     half = np.array([0.112434, 0.05])
-    if _rectangle_separation([x, y], half, half, yaw) < 0.02:
+    if _rectangle_separation([x, y], half, half, yaw) < STEP_SOLE_GAP:
         return None
     support = old[1 - idx]
     dest = np.r_[support[:2] + np.array([x, y]) @ _rot(support[2]), _wrap(support[2] + yaw)]
     travel = np.linalg.norm(dest[:2] - old[idx, :2]) + RHO * abs(_wrap(dest[2] - old[idx, 2]))  # step_bound.travel
-    if not 0.05 <= travel <= 0.60:
+    if not STEP_TRAVEL[0] <= travel <= STEP_TRAVEL[1]:
         return None
     pair = old.copy()
     pair[idx] = dest

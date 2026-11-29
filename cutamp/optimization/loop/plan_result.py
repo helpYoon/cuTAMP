@@ -11,8 +11,8 @@ import torch
 
 from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, StepCommand, StepTests
 from cutamp.optimization.loop.step_refresh import _each
-from cutamp.optimization.objective.balance import physical_support_centroid, physical_support_margin
-from cutamp.optimization.objective.step_costs import forward_lean, joint_effort, side_lean
+from cutamp.optimization.objective.balance import physical_support_margin
+from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.step_validation import StepStateAdapter
 
 if TYPE_CHECKING:
@@ -39,9 +39,7 @@ class PlanRow:
     @property
     def max_center_distance_m(self) -> float:
         """Worst planned pick/place CoM distance to the physical support centroid, in meters."""
-        if "com_center_distances_m" in self.metrics:
-            return max(self.metrics["com_center_distances_m"])
-        return max(gap["center_distance_m"] for gap in self.metrics["gaps"])
+        return max(self.metrics["com_center_distances_m"])
 
     @property
     def order(self) -> tuple[float, float, float]:
@@ -163,19 +161,15 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         rollout = plan.rollout(particles)
         costs = plan(rollout, particles)
         masks = checker.get_full_mask(costs)
-        passed = checker.get_mask(costs, verbose=False)
+        passed = all_satisfied(masks)
         soft = reducer.soft_costs(costs)
-        at_start = costs["soft"]["cost_at_start_weights"]  # the weights grow; reported at their start
+        published = costs["soft"]  # the cost's per-posture values (PlanOptimization.__call__)
+        at_start = published["cost_at_start_weights"]  # the weights grow; reported at their start
         ep = _endpoints(plan, masks, n)
-        table = plan.stance_table(particles)
-        stances = torch.stack([table[name] for name in rollout["conf_params"]], 1)
-        margin = physical_support_margin(rollout["com_xy"], stances, sole_box)
-        center = (rollout["com_xy"] - physical_support_centroid(stances, sole_box)).norm(dim=-1)
-        q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
-        lean = side_lean(q, stances, plan.world.model).clamp(-1, 1).asin()
-        bow = forward_lean(q, stances, plan.world.model)
-        efforts = joint_effort(plan.world, q)
-        rank, worst_effort = costs["soft"]["rank"], costs["soft"]["effort"]
+        margin = physical_support_margin(rollout["com_xy"], published["stances"], sole_box)
+        center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
+        lean = published["lean"].clamp(-1, 1).asin()
+        rank, worst_effort = published["rank"], published["effort"]
         joints = range(len(plan.world.model.joint_names))
         arms = [*joints[plan.world.model.left_arm], *joints[plan.world.model.right_arm]]
         move = torch.stack([(particles[name] - start)[:, arms].abs().amax(-1)
@@ -191,13 +185,12 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             com_margins_m=margins,
             com_center_distances_m=center[i].tolist(),
             min_com_margin_m=min(margins),
-            best_com_margin=min(margins),
             side_lean_rad=lean[i].tolist(),
             forward_lean_rad=bow[i].tolist(),
             joint_efforts=efforts[i].tolist(),
             joint_effort=float(worst_effort[i]),
             rank=float(rank[i]),
-            score=float(costs["soft"]["score"][i]),
+            score=float(published["score"][i]),
             cost=float(at_start[i]),
             largest_arm_joint_move_rad=float(move[i]),
             gaps=_gap_records(plan, particles, i),

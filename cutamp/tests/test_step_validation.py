@@ -113,7 +113,7 @@ def rollout_scene():
 def test_checked_hold_prepares_actual_home_without_instantaneous_pose_reset(rollout_scene):
     _, adapter, world, context, _, _ = rollout_scene
     initial = adapter.initialize(world.q_init[None], context, world=world)
-    assert initial.compatible.all(), initial.diagnostics
+    assert initial.compatible.all()
     assert initial.preparation.steps[0].valid_ticks.sum().item() == 51
     trace = initial.preparation.steps[0].trajectory
     q, qd = adapter.planner(trace)
@@ -143,11 +143,10 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
 
 
 @needs_cuda
-def test_swing_geometry_clearance_and_control_derivative(rollout_scene):
-    from cutamp.step_validation import sweep_constraint_rows, validate_step_geometry
+def test_swing_geometry_clearance(rollout_scene):
+    from cutamp.step_validation import validate_step_geometry
 
     p, adapter, world, _, start, command = rollout_scene
-    command = command.detach().clone().requires_grad_()
     result = p.rollout(start, "L", command)
     assert validate_step_geometry(world, adapter, result)["valid"].all()
     # The previously distant movable now intersects the leading edge of the swing foot.
@@ -156,16 +155,12 @@ def test_swing_geometry_clearance_and_control_derivative(rollout_scene):
     fixed = {"block2": pose}
     checked = validate_step_geometry(world, adapter, result, object_poses=fixed)
     assert not checked["valid"].any() and checked["penetration"]["left_sole_link_block2"] > 0
-    rows = sweep_constraint_rows(world, adapter, result, fixed)
-    (grad,) = torch.autograd.grad(rows["swept_geometry"].sum(), command)
-    assert torch.isfinite(grad).all() and grad[0, 0, 0].abs() > 0.01
     # A carried block grazes a foreign arm/body; the exemption applies to its holding hand only.
     body_at_trunk = pose.clone()
     body_at_trunk[:3, 3] = 0
     held = {"left": ("block2", body_at_trunk)}
     loaded = validate_step_geometry(world, adapter, result, held=held)
-    assert loaded["load_status"] == "load_unmodeled"
-    assert loaded["steps"][0]["held_objects"]["left"].shape[-2:] == (4, 4)
+    assert "payload_robot_left" in loaded["penetration"] and "payload_robot_right" not in loaded["penetration"]
 
 
 @needs_cuda
@@ -230,31 +225,29 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
 
 @needs_cuda
 def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_landing(rollout_scene):
-    from cutamp.config import TAMPConfiguration
-    from cutamp.motion.motion_solver import _hand_poses
+    from cutamp.optimization.objective.balance import hand_poses
     from cutamp.optimization.objective.judging import IKTol
-    from cutamp.motion.step_preview import SteppedMotion
+    from cutamp.motion.step_preview import PredictedSteppedMotion
     from cutamp.domain.t1_domain import LeftPick, LeftPlace
     from cutamp.utils.common import mat4x4_to_grasp_7dof
 
     predictor, adapter, world, _, start, command = rollout_scene
     with torch.no_grad():
         step = predictor.rollout(start, "L", command).steps[0]
-    motion = SteppedMotion([], {}, adapter, world)
+    motion = object.__new__(PredictedSteppedMotion)  # the state approach reads: no deadline, no step taken yet
+    motion.world = motion.neutral_world = world
+    motion.deadline = motion.last_state = None
     # The loop's last refresh leaves the pick or place posture on the landing; the motion stage takes it as it is.
     motion.stance = step.achieved[0].clone()
     q = adapter.planner(step.terminal.tensors[:6])[0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
-    wrist = _hand_poses(world, q, "left")[0]
-    objects = {"obj": torch.eye(4, device=q.device)}
+    wrist = hand_poses(world, q, "left")[0]
     grasp = mat4x4_to_grasp_7dof(wrist @ torch.linalg.inv(tool))
     for op in (LeftPick, LeftPlace):
         action = op.ground({p.name: p.name for p in op.parameters})
         posture = q[0].clone()
         particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
-        pre, post, _ = motion.approach(
-            0, action, particle, objects, TAMPConfiguration(), IKTol(0.005, 0.05, 0.005, 0.05)
-        )
+        pre, post, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
             soles = predictor.model.feet(adapter.physical(pose[None]))[0][0]

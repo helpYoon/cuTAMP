@@ -41,7 +41,7 @@ class TAMPConfiguration:
     # on the Adam step right after a refresh.
     reik_interval: int = 5
     # Replay the Adam step as a CUDA graph (cutamp/cuda_graphs.py), put-back included (2026-11-24), and run the
-    # landing model and the stance IK on their own graphs. Default ON (2026-10-31). A failed capture ends the run: no
+    # landing model on its own graph. Default ON (2026-10-31). A failed capture ends the run: no
     # switch to eager. The refresh and the Adam update stay eager.
     cuda_graphs: bool = True
 

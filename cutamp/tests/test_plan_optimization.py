@@ -143,7 +143,6 @@ def test_a_diverged_row_leaves_its_neighbours_alone(stepped_call):
     assert all(torch.equal(b.particles[k][3], start[3]) for k, start in b.start_postures.items())
 
 
-from cutamp.optimization.loop.adam_loop import ADAM_CONSIDER_TYPES
 
 
 @needs_cuda
@@ -157,7 +156,7 @@ def test_the_cost_reads_the_standin(stepped_call):
     assert not set(cost["FunctionalStability"]["values"]) & plan.landing_confs
     assert cost["KinematicConstraint"]["values"]["retract_sole_pos_err"].shape[0] == 16
     assert torch.equal(cost["StepTests"]["values"]["refresh_tests"] > 0, ~plan.tests_ok)
-    stepped_call["reducer"](cost, consider_types=ADAM_CONSIDER_TYPES).sum().backward()
+    stepped_call["reducer"](cost).sum().backward()
     g = p["step_commands_0"].grad
     assert g is not None and torch.isfinite(g).all() and g.abs().sum() > 0
 
@@ -339,7 +338,7 @@ def test_the_refresh_tests_do_not_compare_the_landing_with_the_command(stepped_c
     plan = make_plan(stepped_call)
     start, commands, prediction, _ = plan.last[0]
     feet = plan.predictor.model.feet(start.tensors[:6])[0]
-    rows, passed, _ = landing_constraint_rows(plan.predictor, feet, plan.orders[0], commands, prediction)
+    rows, passed = landing_constraint_rows(plan.predictor, feet, plan.orders[0], commands, prediction)
     assert not any(k.endswith(("precision", "deadline_xy", "deadline_yaw")) for k in rows)
     phases = prediction.steps[0].phases
     assert torch.equal(passed, phases.deadline_ok & phases.hold_ok & phases.support_ok)
@@ -641,7 +640,7 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
             for value in out["penetration"].values():
                 value.zero_()
             next(iter(out["penetration"].values()))[[2, 5]] = 1.0
-        calls.append((prediction.intended_final, object_poses, held))
+        calls.append((prediction.steps[-1].achieved, object_poses, held))
         return out
 
     monkeypatch.setattr(step_loop, "refresh_gap", gap)
@@ -650,7 +649,7 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
     rows = torch.tensor([18, 21, 34, 37, 50, 53], device=mark.device)           # their copies, block by block
     assert [len(intended) for intended, _, _ in calls] == [n, len(rows)]
     for (intended, poses, hand), chosen in zip(calls, (torch.arange(n, device=mark.device), rows)):
-        assert torch.equal(intended, rollout["all"].intended_final[chosen])
+        assert torch.equal(intended, rollout["all"].steps[-1].achieved[chosen])
         assert all(torch.equal(poses[name], scene[name][chosen % n]) for name in scene)
         assert all(torch.equal(hand[arm][1], carried[arm][1][chosen % n]) for arm in carried)
     line = plan.checks[0]

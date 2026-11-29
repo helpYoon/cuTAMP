@@ -84,7 +84,8 @@ def test_check_line():
 def planner(real_world):
     """``real_world``'s motion planner as solve_curobo builds it, built once."""
     from cutamp.motion.motion_solver import build_motion_planner
-    with build_motion_planner(real_world) as mp:
+    from cutamp.tests.conftest import world_stances
+    with build_motion_planner(real_world, initial_soles=world_stances(real_world, 1)[0]) as mp:
         yield mp
 
 

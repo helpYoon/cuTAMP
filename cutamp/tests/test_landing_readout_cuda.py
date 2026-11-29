@@ -71,7 +71,6 @@ def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batc
             "yaw_error",
             "actions",
             "tracking_ok",
-            "near_rest",
         ):
             torch.testing.assert_close(getattr(step, key), getattr(ref, key), atol=2e-6, rtol=2e-5)
         for field in fields(step.phases):

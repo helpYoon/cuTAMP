@@ -19,7 +19,7 @@ from cutamp.domain.constraints import (
     StepCommand,
     StepTests,
 )
-from cutamp.domain.costs import TrajectoryLength
+from cutamp.optimization.objective.cost_function import TRAJECTORY_LENGTH
 from cutamp.optimization.objective.balance import COM_TOL, SOLE_POS_TOL, SOLE_ROT_TOL
 
 
@@ -27,7 +27,7 @@ default_constraint_to_mult = {
     # sole_*: the soles against the stance at every conf, weighted as the hand is.
     KinematicConstraint.type: {"pos_err": 1.0, "rot_err": 5.0, "sole_pos_err": 1.0, "sole_rot_err": 5.0},
     StablePlacement.type: {"*_support": 2.0},
-    TrajectoryLength.type: {"traj_length": 1e-3},
+    TRAJECTORY_LENGTH: {"traj_length": 1e-3},
     # FunctionalStability penalty values are O(1e-4 to 1e-3) in m²; multiplier 10
     # puts the COM gradient contribution to Adam's loss on par with KinematicConstraint
     # pos_err (mult 1.0 × value O(1e-2)). "default" applies to every

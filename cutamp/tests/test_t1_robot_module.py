@@ -26,9 +26,7 @@ def t1_container():
 
 def test_t1_has_two_tool_frames(t1_container):
     from cutamp.robots.t1 import LEFT_TOOL_FRAME, RIGHT_TOOL_FRAME
-    assert set(t1_container.tool_frames) == {LEFT_TOOL_FRAME, RIGHT_TOOL_FRAME}
-    assert LEFT_TOOL_FRAME in t1_container.tool_from_ee
-    assert RIGHT_TOOL_FRAME in t1_container.tool_from_ee
+    assert set(t1_container.tool_from_ee) == {LEFT_TOOL_FRAME, RIGHT_TOOL_FRAME}
     assert LEFT_TOOL_FRAME in t1_container.gripper_spheres
     assert RIGHT_TOOL_FRAME in t1_container.gripper_spheres
 
@@ -87,9 +85,9 @@ def _raw_plan_input():
         return JointState(position=x, velocity=x + 1000, acceleration=x + 2000, joint_names=names)
 
     return [{"dt": 0.025, "arm": "left", "op_idx": 1, "phase": "insert", "gripper": "close", "plan": frames(4, 0.0),
-             "held_objs": {}},
+             "held_objs": {}, "head": torch.zeros(4, 2)},
             {"dt": 0.025, "arm": None, "op_idx": 2, "phase": "retract", "gripper": None, "plan": frames(6, 1e4),
-             "held_objs": {}, "planner_timing": {"plan": frames(3, 2e4), "held_objs": {}}}]
+             "held_objs": {}, "planner_timing": {"plan": frames(3, 2e4), "held_objs": {}}, "head": torch.ones(6, 2)}]
 
 
 def test_raw_motion_plan_in_model_order():
@@ -105,8 +103,9 @@ def test_raw_motion_plan_in_model_order():
     assert len(raw["segments"]) == len(plan)
     tags = ("arm", "dt", "op_idx", "phase", "gripper")
     for seg, entry in zip(raw["segments"], plan):
-        assert set(seg) == {*tags, "position", "velocity", "acceleration", "planner_timing"}
+        assert set(seg) == {*tags, "position", "velocity", "acceleration", "planner_timing", "head"}
         assert [seg[key] for key in tags] == [entry[key] for key in tags]
+        np.testing.assert_array_equal(seg["head"], entry["head"].numpy())
         pairs = [(seg, entry["plan"])]
         if "planner_timing" in entry:
             pairs.append((seg["planner_timing"], entry["planner_timing"]["plan"]))

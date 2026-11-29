@@ -347,7 +347,7 @@ def run_optimizer(plan, config, optimizer=None, visualizer=None, timer=None) -> 
     from cutamp.utils.timer import TorchTimer
     from cutamp.utils.visualizer import Visualizer
     timer = timer or TorchTimer()
-    _, opt_metrics, _ = (optimizer or make_optimizer(config))(plan, timer, visualizer or Visualizer(config, None))
+    opt_metrics, _ = (optimizer or make_optimizer(config))(plan, timer, visualizer or Visualizer(config, None))
     return opt_metrics, timer
 
 

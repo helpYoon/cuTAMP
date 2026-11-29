@@ -1,6 +1,5 @@
 """Map the T1 planner and frozen controller to one floor/world frame and check state handoffs."""
 
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -8,7 +7,8 @@ import roma
 import torch
 from torch import Tensor
 
-from cutamp.landing_predictor import LandingState, _hold_trace, near_rest, prediction_precision
+from cutamp.landing_predictor import LandingState, _hold_trace, prediction_precision
+from cutamp.motion.floor_wrench import base_axes
 from cutamp.robots.t1 import REAL_LEGS
 
 #: The controller's two head joints, which the planner's model does not have.
@@ -19,22 +19,13 @@ HEAD_JOINTS = ("AAHead_yaw", "Head_pitch")
 class StepStart:
     state: LandingState
     compatible: Tensor
-    diagnostics: dict
     preparation: object | None = None
 
 
 def _angular_axes(angles):
-    """World axes of the planner's serial pitch(Y), roll(X), yaw(Z) joints."""
+    """World axes of the planner's serial pitch(Y), roll(X), yaw(Z) joints, as the columns of ``[..., 3, 3]``."""
     pitch, roll, _ = angles.unbind(-1)
-    zero, cp, sp, cr, sr = torch.zeros_like(roll), pitch.cos(), pitch.sin(), roll.cos(), roll.sin()
-    return torch.stack(
-        (
-            torch.stack((zero, zero + 1, zero), -1),
-            torch.stack((cp, zero, -sp), -1),
-            torch.stack((sp * cr, -sr, cp * cr), -1),
-        ),
-        -1,
-    )
+    return torch.stack(base_axes(pitch, roll), -1)
 
 
 def boundary_errors(current, velocity, expected, expected_velocity):
@@ -130,22 +121,6 @@ class StepStateAdapter:
             dim=-1,
         )
 
-    def _hold_start(self, physical):
-        _, R, _, w, joints, rates = physical
-        previous = joints.new_zeros(len(joints), 2 * joints.shape[-1])
-        raw = torch.cat(
-            (
-                joints - self.predictor.model.home_joints,
-                rates,
-                (R.transpose(-1, -2) @ w.unsqueeze(-1)).squeeze(-1),
-                -R[:, 2, :],
-                previous[:, : joints.shape[-1]],
-            ),
-            dim=-1,
-        )
-        hist = raw[:, None, :].repeat(1, self.predictor.metadata["history_ticks"], 1)
-        return (*physical, previous, hist, joints.new_zeros(len(joints), 8))
-
     @prediction_precision()
     def initialize(self, q, dynamics, qd=None, *, observed=None, world=None, object_poses=None, held=None):
         """Issue state for one gap; caller must honor the per-row compatibility mask.
@@ -161,8 +136,9 @@ class StepStateAdapter:
             raise ValueError("Expected normalized [B,38] seed-3 dynamics")
         physical = self.physical(q, qd)
         preparation = None
+        diagnostics = {}
         if observed is None:
-            full = self._hold_start(physical)
+            full = self.predictor.hold_start(physical)
             initial = LandingState(full, dynamics, "synthetic_hold_issue")
             ticks = torch.full((len(q),), 50, dtype=torch.long, device=q.device)
             full, following, actions = _hold_trace(self.predictor, full, dynamics, ticks, 50)
@@ -189,13 +165,6 @@ class StepStateAdapter:
                     actions,
                 )
                 preparation = HoldPrediction((prepared,), prepared.tracking_ok, initial)
-            peak = torch.stack((following[5][:, -25:].square().mean(-1).sqrt().amax(1),
-                                following[2][:, -25:].norm(dim=-1).amax(1)), dim=-1)
-            diagnostics = {
-                "max_joint_rms": peak[:, 0],
-                "max_root_speed": peak[:, 1],
-                "near_rest": near_rest(peak[:, 0], peak[:, 1]),
-            }
         else:
             state = observed
             if (
@@ -211,21 +180,10 @@ class StepStateAdapter:
                 for v, shape in zip(state.tensors, shapes)
             ):
                 raise ValueError("Observed state is missing named joints, history, clock or delay queue")
-            diagnostics = {}
         _, R, _, w, joints, joint_rates, previous, history, _ = state.tensors
-        actual_obs = torch.cat(
-            (
-                joints - self.predictor.model.home_joints,
-                joint_rates,
-                (R.transpose(-1, -2) @ w.unsqueeze(-1)).squeeze(-1),
-                -R[:, 2, :],
-                previous[:, : len(self.names)],
-            ),
-            -1,
-        )
+        actual_obs = self.predictor.observation(R, w, joints, joint_rates, previous)
         synchronized = (actual_obs - history[:, -1]).abs().amax(-1) < 1.0e-4
         synchronized &= torch.stack([v.reshape(len(q), -1).isfinite().all(-1) for v in state.tensors]).all(0)
-        diagnostics["synchronized_history"] = synchronized
         diagnostics["joint_hard_limit_rad"] = _physical_joint_excess(self.robot, self.names, joints)
         current, velocity = self.planner(state.tensors[:6])
         diagnostics.update(boundary_errors(current, velocity, q, qd))
@@ -248,14 +206,8 @@ class StepStateAdapter:
         if preparation is not None:
             geom = validate_step_geometry(world, self, preparation, object_poses=object_poses, held=held)
             usable = geom["valid"] & applicable & (phase[:, 0] > 0.5) & (phase[:, 2:4] == 0).all(-1)
-            diagnostics.update(
-                preparation_ok=geom["valid"],
-                preparation_frames=preparation.steps[0].valid_ticks.shape[1],
-                preparation_contact_and_drift=preparation.tracking_ok,
-            )
         usable &= synchronized & (diagnostics["joint_hard_limit_rad"] <= 1.0e-6)
-        diagnostics.update(history_source=state.history_source, encoder_context_supported=applicable)
-        return StepStart(state, usable, diagnostics, preparation)
+        return StepStart(state, usable, preparation)
 
 
 @dataclass
@@ -329,14 +281,34 @@ def _moving_head(spheres, p, R, joints, adapter, inds, offset):
 @lru_cache(maxsize=8)
 def _physical_joint_limits(robot, names):
     """The source URDF preserves physical joint ranges before supported-posture limits are applied."""
-    tree = ET.parse(robot.asset_root / "t1_planner.urdf")
-    by_name = {j.get("name"): j.find("limit") for j in tree.getroot().findall("joint")}
-    return tuple((float(by_name[n].get("lower")), float(by_name[n].get("upper"))) for n in names)
+    from cutamp.step_set import hard_joint_limits
+
+    hard = hard_joint_limits(robot)
+    return tuple(hard[n] for n in names)
 
 
 def _physical_joint_excess(robot, names, positions):
     limits = positions.new_tensor(_physical_joint_limits(robot, names))
     return torch.maximum(limits[:, 0] - positions, positions - limits[:, 1]).amax(-1).clamp_min(0.0)
+
+
+def spheres_excluding(kp, names):
+    """``[k]`` int64, ascending: the robot spheres of ``kp`` (a cuRobo kinematics config) on no link of ``names``, by
+    its sphere-to-link map. Materialized once: repeated nonzero or Boolean indexing would wait on the device."""
+    link_ids = kp.link_sphere_idx_map.flatten()
+    mask = torch.ones_like(link_ids, dtype=torch.bool)
+    for name in names:
+        if name in kp.link_name_to_idx_map:
+            mask &= link_ids != kp.link_name_to_idx_map[name]
+    return mask.nonzero().flatten()
+
+
+def payload_body_ids(world, kp, arm):
+    """The robot spheres outside ``arm``'s hand (its tool frame, its hand link and its gripper links): what an object
+    that arm carries is checked against (:func:`spheres_excluding`)."""
+    from cutamp.robots.t1 import GRIPPER_JOINT_NAMES
+
+    return spheres_excluding(kp, (world.tool_frame_for_arm(arm), f"{arm}_hand_link", *GRIPPER_JOINT_NAMES[arm]))
 
 
 @lru_cache(maxsize=8)
@@ -346,9 +318,11 @@ def foot_half_extents(robot):
     return tuple(size * 0.5 for size in _facts(robot)["foot_box"])
 
 
+@torch.no_grad()
 @prediction_precision()
-def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
-    """Fresh, batched, 50-Hz trajectory checks on real achieved whole-body states.
+def validate_step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
+    """Fresh, batched, 50-Hz trajectory checks on real achieved whole-body states: ``{"valid": [B] bool,
+    "penetration": {name: [B] peak over the steps}}``.
 
     `held` maps an arm to (object name, world-tool-frame-relative object pose).
     Check the carried rigid object's geometry against the scene, every other movable
@@ -358,7 +332,7 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
 
     from cutamp.utils.collision import sphere_to_sphere_overlap
     from cutamp.optimization.ik.projection import collision_penetration
-    from cutamp.robots.t1 import GRIPPER_JOINT_NAMES, t1_curobo_cfg
+    from cutamp.robots.t1 import t1_curobo_cfg
     from cutamp.utils.common import transform_spheres
 
     held = dict(held or {})
@@ -368,24 +342,11 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
     B = len(prediction.tracking_ok)
     kp = world.kinematics.kinematics_config
 
-    def excluding(names):
-        # Use the model's actual sphere-to-link map. Materialize the indices once;
-        # repeated nonzero/Boolean indexing would synchronize each trajectory chunk.
-        link_ids = kp.link_sphere_idx_map.flatten()
-        mask = torch.ones_like(link_ids, dtype=torch.bool)
-        for name in names:
-            if name in kp.link_name_to_idx_map:
-                mask &= link_ids != kp.link_name_to_idx_map[name]
-        return mask.nonzero().flatten()
-
     foot_body_ids = {
-        arm: excluding((f"Shank_{arm.title()}", f"Ankle_Cross_{arm.title()}", f"{arm}_foot_link"))
+        arm: spheres_excluding(kp, (f"Shank_{arm.title()}", f"Ankle_Cross_{arm.title()}", f"{arm}_foot_link"))
         for arm in ("left", "right")
     }
-    payload_body_ids = {
-        arm: excluding((world.tool_frame_for_arm(arm), f"{arm}_hand_link", *GRIPPER_JOINT_NAMES[arm]))
-        for arm in held
-    }
+    payload_ids = {arm: payload_body_ids(world, kp, arm) for arm in held}
     head_ids = None
     if "H2" in t1_curobo_cfg(world.model)["robot_cfg"]["kinematics"]["collision_link_names"]:
         head_ids = kp.get_sphere_index_from_link_name("H2").long()
@@ -402,9 +363,9 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
                     kp.link_sphere_idx_map.numel() * sphere_count, sphere_count ** 2)
     validation_chunk = max(1, min(16384, (32 << 20) // max_pairs))
     totals = {}
-    history = []
-    for idx, step in enumerate(prediction.steps):
-        q, qd = adapter.planner(step.trajectory)
+    passed = torch.ones_like(prediction.tracking_ok)
+    for step in prediction.steps:
+        q, _ = adapter.planner(step.trajectory)
         T = q.shape[1]
 
         def at(poses, rows):
@@ -412,24 +373,14 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
             return poses.expand(B, -1, -1)[rows]
 
         peaks = {}
-        held_world = {arm: [] for arm in held}
         moments = []
-        # A cuRobo instance owns writable FK buffers. Give each concurrently differentiated
-        # step its own instance; run one FK per trace before its backward.
-        if torch.is_grad_enabled():
-            from curobo.kinematics import Kinematics
-
-            kin = Kinematics(world.kinematics.config)
-        else:
-            kin = world.kinematics
-        chunk_size = B * T if torch.is_grad_enabled() else validation_chunk
-        for start in range(0, B * T, chunk_size):
-            stop = min(start + chunk_size, B * T)
+        for start in range(0, B * T, validation_chunk):
+            stop = min(start + validation_chunk, B * T)
             rows = torch.arange(start, stop, device=q.device) // T
             frames = slice(start, stop)
             valid = step.valid_ticks.flatten()[frames]
             qpart = q.flatten(0, 1)[frames].contiguous()
-            fk = kin.compute_kinematics(JointState.from_position(qpart))
+            fk = world.kinematics.compute_kinematics(JointState.from_position(qpart))
             if step.side == "HOLD":
                 moments.append(fk.robot_com.reshape(-1, 4)[:, :2].clone())
 
@@ -449,7 +400,6 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
                 if obj.name in carried:
                     arm = carried[obj.name]
                     body_pose = link(world.tool_frame_for_arm(arm)) @ at(held[arm][1], rows)
-                    held_world[arm].append(body_pose)
                 else:
                     body_pose = at(poses[obj.name], rows)
                 boxes[obj.name] = object_box(obj, body_pose)
@@ -461,11 +411,11 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
             for name, arm in carried.items():
                 obj_s = sphere_poses[name]
                 # Only suppress the grasping hand, never the opposite arm or torso.
-                pen["payload_robot_" + arm] = sphere_to_sphere_overlap(obj_s, spheres.index_select(1, payload_body_ids[arm]), 0.0)
+                pen["payload_robot_" + arm] = sphere_to_sphere_overlap(obj_s, spheres.index_select(1, payload_ids[arm]))
                 pen["payload_scene_" + arm] = world.collision_fn(obj_s[:, None].contiguous()).reshape(-1)
                 others = [sp for other, sp in sphere_poses.items() if other != name]
                 if others:
-                    pen["payload_movables_" + arm] = sphere_to_sphere_overlap(obj_s, torch.cat(others, 1), 0.0)
+                    pen["payload_movables_" + arm] = sphere_to_sphere_overlap(obj_s, torch.cat(others, 1))
                 pen["payload_floor_" + arm] = (obj_s[..., 3] - obj_s[..., 2]).amax(1).clamp_min(0)
             # The planner's collision spheres leave out the feet. Use both physical
             # URDF foot boxes at each tick, including the swing over floor objects.
@@ -522,46 +472,8 @@ def _step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
             ok &= p.deadline_ok & p.support_ok & p.hold_ok
         for name, value in peaks.items():
             totals[name] = torch.maximum(totals.get(name, torch.zeros_like(value)), value)
-        history.append(
-            {
-                "position": q,
-                "velocity": qd,
-                "valid_ticks": step.valid_ticks,
-                "valid": ok,
-                "grounded": ground_ok & landed,
-                "peak_penetration": violations,
-                "held_objects": {arm: torch.cat(held_world[arm]).reshape(B, T, 4, 4) for arm in held},
-            }
-        )
-    valid = torch.ones_like(prediction.tracking_ok)
-    for entry in history:
-        valid &= entry["valid"]
-    return {
-        "valid": valid,
-        "steps": history,
-        "penetration": totals,
-        "load_status": "load_unmodeled" if held else "unloaded",
-    }
-
-
-@torch.no_grad()
-def validate_step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
-    return _step_geometry(world, adapter, prediction, object_poses=object_poses, held=held)
-
-
-def sweep_constraint_rows(world, adapter, prediction, object_poses=None, held=None):
-    """Largest measured path violation per particle in the same model/scene as fresh scoring."""
-    if prediction is None or not prediction.steps:
-        return {}
-    peaks = _step_geometry(world, adapter, prediction, object_poses=object_poses, held=held)["penetration"]
-    return sweep_penetration_rows(peaks)
-
-
-def sweep_penetration_rows(peaks):
-    # Each underlying gate must pass. The maximum gives the QP the active
-    # constraint's gradient and keeps the number of full-dynamics VJPs bounded.
-    limits = [(v - 1.0e-6) / (0.05 if k.endswith("_rad") else 0.02) for k, v in peaks.items()]
-    return {"swept_geometry": torch.stack(limits, dim=-1).amax(-1)}
+        passed &= ok
+    return {"valid": passed, "penetration": totals}
 
 
 def model_step_record(adapter, initial, step, command, row=0, *, preparation=None):
