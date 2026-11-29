@@ -114,8 +114,14 @@ def _row_layout(model, arms: tuple[str, ...], n: int, dof: int, device, dtype):
     ``model``'s cspace (the inactive arm stays frozen, so that hand rides with
     the trunk) and each row's tool frame. Cached, since building it is a host-to-device
     copy; never mutate or evict it: a captured CUDA graph keeps reading its
-    addresses."""
-    if not arms or n % len(arms) or not set(arms) <= {"left", "right"}:
+    addresses. No arms (``()``): no hand task, only the base and leg columns move (the arms and waist held)."""
+    if not arms:
+        legs = [i for i, name in enumerate(model.joint_names)
+                if name.startswith("base_j_") or any(k in name for k in ("Hip", "Knee", "Ankle"))]
+        col_mask = torch.zeros(n, dof, dtype=dtype)
+        col_mask[:, legs] = 1.0
+        return col_mask.to(device), torch.zeros(n, dtype=torch.bool, device=device)
+    if n % len(arms) or not set(arms) <= {"left", "right"}:
         raise ValueError(f"{n} rows over arms {arms}: need equal dep blocks, each 'left' or 'right'")
     col_mask = torch.ones(len(arms), dof, dtype=dtype)
     for i, arm in enumerate(arms):
@@ -417,8 +423,9 @@ def _sole_closing_step(state, frames, sole_idx, goals, q, lower, upper, col_mask
     """The step that ends a call, from a pose-only FK ``state`` at ``q``: the 12 sole rows
     against ``goals`` (:func:`_sole_residual_and_jacobian`'s, one stance or a stance per row, with ``lower`` and
     ``upper`` ``[dof]`` or ``[N, dof]``) as level 1, and the hand rows, held where they are, as level 2 in their null
-    space, so the hand does not ride the correction. Each iteration's level 1 holds the soles only to first order, so a
-    saturated last step leaves a second-order drift that nothing else in the call would correct.
+    space, so the hand does not ride the correction (``frames`` ``None``: no hand rows). Each iteration's level 1 holds
+    the soles only to first order, so a saturated last step leaves a second-order drift that nothing else in the call
+    would correct.
 
     No CoM rows (so no autograd). Joints at a limit are frozen, and one re-solve freezes the
     joints the first solve would carry past one; then the step is scaled into the box and the limits as levels
@@ -428,7 +435,9 @@ def _sole_closing_step(state, frames, sole_idx, goals, q, lower, upper, col_mask
     0.95 ms per solve at 2048 rows, captured."""
     f64 = torch.float64
     r_sole, jac_sole = _sole_residual_and_jacobian(state, sole_idx, goals, col_mask)
-    a0, h0 = jac_sole.to(f64), _row_tool_jacobian(state, frames, col_mask, is_left).to(f64)
+    a0 = jac_sole.to(f64)
+    h0 = (_row_tool_jacobian(state, frames, col_mask, is_left).to(f64) if frames is not None
+          else torch.zeros(a0.shape[0], 6, a0.shape[-1], device=q.device, dtype=f64))
     t1 = r_sole.to(f64).unsqueeze(-1)
     eye12 = 1e-6 * torch.eye(12, device=q.device, dtype=f64)
     eye6 = GN_DAMPING * torch.eye(6, device=q.device, dtype=f64)
@@ -609,12 +618,14 @@ def stance_sole_goals(stances: torch.Tensor) -> torch.Tensor:
 def gn_project_balanced(
     world,
     q_full: torch.Tensor,
-    world_from_ee: torch.Tensor,
+    world_from_ee: torch.Tensor | None,
     arms: str | Sequence[str],
     stances: torch.Tensor,
     iters: int = GN_ITERS,
     movables: Optional[torch.Tensor] = None,
     collision: bool = True,
+    sole_goals: torch.Tensor | None = None,
+    balance: bool = True,
 ) -> torch.Tensor:
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
@@ -670,6 +681,11 @@ def gn_project_balanced(
     ``len(arms)`` equal dep-major blocks, block ``i`` on ``arms[i]``'s tool
     frame, with the other arm's columns frozen, so that hand rides with the trunk.
 
+    For the step set's builder (:mod:`cutamp.step_set`), which solves stances alone: ``world_from_ee`` ``None`` with
+    ``arms`` ``()`` is no hand target (level 2 empty; only the base and leg columns move), ``sole_goals``
+    (``[N, 2, 4, 4]``) puts the soles on these frames instead of the stance's planted ones (its lifted sole), and
+    ``balance=False`` drops the CoM rows (its sets without a balance test).
+
     Returns ``[N, dof]`` projected joint positions, clamped to the joint
     limits. Convergence is NOT guaranteed.
     """
@@ -679,18 +695,27 @@ def gn_project_balanced(
 
     N = q_full.shape[0]
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
+    hand = world_from_ee is not None
     kin, frames, joint_names, q, lower, upper, col_mask, is_left = _setup(world, q_full, arms)
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in world.model.sole_frames)
     upright = (joint_names.index("base_j_pitch"), joint_names.index("base_j_roll"))
     with torch.no_grad():
         heading = stance_heading(stances[..., 2])
-        goals = stance_sole_goals(stances)
+        goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
         lower, upper = stance_joint_limits(stances, lower, upper)
         centroid = physical_support_centroid(stances, world.model.sole_box)
+        if not hand:
+            r = torch.zeros(N, 6, device=q.device, dtype=q.dtype)
+            jac = torch.zeros(N, 6, q.shape[1], device=q.device, dtype=q.dtype)
+        if not balance:  # one plane with no bound: level 1 never holds a CoM row
+            no_region = (torch.zeros(N, 1, 2, device=q.device, dtype=q.dtype),
+                         torch.full((N, 1), float("inf"), device=q.device, dtype=q.dtype), centroid)
 
     def region_at(q_now):
         """The functional stability region of each row at its present hip height: its planes, with +inf on the
         ones that are not sides, and its centre."""
+        if not balance:
+            return no_region
         with torch.no_grad():
             normals, bounds = functional_region_planes(stances, world.model.sole_box,
                                                        hip_height_percent(world.model, q_now))
@@ -717,7 +742,8 @@ def gn_project_balanced(
             region = region_at(q)
             jac_com = torch.stack([jcx, jcy], dim=1) * col_mask.unsqueeze(1)    # [N, 2, dof]
             com = com_g.detach()
-            r, jac = _pose_residual_and_jacobian(state, frames, world_from_ee, col_mask, is_left)
+            if hand:
+                r, jac = _pose_residual_and_jacobian(state, frames, world_from_ee, col_mask, is_left)
             r_sole, jac_sole = _sole_residual_and_jacobian(state, sole_idx, goals, col_mask)
             coll = (pen_g.detach().unsqueeze(-1), (jpen * col_mask).unsqueeze(1)) if collision else None
             # Levels 3 and 4 run beside the collision row, whose contact tests below them need, and not on the last
@@ -737,6 +763,6 @@ def gn_project_balanced(
 
     with torch.no_grad():
         state = kin.compute_kinematics(JointState.from_position(q, joint_names=joint_names))
-        q = (q + _sole_closing_step(state, frames, sole_idx, goals, q, lower, upper, col_mask,
+        q = (q + _sole_closing_step(state, frames if hand else None, sole_idx, goals, q, lower, upper, col_mask,
                                     is_left)).clamp(lower, upper)
     return q.detach()

@@ -7,18 +7,20 @@ files: the sole box and the foot box from ``t1_planner.urdf``, the home width an
 the limits from cuRobo. :func:`step_set_fingerprint` hashes those files; :func:`load_step_set` refuses an asset built
 from other ones.
 
-Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). A damped Gauss-Newton on weighted
-rows with an active set on the joint limits solves a stance: both soles on their targets, the centre of mass inside the
-support region (:func:`~cutamp.optimization.objective.balance._region_halfplanes`, keyframe), no overlap of the legs, foot boxes and
-floor; small-weight rows choose among the solutions. A cell is in a set only when a configuration found passes
-:func:`_check`, which recomputes every condition from forward kinematics (an existence proof). The sets: ``planner``
+Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). The planner's own IK, the
+balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) with no hand target, solves a
+stance: both soles on their targets, the centre of mass inside the planner's functional stability region (at the
+posture's hip height), out of collision with itself and the floor. A cell is in a set only when a configuration found
+passes :func:`_check`, which recomputes every condition from forward kinematics (an existence proof): the soles within
+``TOL_POS`` and ``TOL_ROT``, the limits, the CoM in the functional region, no overlap of the legs, foot boxes and floor.
+The sets: ``planner``
 (the full test) and ``lift25`` (the left sole flat 2.5 cm up, no centre-of-mass test). The kinematic set K is the cells in
 both and in the piece of the lifted set that holds home.
 """
 
 import hashlib
-import math
 import time
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
@@ -30,11 +32,12 @@ from curobo.config_io import load_yaml
 from curobo.kinematics import Kinematics
 from curobo.types import JointState
 
-from cutamp.optimization.objective.balance import COM_DYNAMIC_RESERVE, COM_SAFETY_MARGIN, LOAD_GUARD_A
-from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
+from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
+from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
-from cutamp.robots.t1 import REAL_LEGS, T1Model, get_t1_kinematics, t1_curobo_cfg
-from cutamp.stance import STEP_LIFT
+from cutamp.robots.t1 import (
+    REAL_LEGS, TOOL_FRAME_FOR_ARM, T1Model, get_t1_kinematics, hip_height_percent, t1_curobo_cfg)
+from cutamp.stance import STEP_LIFT, stance_joint_limits
 from cutamp.utils.common import action_4dof_to_mat4x4, strict_fp32
 
 DEFAULT_STEP_SET = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "step_set.npz"
@@ -43,12 +46,6 @@ DEFAULT_STEP_SET = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "s
 RHO = REAL_LEGS.sole_box[0] / 2
 #: Tolerances of the exact test, tighter than the planner's sole tolerance (balance.SOLE_POS_TOL / ROT_TOL).
 TOL_POS, TOL_ROT, TOL_PEN = 5e-4, 2e-3, 1e-6
-#: Weights of the small rows, which choose among the solutions.
-W_SOFT = dict(centre=0.05, upright=0.05, yaw=0.02, z=0.01, posture=0.003)
-# _solve's settings: the last _POLISH iterations run the soft rows at a hundredth; the support rows hold the CoM _COM_IN m
-# inside an edge and the collision row _COLL_MARGIN m clear; a step moves no joint more than _STEP_CLAMP rad; _DAMPING
-# is the base damping of each solve.
-_POLISH, _COM_IN, _COLL_MARGIN, _STEP_CLAMP, _DAMPING = 12, 0.003, 0.003, 0.2, 1e-5
 
 
 class StepSetMismatch(ValueError):
@@ -130,8 +127,8 @@ def _stance_world(c, mid_x, lift=0.0):
 
 # ------------------------------------------------------------------------------------------------------ the solver
 class _Legs:
-    """The planner's model with Jacobians: the solver's state. Arms and Waist stay at the model's home; the 6 base joints
-    and the leg joints are solved."""
+    """The builder's state: the planner's model with Jacobians, the exact test's sphere pairs and foot boxes, and the
+    start postures. Arms and Waist stay at the model's home; the 6 base joints and the leg joints are solved."""
 
     def __init__(self, model: T1Model, kinematics: Kinematics):
         self.model, self.kin = model, kinematics
@@ -210,171 +207,21 @@ class _Legs:
             q[:, self.i["base_j_z"]] = z
         return q
 
-    def regions(self, L, R, planes: int = 32):
-        """Keyframe support planes (n [N, planes, 2], b [N, planes]) of the stances whose soles are L, R [N, 4]
-        (x, y, z, yaw), padded to ``planes`` rows by repeating the first: the facets of the region the planner's confs are
-        held to (the study's construction, which :func:`~cutamp.optimization.objective.balance._region_halfplanes` shares its zero set
-        with): the hull of the load-guard points S_a and the hull of both soles, shrunk by COM_SAFETY_MARGIN, then every
-        plane by COM_DYNAMIC_RESERVE."""
-        N = len(L)
-        n_out, b_out = np.zeros((N, planes, 2)), np.zeros((N, planes))
-        sole = self.facts["sole_box"]
-        loc = np.array([[sx * sole[0] / 2, sy * sole[1] / 2] for sx in (-1, 1) for sy in (-1, 1)])
 
-        def rect(x, y, th):
-            c, s = math.cos(th), math.sin(th)
-            return loc @ np.array([[c, s], [-s, c]]) + np.array([x, y])
-
-        a = LOAD_GUARD_A
-        for k in range(N):
-            FA, FB = rect(L[k, 0], L[k, 1], L[k, 3]), rect(R[k, 0], R[k, 1], R[k, 3])
-            Sa = np.array([lam * p + (1 - lam) * q for lam in (a, 1 - a) for p in FA for q in FB])
-            n1, b1 = _hull_halfplanes(Sa)
-            n2, b2 = _hull_halfplanes(np.vstack([FA, FB]))
-            n, b = np.vstack([n1, n2]), np.concatenate([b1, b2 - COM_SAFETY_MARGIN]) - COM_DYNAMIC_RESERVE
-            if len(n) > planes:
-                raise ValueError(len(n))
-            pad = planes - len(n)
-            n_out[k], b_out[k] = np.vstack([n, np.repeat(n[:1], pad, 0)]), np.concatenate([b, np.repeat(b[:1], pad)])
-        return torch.tensor(n_out, dtype=torch.float32, device=self.dev), torch.tensor(
-            b_out, dtype=torch.float32, device=self.dev
-        )
+def _floor(spheres):
+    """``[N]``: the summed depth of the spheres ``[N, 1, S, 4]`` below the floor z = 0."""
+    return torch.relu(spheres[..., 3] - spheres[..., 2]).sum(-1).reshape(-1)
 
 
-def _hull_halfplanes(pts):
-    """Outward unit normals n [m, 2] and offsets b [m] of the convex hull of ``pts`` (monotone chain): inside is n . x <= b."""
-    P = sorted(set(map(tuple, np.round(np.asarray(pts, float), 12))))
-
-    def cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lo, up = [], []
-    for p in P:
-        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 1e-15:
-            lo.pop()
-        lo.append(p)
-    for p in reversed(P):
-        while len(up) >= 2 and cross(up[-2], up[-1], p) <= 1e-15:
-            up.pop()
-        up.append(p)
-    H = np.array(lo[:-1] + up[:-1])  # counter-clockwise
-    E = np.roll(H, -1, axis=0) - H
-    n = np.stack([E[:, 1], -E[:, 0]], 1)
-    n = n / np.linalg.norm(n, axis=1, keepdims=True)
-    return n, (n * H).sum(1)
-
-
-def _solve(
-    rb,
-    q0,
-    TL,
-    TR,
-    hp_n,
-    hp_b,
-    iters,
-    use_com=True,
-    use_coll=True,
-    lim=None,
-):
-    """Damped Gauss-Newton with a joint-limit active set, from q0 [N, dof]. TL, TR [N, 4, 4] sole targets; hp_n [N, P, 2],
-    hp_b [N, P] the support region (world frame). Rows of weight 1: both soles on their targets, the two most violated
-    support edges, no overlap. The small rows choose among the solutions; the last ``polish`` iterations run them at a
-    hundredth, so the hard rows close (_POLISH, _COM_IN, _COLL_MARGIN, _STEP_CLAMP, _DAMPING). Returns q [N, dof]."""
-    d, N, f64 = rb.dev, q0.shape[0], torch.float64
-    lo, hi = rb.lim if lim is None else lim
-    F, nF = rb.free_t, len(rb.free)
-    lo_f, hi_f = lo[F].to(f64), hi[F].to(f64)
-    q = q0.clone()
-    q[:, F] = torch.minimum(torch.maximum(q[:, F], lo[F]), hi[F])
-    ipitch, iroll, iyaw, iz = (
-        rb.free.index(rb.i[n]) for n in ("base_j_pitch", "base_j_roll", "base_j_yaw", "base_j_z")
-    )
-    leg_cols = [k for k, i in enumerate(rb.free) if not rb.names[i].startswith("base_j_")]
-    home_f = rb.home[F].to(f64)
-    z_ref = float(rb.home[rb.i["base_j_z"]])
-    eyeF = torch.eye(nF, device=d, dtype=f64)
-    for it in range(iters):
-        sc = 1.0 if it < iters - _POLISH else 0.01
-        qg = q.detach().requires_grad_(True)
-        with torch.enable_grad():
-            st = rb.fk(qg)
-            com = st.robot_com[..., :3].reshape(N, 3)[:, :2]
-            jcx = torch.autograd.grad(com[:, 0].sum(), qg, retain_graph=True)[0].clone()
-            jcy = torch.autograd.grad(com[:, 1].sum(), qg, retain_graph=use_coll)[0].clone()
-            if use_coll:
-                pen = rb.penetration(st.robot_spheres.reshape(N, -1, 4), TL, TR)
-                jpen = torch.autograd.grad(pen.sum(), qg)[0].clone()
-        with torch.no_grad():
-            com = com.detach().to(f64)
-            jc = torch.stack([jcx, jcy], 1)[:, :, F].to(f64)
-            r_sole, j_sole = _sole_residual_and_jacobian(st, rb.sole_idx, torch.stack([TL, TR], 1), torch.ones_like(q))
-            r_sole, j_sole = r_sole.to(f64), j_sole[:, :, F].to(f64)
-            rows_J, rows_r = [j_sole], [r_sole]
-            if use_com and hp_n is not None:
-                hn = hp_n.to(f64)
-                viol = torch.einsum("npk,nk->np", hn, com) - hp_b.to(f64)  # > 0 outside
-                # the two most violated distinct edges (a second plane with the first's normal is masked)
-                v1, k1 = viol.max(-1)
-                n1 = hn.gather(1, k1.view(N, 1, 1).expand(N, 1, 2)).squeeze(1)
-                same = (hn * n1.unsqueeze(1)).sum(-1) > 1 - 1e-9
-                v2, k2 = viol.masked_fill(same, -1e9).max(-1)
-                n2 = hn.gather(1, k2.view(N, 1, 1).expand(N, 1, 2)).squeeze(1)
-                for v, n in ((v1, n1), (v2, n2)):
-                    act = (v > -_COM_IN).to(f64)
-                    rows_J.append((torch.einsum("nk,nkf->nf", n, jc) * act.unsqueeze(-1)).unsqueeze(1))
-                    rows_r.append(((-_COM_IN - v) * act).unsqueeze(-1))
-            if use_coll:
-                act = (pen > 0).to(f64)
-                rows_J.append((jpen[:, F].to(f64) * act.unsqueeze(-1)).unsqueeze(1))
-                rows_r.append(((-_COLL_MARGIN - pen.to(f64)) * act).unsqueeze(-1))
-            qf = q[:, F].to(f64)
-            cxy = torch.zeros(N, 2, device=d, dtype=f64)
-            cxy[:, 0] = rb.facts["mid_x"]
-            rows_J.append(jc * (sc * W_SOFT["centre"]))
-            rows_r.append((cxy - com) * (sc * W_SOFT["centre"]))
-            for col, tgt, w in (
-                (ipitch, 0.0, W_SOFT["upright"]),
-                (iroll, 0.0, W_SOFT["upright"]),
-                (iyaw, 0.0, W_SOFT["yaw"]),
-                (iz, z_ref, W_SOFT["z"]),
-            ):
-                J = torch.zeros(N, 1, nF, device=d, dtype=f64)
-                J[:, 0, col] = sc * w
-                rows_J.append(J)
-                rows_r.append(((tgt - qf[:, col]) * sc * w).unsqueeze(-1))
-            Jp = torch.zeros(N, len(leg_cols), nF, device=d, dtype=f64)
-            for k, col in enumerate(leg_cols):
-                Jp[:, k, col] = sc * W_SOFT["posture"]
-            rows_J.append(Jp)
-            rows_r.append((home_f[leg_cols] - qf[:, leg_cols]) * sc * W_SOFT["posture"])
-            J, r = torch.cat(rows_J, 1), torch.cat(rows_r, 1)
-            lam = _DAMPING + 0.1 * (r_sole * r_sole).sum(-1)
-            # active set on the joint limits: a joint whose step would cross a limit moves exactly onto it and its
-            # column leaves the solve
-            free = torch.ones(N, nF, device=d, dtype=f64)
-            fixed = torch.zeros(N, nF, device=d, dtype=f64)
-            for _ in range(3):
-                Jm = J * free.unsqueeze(1)
-                rr = r - torch.einsum("nrf,nf->nr", J, fixed)
-                H = Jm.transpose(1, 2) @ Jm + lam.view(N, 1, 1) * eyeF + torch.diag_embed(1.0 - free)
-                g = torch.einsum("nrf,nr->nf", Jm, rr)
-                dq = torch.linalg.solve(H, g.unsqueeze(-1)).squeeze(-1) * free
-                step = dq + fixed
-                s = (_STEP_CLAMP / step.abs().amax(-1, keepdim=True).clamp_min(1e-12)).clamp(max=1.0)
-                step = step * s
-                new = qf + step
-                over, under = new > hi_f, new < lo_f
-                cross = (over | under) & (free > 0)
-                fixed = torch.where(cross, torch.where(over, hi_f - qf, lo_f - qf), fixed)
-                free = free * (~cross)
-            new = torch.minimum(torch.maximum(qf + step, lo_f), hi_f)
-            q = q.clone()
-            q[:, F] = new.to(q.dtype)
-    return q.detach()
+def _world(rb, lim):
+    """What :func:`gn_project_balanced` reads of a planner world, for the builder: the model, its kinematics, the joint
+    limits ``lim`` ``[2, dof]`` and an empty scene with a floor (:func:`_floor`)."""
+    return SimpleNamespace(model=rb.model, kinematics=rb.kin, kinematics_jac=rb.kin, joint_limits=lim,
+                           collision_fn=_floor, tool_frame_for_arm=TOOL_FRAME_FOR_ARM.__getitem__)
 
 
 @torch.no_grad()
-def _check(rb, q, TL, TR, hp_n=None, hp_b=None, use_coll=True, lim=None):
+def _check(rb, q, TL, TR, stance=None, use_coll=True, lim=None):
     """The exact test of one configuration per row, from forward kinematics: ``(soles, limits, com, collision)`` ok [N]."""
     N = q.shape[0]
     lo, hi = rb.lim if lim is None else lim
@@ -384,8 +231,9 @@ def _check(rb, q, TL, TR, hp_n=None, hp_b=None, use_coll=True, lim=None):
     F = rb.free_t
     lim_ok = torch.maximum(q[:, F] - hi[F], lo[F] - q[:, F]).amax(-1) <= 1e-6
     com = st.robot_com[..., :3].reshape(N, 3)
-    if hp_n is not None:
-        com_ok = (torch.einsum("npk,nk->np", hp_n.double(), com[:, :2].double()) - hp_b.double()).amax(-1) <= 0
+    if stance is not None:  # the functional stability region at the posture's hip height
+        n, b = functional_region_planes(stance, rb.facts["sole_box"], hip_height_percent(rb.model, q.double()))
+        com_ok = margin_from_support_planes(com[:, :2].double(), n, b) >= 0
     else:
         com_ok = torch.ones(N, dtype=torch.bool, device=q.device)
     coll_ok = (
@@ -397,14 +245,18 @@ def _check(rb, q, TL, TR, hp_n=None, hp_b=None, use_coll=True, lim=None):
 
 
 def _try(rb, cells, q0, use_com, lift, iters, use_coll=True, lim=None):
-    """Solve ``cells`` [N, 3] numpy from ``q0`` [N, dof]; returns (pass [N] bool tensor, q [N, dof])."""
+    """Solve ``cells`` [N, 3] numpy from ``q0`` [N, dof] with the planner's IK and no hand target (the CoM rows only with
+    ``use_com``, the left sole ``lift`` m up); returns (pass [N] bool tensor, q [N, dof])."""
     d = rb.dev
+    lim = rb.lim if lim is None else lim
     L, R = _stance_world(cells, rb.facts["mid_x"], lift=lift)
     TL, TR = (action_4dof_to_mat4x4(torch.as_tensor(p, dtype=torch.float64)).to(d, torch.float32) for p in (L, R))
-    hn, hb = rb.regions(L, R) if use_com else (None, None)
-    q = _solve(rb, q0, TL, TR, hn, hb, iters=iters, use_com=use_com, use_coll=use_coll, lim=lim)
-    soles, lim_ok, com_ok, coll_ok = _check(rb, q, TL, TR, hn, hb, use_coll=use_coll, lim=lim)
-    return soles & lim_ok & coll_ok & (com_ok if use_com else True), q
+    stance = torch.as_tensor(np.stack([L[:, [0, 1, 3]], R[:, [0, 1, 3]]], 1), dtype=torch.float64, device=d)
+    q0 = q0.clamp(*stance_joint_limits(stance.float(), *lim))  # the projection starts inside its limits
+    q = gn_project_balanced(_world(rb, lim), q0, None, (), stance.float(), iters=iters, collision=use_coll,
+                            sole_goals=torch.stack([TL, TR], 1), balance=use_com)
+    soles, lim_ok, com_ok, coll_ok = _check(rb, q, TL, TR, stance if use_com else None, use_coll=use_coll, lim=lim)
+    return soles & lim_ok & coll_ok & com_ok, q
 
 
 _STARTS = ("home", "squat1", "squat2", "squat3")
