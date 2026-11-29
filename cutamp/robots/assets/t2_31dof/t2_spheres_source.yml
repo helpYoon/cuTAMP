@@ -1,0 +1,10 @@
+# The T2's collision spheres, hand-kept: the only file a person writes spheres in. It holds the midline links and the
+# left-side links; build_planner_model.py mirrors each left link onto its right link and writes t2_31dof_spheres.yml.
+# Centres and radii are in metres, in the link's own frame. Each link's comment says where its spheres came from:
+# "fitter" (cuRobo's sphere fitter, sphere_tools.py draft) or "hand" (placed by hand from the picture).
+collision_spheres: {}
+# Link pairs to skip in self-collision beyond the generator's own rules (a link and the nearest sphere-holding link
+# above it, two links of one hand, a held object and its hand). Each needs a reason:
+#   - {a: trunk, b: left_shoulder_roll_link, why: "..."}
+# An entry also covers its left-right twin.
+self_collision_extra_ignore: []
