@@ -5,7 +5,7 @@ import torch
 from curobo.types import JointState
 from torch import Tensor
 
-from cutamp.stance import UNIT_M, UNIT_RAD, stance_heading
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD, stance_heading
 from cutamp.optimization.loop.step_refresh import NUDGE
 
 GROWTH = 2.0  # a violated requirement's weight at each refresh

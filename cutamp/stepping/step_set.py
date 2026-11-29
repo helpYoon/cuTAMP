@@ -37,10 +37,10 @@ from cutamp.optimization.objective.balance import functional_region_planes, marg
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.t1 import REAL_LEGS, TOOL_FRAME_FOR_ARM, T1Model, get_t1_kinematics, hip_height_percent
-from cutamp.stance import STEP_LIFT, stance_joint_limits
+from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
 from cutamp.utils.common import action_4dof_to_mat4x4, strict_fp32
 
-DEFAULT_STEP_SET = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "step_set.npz"
+DEFAULT_STEP_SET = Path(__file__).parents[1] / "robots" / "assets" / "t1_29dof" / "step_set.npz"
 
 #: m per rad: a yaw change counted as travel of the sole's toe; a robot fact (the sole's half length).
 RHO = REAL_LEGS.sole_box[0] / 2
@@ -238,7 +238,7 @@ def _search_set(
         # Autograd retains one 3-D offset per pose and active sphere pair. With the full T1
         # geometry, 2,048 poses already give nearly seven million offsets per solver iteration.
         chunk = min(chunk, 2048)
-    from cutamp.step_bound import sole_gap  # step_bound imports this module
+    from cutamp.stepping.step_bound import sole_gap  # step_bound imports this module
 
     gap = sole_gap(torch.as_tensor(cells, dtype=torch.float64)).numpy()
     dom_idx = np.flatnonzero((gap > 0) if domain is None else ((gap > 0) & domain.ravel()))

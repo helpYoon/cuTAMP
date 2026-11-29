@@ -5,8 +5,8 @@ from dataclasses import fields
 import pytest
 import torch
 
-from cutamp import landing_predictor as lp
-from cutamp.landing_predictor import LANDING_BUNDLE
+from cutamp.stepping import landing_predictor as lp
+from cutamp.stepping.landing_predictor import LANDING_BUNDLE
 from cutamp.tests.conftest import needs_cuda
 
 

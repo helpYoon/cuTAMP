@@ -33,7 +33,7 @@ from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_vo
 from cutamp.utils.common import mat4x4_to_grasp_7dof, strict_fp32, transform_spheres
 
 if TYPE_CHECKING:
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.task_planning import PlanSkeleton
 
 _log = logging.getLogger(__name__)

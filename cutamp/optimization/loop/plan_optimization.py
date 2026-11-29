@@ -14,15 +14,15 @@ from cutamp.optimization.ik import held
 from cutamp.optimization.objective.balance import hand_poses, physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
 from cutamp.optimization.ik.projection import GN_ITERS, gn_project_balanced
-from cutamp.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
+from cutamp.stepping.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
 from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
 from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
 from cutamp.sampling.plan import sample_plan
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
-from cutamp.stance import STEP_TRAVEL, UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
-from cutamp.step_bound import planner_step_bound, travel
+from cutamp.stepping.stance import STEP_TRAVEL, UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
+from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.optimization.objective.step_costs import (
     GROWTH,
     WEIGHT_CAP,
@@ -37,7 +37,7 @@ from cutamp.optimization.objective.step_costs import (
 from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import StandIn, _each, command_rows, refresh_gap
 from cutamp.sampling.steps import NoStartingPath
-from cutamp.step_validation import StepStateAdapter, validate_step_geometry
+from cutamp.stepping.step_validation import StepStateAdapter, validate_step_geometry
 from cutamp.domain.constraints import StepCommand, StepTests
 from cutamp.utils.common import check_deadline
 

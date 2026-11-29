@@ -8,7 +8,7 @@ from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
 
 @needs_cuda
 def test_site_kinematics_are_dedicated():
-    from cutamp.tamp_world import FK_SITES
+    from cutamp.problem.tamp_world import FK_SITES
     world = make_blocks_t1_world()
     kins = [world.site_kinematics(s) for s in FK_SITES]
     assert len({id(k) for k in (*kins, world.kinematics, world.kinematics_jac)}) == len(FK_SITES) + 2 == 6

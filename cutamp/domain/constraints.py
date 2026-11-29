@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 from cutamp.task_planning.tamp_structs import Constraint
 
@@ -46,7 +48,7 @@ class StepCommand(Constraint):
 class StepTests(Constraint):
     """The step the world model predicts passes its tests: it lands, the landing posture is supported on the pair of
     soles it reaches, and the soles clear each other and the scene on the way
-    (``cutamp.step_validation``; read at each refresh, pass or fail per particle)."""
+    (``cutamp.stepping.step_validation``; read at each refresh, pass or fail per particle)."""
 
     def __init__(self, q_stand, q_land, sole_l, sole_r):
         super().__init__(q_stand, q_land, sole_l, sole_r)

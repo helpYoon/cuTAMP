@@ -14,10 +14,10 @@ from pathlib import Path
 import torch
 from torch import Tensor
 
-from cutamp.stance import abs_pose
+from cutamp.stepping.stance import abs_pose
 
 #: The frozen step controller and world model the planner loads (models/t1_landing/README.md).
-LANDING_BUNDLE = Path(__file__).resolve().parents[1] / "models" / "t1_landing" / "landing-seed3.pt"
+LANDING_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt"
 
 
 def nominal_landing_dynamics(like, batch_size, lag):

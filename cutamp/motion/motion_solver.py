@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """Motion-plan solver for cuTAMP under cuRobo's single MotionPlanner.
 
@@ -43,10 +45,10 @@ from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
-from cutamp.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
+from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, TOOL_FRAME_FOR_ARM, get_t1_motion_planner
-from cutamp.tamp_world import TAMPWorld
+from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     Particles,
     action_4dof_to_mat4x4,
@@ -515,7 +517,7 @@ def solve_curobo(
         dt = step_motion.direct_dt
 
         def checked(path):
-            from cutamp.step_validation import boundary_errors, compatible_boundary
+            from cutamp.stepping.step_validation import boundary_errors, compatible_boundary
 
             accepted, stats, fast = _supported_segment_gate(world, path, dt, stance)
             start = _model_frames(world, accepted)

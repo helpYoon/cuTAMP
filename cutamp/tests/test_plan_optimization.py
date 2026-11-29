@@ -8,7 +8,7 @@ from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.tamp_world import FK_SITES
+from cutamp.problem.tamp_world import FK_SITES
 
 
 def test_a_retract_locks_only_its_idle_arm():
@@ -184,7 +184,7 @@ def test_the_balance_cost_reads_each_postures_functional_region(stepped_call):
 @needs_cuda
 def test_the_preferences_in_the_loss(stepped_call):
     from cutamp.optimization.objective.balance import physical_support_centroid
-    from cutamp.stance import UNIT_M, UNIT_RAD
+    from cutamp.stepping.stance import UNIT_M, UNIT_RAD
     from cutamp.optimization.objective.step_costs import forward_lean, joint_effort, plan_rank, plan_score, side_lean
     plan = make_plan(stepped_call)
     p, world = plan.particles, plan.world
@@ -429,7 +429,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
     surface, measured by putting the posture back on the hand target of a moved placement: its x, y and z move the
     hand's position rows, its yaw the rotation rows too. Measured only on the rows where neither measuring move clamps
     a joint onto a limit: there the slope is one-sided, and put_back's J leaves a joint free until it sits on one."""
-    from cutamp.stance import stance_joint_limits
+    from cutamp.stepping.stance import stance_joint_limits
     plan = make_plan(stepped_call)
     p = plan.particles
     op = plan.groups[1][1]
@@ -500,7 +500,7 @@ def test_the_hand_and_feet_rows_leave_the_loss(stepped_call):
 
 @needs_cuda
 def test_the_loss_weighs_each_requirement_per_particle(stepped_call):
-    from cutamp.stance import UNIT_M
+    from cutamp.stepping.stance import UNIT_M
     plan = make_plan(stepped_call)
     p = plan.particles
     with torch.no_grad():
@@ -845,7 +845,7 @@ def test_the_recordings_guard_covers_what_the_cost_runs_and_reads(stepped_call, 
                                    "a kept J the put-back writes"])
 def test_a_moved_address_stops_the_stepped_plans_replay(stepped_call, monkeypatch, moved):
     """The guard reads the plan's own list at every replay: whatever the recorded step reads must be where it was."""
-    from cutamp.cuda_graphs import CapturedGraph
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     replay, replays = CapturedGraph.replay, []
 
     def spy(self):
@@ -872,7 +872,7 @@ def test_a_moved_address_stops_the_stepped_plans_replay(stepped_call, monkeypatc
 @needs_cuda
 def test_a_replay_that_is_not_judged_leaves_the_record_alone(stepped_call, monkeypatch):
     """The recorded step takes the record at every replay; the flag the loop sets decides whether it keeps anything."""
-    from cutamp.cuda_graphs import CapturedGraph
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     replay, changed = CapturedGraph.replay, []
 
     def spy(self):
@@ -917,7 +917,7 @@ def test_every_replay_puts_the_postures_back_as_the_eager_put_back_does(stepped_
     """The recorded step's own put-back against :meth:`put_back` run eagerly on copies, bit for bit, across two
     refreshes: the postures, each kept ``J`` and the count of capped rows. (Its scalars and the gradients after the
     hand-on are compared by ``test_a_stepped_plans_recorded_step_equals_the_eager_one``.)"""
-    from cutamp.cuda_graphs import CapturedGraph
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     from cutamp.tests.conftest import assert_bitwise
     replay, compared = CapturedGraph.replay, []
 
@@ -963,7 +963,7 @@ def test_the_loops_step_hands_the_gradients_on_before_the_update(stepped_call, m
 def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_rows(stepped_call, monkeypatch):
     """The loop's last refresh (after it no command moves): the same verdict, landings and check values as a full
     refresh, from the particles' own rows only, the slopes left as they were."""
-    from cutamp.landing_predictor import LandingPredictor
+    from cutamp.stepping.landing_predictor import LandingPredictor
 
     full, plain = make_plan(stepped_call), make_plan(stepped_call)
     for plan in (full, plain):

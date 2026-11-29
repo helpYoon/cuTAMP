@@ -56,7 +56,7 @@ def _cup_world():
     from curobo.types import DeviceCfg
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
     from cutamp.robots import REAL_LEGS, load_t1_container
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.problem.tamp_world import TAMPWorld
     env = raise_surface_height(load_env(resolve_env_path("cup_t1")), 0.5)
     block = next(o for o in load_env(resolve_env_path("blocks_t1")).movables if o.name == "block3")
     env.movables.append(block)

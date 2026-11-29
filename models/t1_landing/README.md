@@ -1,7 +1,7 @@
 # T1 step model
 
 The learned step model the planner uses.
-cuTAMP loads it from `cutamp.landing_predictor` (`LANDING_BUNDLE`).
+cuTAMP loads it from `cutamp.stepping.landing_predictor` (`LANDING_BUNDLE`).
 
 | File | What it is |
 | --- | --- |

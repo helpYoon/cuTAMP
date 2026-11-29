@@ -6,7 +6,7 @@ python -B -m cutamp.scripts.build_step_set [--out PATH]
 import argparse
 import time
 
-from cutamp.step_set import DEFAULT_STEP_SET, build_step_set
+from cutamp.stepping.step_set import DEFAULT_STEP_SET, build_step_set
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)

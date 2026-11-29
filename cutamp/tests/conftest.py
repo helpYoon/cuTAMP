@@ -146,11 +146,12 @@ def make_blocks_t1_world():
     if not HAS_GRASPGENX:
         pytest.skip(_NO_GRASPGENX)
     from curobo.types import DeviceCfg
+
     from cutamp.config import TAMPConfiguration
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.sampling.grasps import grasp_sets
     from cutamp.robots import load_t1_container
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.sampling.grasps import grasp_sets
     dc = DeviceCfg()
     env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
     robot = load_t1_container(REAL_LEGS, dc)
@@ -196,8 +197,7 @@ def real_world(_real_world_slot):
 @functools.cache
 def landing_predictor():
     """The trained landing predictor the planner loads (``LANDING_BUNDLE``), loaded once per process."""
-    from cutamp.landing_predictor import LANDING_BUNDLE
-    from cutamp.landing_predictor import LandingPredictor
+    from cutamp.stepping.landing_predictor import LANDING_BUNDLE, LandingPredictor
     return LandingPredictor(LANDING_BUNDLE)
 
 
@@ -469,8 +469,8 @@ def install_step_replay_spy(monkeypatch) -> list:
     """Check every G_step replay against its eager twin, at float32 tolerance (``F32_RTOL``, ``F32_ATOL``) (:func:`twin_body`), run first. Returns one
     list of compared replay indices per G_step graph, in capture order. Holds graphs weakly, so a release
     still frees them."""
-    from cutamp.cuda_graphs import CapturedGraph
     from cutamp.optimization.loop.adam_loop import _StepBody
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 
     orig, replays, of_graph = CapturedGraph.replay, [], weakref.WeakKeyDictionary()
 
@@ -519,7 +519,7 @@ def soles_on_stance(world, state, pos_tol: float, rot_tol: float) -> torch.Tenso
 def as_commanded(orders, incoming, commands):
     """:meth:`StandIn.stances`'s return shape for landings exactly where commanded: each step's pair is the intended
     pair of its command on the pair before it, through the steps and the gaps."""
-    from cutamp.landing_predictor import intended_pair
+    from cutamp.stepping.landing_predictor import intended_pair
 
     after, final, before = [], [], incoming
     for order, u in zip(orders, commands):

@@ -7,17 +7,18 @@ import pytest
 import torch
 
 import cutamp.algorithm as alg
-from cutamp.domain import t1_domain
-from cutamp.task_planning import landing_options
 from cutamp.config import TAMPConfiguration
+from cutamp.domain import t1_domain
 from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_endpoint
+from cutamp.task_planning import landing_options
 from cutamp.tests.conftest import first_schedules
 
 
 def test_predictor_cache_is_scoped_to_deployment_stream_and_worker(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace
-    from cutamp import landing_predictor
+
+    from cutamp.stepping import landing_predictor
 
     bundle = tmp_path / "landing.pt"
     bundle.write_bytes(b"deployment")
@@ -53,7 +54,7 @@ def test_endpoint_prefix_belongs_to_one_row():
 
 @pytest.fixture
 def harness(monkeypatch, tmp_path):
-    from cutamp import landing_predictor
+    from cutamp.stepping import landing_predictor
     from cutamp.task_planning.landing_options import LandingOptions
     from cutamp.tests.test_landing_options import atlas
 
@@ -190,8 +191,8 @@ def test_full_motion_returns_on_success_with_time_remaining(harness, monkeypatch
 @pytest.mark.parametrize("side,near_arm", [(-.15, "right"), (.15, "left")])
 @pytest.mark.parametrize("near_can_reach", [True, False])
 def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, side, near_arm, near_can_reach):
-    from cutamp.reachability import ReachMap
     from cutamp.task_planning.landing_options import LandingOptions
+    from cutamp.task_planning.reachability import ReachMap
 
     run, seen, world = harness
     homes = {"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])}
@@ -285,7 +286,7 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
     assert attempts[0]["orders"] == ["none", "none"]
     assert seen.index("rank") < seen.index("generate") and seen.count("generate") == 1
     assert seen.index("generate") < seen.index("wait")
-    from cutamp.reachability import apply_command
+    from cutamp.task_planning.reachability import apply_command
 
     def landings(feet):
         """Every legal landing of the menu's one command from ``feet``, by foot order."""
@@ -459,8 +460,8 @@ def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limi
 def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path, monkeypatch):
     import os
 
-    from cutamp import reachability
-    from cutamp.reachability import ReachMap
+    from cutamp.task_planning import reachability
+    from cutamp.task_planning.reachability import ReachMap
 
     path = tmp_path / "nominal.npz"
     monkeypatch.setattr(reachability, "REACH_MAP", path)

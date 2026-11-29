@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cutamp.reachability import ReachMap, canonical_stance
+from cutamp.task_planning.reachability import ReachMap, canonical_stance
 
 DEFAULT_MAP = Path("data/t1-reachability/t1-nominal-hand-map.npz")
 

@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import ReachMap, _rot, apply_command, canonical_stance
+from cutamp.task_planning.reachability import ReachMap, _rot, apply_command, canonical_stance
 from cutamp.task_planning.landing_options import (LandingOptions, TargetRegion, _tuples,
                                                   load_landing_options)
 

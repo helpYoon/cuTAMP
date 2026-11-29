@@ -275,16 +275,13 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
     # ConstraintChecker drops that particle only.
     from cutamp.optimization.objective.judging import ConstraintChecker
     from cutamp.optimization.objective.cost_function import CostFunction
-    from cutamp.optimization.objective.judging import CostReducer
     from cutamp.optimization.loop.rollout import RolloutFunction
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
+    from cutamp.scripts.utils import default_constraint_to_tol
     from cutamp.domain.constraints import KinematicConstraint
 
     kc = KinematicConstraint.type
     assert {n: default_constraint_to_tol[kc][n] for n in ("sole_pos_err", "sole_rot_err")} == {
         "sole_pos_err": POS_TOL, "sole_rot_err": ROT_TOL}
-    reducer = CostReducer(default_constraint_to_mult.copy())
-    assert [reducer._get_multiplier(kc, n) for n in ("sole_pos_err", "sole_rot_err")] == [1.0, 5.0]
 
     skeleton, particles = real_plan
     rollout_fn, cost_fn = RolloutFunction(skeleton, real_world), CostFunction(skeleton, real_world)

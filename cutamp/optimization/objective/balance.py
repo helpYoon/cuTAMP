@@ -29,7 +29,7 @@ import torch
 from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 
-from cutamp.stance import stance_heading
+from cutamp.stepping.stance import stance_heading
 
 
 # --- The support region's margins, the CoM penalty's barrier and the balance tolerances ---

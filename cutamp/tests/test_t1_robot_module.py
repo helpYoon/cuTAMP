@@ -61,10 +61,10 @@ def test_constructing_world_preserves_ik_robot_config():
 
     from curobo.types import DeviceCfg
 
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_t1_container
     from cutamp.robots.t1 import REAL_LEGS, t1_curobo_cfg
-    from cutamp.tamp_world import TAMPWorld
 
     dc = DeviceCfg()
     env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))

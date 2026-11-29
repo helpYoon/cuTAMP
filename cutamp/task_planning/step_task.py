@@ -10,9 +10,9 @@ from functools import cache
 import numpy as np
 
 from cutamp.domain.t1_domain import all_t1_step_operators
-from cutamp.reachability import _rot, apply_command, canonical_stance
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.landing_options import TargetRegion, _tuples
+from cutamp.task_planning.reachability import _rot, apply_command, canonical_stance
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
 

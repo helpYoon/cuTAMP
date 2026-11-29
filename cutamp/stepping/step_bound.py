@@ -8,7 +8,7 @@ right swing is evaluated on the mirror image ``(x, -y, -yaw)`` (the legs are lef
 vendor's hip-yaw limits).
 
 * :meth:`StepBound.g` is the test, allowed where it is at most 0: at least ``STEP_KIN_MARGIN`` inside the kinematic set
-  (:mod:`cutamp.step_set`) for a swing of either foot, so the landed stance is one the legs can stand on and lift
+  (:mod:`cutamp.stepping.step_set`) for a swing of either foot, so the landed stance is one the legs can stand on and lift
   either foot from (the derived part); and the command inside the range the controller's landing command was trained
   on (:func:`trained_box`, the controller's reach), mirrored for a right swing. The trained range is tested on the
   command alone: the other foot's next command from a legal landing may lie outside it.
@@ -19,8 +19,8 @@ from functools import cache, lru_cache
 
 import torch
 
-from cutamp.stance import STEP_KIN_MARGIN, STEP_SOLE_GAP, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
-from cutamp.step_set import RHO, StepSetGrid
+from cutamp.stepping.stance import STEP_KIN_MARGIN, STEP_SOLE_GAP, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
+from cutamp.stepping.step_set import RHO, StepSetGrid
 
 
 @cache
@@ -128,6 +128,6 @@ class StepBound:
 
 @lru_cache(maxsize=8)
 def planner_step_bound(device, dtype=torch.float32):
-    from cutamp.step_set import load_step_set
+    from cutamp.stepping.step_set import load_step_set
 
     return StepBound(load_step_set(), device, dtype)

@@ -171,7 +171,7 @@ def _double(x):
 
 
 def test_a_moved_region_gives_the_same_steps():
-    # Level 1 reads the planes, and levels 3 and 4 the CoM, about the region's centre: a region and a CoM moved
+    # _balanced_step reads the planes and the CoM about the region's centre: a region and a CoM moved
     # together by a planar offset give the same three steps.
     # Float64: in float32 the offset rounds the bounds and the CoM by an ulp, which the solves amplify to about 1e-6.
     offset = torch.tensor([0.3, -0.2], dtype=torch.float64)

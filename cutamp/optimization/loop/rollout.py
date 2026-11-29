@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """Particle-rollout under cuRobo's single-MotionPlanner architecture.
 
@@ -21,7 +23,7 @@ import torch
 from curobo.types import JointState
 
 from cutamp.domain.t1_domain import Conf
-from cutamp.tamp_world import TAMPWorld
+from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import (
     Particles,

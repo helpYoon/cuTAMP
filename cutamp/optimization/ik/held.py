@@ -13,7 +13,7 @@ import torch
 from curobo.types import JointState
 
 from cutamp.optimization.ik.projection import _pose_residual_and_jacobian, _sole_residual_and_jacobian, stance_sole_goals
-from cutamp.stance import stance_joint_limits
+from cutamp.stepping.stance import stance_joint_limits
 
 EPS = 1e-8  # on the diagonal of J Jᵀ, a numerical safeguard
 MAX_CORRECTION = 0.2  # rad (m for the base's x and y): the most one pass moves a joint, a safeguard on a straight-line step
@@ -50,7 +50,7 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
              arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """``(q_new [n, dof], J [n, m, dof], capped [n])``: ``q`` put back on its :func:`held_rows` by two Newton passes,
     each clamped to the joint limits (the base to the stance's reach box,
-    :func:`~cutamp.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J`` (float64)
+    :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J`` (float64)
     is the second pass's, those joints' columns zero; ``capped`` marks the rows whose correction ``MAX_CORRECTION``
     scaled down in either pass. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a
     zero ``J``."""

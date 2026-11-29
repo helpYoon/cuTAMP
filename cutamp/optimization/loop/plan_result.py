@@ -13,10 +13,10 @@ from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, 
 from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import physical_support_margin
 from cutamp.optimization.objective.judging import all_satisfied
-from cutamp.step_validation import StepStateAdapter
+from cutamp.stepping.step_validation import StepStateAdapter
 
 if TYPE_CHECKING:
-    from cutamp.landing_predictor import LandingState
+    from cutamp.stepping.landing_predictor import LandingState
 
 
 @dataclass
@@ -77,7 +77,7 @@ def _take(value, i, device):
 
 
 def _evidence(adapter, predictions):
-    from cutamp.step_validation import model_step_record
+    from cutamp.stepping.step_validation import model_step_record
 
     def render():
         gaps = {}

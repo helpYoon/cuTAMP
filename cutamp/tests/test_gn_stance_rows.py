@@ -8,7 +8,7 @@ from cutamp.optimization.objective.balance import (_fk_state, margin_from_suppor
 from cutamp.utils.common import curobo_pose_error
 from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
 from cutamp.robots.t1 import REAL_LEGS
-from cutamp.stance import planar
+from cutamp.stepping.stance import planar
 from cutamp.tests.conftest import needs_cuda
 from cutamp.tests.test_real_legs_gn import FAR, _first_pick, _hand_error, _moved_targets, _tilt
 from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _poses

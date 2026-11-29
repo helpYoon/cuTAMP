@@ -27,7 +27,7 @@ def _moved(pose: torch.Tensor, offset) -> torch.Tensor:
 
 
 def test_approach_targets():
-    from cutamp.approach import VERTICAL_CONE, approach_targets, is_vertical
+    from cutamp.motion.approach import VERTICAL_CONE, approach_targets, is_vertical
 
     # Top-down, the hand's +x straight down: the pick comes in from 5 cm straight above and leaves the same way.
     top = _hand((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (0.40, 0.10, 0.55))

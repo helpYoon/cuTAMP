@@ -9,10 +9,10 @@ import pytest
 import torch
 
 from cutamp.domain import t1_domain
-from cutamp.reachability import ReachMap, apply_command
 from cutamp.task_planning import landing_options
 from cutamp.task_planning.astar import astar
 from cutamp.task_planning.landing_options import LandingOptions, _tuples
+from cutamp.task_planning.reachability import ReachMap, apply_command
 from cutamp.task_planning.step_task import StepTask
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))

@@ -77,7 +77,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult
     from cutamp.domain.t1_domain import LeftPick, LeftPlace, RightPick
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.tests.conftest import default_checker, fixed_stances
 
     dc = DeviceCfg()

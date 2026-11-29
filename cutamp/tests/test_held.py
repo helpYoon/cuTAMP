@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from cutamp.optimization.ik import held
-from cutamp.stance import UNIT_M, stance_joint_limits
+from cutamp.stepping.stance import UNIT_M, stance_joint_limits
 from cutamp.optimization.loop.plan_optimization import targets_of_values
 from cutamp.tests.conftest import needs_cuda
 from cutamp.tests.test_plan_optimization import make_plan, stepped_call  # noqa: F401

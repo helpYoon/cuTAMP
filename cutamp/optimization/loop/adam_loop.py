@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 import logging
 import time
@@ -16,7 +18,7 @@ import torch
 from torch.optim import Adam
 from tqdm import tqdm
 
-from cutamp import cuda_graphs
+from cutamp.optimization.loop import cuda_graphs
 from cutamp.optimization.loop.conf_locking import apply_grad_masks, build_grad_masks
 from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import ConstraintChecker
@@ -341,10 +343,9 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     vis_every = 10  # Adam steps between drawings: drawing takes non-trivial time
     num_steps = config.num_opt_steps
 
-    # Adam: find satisfying particles and descend the soft
-    # costs. Adam runs even when the starting values already satisfy, since the
-    # goal is to actively move the particles for the soft cost; the
-    # start's satisfying particles are step 0's count.
+    # Adam: find satisfying particles and descend the soft costs. Step 0 judges the starting values before any update:
+    # if the best of them is already a valid plan of rank 0 (and early_stop_patience > 0), the loop stops there with no
+    # Adam update (_BestSnapshot); otherwise the start's satisfying particles are step 0's count.
     with torch.no_grad():
         init_cost_dict = plan(plan.rollout(particles), particles)
 

@@ -27,7 +27,7 @@ from cutamp.robots.t1 import (
     load_sweep_volume,
     t1_curobo_cfg,
 )
-from cutamp.step_set import _facts
+from cutamp.stepping.step_set import _facts
 from cutamp.utils.common import sole_matrices
 
 

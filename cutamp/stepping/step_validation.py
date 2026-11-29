@@ -7,9 +7,9 @@ import roma
 import torch
 from torch import Tensor
 
-from cutamp.landing_predictor import LandingState, _hold_trace, prediction_precision
 from cutamp.motion.floor_wrench import base_axes
 from cutamp.robots.t1 import REAL_LEGS
+from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
 
 #: The controller's two head joints, which the planner's model does not have.
 HEAD_JOINTS = ("AAHead_yaw", "Head_pitch")
@@ -281,7 +281,7 @@ def _moving_head(spheres, p, R, joints, adapter, inds, offset):
 @lru_cache(maxsize=8)
 def _physical_joint_limits(robot, names):
     """The source URDF preserves physical joint ranges before supported-posture limits are applied."""
-    from cutamp.step_set import hard_joint_limits
+    from cutamp.stepping.step_set import hard_joint_limits
 
     hard = hard_joint_limits(robot)
     return tuple(hard[n] for n in names)
@@ -313,7 +313,7 @@ def payload_body_ids(world, kp, arm):
 
 @lru_cache(maxsize=8)
 def foot_half_extents(robot):
-    from cutamp.step_set import _facts
+    from cutamp.stepping.step_set import _facts
 
     return tuple(size * 0.5 for size in _facts(robot)["foot_box"])
 

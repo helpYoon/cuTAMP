@@ -14,7 +14,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from cutamp.reachability import (
+from cutamp.task_planning.reachability import (
     COMMANDS,
     ReachMap,
     _box_gaps_rows,
@@ -230,7 +230,7 @@ def load_landing_options():
     """The run's :class:`LandingOptions` from the shipped hand reach map (``REACH_MAP``), and a note on what was
     loaded. Kept in memory until the file changes."""
     # Read at call time, so a test can point it at another file.
-    from cutamp.reachability import REACH_MAP
+    from cutamp.task_planning.reachability import REACH_MAP
 
     return _step_tables(file_version(REACH_MAP))
 

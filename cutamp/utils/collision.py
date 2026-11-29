@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """Sphere-vs-scene collision cost for cuTAMP: spheres ``[batch, horizon, num_spheres, 4]`` in, a cost
 ``[batch, horizon]`` out, through cuRobo's ``SceneCollision``.

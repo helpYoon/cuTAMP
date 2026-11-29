@@ -51,7 +51,7 @@ import os
 import pytest
 import torch
 import cutamp
-from cutamp.cuda_graphs import CapturedGraph
+from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
 with pytest.raises(RuntimeError, match="--no_cuda_graphs"):
     CapturedGraph("bad", body=lambda: torch.ones(1, device="cuda").sum().item(), warmup=lambda: None, ptrs=tuple)
@@ -72,7 +72,7 @@ def test_failed_capture_restores_default_stream():
 @needs_cuda
 def test_guard_trips_on_resize():
     from curobo.types import JointState
-    from cutamp.cuda_graphs import CapturedGraph, graph_ptrs
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph, graph_ptrs
     from cutamp.robots.t1 import REAL_LEGS, get_t1_kinematics
     kin = get_t1_kinematics(REAL_LEGS)
     q = (0.1 * torch.randn(4, len(kin.joint_names), device="cuda")).requires_grad_()
@@ -119,7 +119,7 @@ def test_step_graph_lockstep(real_world, monkeypatch):
 # nothing new held. (test_cuda_graphs_whole_call compares the calls' results bitwise, not their memory.)
 @needs_cuda
 def test_second_optimize_call_recaptures(real_world, monkeypatch):
-    from cutamp.cuda_graphs import CapturedGraph
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     world = real_world
     plan = _graph_plan(world, num_opt_steps=10)
     config, mem, sites, released = plan.config, [], [], []
@@ -159,7 +159,7 @@ def test_second_optimize_call_recaptures(real_world, monkeypatch):
 
 @needs_cuda
 def test_short_and_early_stopped_calls(real_world, monkeypatch):
-    from cutamp.cuda_graphs import CapturedGraph
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     released, orig = [], CapturedGraph.release
     monkeypatch.setattr(CapturedGraph, "release", lambda self: released.append(self.name) or orig(self))
 

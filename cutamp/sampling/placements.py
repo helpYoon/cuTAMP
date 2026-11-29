@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 from __future__ import annotations
 
@@ -16,11 +18,11 @@ import torch
 from curobo.scene import Cuboid, Obstacle
 
 from cutamp.utils.common import action_4dof_to_mat4x4, pose_list_to_mat4x4, transform_points, transform_spheres
-from cutamp.approach import near_vertical
+from cutamp.motion.approach import near_vertical
 from cutamp.utils.placement import project_supported_placement
 
 if TYPE_CHECKING:
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.problem.tamp_world import TAMPWorld
 
 
 AZIMUTH_CONE = math.pi / 3

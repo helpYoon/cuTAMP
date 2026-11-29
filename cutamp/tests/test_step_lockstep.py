@@ -96,7 +96,7 @@ _FK_CONFIG_TENSORS = (
 def _site_ptrs(world) -> dict:
     """Each built FK site's batch, horizon and buffer pointers, and under
     ``"config"`` the pointers of the :data:`_FK_CONFIG_TENSORS` all sites share."""
-    from cutamp.cuda_graphs import graph_ptrs
+    from cutamp.optimization.loop.cuda_graphs import graph_ptrs
     cfg = world.kinematics.config.kinematics_config
     ptrs = {name: graph_ptrs([], [kin]) for name, kin in world._site_kinematics.items()}
     ptrs["config"] = graph_ptrs([getattr(cfg, n) for n in _FK_CONFIG_TENSORS], [])

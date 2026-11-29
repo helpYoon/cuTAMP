@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """How a cost dict is judged: the weighted sum Adam descends (:class:`CostReducer`) and the pass or fail of its
 requirements (:class:`ConstraintChecker`), each from a table of numbers by requirement type and name."""

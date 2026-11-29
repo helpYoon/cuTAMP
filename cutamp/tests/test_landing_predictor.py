@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from cutamp.landing_predictor import LandingProfile, landing_errors, phase_checks
+from cutamp.stepping.landing_predictor import LandingProfile, landing_errors, phase_checks
 
 
 def test_strict_radial_and_wrapped_tracking_is_independent_of_settling():
@@ -38,7 +38,7 @@ def test_phase_checks_use_each_rows_deadline_and_ignore_padded_ticks():
 def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
     from types import SimpleNamespace
 
-    from cutamp.landing_predictor import LandingPredictor, LandingState, intended_pair
+    from cutamp.stepping.landing_predictor import LandingPredictor, LandingState, intended_pair
 
     # Introduce 1.2 cm forward error on each swinging sole. R's second command
     # uses the achieved L foot, so the final world error accumulates to 2.4 cm.
@@ -84,7 +84,7 @@ def test_a_step_is_done_when_the_foot_is_down_at_its_last_tick():
 
 
 def test_a_values_only_call_keeps_the_fuser_and_a_differentiable_one_does_not():
-    from cutamp.landing_predictor import prediction_precision
+    from cutamp.stepping.landing_predictor import prediction_precision
 
     with torch.no_grad(), prediction_precision():
         assert torch._C._get_graph_executor_optimize()

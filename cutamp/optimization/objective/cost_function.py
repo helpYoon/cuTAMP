@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 import itertools
 from collections import defaultdict
@@ -21,9 +23,9 @@ from cutamp.optimization.ik.projection import stance_sole_goals
 from cutamp.optimization.objective.balance import compute_com_polygon_penalties
 from cutamp.utils.placement import PLACEMENT_SUPPORT_GAP_M
 from cutamp.utils.collision import sphere_to_sphere_overlap
-from cutamp.stance import stance_joint_limits
+from cutamp.stepping.stance import stance_joint_limits
 from cutamp.optimization.loop.rollout import Rollout, get_retract_parameters
-from cutamp.tamp_world import TAMPWorld
+from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.task_planning import PlanSkeleton
 from cutamp.domain.constraints import (
     Collision,
@@ -225,7 +227,7 @@ class CostFunction:
     @cached_property
     def _foot_half(self) -> torch.Tensor:
         """A foot's half extents ``[3]``, built once: a recorded Adam step cannot copy from the host."""
-        from cutamp.step_validation import foot_half_extents
+        from cutamp.stepping.step_validation import foot_half_extents
 
         return self.world.q_init.new_tensor(foot_half_extents(self.world.model))
 
@@ -233,17 +235,17 @@ class CostFunction:
     def _movables(self) -> dict:
         """Per movable, its world pose ``[4, 4]`` and its box in its own frame (``step_validation._local_box``), built
         once, for the same reason."""
-        from cutamp.step_validation import _local_box
+        from cutamp.stepping.step_validation import _local_box
 
         poses = {obj.name: self.world.get_object_pose(obj) for obj in self.world.movables}
         return {obj.name: (poses[obj.name], _local_box(obj, poses[obj.name])) for obj in self.world.movables}
 
     def _body_spheres(self, kp, arm: str) -> torch.Tensor:
-        """The indices of the robot's spheres outside ``arm``'s hand (:func:`~cutamp.step_validation.payload_body_ids`):
+        """The indices of the robot's spheres outside ``arm``'s hand (:func:`~cutamp.stepping.step_validation.payload_body_ids`):
         what an object that arm carries is checked against. Found once per arm and kept: finding them waits on the
         device, and a selection by a mask does too."""
         if arm not in self._body_ids:
-            from cutamp.step_validation import payload_body_ids
+            from cutamp.stepping.step_validation import payload_body_ids
 
             self._body_ids[arm] = payload_body_ids(self.world, kp, arm)
         return self._body_ids[arm]
@@ -252,7 +254,7 @@ class CostFunction:
         """Check every pick, place and retract posture against the scene, the loose objects and the carried objects
         (the robot's own links are :meth:`motion_costs`'), with the FK run on its own site
         (TAMPWorld.site_kinematics)."""
-        from cutamp.step_validation import obb_gap, object_box
+        from cutamp.stepping.step_validation import obb_gap, object_box
 
         ops = [op for op in self.plan_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")]
         q = torch.stack([particles[op.arg("q_retract" if op.operator.metadata.action_type == "retract" else "q")]
@@ -308,13 +310,15 @@ class CostFunction:
         return {"type": "constraint", "values": values}
 
     def com_polygon_constraint(self, stances) -> Union[dict, None]:
-        """Hard COM-over-base-polygon filter, per conf.
+        """The balance requirement, per conf: the CoM inside the functional stability region of the stance it stands
+        on, as the barrier :func:`~cutamp.optimization.objective.balance.com_barrier` (m²,
+        :func:`~cutamp.optimization.objective.balance.compute_com_polygon_penalties`).
 
-        Mirrors how Collision works: per-conf continuous penalty values
-        (units: m²), ANDed into the overall satisfying mask by
-        ``ConstraintChecker.get_mask``. The penalty is a differentiable
-        inside-barrier function, so Adam receives a real gradient toward
-        COM-feasibility instead of a dead-weight 0/1 Boolean.
+        As Collision's are, its values are ANDed into the satisfying mask by ``ConstraintChecker.get_mask`` (tolerance
+        ``COM_TOL``) and enter Adam's loss as requirement rows, starting at weight 10
+        (``scripts.utils.default_constraint_to_mult``) and doubled at each refresh while above half that tolerance
+        (``RequirementWeights``). The barrier rises
+        before the region's side as well as past it, so Adam gets a gradient toward balance, not a 0/1 test.
         """
         pens = compute_com_polygon_penalties(self.world, self._particles, stances)
         if not pens:

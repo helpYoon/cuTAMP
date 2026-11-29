@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """Core cuTAMP algorithm implementation."""
 
@@ -24,13 +26,13 @@ from cutamp.config import TAMPConfiguration, validate_tamp_config
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.problem.utils import TAMPEnvironment
-from cutamp.experiment_logger import ExperimentLogger
+from cutamp.utils.experiment_logger import ExperimentLogger
 from cutamp.sampling.grasps import grasp_sets, start_sampler_load, wait_for_sampler_load
 from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import REAL_LEGS, load_t1_container
 from cutamp.domain.t1_domain import all_t1_operators
-from cutamp.stance import planar
-from cutamp.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
+from cutamp.stepping.stance import planar
+from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import file_version
 from cutamp.utils.timer import TorchTimer
@@ -131,8 +133,8 @@ _PREDICTOR_CACHE = local()  # A captured graph's mutable replay buffers belong t
 
 
 def _load_predictor(config):
-    from cutamp.landing_predictor import LANDING_BUNDLE
-    from cutamp.landing_predictor import LandingPredictor
+    from cutamp.stepping.landing_predictor import LANDING_BUNDLE
+    from cutamp.stepping.landing_predictor import LandingPredictor
 
     path = LANDING_BUNDLE
     version = file_version(path)
@@ -170,8 +172,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id):
     validate_tamp_config(config)
     inputs, q_init, predictor = PlanInputs(), None, None
     if getattr(env, "robot_start", "home") == "synthetic_standing":
-        from cutamp.landing_predictor import nominal_landing_dynamics
-        from cutamp.step_validation import StepStateAdapter
+        from cutamp.stepping.landing_predictor import nominal_landing_dynamics
+        from cutamp.stepping.step_validation import StepStateAdapter
 
         predictor = _load_predictor(config)
         context = nominal_landing_dynamics(predictor.model.home_joints, 1, config.step_lag)

@@ -7,15 +7,15 @@ from dataclasses import dataclass, fields, is_dataclass
 import torch
 from torch import Tensor
 
-from cutamp.landing_predictor import (
+from cutamp.stepping.landing_predictor import (
     LandingPrediction,
     LandingState,
     intended_pair,
     _wrap,
     prediction_precision,
 )
-from cutamp.stance import STEP_TRAVEL, UNIT_M, abs_pose, rel_pose
-from cutamp.step_bound import planner_step_bound, travel
+from cutamp.stepping.stance import STEP_TRAVEL, UNIT_M, abs_pose, rel_pose
+from cutamp.stepping.step_bound import planner_step_bound, travel
 
 NUDGE = 1.0e-3  # m and rad: the distance over which the slope is measured
 

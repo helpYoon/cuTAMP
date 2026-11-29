@@ -352,7 +352,7 @@ provenance.
 
 ### 📁 [`cutamp/`](cutamp/) — core
 
-- [`tamp_world.py`](cutamp/tamp_world.py) — `TAMPWorld` wraps a
+- [`tamp_world.py`](cutamp/problem/tamp_world.py) — `TAMPWorld` wraps a
   TAMPEnvironment with the collision Scene and the single `Kinematics` (built
   with `compute_com=True`); it builds no IK solver (the IK is GN's, `projection.py`)
   and no planner (`motion_solver.build_motion_planner` does). `q_init` is the
@@ -481,7 +481,7 @@ provenance.
   would end in contact takes levels 1-3's), every step
   scaled inside the joint limits, with no cuRobo during Adam.
 
-- [`cuda_graphs.py`](cutamp/cuda_graphs.py) — `CapturedGraph` capture and
+- [`cuda_graphs.py`](cutamp/optimization/loop/cuda_graphs.py) — `CapturedGraph` capture and
   replay of those graphs, refusing a replay once a device address it
   baked in has moved.
 
@@ -498,7 +498,7 @@ provenance.
   Adam descends. Both read a table by requirement type and name through one
   lookup.
 
-- [`experiment_logger.py`](cutamp/experiment_logger.py) — `ExperimentLogger`
+- [`experiment_logger.py`](cutamp/utils/experiment_logger.py) — `ExperimentLogger`
   records per-run metrics and timings.
 
 - [`rollout.py`](cutamp/optimization/loop/rollout.py) — FK rollout helpers used by the cost

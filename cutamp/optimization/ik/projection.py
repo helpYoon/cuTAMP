@@ -1,12 +1,3 @@
-# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-#
-# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
-# property and proprietary rights in and to this material, related
-# documentation and any modifications thereto. Any use, reproduction,
-# disclosure or distribution of this material and related documentation
-# without an express license agreement from NVIDIA CORPORATION or
-# its affiliates is strictly prohibited.
-
 """Batched Gauss-Newton IK, balance first: the planner's only IK.
 
 Each covered Conf (a pick's or a place's) is the IK of a pose target that Adam moves. Damped Gauss-Newton
@@ -20,10 +11,13 @@ collision with the scene, the objects and itself (one row); below it, beside the
 preferences in the order of its rank: the side lean toward 0, the CoM toward the support's centre, and last the
 Trunk upright.
 
-Its caller: the plan's IK projection (``plan_optimization.PlanOptimization.project``, with stances), at the plan's start
-and at every refresh inside the Adam loop (``GN_ITERS`` iterations from the stored q, the collision row on in every
-one). Its solves are the unchecked ``*_ex`` kernels, which wait on nothing (the Adam
-loop is host-launch-bound). Strictly local: a row that doesn't converge resumes at the next refresh.
+Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.project``, with stances), the collision
+row on in every iteration: at the plan's start ``GN_START_ITERS`` iterations shared among ``GN_START_STAGES`` calls,
+each aimed a step further along the way to the hand target, and at every refresh inside the Adam loop ``GN_ITERS``
+iterations from the stored q. Two more: the approach check (``motion.step_preview``, collision off, so levels 3 to 5
+never run there) and the step set's stance postures (``stepping.step_set``, no hand target). Its solves are the
+unchecked ``*_ex`` kernels, which wait on nothing (the Adam loop is host-launch-bound). Strictly local: a row that
+doesn't converge resumes at the next refresh.
 """
 
 from functools import lru_cache
@@ -405,9 +399,9 @@ def _crossing_joints(q, dq1, dq2, lower, upper):
 
 
 def _lower_level_blocked(q, above, dq, lower, upper):
-    """``[B, dof]`` bool: the joints that a lower level's step ``dq`` (level 3's or 4's) pushes outward from where the
-    box-scaled steps of the levels ``above`` it (in priority order, as :func:`_crossing_joints` scales levels 1-2's)
-    leave them: at a limit already, or carried past one."""
+    """``[B, dof]`` bool: the joints that a lower level's step ``dq`` (level 3's, 4's or 5's) pushes outward from where
+    the box-scaled steps of the levels ``above`` it (in priority order, as :func:`_crossing_joints` scales levels
+    1-2's) leave them: at a limit already, or carried past one."""
     s = _fraction_that_fits(torch.zeros_like(above[0]), above[0]) * above[0]
     for d in above[1:]:
         s = s + _fraction_that_fits(s, d) * d
@@ -553,9 +547,9 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         dq = dq1 + dq2
         com_lin = com + (jac_com @ dq.unsqueeze(-1)).squeeze(-1)
         if centre:
-            # A plan with steps: its two preferences in the order of its rank (plan_rank). Level 3 is the side lean,
-            # aimed from levels 1-2's box-scaled step as level 4 aims from levels 1-3's in the other order; level 4 is
-            # the CoM toward the centre from where levels 1-3 leave it (linear), in the side lean's null space too.
+            # The plan's preferences: first its rank's two in order (plan_rank), then the upright. Level 3 is the side
+            # lean, aimed from levels 1-2's box-scaled step as level 4 aims from levels 1-3's in the other order; level
+            # 4 is the CoM toward the centre from where levels 1-3 leave it (linear), in the side lean's null space too.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
             q12 = q + _scaled_step(q, dq1, dq2, lower, upper)
             dq3 = _null_space_step(ja * f3c, jac * f3c, *_side_lean_row(q12, upright, free3, heading)).to(jac.dtype)
@@ -668,7 +662,7 @@ def gn_project_balanced(
       iteration costs about three iterations on the pose residual alone.
 
     Every level's step also stays inside the joint limits
-    (:func:`~cutamp.stance.stance_joint_limits`, the base box from the row's own soles; crossing joints frozen, then
+    (:func:`~cutamp.stepping.stance.stance_joint_limits`, the base box from the row's own soles; crossing joints frozen, then
     each level scaled), so the final clamp cuts nothing that would move the soles, and the call ends with
     :func:`_sole_closing_step`, which closes the soles' residual that the last
     iteration leaves (second-order drift of a saturated step) without moving
@@ -679,7 +673,7 @@ def gn_project_balanced(
     ``len(arms)`` equal dep-major blocks, block ``i`` on ``arms[i]``'s tool
     frame, with the other arm's columns frozen, so that hand rides with the trunk.
 
-    For the step set's builder (:mod:`cutamp.step_set`), which solves stances alone: ``world_from_ee`` ``None`` with
+    For the step set's builder (:mod:`cutamp.stepping.step_set`), which solves stances alone: ``world_from_ee`` ``None`` with
     ``arms`` ``()`` is no hand target (level 2 empty; only the base and leg columns move), ``sole_goals``
     (``[N, 2, 4, 4]``) puts the soles on these frames instead of the stance's planted ones (its lifted sole), and
     ``balance=False`` drops the CoM rows (its sets without a balance test).
@@ -689,7 +683,7 @@ def gn_project_balanced(
     """
     from cutamp.optimization.objective.balance import functional_region_planes, physical_support_centroid, support_region_sides
     from cutamp.robots.t1 import hip_height_percent
-    from cutamp.stance import stance_heading, stance_joint_limits
+    from cutamp.stepping.stance import stance_heading, stance_joint_limits
 
     N = q_full.shape[0]
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
@@ -744,16 +738,17 @@ def gn_project_balanced(
                 r, jac = _pose_residual_and_jacobian(state, frames, world_from_ee, col_mask, is_left)
             r_sole, jac_sole = _sole_residual_and_jacobian(state, sole_idx, goals, col_mask)
             coll = (pen_g.detach().unsqueeze(-1), (jpen * col_mask).unsqueeze(1)) if collision else None
-            # Levels 3 and 4 run beside the collision row, whose contact tests below them need, and not on the last
-            # iteration: level 3's second-order drift moves the hand (about 3 mm per 0.3 rad step on noisy
-            # self-contact confs, 2026-11-06), which the next iteration's level 2 closes and the last would leave.
+            # Levels 3 to 5 run beside the collision row, whose contact tests below them need, and not on the last
+            # iteration: a lower level's second-order drift moves the hand (about 3 mm per 0.3 rad step on noisy
+            # self-contact confs, measured 2026-11-06 on the centring, now level 4), which the next iteration's level 2
+            # closes and the last would leave.
             centre = collision and it < iters - 1
             step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
                                                  region, coll=coll, centre=centre, upright=upright, heading=heading)
             if centre:
-                # Levels 3 and 4 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
-                # alone, and where only the full step does, levels 1-3's. Each test is its own FK, read before the
-                # next one reuses cuRobo's buffers.
+                # Levels 3 to 5 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
+                # alone, and where only the full step (levels 1-5) does, levels 1-3's. Each test is its own FK, read
+                # before the next one reuses cuRobo's buffers.
                 hit3 = in_contact_at((q + step3).clamp(lower, upper))
                 hit = hit3 | in_contact_at((q + step).clamp(lower, upper))
                 step = torch.where(hit, torch.where(hit3, step12, step3), step)

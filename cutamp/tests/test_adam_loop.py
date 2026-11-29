@@ -2,7 +2,7 @@ import torch
 from torch.optim import Adam
 
 from cutamp.optimization.loop import adam_loop as op
-from cutamp.cuda_graphs import CapturedGraph
+from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 from cutamp.optimization.loop.adam_loop import _finite_step
 from cutamp.tests.conftest import needs_cuda, run_optimizer, zero_step_plan
 

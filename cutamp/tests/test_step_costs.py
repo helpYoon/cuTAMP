@@ -3,7 +3,7 @@ import torch
 
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
-from cutamp.stance import UNIT_M
+from cutamp.stepping.stance import UNIT_M
 from cutamp.optimization.objective.step_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
 
 

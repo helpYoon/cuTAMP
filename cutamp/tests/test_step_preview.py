@@ -53,9 +53,9 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
         enable_visualizer=False,
         experiment_root=str(tmp_path),
     )
-    from cutamp.landing_predictor import LandingPredictor
     from cutamp.motion.step_preview import PredictedSteppedMotion
-    from cutamp.step_validation import StepStateAdapter
+    from cutamp.stepping.landing_predictor import LandingPredictor
+    from cutamp.stepping.step_validation import StepStateAdapter
 
     in_motion, rollouts, real = [False], [], LandingPredictor.rollout
     holds, real_hold = [], StepStateAdapter.initialize
@@ -107,7 +107,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
 def test_a_stored_step_must_start_where_the_arm_motion_ended():
     from cutamp.motion import step_preview
     from cutamp.robots.t1 import REAL_LEGS
-    from cutamp.step_validation import StepStateAdapter
+    from cutamp.stepping.step_validation import StepStateAdapter
 
     adapter = StepStateAdapter(SimpleNamespace(metadata={"joint_names": ["AAHead_yaw", "Head_pitch",
                                                                          *REAL_LEGS.joint_names[6:]]}))

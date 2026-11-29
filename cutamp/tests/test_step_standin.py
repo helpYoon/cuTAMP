@@ -4,7 +4,7 @@ from time import monotonic
 import numpy as np
 import torch
 
-from cutamp.stance import abs_pose, rel_pose
+from cutamp.stepping.stance import abs_pose, rel_pose
 from cutamp.optimization.loop.step_refresh import StandIn
 
 N = 3
@@ -78,8 +78,8 @@ def test_rows_rise_outside_the_set_and_have_a_slope():
     far = torch.tensor([[[0.50, 0.60, 0.0]]])  # 0.64 m from where the foot stands, against 0.60 m
     after, _ = as_commanded(("L",), inc, [far])
     assert command_rows(("L",), inc, [far], after)["gap0_step1_max_travel"].item() > 0
-    from cutamp.stance import STEP_TRAVEL, UNIT_M, rel_pose
-    from cutamp.step_bound import travel
+    from cutamp.stepping.stance import STEP_TRAVEL, UNIT_M, rel_pose
+    from cutamp.stepping.step_bound import travel
     t = travel(rel_pose(inc[:, 1], inc[:, 0]), far[:, 0])
     torch.testing.assert_close(command_rows(("L",), inc, [far], after)["gap0_step1_max_travel"], (t - STEP_TRAVEL[1]) / UNIT_M)
 
@@ -119,12 +119,12 @@ def test_feet_clear_follows_the_refresh_rule():
 
 import pytest
 
-from cutamp.landing_predictor import intended_pair
-from cutamp.stance import STEP_TRAVEL
-from cutamp.step_bound import planner_step_bound, travel
+from cutamp.stepping.landing_predictor import intended_pair
+from cutamp.stepping.stance import STEP_TRAVEL
+from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.sampling.steps import NoStartingPath
 from cutamp.sampling.steps import draw_step_paths as _draw_step_paths
-from cutamp.stance import STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
+from cutamp.stepping.stance import STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
 
 FOOT_HALF = torch.tensor([0.1124, 0.05, 0.0218], dtype=torch.float64)
 

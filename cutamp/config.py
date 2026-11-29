@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 import math
 from dataclasses import dataclass
@@ -19,8 +21,9 @@ class TAMPConfiguration:
 
     # Optimization hyperparams
     num_opt_steps: int = 1_000
-    # Stop Adam after this many steps without meaningful progress: before any particle is valid, a new-best
-    # satisfying count or a best-particle loss drop; after, a better-ranked valid plan (_BestSnapshot). 0 disables.
+    # Stop Adam after this many steps without meaningful progress (_BestSnapshot): before any particle is valid, the
+    # lowest cost at the starting weights dropping by MIN_LOSS_DELTA (0.05); after, a valid plan of a lower score.
+    # A best plan of rank 0 (no unit of side lean or off centre left) stops the loop at once. 0 disables both.
     # Each particle's best valid state is kept regardless of this setting.
     # Default 50, still above the max record gap of 35 on the blocks_t1 traces
     # it was calibrated on. On a full 1000-step raised-surface run (2026-08-05)
@@ -40,7 +43,7 @@ class TAMPConfiguration:
     # and the robot clear of collision first, the pose least squares inside it. A plan's particles are judged only
     # on the Adam step right after a refresh.
     reik_interval: int = 5
-    # Replay the Adam step as a CUDA graph (cutamp/cuda_graphs.py), put-back included (2026-11-24), and run the
+    # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), put-back included (2026-11-24), and run the
     # landing model on its own graph. Default ON (2026-10-31). A failed capture ends the run: no
     # switch to eager. The refresh and the Adam update stay eager.
     cuda_graphs: bool = True
@@ -51,9 +54,10 @@ class TAMPConfiguration:
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
-    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order: the rank (whole units of
-    # side lean, then of centring), then joint effort. Up to this
-    # many rows in all (1 = no retry). Mitigates per-particle trajopt failures that look feasible but never converge.
+    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the score
+    # (whole units of the worst posture's side lean, off centre and forward lean, added), then the rank (whole units
+    # of side lean, then of centring), then the worst joint effort. Up to this many rows in all (1 = no retry).
+    # Mitigates per-particle trajopt failures that look feasible but never converge.
     # 10 (the user, 2026-11-05): a stage 3 gate run on the real legs first planned on its 6th candidate.
     motion_plan_max_retries: int = 10
 

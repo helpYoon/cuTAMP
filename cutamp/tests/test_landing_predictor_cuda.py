@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_predictor import LANDING_BUNDLE
-from cutamp.landing_predictor import LandingPredictor, prediction_precision
+from cutamp.stepping.landing_predictor import LANDING_BUNDLE
+from cutamp.stepping.landing_predictor import LandingPredictor, prediction_precision
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -129,7 +129,7 @@ def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
 
     search, _ = load_landing_options()
     target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
-    from cutamp.reachability import apply_command
+    from cutamp.task_planning.reachability import apply_command
     from types import SimpleNamespace
 
     command = (0.24, 0.21, 0.0)  # a left step that brings the floor pick into reach

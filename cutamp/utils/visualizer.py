@@ -6,6 +6,8 @@
 # disclosure or distribution of this material and related documentation
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
 
 from typing import Dict, Optional, Union
 
@@ -16,7 +18,7 @@ from curobo.scene import Mesh
 
 from cutamp.config import TAMPConfiguration
 from cutamp.robots import REAL_LEGS, load_t1_rerun
-from cutamp.tamp_world import TAMPWorld
+from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, log_curobo_mesh_to_rerun, AXIS_LENGTH
 
 

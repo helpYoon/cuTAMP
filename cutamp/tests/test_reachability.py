@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, stance_key
+from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, stance_key
 
 HOME = np.array([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
 

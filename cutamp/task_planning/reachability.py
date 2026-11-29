@@ -9,11 +9,11 @@ from pathlib import Path
 
 import numpy as np
 
-from cutamp.stance import STEP_SOLE_GAP, STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
-from cutamp.step_set import RHO
+from cutamp.stepping.stance import STEP_SOLE_GAP, STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
+from cutamp.stepping.step_set import RHO
 
 #: The home-stance hand reach map the landing options load (``python -m cutamp.scripts.t1_reachability build``).
-REACH_MAP = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
+REACH_MAP = Path(__file__).parents[1] / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
 
 # Mirror y and yaw for a right swing. A relative command's terminal foot shape is
 # reusable wherever the support sole lies, which keeps the offline map finite.

@@ -13,25 +13,25 @@ from curobo.types import JointState, Pose, ToolPoseCriteria
 from cutamp.motion import motion_solver as ms
 from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, get_t1_kinematics, t1_curobo_cfg
 from cutamp.utils.common import check_deadline
-from cutamp.landing_predictor import prediction_precision
+from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
 from cutamp.optimization.loop.plan_result import _take
 from cutamp.optimization.objective.balance import hand_poses
 from cutamp.optimization.objective.judging import IKTol
-from cutamp.step_validation import (
+from cutamp.stepping.step_validation import (
     HEAD_JOINTS,
     StepStateAdapter,
     boundary_errors,
     compatible_boundary,
     validate_step_geometry,
 )
-from cutamp.stance import stance_joint_limits
+from cutamp.stepping.stance import stance_joint_limits
 from cutamp.utils.common import get_world_cfg
 
 
 def set_stance_base_limits(cfg, soles):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
-    intersected (:func:`cutamp.stance.stance_joint_limits`), into the kinematics ``cfg``'s base limits."""
+    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`), into the kinematics ``cfg``'s base limits."""
     soles = torch.as_tensor(soles, dtype=torch.float64)
     if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
@@ -98,7 +98,7 @@ class PredictedSteppedMotion:
         approach targets, balance and feet first, and the put-back closes the hand and the feet
         (:func:`~cutamp.optimization.ik.held.put_back`). Raises where either leaves the hand or a sole outside
         ``ik_tol``."""
-        from cutamp.approach import approach_targets, is_vertical
+        from cutamp.motion.approach import approach_targets, is_vertical
         from cutamp.optimization.ik import held
         from cutamp.optimization.ik.projection import gn_project_balanced
 

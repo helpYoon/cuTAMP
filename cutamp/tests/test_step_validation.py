@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_predictor import LANDING_BUNDLE
 from cutamp.robots.t1 import REAL_LEGS
-from cutamp.step_validation import StepStateAdapter
+from cutamp.stepping.landing_predictor import LANDING_BUNDLE
+from cutamp.stepping.step_validation import StepStateAdapter
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -42,8 +42,8 @@ def test_named_state_and_noncommuting_angular_velocity():
 def test_source_sole_frames_and_observed_handoffs():
     from curobo.types import DeviceCfg, JointState
 
-    from cutamp.landing_predictor import LandingPredictor
     from cutamp.robots.t1 import get_t1_kinematics
+    from cutamp.stepping.landing_predictor import LandingPredictor
 
     pred = LandingPredictor(LANDING_BUNDLE)
     adapter = StepStateAdapter(pred)
@@ -89,10 +89,10 @@ def test_source_sole_frames_and_observed_handoffs():
 def rollout_scene():
     from curobo.types import DeviceCfg
 
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.landing_predictor import LandingPredictor
     from cutamp.robots import load_t1_container
-    from cutamp.tamp_world import TAMPWorld
+    from cutamp.stepping.landing_predictor import LandingPredictor
 
     predictor = LandingPredictor(LANDING_BUNDLE)
     dc = DeviceCfg()
@@ -131,7 +131,7 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
     """A hold's ``tracking_ok`` (contact and drift) still decides the hold."""
     from dataclasses import replace
 
-    from cutamp.step_validation import validate_step_geometry
+    from cutamp.stepping.step_validation import validate_step_geometry
 
     _, adapter, world, context, _, _ = rollout_scene
     preparation = adapter.initialize(world.q_init[None], context, world=world).preparation
@@ -144,7 +144,7 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
 
 @needs_cuda
 def test_swing_geometry_clearance(rollout_scene):
-    from cutamp.step_validation import validate_step_geometry
+    from cutamp.stepping.step_validation import validate_step_geometry
 
     p, adapter, world, _, start, command = rollout_scene
     result = p.rollout(start, "L", command)
@@ -168,7 +168,7 @@ def test_swing_geometry_clearance(rollout_scene):
 def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
     from dataclasses import fields, is_dataclass
 
-    from cutamp.step_validation import validate_step_geometry
+    from cutamp.stepping.step_validation import validate_step_geometry
 
     def select(value, indices):
         """Select complete particles, including their physical traces and policy histories."""
@@ -258,8 +258,8 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
 
 @needs_cuda
 def test_selected_model_evidence_replays_synthetic_preparation_from_its_true_first_frame(rollout_scene):
-    from cutamp.landing_predictor import prediction_precision
     from cutamp.optimization.loop.plan_result import _evidence, _take
+    from cutamp.stepping.landing_predictor import prediction_precision
 
     predictor, adapter, world, context, _, command = rollout_scene
     q = world.q_init.repeat(2, 1)

@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.landing_predictor import LANDING_BUNDLE
-from cutamp.landing_predictor import LandingPredictor
-from cutamp.stance import rel_pose
+from cutamp.stepping.landing_predictor import LANDING_BUNDLE
+from cutamp.stepping.landing_predictor import LandingPredictor
+from cutamp.stepping.stance import rel_pose
 from cutamp.optimization.loop.step_refresh import NUDGE, refresh_gap
 from cutamp.tests.conftest import needs_cuda
 

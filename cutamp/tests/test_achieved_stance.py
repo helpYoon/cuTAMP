@@ -46,7 +46,7 @@ def test_guard_transports_physical_stance_and_matches_home_region():
 
 
 def test_real_step_grid_has_model_fingerprint_and_supports_paired_seed():
-    from cutamp.step_bound import planner_step_bound
+    from cutamp.stepping.step_bound import planner_step_bound
 
     b = planner_step_bound(torch.device("cpu"), torch.float32)
     c = torch.tensor([[0.12, 0.21, 0.0], [0.12, -0.21, 0.0]])

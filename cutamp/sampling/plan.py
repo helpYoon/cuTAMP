@@ -11,7 +11,7 @@ import torch
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
 from cutamp.sampling.steps import draw_step_paths, foot_scene
-from cutamp.step_validation import foot_half_extents
+from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
