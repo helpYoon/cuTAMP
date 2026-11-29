@@ -1,0 +1,83 @@
+# Provenance of the pinned copy of Booster's T2 with Revo2 hands, the robot bfm_wm trains on (bfm_wm
+# assets/t2/SOURCE.txt). Every file under `copied` is a verbatim copy, never edited. The meshes under `not_copied`
+# stay in a booster_assets checkout (~/booster_assets, or $BOOSTER_ASSETS): sphere_tools.py and the coverage test
+# read them from there and check each against its sha1 here. `path` is the file's path in booster_assets.
+licence: BSD-3-Clause, Copyright (c) 2025, BoosterRobotics (booster_assets' LICENSE, copied beside these files)
+booster_assets: 12a97516f57469078707afb587a5f84c1cb110d1
+copied:
+  LICENSE: {from: booster_assets, path: LICENSE, sha1: 60abd1a7f1a78d4b03282e3bc5b6bf7c80a08808}
+  urdf/T2_31dof_Revo2Hand.urdf: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.urdf, sha1: 6ed37d3fef122d8122284e541458475b215ac114}
+not_copied:
+  meshes/head_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/head_pitch_link.STL, sha1: 1d3fc9b77e88f0aa9a4a32f2a86a3333f19c160e}
+  meshes/head_pitch_link_collision.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/head_pitch_link_collision.STL, sha1: b1c61d451fae3cfa7edb6ce83412a5bd29d9ee80}
+  meshes/head_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/head_yaw_link.STL, sha1: ea39ab54f7b07440589f87cba393a08f6aee7da0}
+  meshes/left_ankle_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_ankle_pitch_link.STL, sha1: 3ecda2ad82d7c0227082840a326d9c33e66612f2}
+  meshes/left_ankle_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_ankle_roll_link.STL, sha1: 066dc577391de032ca6ac94401aa4ed9020e376f}
+  meshes/left_base_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_base_link.STL, sha1: 7f1a8d03457d81dd1379f23bf5d9fa479f25724a}
+  meshes/left_base_visual_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_base_visual_link.STL, sha1: d097487e575d6846c717e3ffdade14950c80c0bd}
+  meshes/left_elbow_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_elbow_pitch_link.STL, sha1: 7695d48158ab3ba34d5fb0bd78a7d7f646e6fcc4}
+  meshes/left_elbow_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_elbow_yaw_link.STL, sha1: 84b8f3f42ae8e3a0e77eda54dba15a32117bb05d}
+  meshes/left_hip_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_hip_pitch_link.STL, sha1: e08429b670783ea49e3370b43f7adafad5101ddc}
+  meshes/left_hip_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_hip_roll_link.STL, sha1: 7de1c844fd5233e11eb4c6b386002e07e6c2cd81}
+  meshes/left_hip_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_hip_yaw_link.STL, sha1: a692fff152bee3d4a8b2a308ac3575124957ee0b}
+  meshes/left_index_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_index_distal_link.STL, sha1: 3db08293b91c735e2fbd91983865904b83ef6131}
+  meshes/left_index_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_index_proximal_link.STL, sha1: 702fc0370d236ef452603d68dec49b3e23d62855}
+  meshes/left_index_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_index_touch_link.STL, sha1: 8509bae035951138978d75b10c242f6ca2a59eea}
+  meshes/left_knee_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_knee_pitch_link.STL, sha1: e94a3a901ee1909e3f4f4296694fc6a11c30a7c0}
+  meshes/left_middle_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_middle_distal_link.STL, sha1: 9d15d786891d67430b57d4323852dc605c3fbdfa}
+  meshes/left_middle_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_middle_proximal_link.STL, sha1: 07c4ea2761eed9fa65e44e23b45a4419a5879a09}
+  meshes/left_middle_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_middle_touch_link.STL, sha1: bd4a14dd99cb092fb60065f7eac3ef2d0db711aa}
+  meshes/left_pinky_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_pinky_distal_link.STL, sha1: d408577d3b79b82aa7d532bdfa2bf57d9fd4fb4c}
+  meshes/left_pinky_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_pinky_proximal_link.STL, sha1: ce6cb3a0b8f2d06e81b8c871ff7abbeb0914e769}
+  meshes/left_pinky_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_pinky_touch_link.STL, sha1: 53bdfba6266b3ea1dd9b971551dd6e79d47251d7}
+  meshes/left_ring_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_ring_distal_link.STL, sha1: 164e53e15f50ca70ed7671da83da0ccc42403048}
+  meshes/left_ring_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_ring_proximal_link.STL, sha1: e7c89de1fe2094ab08ba207622ba13f71e50348a}
+  meshes/left_ring_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_ring_touch_link.STL, sha1: c600a58e9e93b11e28a7f38efc0bc294269efd73}
+  meshes/left_shoulder_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_shoulder_pitch_link.STL, sha1: 1ecb995c40ba2063240dbcb931d073d017e55be8}
+  meshes/left_shoulder_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_shoulder_roll_link.STL, sha1: c6b372211505bf76e7c61a9e02fd0e1b4c62b9e3}
+  meshes/left_thumb_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_thumb_distal_link.STL, sha1: 1bca6f86d80280bf00283b064c17943d91a4a953}
+  meshes/left_thumb_metacarpal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_thumb_metacarpal_link.STL, sha1: c823464985a947dd74d7cb34b46ef7bba2f1c254}
+  meshes/left_thumb_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_thumb_proximal_link.STL, sha1: 19e4c6141db14205fbb7c6e8d58861bd8bf91294}
+  meshes/left_thumb_proximal_visual_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_thumb_proximal_visual_link.STL, sha1: 10e94f0259d9486231fb165e3c8a226cb8fb1be9}
+  meshes/left_thumb_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_thumb_touch_link.STL, sha1: f100335c9ffd581daf15ccfa91623651046d3018}
+  meshes/left_wrist_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_wrist_pitch_link.STL, sha1: ebd7389035c8f9c8cc6162542a792f54fcc3b424}
+  meshes/left_wrist_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_wrist_roll_link.STL, sha1: 855d1a9dd6f394b0c27aff2dbc2ca43b3c0658e8}
+  meshes/left_wrist_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/left_wrist_yaw_link.STL, sha1: 61f22fc76818fd1e5773fed23e542e91e6275623}
+  meshes/logo.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/logo.STL, sha1: 87bf0fa4cee6a1e6546fe66ade384b2c2906de8a}
+  meshes/right_ankle_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_ankle_pitch_link.STL, sha1: 741655bceaf2d86f72881599cac2ffb2a950a066}
+  meshes/right_ankle_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_ankle_roll_link.STL, sha1: d18dddf92e06b43a63495dabcbfeada353dd3616}
+  meshes/right_base_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_base_link.STL, sha1: fca65ec45b8c3f9f3ab7779317fe7ebd1b9badbc}
+  meshes/right_base_visual_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_base_visual_link.STL, sha1: de6113148f08f41cd0431a3e04f11f83807d46ca}
+  meshes/right_elbow_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_elbow_pitch_link.STL, sha1: 13acd8ea9212f15891da1436c5e843d7c07288ed}
+  meshes/right_elbow_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_elbow_yaw_link.STL, sha1: 000197003504fde3d86663b1f83127adfe0cd696}
+  meshes/right_hip_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_hip_pitch_link.STL, sha1: f94ab844193a8d927c2b2b19a51a70eeb9e1d226}
+  meshes/right_hip_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_hip_roll_link.STL, sha1: c9969e5c2f3cc65c15f026920587daa43c4f8690}
+  meshes/right_hip_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_hip_yaw_link.STL, sha1: e15cf4ff65497ce58f0967a48bd13c6df218ca06}
+  meshes/right_index_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_index_distal_link.STL, sha1: d34cd9dca3392110b1f9018616d50632de8034d2}
+  meshes/right_index_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_index_proximal_link.STL, sha1: dddd062ed0573d36cd15653b744ff54e9b7216d9}
+  meshes/right_index_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_index_touch_link.STL, sha1: c37452f8d86199fb8287d20a6b6dc777ea3300a8}
+  meshes/right_knee_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_knee_pitch_link.STL, sha1: ad024418352b1d83505e0107c74f571a38c5e55f}
+  meshes/right_middle_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_middle_distal_link.STL, sha1: c9aceea62660e3ff34b6046845bac1510315f7e7}
+  meshes/right_middle_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_middle_proximal_link.STL, sha1: 9d738e14a8cf609163342805bd99ffb65173b392}
+  meshes/right_middle_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_middle_touch_link.STL, sha1: 38f4b64fb794d9f5245fc45597ed819c0f393d8e}
+  meshes/right_pinky_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_pinky_distal_link.STL, sha1: fd81b956852a8df2774c1da3ee01bf75db2e844b}
+  meshes/right_pinky_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_pinky_proximal_link.STL, sha1: 64af6a67489bc05c62cf7e2708487c4dad27a405}
+  meshes/right_pinky_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_pinky_touch_link.STL, sha1: 66443bae1e65b8af05f7b9f615b5dfea7129cc8d}
+  meshes/right_ring_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_ring_distal_link.STL, sha1: 5aad5375223acfc849553807d32f528413483eb7}
+  meshes/right_ring_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_ring_proximal_link.STL, sha1: 0d578f10187a8d4b9fac77a839638bf75ba22584}
+  meshes/right_ring_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_ring_touch_link.STL, sha1: afad7f5ded5acac07725211a46a0e6b26990ade7}
+  meshes/right_shoulder_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_shoulder_pitch_link.STL, sha1: ee64d90b1a07c734ea3e9e3a685a4b97e15774cb}
+  meshes/right_shoulder_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_shoulder_roll_link.STL, sha1: 768dc1357426b38c922583d42b0311a21134b982}
+  meshes/right_thumb_distal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_thumb_distal_link.STL, sha1: 055200ab545d61d33d3ae58d4863e6c9982425cb}
+  meshes/right_thumb_metacarpal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_thumb_metacarpal_link.STL, sha1: 47f0b38644a0ab436eec112224a76703e1c1c376}
+  meshes/right_thumb_proximal_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_thumb_proximal_link.STL, sha1: 19cb90775b9beab6392f42f28fb7fc306c383f33}
+  meshes/right_thumb_proximal_visual_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_thumb_proximal_visual_link.STL, sha1: b8e3ded1c56278e8989a4dc08911817408a12bc7}
+  meshes/right_thumb_touch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_thumb_touch_link.STL, sha1: 3e95023d9fb4a3423263ff921959a8fb738b7ea6}
+  meshes/right_wrist_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_wrist_pitch_link.STL, sha1: 1967fa9d88b30cafc15e7798115a88f07b71e6ec}
+  meshes/right_wrist_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_wrist_roll_link.STL, sha1: 8ff628f5bdd3cb7bcf724c7080c493fe782f570e}
+  meshes/right_wrist_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/right_wrist_yaw_link.STL, sha1: 9c0fdd1aaad1fa7298d489f551d53712c8839f46}
+  meshes/trunk.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/trunk.STL, sha1: d92bfa3f53c4467ce0f906625fd4f2386756bb40}
+  meshes/waist_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/waist_pitch_link.STL, sha1: f00752462a774979ab85890e5a77a9e2913effaf}
+  meshes/waist_roll_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/waist_roll_link.STL, sha1: bd3f4cf4bf487cdad2d3c6b304b2f80962dc2eae}
+  meshes/waist_yaw_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/waist_yaw_link.STL, sha1: 7f529ffab8590a5a54f1f4eb5d331732bbfbcf64}
+  meshes/waist_yaw_link_collision.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/waist_yaw_link_collision.STL, sha1: d2dcee1ebfcef850816451d385dcd820fc02c279}
