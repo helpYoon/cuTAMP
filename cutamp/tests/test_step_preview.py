@@ -27,7 +27,6 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
     and placement on this GPU."""
     from curobo.scene import Cuboid
 
-    import cutamp.motion.motion_solver as ms
     from cutamp.algorithm import run_cutamp
     from cutamp.config import TAMPConfiguration
     from cutamp.optimization.objective.judging import ConstraintChecker
@@ -39,13 +38,12 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
     from cutamp.tests.paired_grasp_scene import paired_setup
     from cutamp.utils.plan_processor import raw_motion_plan
 
-    monkeypatch.setattr(ms, "build_motion_planner", lambda *a, **kw: pytest.fail("the direct paths are feasible"))
-
     fixture = json.loads((Path(__file__).parent / "fixtures/t1_four_step_transfer.json").read_text())
-    old, q, inputs = paired_setup("far", monkeypatch)
+    old = paired_setup("far", monkeypatch)
     part, floor, pad = (Cuboid(**obj) for obj in fixture["scene"])
     env = TAMPEnvironment(
-        "fresh_foot_commands", [part], [floor, pad], {"Movable": [part], "Surface": [pad]}, old.goal_state
+        "fresh_foot_commands", [part], [floor, pad], {"Movable": [part], "Surface": [pad]}, old.goal_state,
+        robot_start="synthetic_standing",
     )
     only_schedule(monkeypatch, ("LR", "LR"), "left")
     first_schedules(monkeypatch, 1)
@@ -86,9 +84,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
         cfg,
         CostReducer(default_constraint_to_mult.copy()),
         ConstraintChecker(default_constraint_to_tol.copy()),
-        q_init=q,
         experiment_id="preview",
-        step_inputs=inputs,
     )
     assert metrics["status"] == "model_predicted_motion", metrics["motion_plan_failures"]
     assert metrics["motion_validation"] == "model_predicted" and metrics["independent_motion"] == "untested"

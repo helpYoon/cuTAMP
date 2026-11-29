@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, endpoint_orders, stance_key
+from cutamp.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, stance_key
 
 HOME = np.array([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
 
@@ -27,11 +27,6 @@ def test_step_geometry_and_frames():
     assert np.rad2deg(canonical_stance(turned)[1][2]) == pytest.approx(60)
     assert apply_command(HOME, "R", (0, 0.28, 0)) is None
     assert apply_command(HOME, "L", (0, 0.20, 0)) is None  # travel below the trained minimum
-    orders = endpoint_orders(HOME)
-    assert list(orders) == ["none", "L", "R", "LR", "RL"]
-    assert all(len(choices) for choices in orders.values())
-    for sole_pair in orders["R"]:
-        np.testing.assert_array_equal(sole_pair[0], HOME[0])
 
 
 def layer(posture, points):

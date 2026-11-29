@@ -3,7 +3,7 @@
 A relative stance ``c = (x, y, yaw)`` is the swung (left) sole's pose in the planted (right) sole's frame; a right swing
 reads the mirror. The set is computed from the planner's own model (``REAL_LEGS``) on a grid and stored as a signed
 distance (metres, negative inside, yaw counted at ``RHO`` per radian). Every robot fact it uses is read from the model's
-files: the sole box and the foot box from ``t1_planner.urdf``, the home width and the mid-sole from ``t1_29dof.yml``,
+files: the sole box from ``t1_planner.urdf``, the home width and the mid-sole from ``t1_29dof.yml``,
 the limits from cuRobo. :func:`step_set_fingerprint` hashes those files; :func:`load_step_set` refuses an asset built
 from other ones.
 
@@ -12,7 +12,8 @@ balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_b
 stance: both soles on their targets, the centre of mass inside the planner's functional stability region (at the
 posture's hip height), out of collision with itself and the floor. A cell is in a set only when a configuration found
 passes :func:`_check`, which recomputes every condition from forward kinematics (an existence proof): the soles within
-``TOL_POS`` and ``TOL_ROT``, the limits, the CoM in the functional region, no overlap of the legs, foot boxes and floor.
+``TOL_POS`` and ``TOL_ROT``, the limits, the CoM in the functional region, and, by the planner's collision measure
+(:func:`~cutamp.optimization.ik.projection.collision_penetration`), no overlap of the robot with itself or the floor.
 The sets: ``planner``
 (the full test) and ``lift25`` (the left sole flat 2.5 cm up, no centre-of-mass test). The kinematic set K is the cells in
 both and in the piece of the lifted set that holds home.
@@ -33,10 +34,9 @@ from curobo.kinematics import Kinematics
 from curobo.types import JointState
 
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
-from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced
+from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
-from cutamp.robots.t1 import (
-    REAL_LEGS, TOOL_FRAME_FOR_ARM, T1Model, get_t1_kinematics, hip_height_percent, t1_curobo_cfg)
+from cutamp.robots.t1 import REAL_LEGS, TOOL_FRAME_FOR_ARM, T1Model, get_t1_kinematics, hip_height_percent
 from cutamp.stance import STEP_LIFT, stance_joint_limits
 from cutamp.utils.common import action_4dof_to_mat4x4, strict_fp32
 
@@ -127,8 +127,8 @@ def _stance_world(c, mid_x, lift=0.0):
 
 # ------------------------------------------------------------------------------------------------------ the solver
 class _Legs:
-    """The builder's state: the planner's model with Jacobians, the exact test's sphere pairs and foot boxes, and the
-    start postures. Arms and Waist stay at the model's home; the 6 base joints and the leg joints are solved."""
+    """The builder's state: the planner's model with Jacobians, its limits and the start postures. Arms and Waist stay
+    at the model's home; the 6 base joints and the leg joints are solved."""
 
     def __init__(self, model: T1Model, kinematics: Kinematics):
         self.model, self.kin = model, kinematics
@@ -148,47 +148,9 @@ class _Legs:
         self.i = {n: i for i, n in enumerate(self.names)}
         tf = list(kinematics.tool_frames)
         self.sole_idx = tuple(tf.index(f) for f in model.sole_frames)
-        kp = kinematics.kinematics_config
-        links = {}
-        for link in t1_curobo_cfg(model)["robot_cfg"]["kinematics"]["collision_link_names"]:
-            try:
-                links[link] = kp.get_sphere_index_from_link_name(link).to(d).long()
-            except Exception:
-                pass
-        sc = kinematics.get_self_collision_config()
-        rad = self.fk(self.home.unsqueeze(0)).robot_spheres.reshape(-1, 4)[:, 3] + sc.sphere_padding.to(d)
-        pairs = sc.collision_pairs.long().to(d)
-        pairs = pairs[(rad[pairs] >= 0).all(-1)]
-        # All collision links on either moving leg participate, including the hip motor housings.
-        self.left_leg, self.right_leg = (
-            torch.cat([idx for link, idx in links.items() if link.endswith("_" + side)
-                       or link == f"{side.lower()}_foot_link"])
-            for side in ("Left", "Right")
-        )
-        leg = torch.zeros(rad.shape[0], dtype=torch.bool, device=d)
-        leg[self.left_leg] = True
-        leg[self.right_leg] = True
-        keep = leg[pairs].any(-1)  # pairs with a leg sphere (the others never move here)
-        self.pairs = pairs[keep]
-        fx, fy, fz = self.facts["foot_box"]  # the foot's collision box, its bottom face on the sole plane
-        self.box_c = torch.tensor([0.0, 0.0, fz / 2], device=d)
-        self.box_h = torch.tensor([fx / 2, fy / 2, fz / 2], device=d)
 
     def fk(self, q):
         return self.kin.compute_kinematics(JointState.from_position(q.contiguous(), joint_names=self.names))
-
-    def penetration(self, spheres, TL, TR):
-        """Summed penetration depth [N] (m): the self-collision sphere pairs with a leg sphere, each foot's collision box
-        against the other leg's spheres, and every sphere against the floor z = 0."""
-        c, r = spheres[..., :3], spheres[..., 3]
-        i, j = self.pairs[:, 0], self.pairs[:, 1]
-        total = torch.relu(r[:, i] + r[:, j] - (c[:, i] - c[:, j]).norm(dim=-1)).sum(-1)
-        for T, legs in ((TL, self.right_leg), (TR, self.left_leg)):
-            loc = torch.einsum("nji,nkj->nki", T[:, :3, :3], c[:, legs] - T[:, None, :3, 3])
-            qd = (loc - self.box_c).abs() - self.box_h
-            dist = torch.clamp(qd, min=0).norm(dim=-1) + torch.clamp(qd.max(-1).values, max=0)
-            total = total + torch.relu(r[:, legs] - dist).sum(-1)
-        return total + torch.relu(r - c[..., 2]).sum(-1)
 
     def seeds(self, N, kind):
         """Start configurations [N, dof]: home, or squats of increasing depth (legs folded, trunk lowered)."""
@@ -233,7 +195,7 @@ def _check(rb, q, TL, TR, stance=None, use_coll=True, lim=None):
     else:
         com_ok = torch.ones(N, dtype=torch.bool, device=q.device)
     coll_ok = (
-        rb.penetration(st.robot_spheres.reshape(N, -1, 4), TL, TR) <= TOL_PEN
+        collision_penetration(_world(rb, lim), st.robot_spheres.reshape(N, -1, 4)) <= TOL_PEN
         if use_coll
         else torch.ones(N, dtype=torch.bool, device=q.device)
     )

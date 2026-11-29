@@ -84,10 +84,12 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     home = dc.to_device(REAL_LEGS.home)
     env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
     world = TAMPWorld(env, dc, load_t1_container(REAL_LEGS, dc), home, grasps={})
+    stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     skeleton = [
-        LeftPick.ground({"obj": "block3", "grasp": "g1", "q": "left_q1"}),
-        LeftPlace.ground({"obj": "block3", "grasp": "g1", "placement": "p1", "surface": "goal", "q": "left_q2"}),
-        RightPick.ground({"obj": "block2", "grasp": "g2", "q": "right_q1"}),
+        LeftPick.ground({"obj": "block3", "grasp": "g1", "q": "left_q1"} | stance),
+        LeftPlace.ground({"obj": "block3", "grasp": "g1", "placement": "p1", "surface": "goal", "q": "left_q2"}
+                         | stance),
+        RightPick.ground({"obj": "block2", "grasp": "g2", "q": "right_q1"} | stance),
     ]
     particles = {"left_q0": home.repeat(4, 1), "right_q0": home.repeat(4, 1),
                  "p1": dc.to_device([.55, 0, .035, 0]).repeat(4, 1)}

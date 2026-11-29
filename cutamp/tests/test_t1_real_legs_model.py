@@ -239,21 +239,6 @@ def test_torso_hip_collision_in_deep_place(real_world, side, reflect):
 
 
 @needs_cuda
-def test_step_set_checks_each_moving_hip_sphere(real_world):
-    from cutamp.step_set import _Legs
-
-    kin = real_world.kinematics
-    legs = _Legs(real_world.model, kin)
-    params = kin.kinematics_config
-    for side, body in (("Left", legs.left_leg), ("Right", legs.right_leg)):
-        roll = params.get_sphere_index_from_link_name(f"Hip_Roll_{side}").long()
-        trunk = params.get_sphere_index_from_link_name("Trunk").long()
-        assert torch.isin(roll, body).all()
-        endpoints = legs.pairs
-        assert (torch.isin(endpoints, roll).any(-1) & torch.isin(endpoints, trunk).any(-1)).any()
-
-
-@needs_cuda
 def test_world_on_real_legs(real_world):
     m = real_world.model
     lo, hi = real_world.joint_limits
@@ -271,12 +256,13 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
     # the YAML's puts the soft limits on the wrong joints, silently. Each factory asserts the order; this checks it
     # and every factory's limits, by name: the soft limits, each envelope range cut into its joint's.
     from cutamp.robots.t1 import get_t1_motion_planner
+    from cutamp.utils.common import get_world_cfg
     soft = _yaml_soft_limits()
     for joint, (lo, hi) in REAL_LEGS.envelope.joint_ranges.items():
         soft[joint] = (max(soft[joint][0], lo), min(soft[joint][1], hi))
     s = real_world.stance_soles
     soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
-    planner = get_t1_motion_planner(REAL_LEGS, real_world.world_cfg, use_cuda_graph=False, initial_soles=soles)
+    planner = get_t1_motion_planner(REAL_LEGS, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
     builds = {"kinematics": real_world.kinematics, "kinematics_jac": real_world.kinematics_jac,
               "planner": planner.kinematics}
     for what, kin in builds.items():

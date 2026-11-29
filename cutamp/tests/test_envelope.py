@@ -3,7 +3,6 @@ range at either end of its soft range on its own, never widening one; route A's 
 
 import dataclasses
 import hashlib
-import math
 from pathlib import Path
 
 import numpy as np
@@ -32,18 +31,10 @@ def _limits(model) -> dict:
 
 
 def test_route_a_start_values():
-    path = ENVELOPES / "route_a_start.yml"
     envelope = load_envelope("route_a_start")
     assert envelope == Envelope(
         name="route_a_start",
-        sha1=hashlib.sha1(path.read_bytes()).hexdigest(),
         joint_ranges={"Waist": (-0.911, 0.911), "Left_Ankle_Pitch": (-0.809, -0.2), "Right_Ankle_Pitch": (-0.809, -0.2)},
-        speed_caps=None,
-        acceleration_caps=None,
-        trunk_speed_caps=None,
-        payload_kg={"range": [0.0, 0.5], "tail_max": 1.0},
-        stance_range={"xy_m": 2.0, "yaw_rad": math.pi},
-        hold_s={"start_blend": 0.5, "grasp": 0.5, "end": 1.0},
     )
     assert REAL_LEGS.envelope == envelope and REAL_LEGS.envelope.name == "route_a_start"
     # The ankle pitches' upper end is home (the user, 2026-11-05: no shin pitches back past the home stance).

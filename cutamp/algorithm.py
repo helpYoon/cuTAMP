@@ -108,10 +108,8 @@ def run_cutamp(
     config: TAMPConfiguration,
     cost_reducer: CostReducer,
     constraint_checker: ConstraintChecker,
-    q_init: Optional[List[float]] = None,
     *,
     experiment_id: str,
-    step_inputs=None,
 ):
     """Return the highest-ranked feasible motion from the first successful skeleton.
 
@@ -123,7 +121,7 @@ def run_cutamp(
         # changes process-wide CUDA settings and runs synchronously for the selected objects.
         start_sampler_load()
     try:
-        return _run_step_planner(env, config, cost_reducer, constraint_checker, q_init, experiment_id, step_inputs)
+        return _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id)
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
@@ -165,15 +163,13 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, 
     return result
 
 
-def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inputs):
+def _run_step_planner(env, config, reducer, checker, experiment_id):
     start = monotonic()
     from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, furthest_endpoint
 
     validate_tamp_config(config)
-    inputs = inputs if inputs is not None else PlanInputs()
-    predictor = None
-    if (getattr(env, "robot_start", "home") == "synthetic_standing"
-            and q_init is None and inputs.initial_state is None):
+    inputs, q_init, predictor = PlanInputs(), None, None
+    if getattr(env, "robot_start", "home") == "synthetic_standing":
         from cutamp.landing_predictor import nominal_landing_dynamics
         from cutamp.step_validation import StepStateAdapter
 
@@ -199,8 +195,7 @@ def _run_step_planner(env, config, reducer, checker, q_init, experiment_id, inpu
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
         admitted = {}
-        for proposal in plan_search(options, world, all_t1_operators, incoming,
-                                    max_base_plans=config.num_initial_plans, admitted=admitted, deadline=deadline):
+        for proposal in plan_search(options, world, all_t1_operators, incoming, admitted=admitted, deadline=deadline):
             metrics["num_symbolic_skeletons"] = len(admitted)
             yield proposal
 

@@ -95,8 +95,9 @@ def harness(monkeypatch, tmp_path):
 
     monkeypatch.setattr(landing_options, "load_landing_options", options)
     monkeypatch.setattr(landing_predictor, "LANDING_BUNDLE", tmp_path / "no-checkpoint")
+    # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
+    monkeypatch.setattr(alg, "all_t1_operators", [op for op in t1_domain.all_t1_operators if op.metadata.arm == "left"])
     cfg = {
-        "num_initial_plans": 1,
         "enable_visualizer": False,
         "curobo_plan": False,  # exercise the keyframe search unless a test requests motion
         "experiment_root": str(tmp_path),
@@ -221,7 +222,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
     monkeypatch.setattr(alg, "all_t1_operators", ops)
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 1)
-    _, _, metrics = run(num_initial_plans=2)
+    _, _, metrics = run()
 
     attempt, = metrics["step_attempts"]
     assert any(op.startswith(f"{winner.capitalize()}Pick(block,") for op in attempt["skeleton"])
@@ -245,9 +246,10 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
         m.setattr(landing_options, "COMMANDS", ())
         search = LandingOptions(atlas())
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
+    monkeypatch.setattr(alg, "all_t1_operators", t1_domain.all_t1_operators)
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 2)
-    _, _, metrics = run(num_initial_plans=2)
+    _, _, metrics = run()
 
     right, left = metrics["step_attempts"]
     for attempt, arm in ((right, "right"), (left, "left")):
@@ -518,7 +520,6 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     block.pose[:3] = [0.38, 0.23, 0.73]
     cfg = TAMPConfiguration(
         curobo_plan=with_motion,
-        num_initial_plans=1,
         num_particles=16,
         num_opt_steps=20,
         enable_visualizer=False,

@@ -36,18 +36,15 @@ class RankedPlan:
         return sum(len(order) for order in self.orders if order != "none")
 
 
-def plan_search(options, world, operators, incoming, *, max_base_plans, admitted, deadline=None):
+def plan_search(options, world, operators, incoming, *, admitted, deadline=None):
     """Ranked plans, best first, from the feet ``incoming``, over ``operators`` and the step operators, with
     ``options`` (:class:`LandingOptions`) for the step menu and the hand-reach map. ``admitted`` maps each distinct
-    order of picks and places handed out so far to the foot orders already yielded with it; once it
-    holds ``max_base_plans``, plans with a new order of picks and places are skipped."""
+    order of picks and places handed out so far to the foot orders already yielded with it."""
     task = StepTask(options, world, operators, incoming, deadline=deadline)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()
         orders = node.foot_orders()
         identity = tuple(name for name in node.history if name not in ("L", "R"))  # the picks and places
-        if identity not in admitted and len(admitted) >= max_base_plans:
-            continue
         seen = admitted.setdefault(identity, set())
         if orders in seen:
             continue

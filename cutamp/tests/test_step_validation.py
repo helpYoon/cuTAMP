@@ -243,8 +243,9 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
     wrist = hand_poses(world, q, "left")[0]
     grasp = mat4x4_to_grasp_7dof(wrist @ torch.linalg.inv(tool))
+    stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     for op in (LeftPick, LeftPlace):
-        action = op.ground({p.name: p.name for p in op.parameters})
+        action = op.ground({p.name: p.name for p in op.parameters} | stance)
         posture = q[0].clone()
         particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
         pre, post, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))

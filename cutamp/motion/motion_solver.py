@@ -350,8 +350,10 @@ def _select_idle_arm_route(path, names, dt, collides):
 
 
 def _direct_supported_path(start, target, kin, model, dt):
-    """Try a direct joint-space motion with a planted-leg projection between the exact endpoint states. ``kin`` is
-    a kinematics that also gives Jacobians (``world.kinematics_jac``)."""
+    """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints alone
+    are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg closure, not
+    the planner's IK projection: the trunk and both hands stay on the curve. ``kin`` is a kinematics that also gives
+    Jacobians (``world.kinematics_jac``)."""
     from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 
     q0 = start.position.reshape(-1)

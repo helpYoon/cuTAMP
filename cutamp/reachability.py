@@ -12,10 +12,9 @@ import numpy as np
 from cutamp.stance import STEP_SOLE_GAP, STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
 from cutamp.step_set import RHO
 
-#: The nominal-stance hand reach map the landing options load by default (``t1_reachability build --nominal-only``).
+#: The home-stance hand reach map the landing options load (``python -m cutamp.scripts.t1_reachability build``).
 REACH_MAP = Path(__file__).parent / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
 
-ORDERS = ("none", "L", "R", "LR", "RL")
 # Mirror y and yaw for a right swing. A relative command's terminal foot shape is
 # reusable wherever the support sole lies, which keeps the offline map finite.
 COMMANDS = (
@@ -47,11 +46,18 @@ def _soles_array(soles):
     return soles
 
 
+def stance_frame(soles):
+    """World pose (x, y, yaw) of the stance frame of [..., 2, 3] sole pairs: the soles' midpoint, turned half-way
+    from the left sole's yaw to the right's."""
+    frame = soles.mean(axis=-2)
+    frame[..., 2] = _wrap(soles[..., 0, 2] + 0.5 * _wrap(soles[..., 1, 2] - soles[..., 0, 2]))
+    return frame
+
+
 def canonical_stance(soles):
-    """Floor poses in the stance frame and the world pose of that frame."""
+    """Floor poses in the stance frame and the world pose of that frame (:func:`stance_frame`)."""
     soles = _soles_array(soles)
-    frame = soles.mean(axis=0)
-    frame[2] = _wrap(soles[0, 2] + 0.5 * _wrap(soles[1, 2] - soles[0, 2]))
+    frame = stance_frame(soles)
     local = soles.copy()
     local[:, :2] = (soles[:, :2] - frame[:2]) @ _rot(-frame[2])
     local[:, 2] = _wrap(soles[:, 2] - frame[2])
@@ -95,22 +101,6 @@ def apply_command(soles, side, command):
     pair = old.copy()
     pair[idx] = dest
     return pair
-
-
-def endpoint_orders(home_soles):
-    """One empty order and all legal prefixes of length one or two from the mirrored command menu."""
-    choices = {"none": [_soles_array(home_soles).copy()]}
-    for order in ORDERS[1:]:
-        side = order[-1]
-        sign = 1 if side == "L" else -1
-        pairs = []
-        for previous in choices[order[:-1] or "none"]:
-            for x, y, yaw in COMMANDS:
-                dest = apply_command(previous, side, (x, sign * y, sign * yaw))
-                if dest is not None:
-                    pairs.append(dest)
-        choices[order] = pairs
-    return choices
 
 
 class ReachMap:
@@ -181,17 +171,14 @@ class ReachMap:
                 tmp.unlink(missing_ok=True)
 
     @classmethod
-    def load(cls, path, *, nominal_only=False):
-        """Read the archive; nominal_only skips every non-home pose and witness array."""
+    def load(cls, path):
+        """Read the archive."""
         with np.load(path, allow_pickle=False) as data:
             info = json.loads(data["manifest"].item())
             if info["version"] != 1:
                 raise ValueError("unsupported reach map format")
             atlas = cls(info["voxel_size"], info["metadata"])
-            nominal = stance_key(atlas.metadata["home_soles"]) if nominal_only else None
             for i, desc in enumerate(info["stances"]):
-                if nominal_only and tuple(np.asarray(desc["soles"]).ravel()) != nominal:
-                    continue
                 layers = []
                 for j, (arm, posture) in enumerate(desc["layers"]):
                     arrays = {n: data[f"{i}_{j}_{n}"] for n in ("ijk", "points", "q", "margin")}

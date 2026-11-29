@@ -20,7 +20,7 @@ def paired_case(label, output):
     )
     torch.manual_seed(641)
     with pytest.MonkeyPatch.context() as mp:
-        env, q, inp_args = paired_setup(label, mp)
+        env = paired_setup(label, mp)
         only_schedule(mp, ("L", "none"), "left")
         first_schedules(mp, 1)
         _, count, metrics = run_cutamp(
@@ -28,8 +28,6 @@ def paired_case(label, output):
             cfg,
             CostReducer(default_constraint_to_mult.copy()),
             ConstraintChecker(default_constraint_to_tol.copy()),
-            q_init=q,
-            step_inputs=inp_args,
             experiment_id=label + "-place",
         )
     assert count > 0, metrics

@@ -4,8 +4,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import (ReachMap, _rot, apply_command, canonical_stance,
-                                 endpoint_orders)
+from cutamp.reachability import ReachMap, _rot, apply_command, canonical_stance
 from cutamp.task_planning.landing_options import (LandingOptions, TargetRegion, _tuples,
                                                   load_landing_options)
 
@@ -101,9 +100,13 @@ def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
 def test_saved_low_pick_matches_geometric_counts():
     search, _ = load_landing_options()
     pick = TargetRegion("left", (0.48, 0.18, 0.025), (0.05, 0.05, 0.05), solid_pick=True)
-    # Every legal landing of the menu from the home stance, by foot order, that is off the object and in reach.
-    reaching = [sum(not search.blocked_feet(feet, pick) and search.reach_miss(pick, feet) == 0 for feet in landings)
-                for landings in endpoint_orders(search.home).values()]
+    def landings(stances, side):  # every legal landing of the menu's commands for that swing foot
+        return [d for feet in stances for c in search.commands[side] if (d := apply_command(feet, side, c)) is not None]
+
+    # By foot order (none, L, R, LR, RL) from the home stance: the landings off the object and in reach.
+    left, right = landings([search.home], "L"), landings([search.home], "R")
+    reaching = [sum(not search.blocked_feet(feet, pick) and search.reach_miss(pick, feet) == 0 for feet in stances)
+                for stances in ([search.home], left, right, landings(left, "R"), landings(right, "L"))]
     assert reaching == [0, 4, 4, 20, 20]
 
 
@@ -156,11 +159,10 @@ def test_nominal_build_samples_one_stance_for_both_arms_and_crouch(tmp_path, mon
 
     monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk", SimpleNamespace(T1MapSampler=Sampler))
     path = tmp_path / "nominal.npz"
-    build_map(path, 10, 7, 0.015, "cuda", nominal_only=True)
+    build_map(path, 10, 7, 0.015, "cuda")
     assert len(sampled) == 1
     saved = ReachMap.load(path)
     assert [r["posture"] for r in saved.layers(HOME, "right")] == ["standing", "crouch"]
-    assert saved.metadata["nominal_only"] is True
 
 
 def random_pairs(n, seed):

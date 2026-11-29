@@ -46,8 +46,6 @@ class TAMPConfiguration:
     cuda_graphs: bool = True
 
     ## Task Planning
-    # The most distinct pick-and-place orders the plan search hands out (plan_search's max_base_plans)
-    num_initial_plans: int = 30
     step_lag: int = 2  # actuator delay in physics substeps
 
     ## Trajectories and cuRobo
@@ -62,10 +60,6 @@ class TAMPConfiguration:
     ## Visualizer Args
     # Whether to use visualizer, if set to False a Mock is used
     enable_visualizer: bool = True
-    # Number of steps between visualizations of optimization state (note: visualization takes non-trivial time)
-    opt_viz_interval: int = 10
-    # Whether to visualize the robot mesh, set to False if you want to save network bandwidth (~10MB)
-    viz_robot_mesh: bool = True
 
     ## Logging Args
     # Root directory for logging experiments
@@ -95,10 +89,6 @@ def validate_tamp_config(config: TAMPConfiguration):
     # Time budget
     if config.max_loop_dur is not None and config.max_loop_dur <= 0:
         raise ValueError(f"max_loop_dur must be positive or None, not {config.max_loop_dur}")
-
-    # Task Planning and subgraph caching
-    if config.num_initial_plans <= 0:
-        raise ValueError(f"num_initial_plans must be positive, not {config.num_initial_plans}")
 
     weight = config.com_center_weight
     if weight is None or not math.isfinite(weight) or weight <= 0:

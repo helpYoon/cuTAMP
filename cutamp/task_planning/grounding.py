@@ -174,7 +174,7 @@ def get_valid_ground_operators(
                 sampled_value = sample_param_type(param.type)
                 param_to_literals[param.name].add(sampled_value)
 
-        if len(param_to_literals) != len(operator.parameters) + len(operator.context_defaults):
+        if len(param_to_literals) != len(operator.parameters) + len(operator.context):
             raise RuntimeError(
                 f"Number of parameter bindings {len(param_to_literals)} "
                 f"does not match number of parameters in {operator}"

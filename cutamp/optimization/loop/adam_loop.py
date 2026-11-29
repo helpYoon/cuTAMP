@@ -338,7 +338,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     timer.stop("setup_optimizer")
     opt_metrics = {"num_satisfying": [], "loss": [], "elapsed": []}
 
-    vis_every = config.opt_viz_interval
+    vis_every = 10  # Adam steps between drawings: drawing takes non-trivial time
     num_steps = config.num_opt_steps
 
     # Adam: find satisfying particles and descend the soft

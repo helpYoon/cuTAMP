@@ -26,9 +26,10 @@ cannot be rebuilt from this repository. It is a frozen export:
 
 An earlier version of `experiments/export_t1_landing.py` made `landing-seed3.pt`
 (the hashes the file records are of that version); the script runs with bfm_wm's
-Python and writes under `data/`, which is not tracked. A landing-accuracy table
-(`home-model.json`, from `experiments/score_t1_landing_accuracy.py`) used to rank
-step sequences in the plan search; the planner no longer reads one.
+Python and writes under `data/`, which is not tracked. It imports the controller
+and world model from `experiments/t1_landing_model.py`, once the landing-accuracy
+scorer `score_t1_landing_accuracy.py` (git history keeps it); the planner no
+longer reads its table.
 
 ```bash
 sha256sum -c <<'EOF'

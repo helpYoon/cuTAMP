@@ -126,14 +126,7 @@ def physical_support_planes(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, fl
     All directed corner pairs occupy fixed slots. Nonfacets have infinite
     offsets so the same batched reduction works for any relative sole pose.
     """
-    centre, yaw = soles_xyyaw[..., :2], soles_xyyaw[..., 2]
-    cosine, sine = yaw.cos(), yaw.sin()
-    forward = torch.stack((cosine, sine), -1) * (sole_box[0] / 2)
-    lateral = torch.stack((-sine, cosine), -1) * (sole_box[1] / 2)
-    corners = centre.unsqueeze(-2) + torch.stack(
-        (forward + lateral, -forward + lateral, -forward - lateral, forward - lateral), dim=-2
-    )
-    corners = corners.flatten(-3, -2)
+    corners = _sole_corners(soles_xyyaw, sole_box)[0].flatten(-3, -2)
 
     # For each directed corner pair (i, j), its left normal is an inward
     # facet normal exactly when all eight corners lie on or left of its line.
@@ -228,13 +221,14 @@ def _corner_signs(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     return torch.tensor([[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]], device=device, dtype=dtype)
 
 
-def _sole_corners(soles: torch.Tensor, sole_box: Tuple[float, float]) -> torch.Tensor:
-    """``[N, 2, 4, 2]``: the corners of each ``sole_box`` rectangle, centred on its sole frame."""
+def _sole_corners(soles: torch.Tensor, sole_box: Tuple[float, float]):
+    """``[N, 2, 4, 2]``: the corners of each ``sole_box`` rectangle, centred on its sole frame; and the soles' forward
+    and left axes ``ex``, ``ey`` ``[N, 2, 2]``."""
     c, s = torch.cos(soles[..., 2]), torch.sin(soles[..., 2])
     ex, ey = torch.stack([c, s], -1), torch.stack([-s, c], -1)
     sg = _corner_signs(soles.device, soles.dtype)
     return (soles[..., None, :2] + sg[:, 0, None] * (sole_box[0] / 2) * ex[..., None, :]
-            + sg[:, 1, None] * (sole_box[1] / 2) * ey[..., None, :])
+            + sg[:, 1, None] * (sole_box[1] / 2) * ey[..., None, :]), ex, ey
 
 
 def physical_support_centroid(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, float]) -> torch.Tensor:
@@ -245,7 +239,7 @@ def physical_support_centroid(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, 
     signed-area formula differentiates through both moving vertices of every
     selected edge. Center the coordinates for numerical stability.
     """
-    vertices = _sole_corners(soles_xyyaw, sole_box).flatten(-3, -2)
+    vertices = _sole_corners(soles_xyyaw, sole_box)[0].flatten(-3, -2)
     origin = vertices.mean(-2)
     v = vertices - origin.unsqueeze(-2)
     a, b = v.unsqueeze(-2), v.unsqueeze(-3)
@@ -344,10 +338,8 @@ def support_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float], ke
     lead = soles.shape[:-2]
     soles = soles.reshape(-1, 2, 3)
     N, a = soles.shape[0], LOAD_GUARD_A
-    V = _sole_corners(soles, sole_box)                                   # [N, 2, 4, 2]
+    V, ex, ey = _sole_corners(soles, sole_box)                           # [N, 2, 4, 2]; [N, 2, 2]
     VL, VR = V[:, 0], V[:, 1]
-    c, s = torch.cos(soles[..., 2]), torch.sin(soles[..., 2])
-    ex, ey = torch.stack([c, s], -1), torch.stack([-s, c], -1)          # [N, 2, 2]
     n_edge = torch.cat([ex, -ex, ey, -ey], 1)                           # [N, 8, 2]
     ok_edge = torch.ones(N, 8, dtype=torch.bool, device=soles.device)
     n_h, ok_h = _perp_unit((VR[:, None, :, :] - VL[:, :, None, :]).reshape(N, 16, 2))

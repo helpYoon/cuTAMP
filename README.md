@@ -302,7 +302,7 @@ provenance.
   inertias and soft limits on bfm_wm's `t1.xml`), which the tests check the
   model against. `t1-nominal-hand-map.npz` is the hand reach map from the
   home stance that the landing options read (`python -m cutamp.scripts.t1_reachability
-  build --nominal-only` rebuilds it under `data/`).
+  build` rebuilds it under `data/`).
 - **[`assets/t1_description/`](cutamp/robots/assets/t1_description/)** —
   cuTAMP's gripper: `gripper.urdf` (the links and joints the builder appends
   to each hand, weightless) and its 10 STL `meshes/`. Its collision spheres
@@ -313,7 +313,7 @@ provenance.
 - **[`assets/envelopes/`](cutamp/robots/assets/envelopes/)** —
   `route_a_start.yml`, route A's envelope: the joint ranges the planner
   enforces (the Waist's, and the ankle pitches' up to home, so no plan pitches
-  a shin back past the home stance); the rest is stored for later stages.
+  a shin back past the home stance).
 
 - [`__init__.py`](cutamp/robots/__init__.py) — `RobotContainer` and its
   factory `load_t1_container(model)`. The container's tool frames are the two
@@ -683,10 +683,6 @@ reverse SSH tunnel:
    `rerun`; note the TCP port at the viewer's top right (usually `9876`).
 2. Connect with `ssh -R 9876:127.0.0.1:9876 username@server`.
 3. Run cuTAMP on the server as usual; it streams to the local viewer.
-
-From Python (no CLI flag), `TAMPConfiguration`'s `opt_viz_interval` (default
-10 steps) sets how often the optimization is drawn, and `viz_robot_mesh=False`
-skips the robot's meshes; both cut bandwidth.
 
 ## Troubleshooting
 

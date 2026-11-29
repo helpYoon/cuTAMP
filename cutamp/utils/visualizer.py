@@ -76,7 +76,7 @@ class RerunVisualizer(Visualizer):
         spawn: bool,
     ):
         rr.init(application_id, recording_id=recording_id, spawn=spawn)
-        self.robot = load_t1_rerun(REAL_LEGS, load_mesh=config.viz_robot_mesh)
+        self.robot = load_t1_rerun(REAL_LEGS)
         super().__init__(config, q_init)
 
     def set_time_sequence(self, timeline: str, val: int):

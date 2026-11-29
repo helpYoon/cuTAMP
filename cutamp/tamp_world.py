@@ -21,7 +21,7 @@ from typing import Dict, List, Tuple, Union
 import torch
 
 from curobo.kinematics import Kinematics
-from curobo.scene import Obstacle, Scene
+from curobo.scene import Obstacle
 from curobo.types import DeviceCfg, JointState
 
 from cutamp.problem import TAMPEnvironment
@@ -73,8 +73,7 @@ class TAMPWorld:
 
         # The statics' collision Scene: the costs and GN treat the movables as sphere overlaps (their spheres below).
         # The cost activates at 0.
-        self.world_cfg: Scene = get_world_cfg(env, include_movables=False)
-        self.collision_fn = WorldCollisionCost(self.world_cfg, device_cfg, 0.0)
+        self.collision_fn = WorldCollisionCost(get_world_cfg(env, include_movables=False), device_cfg, 0.0)
 
         # Robot container (kinematics, joint_limits, tool frames, gripper spheres).
         self.robot_container = robot
@@ -184,9 +183,6 @@ class TAMPWorld:
         if name not in self._name_to_obj:
             raise ValueError(f"Object '{name}' not found in environment")
         return self._name_to_obj[name]
-
-    def has_object(self, name: str) -> bool:
-        return name in self._name_to_obj
 
     def get_object_pose(self, obj: Union[Obstacle, str]) -> torch.Tensor:
         obj = obj if isinstance(obj, Obstacle) else self.get_object(obj)

@@ -103,7 +103,7 @@ sole_to = Parameter("sole_to", Sole)
 q_left_at = Parameter("q_left_at", Conf)
 q_right_at = Parameter("q_right_at", Conf)
 _STANCE = [LeftSoleAt(sole_l), RightSoleAt(sole_r), StandingAt(q_stand)]
-_HOME_STANCE = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}
+_STANCE_NAMES = (sole_l.name, sole_r.name, q_stand.name)
 
 
 def _arm_operators(arm: str) -> list[TAMPOperator]:
@@ -126,7 +126,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
         constraints=[Motion(q_start, traj, q_end)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
     move_holding = TAMPOperator(
@@ -136,7 +136,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
         constraints=[Motion(q_start, traj, q_end)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
     pick = TAMPOperator(
@@ -146,7 +146,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[holding(obj), holding_grasp(obj, grasp), just_picked(), LeftFootFresh(), RightFootFresh()],  # JustPicked triggers the retract
         del_effects=[empty(), just_moved(), HasNotPickedUp(obj)],
         constraints=[KinematicConstraint(q, grasp)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_actionable=True, action_type="pick", arm=arm),
     )
     place = TAMPOperator(
@@ -156,7 +156,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[empty(), just_placed(), On(obj, surface), LeftFootFresh(), RightFootFresh()],  # JustPlaced triggers the retract
         del_effects=[holding(obj), holding_grasp(obj, grasp), just_moved()],
         constraints=[KinematicConstraint(q, placement), StablePlacement(obj, grasp, placement, surface)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_actionable=True, action_type="place", arm=arm),
     )
     # Retracts move the arm back towards home after a pick or place; the optimizer's soft costs pick the closest
@@ -168,7 +168,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_picked(), StandingAt(q_stand)],
         constraints=[Motion(q_start, traj, q_retract)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
     retract_free = TAMPOperator(
@@ -178,7 +178,7 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_placed(), StandingAt(q_stand)],
         constraints=[Motion(q_start, traj, q_retract)],
-        context_defaults=_HOME_STANCE,
+        context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
     return [move_free, move_holding, pick, place, retract_holding, retract_free]

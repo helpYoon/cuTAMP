@@ -138,17 +138,15 @@ class Operator:
     del_effects: Sequence[Fluent] = field(default_factory=list)
     metadata: OperatorMetadata = field(default_factory=OperatorMetadata)
 
-    # Context is bound by preconditions, separately from the action's positional
-    # arguments. Defaults support callers constructing a standing operator by hand.
-    context_defaults: dict[str, str] = field(default_factory=dict, kw_only=True)
+    # Names bound by the preconditions (the stance), not among the action's positional arguments. Grounding needs a
+    # value for each; the ground operator keeps them as its ``context``.
+    context: tuple[str, ...] = field(default=(), kw_only=True)
 
     def ground(self, substitutions: dict[str, str]) -> "GroundOperator":
         """Ground this operator using the given values for the parameters."""
         # Order substitutions by parameter name
         values = [substitutions[param.name] for param in self.parameters]
-        context = {name: substitutions.get(name, default) for name, default in self.context_defaults.items()}
-        if context:
-            substitutions = {**substitutions, **context}
+        context = {name: substitutions[name] for name in self.context}
         ground_name = f"{self.name}({', '.join(values)})"
         return GroundOperator(
             name=ground_name,

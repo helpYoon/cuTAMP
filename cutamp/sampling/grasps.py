@@ -299,8 +299,6 @@ def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, Grasp
             continue
         arm = ground_op.operator.metadata.arm
         obj, grasp, _q = ground_op.values
-        if not world.has_object(obj):
-            raise ValueError(f"{obj=} not found in world")
         candidates = world.grasp_candidates(obj, arm)
         if not len(candidates.grasps):
             raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {len(world.grasps[obj].grasps)} grasps "

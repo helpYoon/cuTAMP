@@ -133,17 +133,6 @@ def entrypoint():
         "--num_opt_steps", type=int, default=_defaults.num_opt_steps, help="Number of optimization steps to run for each skeleton."
     )
     parser.add_argument(
-        "--early_stop_patience", type=int, default=_defaults.early_stop_patience,
-        help="Stop Adam early after this many steps without meaningful progress (0 disables).",
-    )
-    parser.add_argument(
-        "--lr", type=float, default=_defaults.lr, help="Adam LR for non-Conf particle params (poses).",
-    )
-    parser.add_argument(
-        "--conf_lr", type=float, default=_defaults.conf_lr,
-        help="Adam LR for Conf particle params (robot q).",
-    )
-    parser.add_argument(
         "--com_center_weight", type=float, default=_defaults.com_center_weight,
         help="The weight of the centering term, linear (one per 5 mm); positive.",
     )
@@ -201,9 +190,6 @@ def entrypoint():
     config = TAMPConfiguration(
         num_particles=args.num_particles,
         num_opt_steps=args.num_opt_steps,
-        early_stop_patience=args.early_stop_patience,
-        lr=args.lr,
-        conf_lr=args.conf_lr,
         com_center_weight=args.com_center_weight,
         max_loop_dur=args.max_duration,
         step_lag=args.step_lag,

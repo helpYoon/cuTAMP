@@ -20,8 +20,8 @@ from cutamp.reachability import (
     _box_gaps_rows,
     _rectangle_separation,
     _rot,
-    _wrap,
     canonical_stance,
+    stance_frame,
 )
 from cutamp.utils.common import file_version
 
@@ -217,9 +217,8 @@ class LandingOptions:
         The target needs a centre, a size and a non-empty map for its arm.
         """
         soles = np.asarray(soles, dtype=np.float64)
-        # canonical_stance's frame, one row per stance.
-        xy = soles[:, :, :2].mean(axis=1)
-        yaw = _wrap(soles[:, 0, 2] + 0.5 * _wrap(soles[:, 1, 2] - soles[:, 0, 2]))
+        frame = stance_frame(soles)
+        xy, yaw = frame[:, :2], frame[:, 2]
         center = np.asarray(target.center)
         local = np.empty((len(soles), 3))
         local[:, :2] = np.matmul((center[:2] - xy)[:, None], np.moveaxis(_rot(-yaw), -1, 0))[:, 0]
@@ -242,7 +241,7 @@ def _step_tables(map_version):
     if map_version[1] is None:
         raise FileNotFoundError(f"Reach map is unavailable at {path}")
     try:
-        atlas = ReachMap.load(path, nominal_only=True)
+        atlas = ReachMap.load(path)
     except (ValueError, KeyError, OSError) as e:
         raise ValueError(f"Reach map at {path} failed to load: {e}") from e
     return LandingOptions(atlas), {"map": str(path)}

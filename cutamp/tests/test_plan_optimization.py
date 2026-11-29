@@ -62,15 +62,14 @@ def stepped_call():
         return PlanResult([], None, "unresolved", "captured")
 
     with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory() as out:
-        env, q, inputs = paired_setup("near", mp)
+        env = paired_setup("near", mp)
         only_schedule(mp, ("L", "none"), "left")
         first_schedules(mp, 1)
         mp.setattr(alg, "_refine_step_schedule", capture)
         torch.manual_seed(641)
         cfg = TAMPConfiguration(enable_visualizer=False, curobo_plan=False, experiment_root=out, num_particles=16)
         run_cutamp(env, cfg, CostReducer(default_constraint_to_mult.copy()),
-                   ConstraintChecker(default_constraint_to_tol.copy()), q_init=q, step_inputs=inputs,
-                   experiment_id="capture")
+                   ConstraintChecker(default_constraint_to_tol.copy()), experiment_id="capture")
     return got
 
 
