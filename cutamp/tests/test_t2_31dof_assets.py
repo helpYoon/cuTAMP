@@ -12,11 +12,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import trimesh
 import yaml
 
 T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
 BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
+needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
+                                  reason="needs booster_assets' T2 meshes")
 
 
 def _sha1(path: Path) -> str:
@@ -37,6 +40,11 @@ def _module(name: str):
 def _build_module():
     """``build_planner_model.py``, the generator."""
     return _module("build_planner_model")
+
+
+def _tools_module():
+    """``sphere_tools.py``: the meshes, the coverage measures and the fitting commands."""
+    return _module("sphere_tools")
 
 
 def _canon(element):
@@ -176,3 +184,61 @@ def test_robot_file_lists():
     assert kin["collision_link_names"][-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last
     assert kin["collision_link_names"].index("attached_object_left") == kin["collision_link_names"].index(
         "right_pinky_distal_link") + 1                                                            # after the hands
+
+
+def test_gap_counts_a_neighbour_only_when_it_covers_at_every_angle():
+    tools = _tools_module()
+    p = np.array([[0.0, 0.0, 0.03]])
+    own = np.array([[0.0, 0.0, 0.0, 0.01]])                       # reaches z = 0.01: the point is 20 mm out
+    assert abs(tools.gap(p, own, []) - 0.02) < 1e-12
+    always = np.array([[[0.0, 0.0, 0.03, 0.005]], [[0.0, 0.0, 0.031, 0.005]]])   # covers at both angles
+    assert tools.gap(p, own, [always]) == 0.0
+    sometimes = np.array([[[0.0, 0.0, 0.03, 0.005]], [[0.0, 0.0, 0.05, 0.005]]])  # 15 mm out at the second angle
+    assert abs(tools.gap(p, own, [sometimes]) - 0.015) < 1e-12
+
+
+def test_overhang_is_measured_from_the_surface_under_the_sphere():
+    tools = _tools_module()
+    top = np.array([[x, y, 0.01] for x in (-0.02, 0.0, 0.02) for y in (-0.02, 0.0, 0.02)])
+    sphere = np.array([[0.0, 0.0, 0.005, 0.008]])                 # reaches z = 0.013 over a face at z = 0.010
+    assert abs(tools.overhang(top, np.array([0.0, 0.0, 1.0]), sphere) - 0.003) < 1e-12
+
+
+def test_constants():
+    tools = _tools_module()
+    assert abs(tools.SOLE_CLEARANCE - 0.0103955) < 1e-9 and tools.PAD_LIMIT == 0.0025
+    assert tools.DEFAULT_POSE["left_knee_pitch_joint"] == 0.4 and tools.DEFAULT_POSE["right_shoulder_roll_joint"] == 1.3
+    assert len(tools.DEFAULT_POSE) == 12
+
+
+@needs_meshes
+def test_a_changed_mesh_is_refused(tmp_path, monkeypatch):
+    tools = _tools_module()
+    (tmp_path / "meshes").mkdir()
+    for f in (tools.MESHES / "meshes").iterdir():
+        os.symlink(f, tmp_path / "meshes" / f.name)
+    (tmp_path / "meshes" / "trunk.STL").unlink()
+    (tmp_path / "meshes" / "trunk.STL").write_bytes((tools.MESHES / "meshes" / "trunk.STL").read_bytes() + b"\0")
+    monkeypatch.setattr(tools, "MESHES", tmp_path)
+    with pytest.raises(RuntimeError, match="trunk.STL"):
+        tools.link_mesh("trunk")
+
+
+def test_missing_meshes_are_named(tmp_path, monkeypatch):
+    tools = _tools_module()
+    monkeypatch.setattr(tools, "MESHES", tmp_path / "absent")
+    with pytest.raises(RuntimeError, match="booster_assets"):
+        tools.link_mesh("trunk")
+
+
+@needs_meshes
+def test_the_mirror_puts_left_spheres_on_the_right_meshes():
+    """A left link's surface, mirrored as its spheres are, lies on the right link's surface: the hand's CAD is the
+    same on both sides, the two turned fingertip segments included."""
+    build, tools = _build_module(), _tools_module()
+    fix = build.mirror_correction(build.build_urdf())
+    for name in build.HAND[1:]:                                    # palm and finger links
+        left, right = tools.link_mesh(f"left_{name}"), tools.link_mesh(f"right_{name}")
+        points = np.asarray(trimesh.sample.sample_surface(left, 2000, seed=0)[0]) * [1, -1, 1] @ fix[f"right_{name}"].T
+        distance = trimesh.proximity.ProximityQuery(right).on_surface(points)[1]
+        assert np.percentile(distance, 95) < 0.001, (name, distance.max())
