@@ -1,0 +1,346 @@
+"""Place the T2's collision spheres by hand, in the browser.
+
+``python sphere_editor.py [--link trunk] [--pose default] [--port 8080]`` opens http://127.0.0.1:<port>: the robot's
+meshes with every sphere of ``t2_spheres_source.yml`` over them. Pick a link, click one of its spheres (or step through
+them), drag it by its arrows, set its size with the slider or type its centre, add and delete. Save writes the file
+and regenerates the planner's files (``build_planner_model.py``).
+
+Left and right always hold the same spheres. A sphere on a midline link (trunk, head, waist) either sits on the
+middle (y = 0) and stays there, or has a twin on the other side that follows it; "split" turns a middle sphere into such
+a pair and "merge" turns a pair back into one. A left link is edited freely and its right link shows the mirror.
+
+It runs on the CPU, and needs Booster's meshes (``sphere_tools.py``).
+"""
+
+import argparse
+import importlib.util
+import json
+import re
+import time
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("sphere_tools", HERE / "sphere_tools.py")
+tools = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tools)
+build = tools.build
+
+HEADER = """\
+# The T2's collision spheres, hand-kept: the only file a person writes spheres in. It holds the midline links and the
+# left-side links; build_planner_model.py mirrors each left link onto its right link and writes t2_31dof_spheres.yml.
+# Centres and radii are in metres, in the link's own frame. Each link's comment says where its spheres came from:
+# "fitter" (cuRobo's sphere fitter, sphere_tools.py draft) or "hand" (placed by hand from the picture).
+collision_spheres:
+"""
+SKIPS = """\
+# Link pairs to skip in self-collision beyond the generator's own rules (a link and the nearest sphere-holding link
+# above it, two links of one hand, a held object and its hand). Each needs a reason, and also covers its left-right
+# twin.
+self_collision_extra_ignore:"""
+PAIR_MIN = 0.001  # m: a paired sphere stays at least this far off the middle, so it never lands on its twin
+
+
+class Spheres:
+    """The hand-kept spheres being edited: ``rows[link]`` is a list of ``[x, y, z, radius]`` in metres, for midline and
+    left links. Every change keeps a midline link its own mirror about y = 0."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        text = self.path.read_text()
+        data = yaml.safe_load(text) or {}
+        self.rows = {link: [[*(float(v) for v in s["center"]), float(s["radius"])] for s in rows or []]
+                     for link, rows in (data.get("collision_spheres") or {}).items()}
+        self.extra = data.get("self_collision_extra_ignore") or []
+        self.comments = dict(re.findall(r"^  (\w+):[^#\n]*#[ \t]*(.*)$", text, flags=re.M))
+        self.edited = set()
+
+    def twin(self, link: str, i: int):
+        """The index of sphere ``i``'s mirror twin on a midline link; None for a sphere on the middle or a left link."""
+        if link not in build.MIDLINE or abs(self.rows[link][i][1]) < 1e-9:
+            return None
+        x, y, z, r = self.rows[link][i]
+        for j, other in enumerate(self.rows[link]):
+            if j != i and max(abs(other[0] - x), abs(other[1] + y), abs(other[2] - z), abs(other[3] - r)) < 1e-6:
+                return j
+        raise ValueError(f"{link}: sphere {i} has no mirror twin; the file is not symmetric about y = 0")
+
+    def move(self, link: str, i: int, centre) -> None:
+        """Put sphere ``i``'s centre at ``centre``. A middle sphere keeps y = 0; a twin follows on the other side."""
+        j = self.twin(link, i)
+        x, y, z = (round(float(v), 4) + 0.0 for v in centre)
+        if link in build.MIDLINE:
+            if j is None:
+                y = 0.0
+            elif abs(y) < PAIR_MIN:
+                y = PAIR_MIN if self.rows[link][i][1] > 0 else -PAIR_MIN
+        self.rows[link][i][:3] = [x, y, z]
+        if j is not None:
+            self.rows[link][j][:3] = [x, -y, z]
+        self.edited.add(link)
+
+    def resize(self, link: str, i: int, radius: float) -> None:
+        """Give sphere ``i``, and its twin, the radius ``radius``."""
+        if not radius > 0:
+            raise ValueError(f"{link}: a radius must be positive, got {radius}")
+        for k in {i, self.twin(link, i)} - {None}:
+            self.rows[link][k][3] = round(float(radius), 4)
+        self.edited.add(link)
+
+    def add(self, link: str, centre=(0.0, 0.0, 0.0), radius: float = 0.03) -> int:
+        """Add a sphere (on the middle, for a midline link) and return its index."""
+        self.rows.setdefault(link, []).append([0.0, 0.0, 0.0, round(float(radius), 4)])
+        self.move(link, len(self.rows[link]) - 1, centre)
+        return len(self.rows[link]) - 1
+
+    def split(self, link: str, i: int, offset: float = 0.02) -> tuple:
+        """Turn the middle sphere ``i`` of a midline link into a pair ``offset`` either side; returns both indices."""
+        if link not in build.MIDLINE or self.twin(link, i) is not None:
+            raise ValueError(f"{link}: only a sphere on the middle of a midline link can be split into a pair")
+        x, _, z, r = self.rows[link][i]
+        self.rows[link][i][1] = float(offset)
+        self.rows[link].append([x, -float(offset), z, r])
+        self.edited.add(link)
+        return i, len(self.rows[link]) - 1
+
+    def merge(self, link: str, i: int) -> int:
+        """Turn the pair of sphere ``i`` back into one sphere on the middle; returns its index."""
+        j = self.twin(link, i)
+        if j is None:
+            raise ValueError(f"{link}: sphere {i} is not one of a pair")
+        self.rows[link][i][1] = 0.0
+        del self.rows[link][j]
+        self.edited.add(link)
+        return i - (j < i)
+
+    def delete(self, link: str, i: int) -> None:
+        """Remove sphere ``i``, with its twin."""
+        for k in sorted({i, self.twin(link, i)} - {None}, reverse=True):
+            del self.rows[link][k]
+        self.edited.add(link)
+
+    def source(self) -> dict:
+        """The spheres as ``build_planner_model.mirror_spheres`` takes them."""
+        return {link: [{"center": row[:3], "radius": row[3]} for row in rows] for link, rows in self.rows.items()}
+
+    def save(self) -> None:
+        """Write the file: links in the generator's order, each with its comment (an edited link is marked "hand")."""
+        text = HEADER
+        for link in [k for k in build.LINKS if k in self.rows]:
+            comment = self.comments.get(link, "hand")
+            if link in self.edited and not comment.startswith("hand"):
+                comment = "hand"
+            text += f"  {link}:{'' if self.rows[link] else ' []'}  # {comment}\n"
+            for x, y, z, r in self.rows[link]:
+                text += f"  - {{center: [{x + 0.0}, {y + 0.0}, {z + 0.0}], radius: {r}}}\n"
+        text += SKIPS + ("\n" if self.extra else " []\n")
+        for entry in self.extra:
+            text += f"- {{a: {entry['a']}, b: {entry['b']}, why: {json.dumps(entry['why'])}}}\n"
+        self.path.write_text(text)
+
+
+def edit(source: Path, port: int, pose_name: str, link: str) -> None:
+    """Serve the editor until interrupted."""
+    import viser
+
+    spheres, pose = Spheres(source), tools.POSES[pose_name]
+    fix = build.mirror_correction(tools._root())
+    editable = [k for k in build.LINKS if not k.startswith("right_")]
+    state = {"link": link if link in editable else "trunk", "i": 0, "busy": False}
+    server = viser.ViserServer(host="127.0.0.1", port=port)
+    focus = tools.link_pose(state["link"], pose)[:3, 3]  # start close to the selected link, seen from the front left
+    server.initial_camera.position = tuple(focus + [1.1, 0.5, 0.35])
+    server.initial_camera.look_at = tuple(focus + [0.05, 0.0, 0.05])
+    robot = []
+    for name in [e.get("name") for e in tools._root().findall("link")]:
+        for k, mesh in enumerate(tools._visuals(name)):
+            mesh.apply_transform(tools.link_pose(name, pose))
+            robot.append(server.scene.add_mesh_simple(f"/robot/{name}/{k}", vertices=mesh.vertices, faces=mesh.faces,
+                                                      color=(128, 132, 142)))
+    drawn, gizmo = {}, [None]
+
+    def world(name: str, centre) -> np.ndarray:
+        return (tools.link_pose(name, pose) @ [*centre, 1.0])[:3]
+
+    def mirrored(name: str, centre) -> np.ndarray:
+        """Where a left link's sphere lands on its right link, in the world."""
+        right = build._twin(name)
+        return world(right, fix[right] @ (np.array(centre) * [1.0, -1.0, 1.0]))
+
+    def draw(name: str) -> None:
+        """Redraw one editable link's spheres, and its right link's mirror of them."""
+        for handle in sum(drawn.pop(name, ([], [])), []):
+            handle.remove()
+        own, mirror = [], []
+        for i, (x, y, z, r) in enumerate(spheres.rows.get(name, [])):
+            picked = name == state["link"] and i == state["i"]
+            mate = name == state["link"] and not picked and spheres.twin(name, state["i"]) == i
+            colour = (255, 140, 0) if picked else (255, 200, 60) if mate else (40, 110, 240)
+            handle = server.scene.add_icosphere(f"/spheres/{name}/{i}", radius=r, color=colour, position=world(name, (x, y, z)),
+                                                opacity=0.6 if picked or mate else 0.38)
+            handle.on_click(lambda _, name=name, i=i: select(name, i))
+            own.append(handle)
+            if name.startswith("left_"):  # its right link shows the mirror, as the generator will write it
+                mirror.append(server.scene.add_icosphere(
+                    f"/spheres/{build._twin(name)}/{i}", radius=r, color=(120, 165, 240), opacity=0.3,
+                    position=mirrored(name, (x, y, z))))
+        drawn[name] = (own, mirror)
+
+    def show() -> None:
+        """Bring the controls and the arrows in line with the selected sphere."""
+        name, rows = state["link"], spheres.rows.get(state["link"], [])
+        state["busy"] = True
+        if gizmo[0] is not None:
+            gizmo[0].remove()
+            gizmo[0] = None
+        if rows:
+            state["i"] = min(state["i"], len(rows) - 1)
+            x, y, z, r = rows[state["i"]]
+            centre.value, radius.value = (round(x * 1e3, 1), round(y * 1e3, 1), round(z * 1e3, 1)), round(r * 1e3, 1)
+            gizmo[0] = server.scene.add_transform_controls("/arrows", scale=max(0.08, 1.6 * r), disable_rotations=True,
+                                                           position=world(name, (x, y, z)))
+            gizmo[0].on_update(lambda _: dragged())
+            pair = spheres.twin(name, state["i"]) is not None
+            which.content = (f"**{name}**: sphere {state['i'] + 1} of {len(rows)}"
+                             + (", one of a pair" if pair else ", on the middle" if name in build.MIDLINE else ""))
+        else:
+            which.content = f"**{name}**: no spheres"
+        total = sum(len(v) for v in build.mirror_spheres(spheres.source(), tools._root()).values())
+        counts.content = f"{len(rows)} on this link, {total} on the robot"
+        state["busy"] = False
+
+    def select(name: str, i: int) -> None:
+        before, state["link"], state["i"] = state["link"], name, i
+        state["busy"] = True
+        chosen.value = name
+        state["busy"] = False
+        for k in {before, name}:
+            draw(k)
+        show()
+
+    def place(xyz) -> None:
+        """Move the selected sphere to ``xyz`` (the link's frame), then redraw its link."""
+        name = state["link"]
+        if spheres.rows.get(name):
+            spheres.move(name, state["i"], xyz)
+            draw(name)
+
+    def dragged() -> None:
+        if state["busy"] or gizmo[0] is None:
+            return
+        name = state["link"]
+        local = np.linalg.inv(tools.link_pose(name, pose)) @ [*gizmo[0].position, 1.0]
+        spheres.move(name, state["i"], local[:3])
+        own, mirror = drawn[name]
+        for k in {state["i"], spheres.twin(name, state["i"])} - {None}:  # only what moved, so a drag stays smooth
+            own[k].position = world(name, spheres.rows[name][k][:3])
+            if mirror:
+                mirror[k].position = mirrored(name, spheres.rows[name][k][:3])
+        x, y, z, _ = spheres.rows[name][state["i"]]
+        state["busy"] = True
+        centre.value = (round(x * 1e3, 1), round(y * 1e3, 1), round(z * 1e3, 1))
+        state["busy"] = False
+
+    with server.gui.add_folder("Sphere"):
+        chosen = server.gui.add_dropdown("link", options=editable, initial_value=state["link"])
+        which = server.gui.add_markdown("")
+        step = server.gui.add_button_group("sphere", options=["previous", "next"])
+        centre = server.gui.add_vector3("centre (mm)", initial_value=(0.0, 0.0, 0.0), step=1.0)
+        radius = server.gui.add_slider("radius (mm)", min=5.0, max=160.0, step=1.0, initial_value=30.0)
+        add = server.gui.add_button("add a sphere")
+        split = server.gui.add_button("split into a pair")
+        merge = server.gui.add_button("merge the pair onto the middle")
+        delete = server.gui.add_button("delete (with its twin)", color="red")
+    with server.gui.add_folder("Model"):
+        visible = server.gui.add_checkbox("show the robot", initial_value=True)
+        counts = server.gui.add_markdown("")
+        measure = server.gui.add_button("measure this link")
+        measured = server.gui.add_markdown("")
+        save = server.gui.add_button("save", color="green")
+        saved = server.gui.add_markdown("")
+
+    @chosen.on_update
+    def _(_):
+        if not state["busy"]:
+            select(chosen.value, 0)
+
+    @visible.on_update
+    def _(_):
+        for handle in robot:
+            handle.visible = visible.value
+
+    @step.on_click
+    def _(_):
+        count = len(spheres.rows.get(state["link"], []))
+        if count:
+            select(state["link"], (state["i"] + (1 if step.value == "next" else -1)) % count)
+
+    @centre.on_update
+    def _(_):
+        if not state["busy"]:
+            place(np.array(centre.value) / 1e3)
+            show()
+
+    @radius.on_update
+    def _(_):
+        if not state["busy"] and spheres.rows.get(state["link"]):
+            spheres.resize(state["link"], state["i"], radius.value / 1e3)
+            draw(state["link"])
+
+    @add.on_click
+    def _(_):
+        name, rows = state["link"], spheres.rows.get(state["link"], [])
+        start = rows[state["i"]] if rows else [0.0, 0.0, 0.0, 0.03]  # beside the selected sphere, at its size
+        select(name, spheres.add(name, (start[0], 0.0 if name in build.MIDLINE else start[1], start[2] + 0.03), start[3]))
+
+    def change(action) -> None:
+        try:
+            result = action(state["link"], state["i"])
+        except ValueError as error:
+            saved.content = str(error)
+            return
+        select(state["link"], result[0] if isinstance(result, tuple) else state["i"] if result is None else result)
+
+    split.on_click(lambda _: change(spheres.split))
+    merge.on_click(lambda _: change(spheres.merge))
+    delete.on_click(lambda _: change(spheres.delete) if spheres.rows.get(state["link"]) else None)
+
+    @measure.on_click
+    def _(_):
+        name = state["link"]
+        everything = build.mirror_spheres(spheres.source(), tools._root())
+        names = [name, build._twin(name)] if everything.get(name) or name in tools.BARE else []
+        gaps = tools.link_gaps(everything, links=names)
+        out = tools.bulge(name, tools._rows(everything[name])) if everything.get(name) else 0.0
+        measured.content = (f"the surface stands at most **{max(gaps.values(), default=0) * 1e3:.1f} mm** outside the "
+                            f"spheres; the spheres stick out at most **{out * 1e3:.0f} mm**")
+
+    @save.on_click
+    def _(_):
+        spheres.save()
+        if spheres.path.resolve() == build.SOURCE.resolve():
+            build.main([])
+        saved.content = f"saved {spheres.path.name} at {time.strftime('%H:%M:%S')}"
+
+    for name in editable:
+        draw(name)
+    show()
+    print(f"editor at http://127.0.0.1:{port} (Ctrl-C to stop)", flush=True)
+    while True:
+        time.sleep(1.0)
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--source", type=Path, default=build.SOURCE, help="the sphere file to edit (default: this folder's)")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--pose", choices=list(tools.POSES), default="default")
+    parser.add_argument("--link", default="trunk", help="the link selected at the start")
+    args = parser.parse_args(argv)
+    edit(args.source, args.port, args.pose, args.link)
+
+
+if __name__ == "__main__":
+    main()

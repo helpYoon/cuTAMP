@@ -177,14 +177,14 @@ def _placed(spheres: np.ndarray, pose: np.ndarray) -> np.ndarray:
 BARE = ["head_yaw_link", "waist_pitch_link", "left_ankle_pitch_link", "right_ankle_pitch_link"]
 
 
-def link_gaps(spheres: dict, samples: int = 6000, seed: int = 0, angles: int = 5) -> dict:
+def link_gaps(spheres: dict, samples: int = 6000, seed: int = 0, angles: int = 5, links=None) -> dict:
     """``{link: gap in metres}`` for every link that holds spheres, and the links of BARE that hold none and lean on
     their neighbours (design 7.6). A link's neighbours are the sphere-holding links one joint away: their spheres are
     taken at ``angles`` values across that joint's range, or once across a fixed joint. The slab of each foot below
-    the sole clearance is left out."""
+    the sole clearance is left out. ``links`` limits the answer to those links."""
     holders = [link for link in build.LINKS if spheres.get(link)]
     gaps = {}
-    for link in [*holders, *(link for link in BARE if link not in holders)]:
+    for link in [k for k in [*holders, *(k for k in BARE if k not in holders)] if links is None or k in links]:
         points = np.asarray(trimesh.sample.sample_surface(link_mesh(link), samples, seed=seed)[0])
         if link.endswith(build.FOOT):
             points = points[points[:, 2] >= SOLE_Z + SOLE_CLEARANCE]
@@ -202,6 +202,21 @@ def link_gaps(spheres: dict, samples: int = 6000, seed: int = 0, angles: int = 5
                 neighbours.append([_placed(rows, _relative_pose(link, other))])
         gaps[link] = gap(points, _rows(spheres.get(link) or []), neighbours)
     return gaps
+
+
+def bulge(link: str, spheres: np.ndarray, directions: int = 600) -> float:
+    """How far the worst of a link's ``spheres`` ``[S, 4]`` sticks out past the link's outer shell, in metres (0 if
+    none does). The shell is the mesh's convex hull: Booster's CAD meshes carry inner surfaces, so the distance to the
+    nearest mesh surface would understate it."""
+    hull = link_mesh(link).convex_hull
+    i = np.arange(directions) + 0.5
+    polar, turn = np.arccos(1 - 2 * i / directions), np.pi * (1 + 5 ** 0.5) * i
+    unit = np.stack([np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)], axis=1)
+    worst = 0.0
+    for *centre, radius in np.asarray(spheres, dtype=float).reshape(-1, 4):
+        inside = trimesh.proximity.signed_distance(hull, np.array(centre) + radius * unit)  # positive inside
+        worst = max(worst, float(-inside.min()))
+    return worst
 
 
 def overhang(vertices: np.ndarray, normal: np.ndarray, spheres: np.ndarray) -> float:
@@ -283,22 +298,15 @@ def draft(link: str, count) -> None:
 
 
 def table(write: bool) -> None:
-    """Print each link's sphere count, gap and bulge for the generated sphere file; ``write`` records the gaps in
-    coverage.yml. The bulge (how far the spheres stick out past the mesh, 95th percentile) is cuRobo's own metric: it
-    needs the GPU and changes a little from run to run, so it is for looking only."""
+    """Print each link's sphere count, gap and bulge (how far its spheres stick out past its outer shell) for the
+    generated sphere file; ``write`` records the gaps in coverage.yml."""
     spheres = yaml.safe_load((HERE / build.SPHERES_YML).read_text())["collision_spheres"]
     gaps = link_gaps(spheres)
-    try:
-        from curobo._src.geom.sphere_fit.metrics import compute_sphere_fit_metrics
-        bulge = {link: compute_sphere_fit_metrics(link_mesh(link), _rows(rows)[:, :3], _rows(rows)[:, 3]).protrusion_dist_p95
-                 for link, rows in spheres.items() if rows}
-    except Exception as error:  # no GPU: the table still has its counts and gaps
-        print(f"(no bulge column: {type(error).__name__}: {error})")
-        bulge = {}
+    out = {link: bulge(link, _rows(rows)) for link, rows in spheres.items() if rows}
     print(f"{'link':30s} {'spheres':>7s} {'gap mm':>7s} {'bulge mm':>8s}")
     for link in [k for k in spheres if k in gaps]:
         print(f"{link:30s} {len(spheres[link]):7d} {gaps[link] * 1e3:7.1f} "
-              + (f"{bulge[link] * 1e3:8.1f}" if link in bulge else f"{'-':>8s}"))
+              + (f"{out[link] * 1e3:8.1f}" if link in out else f"{'-':>8s}"))
     hands = sum(len(spheres[f"left_{n}"]) for n in build.HAND)
     total = sum(map(len, spheres.values()))
     print(f"total {total} spheres: {total - 2 * hands} on the body, {hands} per hand; worst gap "

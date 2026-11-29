@@ -5,6 +5,7 @@ one."""
 import hashlib
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -299,3 +300,77 @@ def test_skip_reasons_cover_every_skipped_pair():
     ignore = cfg["robot_cfg"]["kinematics"]["self_collision_ignore"]
     pairs = {"|".join(sorted((a, b))) for a, others in ignore.items() for b in others}
     assert pairs == set(cfg["cutamp"]["skip_reasons"])
+
+
+@needs_meshes
+def test_bulge_is_how_far_a_sphere_passes_the_outer_shell():
+    tools = _tools_module()
+    assert tools.bulge("trunk", np.array([[0.06, 0.0, 0.08, 0.02]])) == 0.0   # deep inside the trunk
+    out = tools.bulge("trunk", np.array([[0.06, 0.0, 0.08, 0.2]]))            # 200 mm in a trunk 160 mm deep
+    assert 0.10 < out < 0.14, out
+
+
+def _editor(tmp_path):
+    """The editor's model on a copy of the hand-kept file."""
+    module = _module("sphere_editor")
+    copy = tmp_path / "t2_spheres_source.yml"
+    shutil.copy(T2 / "t2_spheres_source.yml", copy)
+    return module.Spheres(copy), copy
+
+
+def test_editor_keeps_a_midline_link_its_own_mirror(tmp_path):
+    s, _ = _editor(tmp_path)
+    build = _build_module()
+    i = next(k for k, row in enumerate(s.rows["trunk"]) if row[1] > 1e-6)
+    j = s.twin("trunk", i)
+    assert j is not None and s.rows["trunk"][j][1] < 0
+    s.move("trunk", i, [0.05, 0.03, 0.1])
+    assert s.rows["trunk"][i][:3] == [0.05, 0.03, 0.1] and s.rows["trunk"][j][:3] == [0.05, -0.03, 0.1]
+    s.resize("trunk", j, 0.05)
+    assert s.rows["trunk"][i][3] == s.rows["trunk"][j][3] == 0.05
+    k = s.add("trunk")                                   # a new sphere starts on the middle
+    s.move("trunk", k, [0.01, 0.02, 0.03])
+    assert s.rows["trunk"][k][:3] == [0.01, 0.0, 0.03] and s.twin("trunk", k) is None   # and stays there
+    a, b = s.split("trunk", k)                           # until it is split into a pair
+    assert s.rows["trunk"][a][1] == -s.rows["trunk"][b][1] != 0 and s.twin("trunk", a) == b
+    m = s.merge("trunk", a)                              # and a pair can go back onto the middle as one
+    assert s.rows["trunk"][m][1] == 0.0 and s.twin("trunk", m) is None
+    count = len(s.rows["trunk"])
+    s.delete("trunk", s.twin("trunk", 0) if s.twin("trunk", 0) is not None else i)   # a sphere goes with its twin
+    assert len(s.rows["trunk"]) in (count - 1, count - 2)
+    pair = next(k for k, row in enumerate(s.rows["trunk"]) if abs(row[1]) > 1e-6)
+    count = len(s.rows["trunk"])
+    s.delete("trunk", pair)
+    assert len(s.rows["trunk"]) == count - 2
+    build.mirror_spheres(s.source(), build.build_urdf())  # the generator's symmetry check never fails
+
+
+def test_editor_leaves_a_left_link_free_and_the_generator_mirrors_it(tmp_path):
+    s, _ = _editor(tmp_path)
+    build = _build_module()
+    s.move("left_knee_pitch_link", 0, [0.03, 0.01, -0.3])
+    s.resize("left_knee_pitch_link", 0, 0.05)
+    assert s.twin("left_knee_pitch_link", 0) is None
+    out = build.mirror_spheres(s.source(), build.build_urdf())
+    assert out["right_knee_pitch_link"][0] == {"center": [0.03, -0.01, -0.3], "radius": 0.05}
+    with pytest.raises(ValueError):
+        s.resize("left_knee_pitch_link", 0, 0.0)         # a radius must be positive
+    with pytest.raises(ValueError):
+        s.split("left_knee_pitch_link", 0)               # only a midline link has pairs
+
+
+def test_editor_saves_a_file_the_generator_reads(tmp_path):
+    s, copy = _editor(tmp_path)
+    before = yaml.safe_load(copy.read_text())
+    s.resize("left_knee_pitch_link", 0, 0.05)
+    s.save()
+    after = yaml.safe_load(copy.read_text())
+    assert after["collision_spheres"]["left_knee_pitch_link"][0]["radius"] == 0.05
+    untouched = [k for k in before["collision_spheres"] if k != "left_knee_pitch_link"]
+    assert all(after["collision_spheres"][k] == before["collision_spheres"][k] for k in untouched)
+    assert after["self_collision_extra_ignore"] == before["self_collision_extra_ignore"]
+    text = copy.read_text()
+    assert "left_knee_pitch_link:  # hand" in text and "left_ankle_roll_link:  # hand: grid" in text  # comments stay
+    run = subprocess.run([sys.executable, "-B", str(T2 / "build_planner_model.py"), "--source", str(copy),
+                          "--out", str(tmp_path)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
