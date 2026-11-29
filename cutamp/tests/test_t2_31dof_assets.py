@@ -15,6 +15,8 @@ import pytest
 import trimesh
 import yaml
 
+from cutamp.tests.conftest import needs_cuda
+
 T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
 BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
@@ -45,6 +47,35 @@ def _build_module():
 def _tools_module():
     """``sphere_tools.py``: the meshes, the coverage measures and the fitting commands."""
     return _module("sphere_tools")
+
+
+def _kin():
+    """A cuRobo Kinematics straight from ``t2_31dof.yml``, its paths resolved against its folder."""
+    from curobo.kinematics import Kinematics, KinematicsCfg
+    from curobo.types import DeviceCfg
+    cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
+    kinematics = cfg["robot_cfg"]["kinematics"]
+    for key in ("urdf_path", "collision_spheres", "asset_root_path"):
+        kinematics[key] = str(T2 / kinematics[key])
+    return Kinematics(KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=DeviceCfg()))
+
+
+def _q(kin, pose: dict):
+    """The conf with the joints of ``pose`` (by name) at its angles and the rest at 0, in ``kin``'s joint order."""
+    import torch
+    return torch.tensor([pose.get(j, 0.0) for j in kin.joint_names], device=kin.device_cfg.device, dtype=torch.float32)
+
+
+def _self_collision(kin, q) -> float:
+    """cuRobo's self-collision cost at ``q``, as cuTAMP's cost function builds it (test_t1_real_legs_model.py)."""
+    from curobo._src.cost.cost_self_collision import SelfCollisionCost
+    from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
+    from curobo.types import JointState
+    cost = SelfCollisionCost(SelfCollisionCostCfg(weight=kin.device_cfg.to_device([1.0]), device_cfg=kin.device_cfg,
+                                                  self_collision_kin_config=kin.get_self_collision_config()))
+    spheres = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).robot_spheres
+    cost.setup_batch_tensors(1, 1)
+    return float(cost.forward(spheres).sum())
 
 
 def _canon(element):
@@ -242,3 +273,29 @@ def test_the_mirror_puts_left_spheres_on_the_right_meshes():
         points = np.asarray(trimesh.sample.sample_surface(left, 2000, seed=0)[0]) * [1, -1, 1] @ fix[f"right_{name}"].T
         distance = trimesh.proximity.ProximityQuery(right).on_surface(points)[1]
         assert np.percentile(distance, 95) < 0.001, (name, distance.max())
+
+
+@needs_cuda
+def test_curobo_loads_and_the_body_clears_itself():
+    tools = _tools_module()
+    kin = _kin()
+    spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
+    assert spheres["trunk"] and spheres["left_knee_pitch_link"] and spheres["right_knee_pitch_link"]
+    for pose in ({}, tools.DEFAULT_POSE):
+        assert _self_collision(kin, _q(kin, pose)) == 0.0, pose
+
+
+def test_foot_spheres_keep_the_sole_clearance():
+    tools = _tools_module()
+    spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
+    for side in ("left", "right"):
+        foot = spheres[f"{side}_ankle_roll_link"]
+        assert len({s["radius"] for s in foot}) == 1                       # equal spheres
+        assert min(s["center"][2] - s["radius"] for s in foot) >= tools.SOLE_Z + tools.SOLE_CLEARANCE - 1e-6
+
+
+def test_skip_reasons_cover_every_skipped_pair():
+    cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
+    ignore = cfg["robot_cfg"]["kinematics"]["self_collision_ignore"]
+    pairs = {"|".join(sorted((a, b))) for a, others in ignore.items() for b in others}
+    assert pairs == set(cfg["cutamp"]["skip_reasons"])

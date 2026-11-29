@@ -50,6 +50,45 @@ robot_cfg:
       right_thumb_metacarpal_joint: 0.0, right_thumb_proximal_joint: 0.0, right_index_proximal_joint: 0.0, right_middle_proximal_joint: 0.0,
       right_ring_proximal_joint: 0.0, right_pinky_proximal_joint: 0.0}
     self_collision_buffer: {}
-    self_collision_ignore: {}
+    self_collision_ignore:
+      trunk: [head_pitch_link, left_shoulder_pitch_link, left_shoulder_roll_link, right_shoulder_pitch_link, right_shoulder_roll_link,
+        waist_roll_link]
+      head_pitch_link: [trunk]
+      waist_roll_link: [trunk, waist_yaw_link]
+      waist_yaw_link: [left_hip_pitch_link, right_hip_pitch_link, waist_roll_link]
+      left_shoulder_pitch_link: [left_shoulder_roll_link, trunk]
+      left_shoulder_roll_link: [left_elbow_pitch_link, left_shoulder_pitch_link, trunk]
+      left_elbow_pitch_link: [left_elbow_yaw_link, left_shoulder_roll_link]
+      left_elbow_yaw_link: [left_elbow_pitch_link, left_wrist_pitch_link]
+      left_wrist_pitch_link: [left_elbow_yaw_link, left_wrist_yaw_link]
+      left_wrist_yaw_link: [attached_object_left, left_wrist_pitch_link]
+      right_shoulder_pitch_link: [right_shoulder_roll_link, trunk]
+      right_shoulder_roll_link: [right_elbow_pitch_link, right_shoulder_pitch_link, trunk]
+      right_elbow_pitch_link: [right_elbow_yaw_link, right_shoulder_roll_link]
+      right_elbow_yaw_link: [right_elbow_pitch_link, right_wrist_pitch_link]
+      right_wrist_pitch_link: [right_elbow_yaw_link, right_wrist_yaw_link]
+      right_wrist_yaw_link: [attached_object_right, right_wrist_pitch_link]
+      attached_object_left: [left_wrist_yaw_link]
+      attached_object_right: [right_wrist_yaw_link]
+      left_hip_pitch_link: [left_hip_roll_link, waist_yaw_link]
+      left_hip_roll_link: [left_hip_pitch_link, left_hip_yaw_link]
+      left_hip_yaw_link: [left_hip_roll_link, left_knee_pitch_link]
+      left_knee_pitch_link: [left_ankle_roll_link, left_hip_yaw_link]
+      right_hip_pitch_link: [right_hip_roll_link, waist_yaw_link]
+      right_hip_roll_link: [right_hip_pitch_link, right_hip_yaw_link]
+      right_hip_yaw_link: [right_hip_roll_link, right_knee_pitch_link]
+      right_knee_pitch_link: [right_ankle_roll_link, right_hip_yaw_link]
+      left_ankle_roll_link: [left_knee_pitch_link]
+      right_ankle_roll_link: [right_knee_pitch_link]
 cutamp:
-  skip_reasons: {}
+  skip_reasons: {attached_object_left|left_wrist_yaw_link: joint, attached_object_right|right_wrist_yaw_link: joint, head_pitch_link|trunk: joint,
+    left_ankle_roll_link|left_knee_pitch_link: joint, left_elbow_pitch_link|left_elbow_yaw_link: joint, left_elbow_pitch_link|left_shoulder_roll_link: joint,
+    left_elbow_yaw_link|left_wrist_pitch_link: joint, left_hip_pitch_link|left_hip_roll_link: joint, left_hip_pitch_link|waist_yaw_link: joint,
+    left_hip_roll_link|left_hip_yaw_link: joint, left_hip_yaw_link|left_knee_pitch_link: joint, left_shoulder_pitch_link|left_shoulder_roll_link: joint,
+    left_shoulder_pitch_link|trunk: joint, left_shoulder_roll_link|trunk: 'the shoulder''s two joints sit together, so this
+      link''s housing rides against the trunk''s side at every pose', left_wrist_pitch_link|left_wrist_yaw_link: joint, right_ankle_roll_link|right_knee_pitch_link: joint,
+    right_elbow_pitch_link|right_elbow_yaw_link: joint, right_elbow_pitch_link|right_shoulder_roll_link: joint, right_elbow_yaw_link|right_wrist_pitch_link: joint,
+    right_hip_pitch_link|right_hip_roll_link: joint, right_hip_pitch_link|waist_yaw_link: joint, right_hip_roll_link|right_hip_yaw_link: joint,
+    right_hip_yaw_link|right_knee_pitch_link: joint, right_shoulder_pitch_link|right_shoulder_roll_link: joint, right_shoulder_pitch_link|trunk: joint,
+    right_shoulder_roll_link|trunk: 'the shoulder''s two joints sit together, so this link''s housing rides against the trunk''s
+      side at every pose', right_wrist_pitch_link|right_wrist_yaw_link: joint, trunk|waist_roll_link: joint, waist_roll_link|waist_yaw_link: joint}

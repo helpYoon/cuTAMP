@@ -306,8 +306,13 @@ def table(write: bool) -> None:
             + yaml.safe_dump(recorded, sort_keys=False))
 
 
-_IN_VIEW = {"body": None, "legs": [*build.LEG, build.FOOT], "hand": build.HAND}  # the caption's links (left side)
-_DRAWN_BELOW = {"body": "trunk", "legs": "waist_pitch_link", "hand": "left_wrist_pitch_link"}  # what a view draws
+# Each group of views: the links its caption counts, and what that count is of.
+_IN_VIEW = {
+    "body": (build.LINKS, "on the robot"),
+    "upper": ([*build.MIDLINE, *(f"left_{n}" for n in build.ARM)], "on the trunk, head, waist and one arm"),
+    "legs": ([f"left_{n}" for n in (*build.LEG, build.FOOT)], "per leg"),
+    "hand": ([f"left_{n}" for n in build.HAND], "per hand"),
+}
 
 
 def _below(link: str) -> set:
@@ -319,12 +324,22 @@ def _below(link: str) -> set:
     return below
 
 
+def _drawn(views: str) -> set:
+    """The links a group of views draws: a close-up leaves out what would stand in the way (at the default pose the
+    palm faces the thigh)."""
+    legs = _below("waist_pitch_link")
+    return {"body": _below("trunk"), "upper": _below("trunk") - legs, "legs": legs,
+            "hand": _below("left_wrist_pitch_link")}[views]
+
+
 def _cameras(views: str, pose: dict, body: trimesh.Trimesh) -> list:
     """``[(name, eye, target, up, (width, height))]`` for a group of views."""
     up = np.array([0.0, 0.0, 1.0])
-    if views == "body":
+    if views in ("body", "upper"):
         mid, far = body.bounds.mean(axis=0), 2.8 * np.ptp(body.bounds[:, 2])
-        return [("front", mid + [far, 0, 0], mid, up, (520, 760)), ("left side", mid + [0, far, 0], mid, up, (520, 760))]
+        size = (520, 760) if views == "body" else (620, 620)
+        cameras = [("front", mid + [far, 0, 0], mid, up, size), ("left side", mid + [0, far, 0], mid, up, size)]
+        return cameras + ([("back", mid - [far, 0, 0], mid, up, size)] if views == "upper" else [])
     if views == "legs":
         feet = np.array([link_pose(f"{s}_{build.FOOT}", pose)[:3, 3] for s in build.SIDES])
         hips = np.array([link_pose(f"{s}_hip_pitch_link", pose)[:3, 3] for s in build.SIDES])
@@ -354,7 +369,7 @@ def picture(out: Path, views: str, pose_name: str, sources: list, labels: list) 
     pose = POSES[pose_name]
     columns = [(label, _source_spheres(path)) for path, label in zip(sources, labels)] or [
         ("current", _source_spheres(build.SOURCE))]
-    drawn = _below(_DRAWN_BELOW[views])  # the legs alone, or one forearm and hand, so nothing stands in the way
+    drawn = _drawn(views)
     links = [e.get("name") for e in _root().findall("link") if e.get("name") in drawn]
     body = trimesh.util.concatenate([m.apply_transform(link_pose(k, pose)) for k in links for m in _visuals(k)])
     cameras = _cameras(views, pose, body)
@@ -387,19 +402,20 @@ def picture(out: Path, views: str, pose_name: str, sources: list, labels: list) 
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 15)
     except OSError:
         font = ImageFont.load_default()
-    head, width = 50, max(size[0] for *_, size in cameras)
+    head, width = 70, max(size[0] for *_, size in cameras)
     sheet = Image.new("RGB", ((len(columns) + 1) * width, head + sum(size[1] + 22 for *_, size in cameras)), "white")
     draw = ImageDraw.Draw(sheet)
     draw.text((8, 6), f"robot alone ({pose_name} pose)", fill="black", font=font)
     for i, (label, spheres) in enumerate(columns, start=1):
-        shown = [f"left_{n}" for n in _IN_VIEW[views]] if _IN_VIEW[views] else list(spheres)
-        gaps = {k: v for k, v in link_gaps(spheres).items() if k in shown or _IN_VIEW[views] is None}
+        shown, scope = _IN_VIEW[views]
+        gaps = {k: v for k, v in link_gaps(spheres).items() if k in shown}
         count = sum(len(spheres.get(k, [])) for k in shown)
-        scope = {"body": "on the robot", "legs": "per leg", "hand": "per hand"}[views]
-        draw.text((i * width + 8, 6), f"{label}: {count} spheres {scope}", fill="black", font=font)
+        draw.text((i * width + 8, 6), label, fill="black", font=font)
+        draw.text((i * width + 8, 26), f"{count} spheres {scope}", fill="black", font=font)
         if gaps:
             worst = max(gaps, key=gaps.get)
-            draw.text((i * width + 8, 26), f"worst gap {gaps[worst] * 1e3:.1f} mm ({worst})", fill="black", font=font)
+            draw.text((i * width + 8, 46), f"worst gap in view {gaps[worst] * 1e3:.1f} mm ({worst})", fill="black",
+                      font=font)
     top = head
     for name, eye, target, up, size in cameras:
         draw.text((8, top), name, fill="black", font=font)
@@ -421,12 +437,13 @@ def view(port: int, pose_name: str) -> None:
     for key in ("urdf_path", "collision_spheres"):
         kinematics[key] = str(HERE / kinematics[key])
     kinematics["asset_root_path"] = str(MESHES)  # the viewer loads the URDF's meshes/... from here
+    kinematics["mesh_link_names"] = []  # the viewer turns load_tool_frames_with_mesh on, which needs a list
     viewer = ViserVisualizer(content_path={"robot_cfg": {"kinematics": kinematics}}, connect_ip="127.0.0.1",
                              connect_port=port, add_control_frames=False, visualize_robot_spheres=True)
-    names = [j for j in viewer.joint_names if j in POSES[pose_name]]
-    if names:
-        viewer.set_joint_positions([[POSES[pose_name][j] for j in names]], names)
-    print(f"viewer at http://127.0.0.1:{port} (Ctrl-C to stop)")
+    import torch
+    names = list(viewer.joint_names)
+    viewer.set_joint_positions(torch.tensor([[POSES[pose_name].get(j, 0.0) for j in names]], device="cuda"), names)
+    print(f"viewer at http://127.0.0.1:{port} (Ctrl-C to stop)", flush=True)
     while True:
         time.sleep(1.0)
 
