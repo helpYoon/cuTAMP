@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import ReachMap, _box_gaps, apply_command, canonical_stance, endpoint_orders, stance_key
+from cutamp.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, endpoint_orders, stance_key
 
 HOME = np.array([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
 
@@ -65,12 +65,12 @@ def test_map_roundtrip_keeps_one_witness_per_cell(tmp_path):
 def test_rotated_cell_to_box_distance():
     # The cell [0, .1]^2 is centered .25 m short of the target on x. The closest
     # vertex of the rotated target is on the y=.05 line, at x=.3-.03*sqrt(2).
-    (gap,) = _box_gaps(np.array([[-0.25, 0.0, 0.0]]), np.array([0.03, 0.03, 0.05]), 0.05, np.pi / 4)
+    (gap,) = _box_gaps_rows(np.array([[-0.25, 0.0, 0.0]]), np.array([0.03, 0.03, 0.05]), 0.05, np.array([np.pi / 4]))
     assert gap == pytest.approx(0.30 - 0.03 * np.sqrt(2) - 0.1)
 
 
 def test_intersecting_boxes_with_no_vertex_inside_have_no_gap():
-    (gap,) = _box_gaps(np.zeros((1, 3)), np.array([0.125, 0.006, 0.04]), 0.05, 0.6)
+    (gap,) = _box_gaps_rows(np.zeros((1, 3)), np.array([0.125, 0.006, 0.04]), 0.05, np.array([0.6]))
     assert gap == 0
 
 

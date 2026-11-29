@@ -200,43 +200,13 @@ class ReachMap:
         return atlas
 
 
-def _box_gaps(relative, half, half_cell, yaw):
-    """Euclidean distances between axis-aligned cubic cells and an upright, yawed box.
+def _box_gaps_rows(relative, half, half_cell, yaw):
+    """Euclidean distances between axis-aligned cubic cells and an upright box, its yaw ``yaw`` ``[N]`` per row.
 
     relative is cell center minus box center, expressed in cell-frame axes.
     In 2D disjoint rectangles attain their minimum at a vertex and an edge.
     The separating-axis test also handles edge crossings where no vertex is inside.
     """
-    turn = _rot(yaw)
-    half_xy, half_z = half[:2], half[2]
-    vertical = np.maximum(np.abs(relative[:, 2]) - half_cell - half_z, 0.0)
-    xy = relative[:, :2]
-    if abs(turn[0, 1]) < 1e-12 or abs(turn[0, 0]) < 1e-12:
-        extent = half_xy @ np.abs(turn)
-        planar = np.maximum(np.abs(xy) - half_cell - extent, 0.0)
-        return np.sqrt(np.sum(planar**2, axis=1) + vertical**2)
-
-    in_box = xy @ turn.T
-    intersects = (np.abs(xy) <= half_cell + half_xy @ np.abs(turn)).all(axis=1) & (
-        np.abs(in_box) <= half_xy + half_cell * np.abs(turn).sum(axis=1)
-    ).all(axis=1)
-    planar_sq = np.zeros(len(xy))
-    if np.any(~intersects):
-        outside = xy[~intersects]
-        best = np.full(len(outside), np.inf)
-        for sign in _CORNER_SIGNS:
-            cell_vertex_in_box = (outside + half_cell * sign) @ turn.T
-            gap = np.maximum(np.abs(cell_vertex_in_box) - half_xy, 0.0)
-            best = np.minimum(best, np.sum(gap**2, axis=1))
-            box_vertex_in_cell = (half_xy * sign) @ turn - outside
-            gap = np.maximum(np.abs(box_vertex_in_cell) - half_cell, 0.0)
-            best = np.minimum(best, np.sum(gap**2, axis=1))
-        planar_sq[~intersects] = best
-    return np.sqrt(planar_sq + vertical**2)
-
-
-def _box_gaps_rows(relative, half, half_cell, yaw):
-    """``_box_gaps`` with one box yaw per row: the same arithmetic and branches, the 2 x 2 products written out."""
     c, s = np.cos(yaw), np.sin(yaw)
     abs_c, abs_s = np.abs(c), np.abs(s)
     (hx, hy), half_z = half[:2], half[2]

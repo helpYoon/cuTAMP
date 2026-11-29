@@ -317,11 +317,11 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
 
 
 @needs_cuda
-def test_trunk_tilt_cosine_is_the_fk_trunks_vertical(real_world):
-    # The plans' report reads the tilt from trunk_tilt_cosine, the base's cos(pitch) cos(roll): it
+def test_trunk_pose_from_q_has_the_fk_trunks_vertical(real_world):
+    # The plans' report reads the tilt from trunk_pose_from_q's R[2, 2], the base's cos(pitch) cos(roll): it
     # must be cuRobo FK's Trunk R[2, 2] on confs that pitch, roll and yaw at once.
     from cutamp.optimization.objective.balance import _fk_state
-    from cutamp.scripts.real_legs_report import trunk_tilt_cosine
+    from cutamp.robots.t1 import trunk_pose_from_q
     names = list(real_world.model.joint_names)
     g = torch.Generator().manual_seed(0)
     q = real_world.q_init.detach().cpu().reshape(1, -1).repeat(16, 1)
@@ -330,5 +330,5 @@ def test_trunk_tilt_cosine_is_the_fk_trunks_vertical(real_world):
     q = q.to(real_world.device)
     ks = _fk_state(real_world, q, link_kinematics(real_world))
     trunk = ks.tool_poses.get_link_pose("Trunk", make_contiguous=True)
-    cos = trunk_tilt_cosine(q, names.index("base_j_pitch"), names.index("base_j_roll"))
-    assert torch.allclose(trunk.get_matrix()[..., 2, 2], cos, atol=1e-5)
+    cos = trunk_pose_from_q(real_world.model, q.cpu())[..., 2, 2]
+    assert torch.allclose(trunk.get_matrix()[..., 2, 2].cpu().double(), cos, atol=1e-5)

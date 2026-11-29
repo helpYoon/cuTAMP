@@ -2,21 +2,16 @@
 
 from copy import copy, deepcopy
 from dataclasses import replace
-from functools import lru_cache
-from itertools import product
-from pathlib import Path
 from time import monotonic
 
-import numpy as np
 import torch
-import yaml
 from curobo._src.collision.attachment_manager import AttachmentManager
 from curobo._src.geom.collision.collision_scene import SceneCollision, SceneCollisionCfg
 from curobo.kinematics import Kinematics
 from curobo.types import JointState, Pose, ToolPoseCriteria
 
 from cutamp.motion import motion_solver as ms
-from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, REAL_LEGS, get_t1_kinematics, t1_curobo_cfg
+from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, get_t1_kinematics, t1_curobo_cfg
 from cutamp.utils.common import check_deadline
 from cutamp.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
@@ -30,35 +25,22 @@ from cutamp.step_validation import (
     compatible_boundary,
     validate_step_geometry,
 )
+from cutamp.stance import stance_joint_limits
 from cutamp.utils.common import get_world_cfg
 
 
-@lru_cache(maxsize=4)
-def _read_yaml(path):
-    return yaml.safe_load(Path(path).read_text())
-
-
 def set_stance_base_limits(cfg, soles):
-    """Transport the builder's per-leg XY reach boxes and intersect their world-axis bounds into the kinematics
-    ``cfg``'s virtual-base limits."""
-    geometry = _read_yaml(REAL_LEGS.asset_root / "sole_base_reach.json")
-    soles = np.asarray(soles)
-    if soles.shape != (2, 3) or not np.isfinite(soles).all():
+    """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
+    intersected (:func:`cutamp.stance.stance_joint_limits`), into the kinematics ``cfg``'s base limits."""
+    soles = torch.as_tensor(soles, dtype=torch.float64)
+    if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
-    corners = []
-    for foot, local in zip(soles, geometry["sole_base_xy"]):
-        c, s = np.cos(foot[2]), np.sin(foot[2])
-        corners.append(np.array(list(product(*local))) @ [[c, s], [-s, c]] + foot[:2])
-    corners = np.stack(corners)
-    padding = geometry["base_margin"]
-    lower = np.floor((corners.min(axis=1).max(axis=0) - padding) * 1000) / 1000
-    upper = np.ceil((corners.max(axis=1).min(axis=0) + padding) * 1000) / 1000
+    none = torch.zeros(2, dtype=torch.float64)
+    lower, upper = stance_joint_limits(soles, none, none)
     if (lower >= upper).any():
         raise ValueError("The two leg workspaces have no shared virtual-base XY range")
-    limits = np.stack([lower, upper], axis=1)
-    for axis, interval in zip("xy", limits):
-        cfg["extra_links"]["base_link_" + axis]["joint_limits"] = interval.tolist()
-    return limits
+    for k, axis in enumerate("xy"):
+        cfg["extra_links"]["base_link_" + axis]["joint_limits"] = [float(lower[k]), float(upper[k])]
 
 
 def _check_issued_landings(predictor, initial, order, commands, prediction):

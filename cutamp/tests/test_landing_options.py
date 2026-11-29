@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from cutamp.reachability import (ReachMap, _box_gaps, _box_gaps_rows, _rot, apply_command, canonical_stance,
+from cutamp.reachability import (ReachMap, _rot, apply_command, canonical_stance,
                                  endpoint_orders)
 from cutamp.task_planning.landing_options import (LandingOptions, TargetRegion, _tuples,
                                                   load_landing_options)
@@ -17,11 +17,11 @@ def test_stances_with_identical_frames_reuse_the_same_hand_map_query(monkeypatch
     from cutamp.task_planning import landing_options
 
     calls = []
-    box_gaps = landing_options._box_gaps
+    box_gaps = landing_options._box_gaps_rows
     def measured(*args):
         calls.append(1)
         return box_gaps(*args)
-    monkeypatch.setattr(landing_options, "_box_gaps", measured)
+    monkeypatch.setattr(landing_options, "_box_gaps_rows", measured)
     search = LandingOptions(atlas())
     region = target(0.005)
     home = search.reach_miss(region, HOME)
@@ -171,16 +171,6 @@ def random_pairs(n, seed):
     width = rng.uniform(0.15, 0.45, n)
     right = np.c_[left[:, :2] + width[:, None] * np.c_[np.sin(yaw), -np.cos(yaw)], yaw + rng.uniform(-0.6, 0.6, n)]
     return np.stack((left, right), axis=1)
-
-
-def test_box_gaps_rows_match_the_scalar_gaps():
-    rng = np.random.default_rng(0)
-    rel = rng.uniform(-0.4, 0.4, (500, 3))
-    yaw = np.r_[rng.uniform(-np.pi, np.pi, 494), 0.0, np.pi / 2, -np.pi / 2, np.pi, 1e-13, -np.pi / 4]
-    half = np.array([0.225, 0.225, 0.025])
-    rows = _box_gaps_rows(rel, half, 0.0125, yaw)
-    scalar = np.array([_box_gaps(r[None], half, 0.0125, y)[0] for r, y in zip(rel, yaw)])
-    np.testing.assert_allclose(rows, scalar, rtol=0, atol=1e-15)
 
 
 @pytest.mark.parametrize("target", [

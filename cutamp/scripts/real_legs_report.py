@@ -40,14 +40,6 @@ def find_plans(study: Path) -> list:
     return plans
 
 
-def trunk_tilt_cosine(q, pitch_index: int, roll_index: int):
-    """``q.shape[:-1]``: ``cos(pitch) cos(roll)``, the cosine of the Trunk's tilt from the vertical.
-
-    The base's chain is pitch, then roll, then yaw (YXZ), so the Trunk's z axis keeps ``cos(pitch) cos(roll)``
-    of the vertical, whatever the yaw. ``q`` is ``[..., dof]``. Capture-safe."""
-    return torch.cos(q[..., pitch_index]) * torch.cos(q[..., roll_index])
-
-
 class _RealLegs:
     """cuRobo's view of the real legs: the balance gate's torques (``SegmentTorques``) and FK of the soles, the
     stance soles at home, and each joint's effort, velocity limit and knee speed."""
@@ -88,12 +80,13 @@ class _RealLegs:
 
     def planted(self, q: torch.Tensor):
         """The largest sole drift from the stance (m, rad) and Trunk tilt from the vertical (rad) over confs ``q``.
-        The tilt is the base's (``trunk_tilt_cosine``), in float64."""
+        The tilt is the base's (``trunk_pose_from_q``'s Trunk z axis), in float64."""
+        from cutamp.robots.t1 import trunk_pose_from_q
         from cutamp.utils.common import curobo_pose_error
 
         soles = self._soles(q)
         pos, rot = curobo_pose_error(soles, self.stance.expand_as(soles))
-        cos = trunk_tilt_cosine(q.double(), self.names.index("base_j_pitch"), self.names.index("base_j_roll"))
+        cos = trunk_pose_from_q(self.model, q.cpu())[..., 2, 2]
         return pos.max().item(), rot.max().item(), torch.acos(cos.clamp(-1.0, 1.0)).max().item()
 
     def run(self, run_dir: Path, plan: dict) -> dict:

@@ -19,7 +19,7 @@ from functools import cache, lru_cache
 
 import torch
 
-from cutamp.stance import STEP_KIN_MARGIN, STEP_SOLE_GAP, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
+from cutamp.stance import STEP_KIN_MARGIN, STEP_SOLE_GAP, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
 from cutamp.step_set import RHO, StepSetGrid
 
 
@@ -98,11 +98,6 @@ class StepBound:
     def _mirror(self, c):
         return c * self.sign
 
-    @staticmethod
-    def _swap(c):
-        cs, sn = torch.cos(c[..., 2]), torch.sin(c[..., 2])
-        return torch.stack([-(cs * c[..., 0] + sn * c[..., 1]), -(-sn * c[..., 0] + cs * c[..., 1]), -c[..., 2]], -1)
-
     def _interp(self, cc):
         """Trilinear interpolation of the signed distance in one call (grid_sample; its last coordinate indexes x)."""
         g = 2.0 * (cc - self.lo) / (self.hi - self.lo) - 1.0
@@ -127,7 +122,7 @@ class StepBound:
         The derived part tests the stance as a left swing and as the other foot's swing; the trained range tests the
         command alone (:func:`trained_box`, on its left-swing equivalent)."""
         cl = torch.where(swing_left.unsqueeze(-1), c, self._mirror(c))
-        kin = torch.maximum(self._kin(cl), self._kin(self._mirror(self._swap(cl))))
+        kin = torch.maximum(self._kin(cl), self._kin(self._mirror(rel_pose(cl, torch.zeros_like(cl)))))
         return torch.maximum(kin, trained_box(cl))
 
 

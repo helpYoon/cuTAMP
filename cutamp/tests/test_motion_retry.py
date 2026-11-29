@@ -1,13 +1,11 @@
-"""Tests for the motion stage's playback, demo report and retry reset (motion_solver._reset_attachment_state)."""
+"""Tests for the motion stage's playback and demo report."""
 from types import SimpleNamespace
 
-import pytest
 import torch
 
 import cutamp.algorithm as alg
 import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
-from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda, world_stances
 
 
 def test_demo_reports_why_no_motion_can_be_displayed(tmp_path, caplog, monkeypatch):
@@ -94,31 +92,3 @@ def test_rerun_segment_returns_native_end_for_the_next_segment(monkeypatch):
         [1_375_000_000],
     ]
     assert start == 1.375
-
-
-@needs_cuda
-def test_reset_puts_placed_blocks_back():
-    # A Place moves the block's collision obstacle to the placement. If that
-    # particle then fails, the retry on the next one must collide against the
-    # block at its start pose, not the failed particle's placement.
-    from curobo.types import Pose
-
-    world = make_blocks_t1_world()
-    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
-    cuboids = planner.scene_collision_checker.data.cuboids
-
-    def offset(obj):  # start-pose center in the obstacle's frame; 0 = obstacle at start pose
-        inv = cuboids.inv_pose[0, cuboids.get_idx(obj.name, env_idx=0), :7]
-        start = world.get_object_pose(obj)[None, :3, 3].contiguous()
-        return float(Pose(inv[None, :3].clone(), inv[None, 3:].clone()).transform_points(start).norm())
-
-    for obj in world.movables:
-        placed = world.get_object_pose(obj).clone()
-        placed[0, 3] += 0.2
-        # What a Place does.
-        planner.scene_collision_checker.update_obstacle_pose(name=obj.name, w_obj_pose=Pose.from_matrix(placed))
-        assert offset(obj) == pytest.approx(0.2, abs=1e-3)
-
-    ms._reset_attachment_state(planner, world)  # first thing the retry's solve_curobo does
-    for obj in world.movables:
-        assert offset(obj) < 1e-4, obj.name

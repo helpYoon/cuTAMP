@@ -157,7 +157,13 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
     js = JointState.from_position(q, joint_names=list(planner.kinematics.joint_names))
     kp = planner.attachment_manager.kinematics_params
     idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])
-    ms._reset_attachment_state(planner, real_world)
+
+    def empty_hands():  # the module shares the planner: no stale attachment, the block back in the scene
+        for link in ms._ATTACH_LINK_FOR_ARM.values():
+            planner.attachment_manager.detach(link_name=link)
+        planner.scene_collision_checker.enable_obstacle(name=obj, enable=True)
+
+    empty_hands()
     try:
         ms._attach_object(planner, obj, js, arm)
         idx = idx[kp.link_spheres[0, idx, 3] > 0]
@@ -172,4 +178,4 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
         kp.link_spheres[0, idx, :3] += down
         assert not bool(feasible(q))
     finally:
-        ms._reset_attachment_state(planner, real_world)
+        empty_hands()

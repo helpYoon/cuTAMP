@@ -250,26 +250,6 @@ def _detach_object(planner, obj_name: str, arm: str):
     planner.scene_collision_checker.enable_obstacle(name=obj_name, enable=True)
 
 
-def _reset_attachment_state(planner, world) -> None:
-    """Reset gripper attachments and put every movable back, enabled, at its
-    original pose.
-
-    cuRobo's AttachmentManager tracks only the most recent attach (single
-    ``_attached_link_name`` field). On the T1 we attach to both arms; a prior
-    ``solve_curobo`` that failed mid-plan can leave stale link spheres on the
-    arm whose attach was overwritten, a disabled world obstacle whose
-    bookkeeping was lost, and blocks its Places moved to the failed particle's
-    placements. Force-detach both attachment links and restore every movable
-    so the next solve starts from a clean planner state.
-    """
-    am, sc = planner.attachment_manager, planner.scene_collision_checker
-    for link in _ATTACH_LINK_FOR_ARM.values():
-        am.detach(link_name=link)
-    for obj in world.movables:
-        sc.enable_obstacle(name=obj.name, enable=True)
-        sc.update_obstacle_pose(name=obj.name, w_obj_pose=Pose.from_matrix(world.get_object_pose(obj)))
-
-
 def _held_obj_poses(world: TAMPWorld, planner, held: dict, plan: JointState) -> dict:
     """``{arm: (obj_name, world_from_obj per timestep)}`` along ``plan`` for every arm in ``held``.
 
@@ -497,13 +477,6 @@ def solve_curobo(
     with timer.time("curobo_motion_gen_warmup", log_callback=_log.debug):
         planner = get_planner()
 
-    # Defensive reset in case a prior solve_curobo aborted mid-plan and left the
-    # planner with stale attached objects, disabled world obstacles, or placed
-    # blocks. Required by the outer-retry loop in algorithm.py — without this,
-    # a failure on the best particle leaves attached spheres on an arm link, a
-    # disabled movable, and blocks at its placements, all of which corrupt the
-    # retry attempt.
-    _reset_attachment_state(planner, world)
     self_collision = SelfCollisionCost(SelfCollisionCostCfg(
         weight=world.device_cfg.to_device([1.0]), device_cfg=world.device_cfg,
         self_collision_kin_config=planner.kinematics.get_self_collision_config(),

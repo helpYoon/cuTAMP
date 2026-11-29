@@ -25,14 +25,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-import roma
 import torch
 from curobo.config_io import load_yaml
 from curobo.kinematics import Kinematics
 from curobo.types import JointState
 
 from cutamp.optimization.objective.balance import COM_DYNAMIC_RESERVE, COM_SAFETY_MARGIN, LOAD_GUARD_A
-from cutamp.optimization.ik.projection import _rotmat_to_rotvec
+from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.t1 import REAL_LEGS, T1Model, get_t1_kinematics, t1_curobo_cfg
 from cutamp.stance import STEP_LIFT
@@ -46,6 +45,10 @@ RHO = REAL_LEGS.sole_box[0] / 2
 TOL_POS, TOL_ROT, TOL_PEN = 5e-4, 2e-3, 1e-6
 #: Weights of the small rows, which choose among the solutions.
 W_SOFT = dict(centre=0.05, upright=0.05, yaw=0.02, z=0.01, posture=0.003)
+# _solve's settings: the last _POLISH iterations run the soft rows at a hundredth; the support rows hold the CoM _COM_IN m
+# inside an edge and the collision row _COLL_MARGIN m clear; a step moves no joint more than _STEP_CLAMP rad; _DAMPING
+# is the base damping of each solve.
+_POLISH, _COM_IN, _COLL_MARGIN, _STEP_CLAMP, _DAMPING = 12, 0.003, 0.003, 0.2, 1e-5
 
 
 class StepSetMismatch(ValueError):
@@ -174,7 +177,6 @@ class _Legs:
         leg[self.right_leg] = True
         keep = leg[pairs].any(-1)  # pairs with a leg sphere (the others never move here)
         self.pairs = pairs[keep]
-        self.radius = rad
         fx, fy, fz = self.facts["foot_box"]  # the foot's collision box, its bottom face on the sole plane
         self.box_c = torch.tensor([0.0, 0.0, fz / 2], device=d)
         self.box_h = torch.tensor([fx / 2, fy / 2, fz / 2], device=d)
@@ -267,22 +269,17 @@ def _solve(
     q0,
     TL,
     TR,
-    hp_n=None,
-    hp_b=None,
-    iters=60,
+    hp_n,
+    hp_b,
+    iters,
     use_com=True,
     use_coll=True,
     lim=None,
-    polish=12,
-    com_in=0.003,
-    coll_margin=0.003,
-    step_clamp=0.2,
-    damping=1e-5,
 ):
     """Damped Gauss-Newton with a joint-limit active set, from q0 [N, dof]. TL, TR [N, 4, 4] sole targets; hp_n [N, P, 2],
     hp_b [N, P] the support region (world frame). Rows of weight 1: both soles on their targets, the two most violated
     support edges, no overlap. The small rows choose among the solutions; the last ``polish`` iterations run them at a
-    hundredth, so the hard rows close. Returns q [N, dof]."""
+    hundredth, so the hard rows close (_POLISH, _COM_IN, _COLL_MARGIN, _STEP_CLAMP, _DAMPING). Returns q [N, dof]."""
     d, N, f64 = rb.dev, q0.shape[0], torch.float64
     lo, hi = rb.lim if lim is None else lim
     F, nF = rb.free_t, len(rb.free)
@@ -297,7 +294,7 @@ def _solve(
     z_ref = float(rb.home[rb.i["base_j_z"]])
     eyeF = torch.eye(nF, device=d, dtype=f64)
     for it in range(iters):
-        sc = 1.0 if it < iters - polish else 0.01
+        sc = 1.0 if it < iters - _POLISH else 0.01
         qg = q.detach().requires_grad_(True)
         with torch.enable_grad():
             st = rb.fk(qg)
@@ -310,17 +307,8 @@ def _solve(
         with torch.no_grad():
             com = com.detach().to(f64)
             jc = torch.stack([jcx, jcy], 1)[:, :, F].to(f64)
-            pos = torch.stack([st.tool_poses.position[:, 0, i] for i in rb.sole_idx], 1)
-            quat = torch.stack([st.tool_poses.quaternion[:, 0, i] for i in rb.sole_idx], 1)
-            rot = roma.unitquat_to_rotmat(quat.roll(-1, dims=-1))
-            goal = torch.stack([TL, TR], 1)
-            r_sole = (
-                torch.cat([goal[..., :3, 3] - pos, _rotmat_to_rotvec(goal[..., :3, :3] @ rot.transpose(-1, -2))], -1)
-                .reshape(N, 12)
-                .to(f64)
-            )
-            jacs = st.tool_jacobians[:, 0]
-            j_sole = torch.stack([jacs[:, i] for i in rb.sole_idx], 1).reshape(N, 12, -1)[:, :, F].to(f64)
+            r_sole, j_sole = _sole_residual_and_jacobian(st, rb.sole_idx, torch.stack([TL, TR], 1), torch.ones_like(q))
+            r_sole, j_sole = r_sole.to(f64), j_sole[:, :, F].to(f64)
             rows_J, rows_r = [j_sole], [r_sole]
             if use_com and hp_n is not None:
                 hn = hp_n.to(f64)
@@ -332,13 +320,13 @@ def _solve(
                 v2, k2 = viol.masked_fill(same, -1e9).max(-1)
                 n2 = hn.gather(1, k2.view(N, 1, 1).expand(N, 1, 2)).squeeze(1)
                 for v, n in ((v1, n1), (v2, n2)):
-                    act = (v > -com_in).to(f64)
+                    act = (v > -_COM_IN).to(f64)
                     rows_J.append((torch.einsum("nk,nkf->nf", n, jc) * act.unsqueeze(-1)).unsqueeze(1))
-                    rows_r.append(((-com_in - v) * act).unsqueeze(-1))
+                    rows_r.append(((-_COM_IN - v) * act).unsqueeze(-1))
             if use_coll:
                 act = (pen > 0).to(f64)
                 rows_J.append((jpen[:, F].to(f64) * act.unsqueeze(-1)).unsqueeze(1))
-                rows_r.append(((-coll_margin - pen.to(f64)) * act).unsqueeze(-1))
+                rows_r.append(((-_COLL_MARGIN - pen.to(f64)) * act).unsqueeze(-1))
             qf = q[:, F].to(f64)
             cxy = torch.zeros(N, 2, device=d, dtype=f64)
             cxy[:, 0] = rb.facts["mid_x"]
@@ -360,7 +348,7 @@ def _solve(
             rows_J.append(Jp)
             rows_r.append((home_f[leg_cols] - qf[:, leg_cols]) * sc * W_SOFT["posture"])
             J, r = torch.cat(rows_J, 1), torch.cat(rows_r, 1)
-            lam = damping + 0.1 * (r_sole * r_sole).sum(-1)
+            lam = _DAMPING + 0.1 * (r_sole * r_sole).sum(-1)
             # active set on the joint limits: a joint whose step would cross a limit moves exactly onto it and its
             # column leaves the solve
             free = torch.ones(N, nF, device=d, dtype=f64)
@@ -372,7 +360,7 @@ def _solve(
                 g = torch.einsum("nrf,nr->nf", Jm, rr)
                 dq = torch.linalg.solve(H, g.unsqueeze(-1)).squeeze(-1) * free
                 step = dq + fixed
-                s = (step_clamp / step.abs().amax(-1, keepdim=True).clamp_min(1e-12)).clamp(max=1.0)
+                s = (_STEP_CLAMP / step.abs().amax(-1, keepdim=True).clamp_min(1e-12)).clamp(max=1.0)
                 step = step * s
                 new = qf + step
                 over, under = new > hi_f, new < lo_f
@@ -391,12 +379,8 @@ def _check(rb, q, TL, TR, hp_n=None, hp_b=None, use_coll=True, lim=None):
     N = q.shape[0]
     lo, hi = rb.lim if lim is None else lim
     st = rb.fk(q)
-    pos = torch.stack([st.tool_poses.position[:, 0, i] for i in rb.sole_idx], 1)
-    quat = torch.stack([st.tool_poses.quaternion[:, 0, i] for i in rb.sole_idx], 1)
-    rot = roma.unitquat_to_rotmat(quat.roll(-1, dims=-1))
-    goal = torch.stack([TL, TR], 1)
-    e_pos = (goal[..., :3, 3] - pos).norm(dim=-1).amax(-1)
-    e_rot = _rotmat_to_rotvec(goal[..., :3, :3] @ rot.transpose(-1, -2)).norm(dim=-1).amax(-1)
+    r = _sole_residual_and_jacobian(st, rb.sole_idx, torch.stack([TL, TR], 1), torch.ones_like(q))[0].view(N, 2, 6)
+    e_pos, e_rot = r[..., :3].norm(dim=-1).amax(-1), r[..., 3:].norm(dim=-1).amax(-1)
     F = rb.free_t
     lim_ok = torch.maximum(q[:, F] - hi[F], lo[F] - q[:, F]).amax(-1) <= 1e-6
     com = st.robot_com[..., :3].reshape(N, 3)
@@ -412,7 +396,7 @@ def _check(rb, q, TL, TR, hp_n=None, hp_b=None, use_coll=True, lim=None):
     return (e_pos <= TOL_POS) & (e_rot <= TOL_ROT), lim_ok, com_ok, coll_ok
 
 
-def _try(rb, cells, q0, use_com, lift, iters=50, use_coll=True, lim=None):
+def _try(rb, cells, q0, use_com, lift, iters, use_coll=True, lim=None):
     """Solve ``cells`` [N, 3] numpy from ``q0`` [N, dof]; returns (pass [N] bool tensor, q [N, dof])."""
     d = rb.dev
     L, R = _stance_world(cells, rb.facts["mid_x"], lift=lift)

@@ -17,7 +17,6 @@ from scipy.spatial.transform import Rotation
 from cutamp.reachability import (
     COMMANDS,
     ReachMap,
-    _box_gaps,
     _box_gaps_rows,
     _rectangle_separation,
     _rot,
@@ -133,14 +132,14 @@ class _HandIndex:
             return None
         half_cell = self.voxel / 2
         _, seed = self.tree.query(center)
-        (upper,) = _box_gaps(self.tree.data[seed : seed + 1] - center, half, half_cell, yaw)
+        (upper,) = _box_gaps_rows(self.tree.data[seed : seed + 1] - center, half, half_cell, np.full(1, yaw))
         # Triangular inequality about the two centers. Cells outside this ball
         # cannot improve on the initially found cell-to-box distance.
         gap = upper
         if upper > 1e-12:
             radius = np.linalg.norm(half) + np.sqrt(3) * half_cell + upper + 1e-12
             ids = self.tree.query_ball_point(center, radius, return_sorted=True)
-            gaps = _box_gaps(self.tree.data[ids] - center, half, half_cell, yaw)
+            gaps = _box_gaps_rows(self.tree.data[ids] - center, half, half_cell, np.full(len(ids), yaw))
             gap = float(gaps.min())
         return 0.0 if gap <= 1e-12 else gap
 
