@@ -172,19 +172,27 @@ def _placed(spheres: np.ndarray, pose: np.ndarray) -> np.ndarray:
     return np.concatenate([spheres[:, :3] @ pose[:3, :3].T + pose[:3, 3], spheres[:, 3:]], axis=1)
 
 
-# The small links between two larger ones, which may hold no spheres of their own: the neck, the waist's first link
-# and each ankle's first link. Their gap is still measured, against their neighbours' spheres.
-BARE = ["head_yaw_link", "waist_pitch_link", "left_ankle_pitch_link", "right_ankle_pitch_link"]
+def bare(spheres: dict) -> list:
+    """The links that hold no spheres and so lean on their neighbours' (the neck, a shoulder housing, an ankle's first
+    link): their gap is still measured. Every such body link counts, and a hand's links once that hand holds any
+    sphere: a hand not fitted yet is not measured at all."""
+    out = []
+    for link in build.LINKS:
+        side, _, name = link.partition("_")
+        in_hand = side in build.SIDES and name in build.HAND
+        if not spheres.get(link) and (not in_hand or any(spheres.get(f"{side}_{n}") for n in build.HAND)):
+            out.append(link)
+    return out
 
 
 def link_gaps(spheres: dict, samples: int = 6000, seed: int = 0, angles: int = 5, links=None) -> dict:
-    """``{link: gap in metres}`` for every link that holds spheres, and the links of BARE that hold none and lean on
-    their neighbours (design 7.6). A link's neighbours are the sphere-holding links one joint away: their spheres are
+    """``{link: gap in metres}`` for every link that holds spheres, and those that hold none and lean on their
+    neighbours (``bare``; design 7.6). A link's neighbours are the sphere-holding links one joint away: their spheres are
     taken at ``angles`` values across that joint's range, or once across a fixed joint. The slab of each foot below
     the sole clearance is left out. ``links`` limits the answer to those links."""
     holders = [link for link in build.LINKS if spheres.get(link)]
     gaps = {}
-    for link in [k for k in [*holders, *(k for k in BARE if k not in holders)] if links is None or k in links]:
+    for link in [k for k in [*holders, *bare(spheres)] if links is None or k in links]:
         points = np.asarray(trimesh.sample.sample_surface(link_mesh(link), samples, seed=seed)[0])
         if link.endswith(build.FOOT):
             points = points[points[:, 2] >= SOLE_Z + SOLE_CLEARANCE]

@@ -436,3 +436,16 @@ def test_editor_reports_a_failed_action_instead_of_dying_quietly(capsys):
     assert "Traceback" in capsys.readouterr().err            # and the terminal still gets the whole story
     module.reporting(lambda _: said.append("ran"), said.append)(None)
     assert said[-1] == "ran"
+
+
+def test_links_without_spheres_are_still_measured():
+    """A link may hold no spheres and lean on its neighbours' (the shoulder housing, the neck): its gap is measured all
+    the same. A hand is measured once it holds any sphere, not while it is still unfitted."""
+    tools, build = _tools_module(), _build_module()
+    one = [{"center": [0.0, 0.0, 0.0], "radius": 0.05}]
+    bare = tools.bare(build.mirror_spheres({"trunk": one, "left_shoulder_roll_link": one}, build.build_urdf()))
+    assert {"left_shoulder_pitch_link", "right_shoulder_pitch_link", "head_yaw_link"} <= set(bare)
+    assert "trunk" not in bare and "right_shoulder_roll_link" not in bare
+    assert not any("thumb" in k or "base_link" in k or "wrist_roll" in k for k in bare)
+    bare = tools.bare(build.mirror_spheres({"trunk": one, "left_base_link": one}, build.build_urdf()))
+    assert {"left_index_distal_link", "right_index_distal_link", "left_wrist_roll_link"} <= set(bare)

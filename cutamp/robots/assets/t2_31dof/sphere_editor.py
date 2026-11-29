@@ -403,7 +403,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     def _(_):
         name = state["link"]
         everything = build.mirror_spheres(spheres.source(), tools._root())
-        names = [name, build._twin(name)] if everything.get(name) or name in tools.BARE else []
+        names = [name, build._twin(name)] if everything.get(name) or name in tools.bare(everything) else []
         gaps = tools.link_gaps(everything, links=names)
         out = tools.bulge(name, tools._rows(everything[name])) if everything.get(name) else 0.0
         measured.content = (f"the surface stands at most **{max(gaps.values(), default=0) * 1e3:.1f} mm** outside the "

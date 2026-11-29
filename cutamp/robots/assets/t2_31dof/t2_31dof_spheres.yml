@@ -15,8 +15,6 @@ collision_spheres:
     radius: 0.0691
   - center: [0.088, -0.06, 0.1579]
     radius: 0.0691
-  - center: [0.04, 0.0, -0.0341]
-    radius: 0.07
   - center: [0.088, 0.0, 0.0859]
     radius: 0.07
   - center: [0.028, 0.048, 0.0019]
@@ -40,13 +38,9 @@ collision_spheres:
   - center: [0.076, 0.0, 0.1219]
     radius: 0.07
   - center: [0.016, 0.048, -0.0581]
-    radius: 0.0383
+    radius: 0.03
   - center: [0.016, -0.048, -0.0581]
-    radius: 0.0383
-  - center: [-0.02, 0.084, 0.0259]
-    radius: 0.0212
-  - center: [-0.02, -0.084, 0.0259]
-    radius: 0.0212
+    radius: 0.03
   - center: [0.064, 0.0, 0.0019]
     radius: 0.07
   head_yaw_link: []
@@ -56,24 +50,18 @@ collision_spheres:
   waist_pitch_link: []
   waist_roll_link:
   - center: [0.0026, 0.0, -0.0532]
-    radius: 0.0637
-  - center: [-0.0334, 0.0, -0.0292]
-    radius: 0.0423
+    radius: 0.06
   waist_yaw_link:
   - center: [0.0042, 0.012, -0.0734]
-    radius: 0.075
+    radius: 0.08
   - center: [0.0042, -0.012, -0.0734]
-    radius: 0.075
-  - center: [-0.0198, 0.0, -0.0134]
-    radius: 0.0586
-  left_shoulder_pitch_link:
-  - center: [-0.0009, 0.0449, -0.0039]
-    radius: 0.0644
+    radius: 0.08
+  left_shoulder_pitch_link: []
   left_shoulder_roll_link:
   - center: [0.007, -0.004, 0.0]
     radius: 0.056
   - center: [0.007, 0.071, 0.0]
-    radius: 0.056
+    radius: 0.045
   left_elbow_pitch_link:
   - center: [0.0, 0.034, 0.0]
     radius: 0.047
@@ -91,7 +79,7 @@ collision_spheres:
     radius: 0.047
   left_wrist_yaw_link:
   - center: [-0.0047, 0.001, -0.0059]
-    radius: 0.0442
+    radius: 0.04
   left_wrist_roll_link: []
   left_base_link: []
   left_thumb_metacarpal_link: []
@@ -105,14 +93,12 @@ collision_spheres:
   left_ring_distal_link: []
   left_pinky_proximal_link: []
   left_pinky_distal_link: []
-  right_shoulder_pitch_link:
-  - center: [-0.0009, -0.0449, -0.0039]
-    radius: 0.0644
+  right_shoulder_pitch_link: []
   right_shoulder_roll_link:
   - center: [0.007, 0.004, 0.0]
     radius: 0.056
   - center: [0.007, -0.071, 0.0]
-    radius: 0.056
+    radius: 0.045
   right_elbow_pitch_link:
   - center: [0.0, -0.034, 0.0]
     radius: 0.047
@@ -130,7 +116,7 @@ collision_spheres:
     radius: 0.047
   right_wrist_yaw_link:
   - center: [-0.0047, -0.001, -0.0059]
-    radius: 0.0442
+    radius: 0.04
   right_wrist_roll_link: []
   right_base_link: []
   right_thumb_metacarpal_link: []
@@ -146,61 +132,57 @@ collision_spheres:
   right_pinky_distal_link: []
   left_hip_pitch_link:
   - center: [-0.008, 0.044, -0.055]
-    radius: 0.07
+    radius: 0.065
   - center: [-0.001, 0.008, -0.007]
-    radius: 0.043
+    radius: 0.05
   left_hip_roll_link:
-  - center: [0.038, 0.0, 0.0]
-    radius: 0.042
   - center: [0.005, 0.0, -0.08]
     radius: 0.058
   left_hip_yaw_link:
   - center: [-0.021, -0.016, -0.221]
     radius: 0.064
-  - center: [-0.011, -0.012, -0.156]
-    radius: 0.067
+  - center: [0.005, 0.0003, -0.1591]
+    radius: 0.055
   - center: [0.0, 0.0, -0.092]
-    radius: 0.05
+    radius: 0.055
   left_knee_pitch_link:
   - center: [0.044, 0.0, -0.31]
     radius: 0.044
   - center: [0.029, 0.0, -0.234]
-    radius: 0.056
+    radius: 0.055
   - center: [0.028, 0.0, -0.157]
-    radius: 0.062
+    radius: 0.06
   - center: [0.028, 0.0, -0.08]
-    radius: 0.062
+    radius: 0.06
   - center: [0.02, 0.0, -0.003]
-    radius: 0.061
+    radius: 0.055
   left_ankle_pitch_link: []
   right_hip_pitch_link:
   - center: [-0.008, -0.044, -0.055]
-    radius: 0.07
+    radius: 0.065
   - center: [-0.001, -0.008, -0.007]
-    radius: 0.043
+    radius: 0.05
   right_hip_roll_link:
-  - center: [0.038, 0.0, 0.0]
-    radius: 0.042
   - center: [0.005, 0.0, -0.08]
     radius: 0.058
   right_hip_yaw_link:
   - center: [-0.021, 0.016, -0.221]
     radius: 0.064
-  - center: [-0.011, 0.012, -0.156]
-    radius: 0.067
+  - center: [0.005, -0.0003, -0.1591]
+    radius: 0.055
   - center: [0.0, 0.0, -0.092]
-    radius: 0.05
+    radius: 0.055
   right_knee_pitch_link:
   - center: [0.044, 0.0, -0.31]
     radius: 0.044
   - center: [0.029, 0.0, -0.234]
-    radius: 0.056
+    radius: 0.055
   - center: [0.028, 0.0, -0.157]
-    radius: 0.062
+    radius: 0.06
   - center: [0.028, 0.0, -0.08]
-    radius: 0.062
+    radius: 0.06
   - center: [0.02, 0.0, -0.003]
-    radius: 0.061
+    radius: 0.055
   right_ankle_pitch_link: []
   left_ankle_roll_link:
   - center: [-0.037, -0.017, 0.0109]
