@@ -89,6 +89,7 @@ class T1Model:
     joint_names: Tuple[str, ...]         # == world.kinematics.joint_names
     base: slice
     body: slice                          # legs and trunk joints
+    legs: slice                          # the two legs' Hip, Knee and Ankle joints (body without the Waist)
     left_arm: slice
     right_arm: slice
     home: Tuple[float, ...]
@@ -117,6 +118,7 @@ def _load_real_legs() -> T1Model:
     left_arm, right_arm = _span(names, LEFT_ARM_JOINT_NAMES), _span(names, RIGHT_ARM_JOINT_NAMES)
     taken = set(names[base] + names[left_arm] + names[right_arm])
     body = _span(names, [n for n in names if n not in taken])
+    legs = _span(names, [n for n in names if any(k in n for k in ("_Hip_", "_Knee_", "_Ankle_"))])
     if (base, left_arm, right_arm, body) != (slice(0, 6), slice(6, 13), slice(13, 20), slice(20, 33)):
         raise ValueError(f"{cfg_path.name}: base, arms and body moved in the joint order {names}")
     home = tuple(float(v) for v in block["home"])
@@ -129,6 +131,7 @@ def _load_real_legs() -> T1Model:
         joint_names=names,
         base=base,
         body=body,
+        legs=legs,
         left_arm=left_arm,
         right_arm=right_arm,
         home=home,

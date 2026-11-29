@@ -143,11 +143,7 @@ class _Legs:
         for i, n in enumerate(self.names):
             if n in hard:
                 self.lim_hard[0, i], self.lim_hard[1, i] = hard[n]
-        self.free = [
-            i
-            for i, n in enumerate(self.names)
-            if n.startswith("base_j_") or any(k in n for k in ("Hip", "Knee", "Ankle"))
-        ]
+        self.free = [*range(self.dof)[model.base], *range(self.dof)[model.legs]]
         self.free_t = torch.tensor(self.free, device=d)
         self.i = {n: i for i, n in enumerate(self.names)}
         tf = list(kinematics.tool_frames)

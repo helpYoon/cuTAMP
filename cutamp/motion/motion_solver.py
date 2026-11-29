@@ -378,7 +378,7 @@ def _direct_supported_path(start, target, kin, model, dt):
     turn = roma.rotmat_to_rotvec(first[..., :3, :3].mT @ last[..., :3, :3])
     goals[..., :3, :3] = first[..., :3, :3] @ roma.rotvec_to_rotmat(turn * s)
     # Each six-joint leg can correct its sole without affecting the wrist or the other arm.
-    legs = [i for i, name in enumerate(model.joint_names) if any(k in name for k in ("_Hip_", "_Knee_", "_Ankle_"))]
+    legs = list(range(len(model.joint_names))[model.legs])
     cols = torch.tensor(legs, device=q.device)
     identity = torch.eye(len(legs), dtype=torch.float64, device=q.device)
     every = torch.ones_like(q)

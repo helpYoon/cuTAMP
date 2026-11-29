@@ -116,10 +116,8 @@ def _row_layout(model, arms: tuple[str, ...], n: int, dof: int, device, dtype):
     copy; never mutate or evict it: a captured CUDA graph keeps reading its
     addresses. No arms (``()``): no hand task, only the base and leg columns move (the arms and waist held)."""
     if not arms:
-        legs = [i for i, name in enumerate(model.joint_names)
-                if name.startswith("base_j_") or any(k in name for k in ("Hip", "Knee", "Ankle"))]
         col_mask = torch.zeros(n, dof, dtype=dtype)
-        col_mask[:, legs] = 1.0
+        col_mask[:, model.base] = col_mask[:, model.legs] = 1.0
         return col_mask.to(device), torch.zeros(n, dtype=torch.bool, device=device)
     if n % len(arms) or not set(arms) <= {"left", "right"}:
         raise ValueError(f"{n} rows over arms {arms}: need equal dep blocks, each 'left' or 'right'")
