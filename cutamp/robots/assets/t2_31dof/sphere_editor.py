@@ -19,6 +19,7 @@ import importlib.util
 import json
 import re
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,7 @@ SKIPS = """\
 self_collision_extra_ignore:"""
 PAIR_MIN = 0.001  # m: a paired sphere stays at least this far off the middle, so it never lands on its twin
 UNDO_JOIN = 1.0  # s: changes under one name closer together than this are one action (a slider sends many values)
+RADIUS_MIN_MM = 5.0  # the radius slider's lower end; the box beside it can be typed below it
 
 
 class Spheres:
@@ -161,6 +163,24 @@ class Spheres:
         self.path.write_text(text)
 
 
+def typed_radius(millimetres: float):
+    """The radius in metres for a value of the radius control, or None for one to ignore: typing in its box sends
+    every value on the way (a 0 while the box is cleared, a 4 on the way to 45), and those are not radii to apply."""
+    return millimetres / 1e3 if millimetres >= RADIUS_MIN_MM else None
+
+
+def reporting(action, report):
+    """``action`` as a control's handler that never fails quietly: a failure is printed in full to the terminal and
+    passed to ``report`` in a line, so the editor says that its picture may no longer match the spheres."""
+    def handler(event=None):
+        try:
+            action(event)
+        except Exception as error:
+            traceback.print_exc()
+            report(f"**that did not work**: {type(error).__name__}: {error}")
+    return handler
+
+
 def marks(spheres: Spheres, name: str, link: str, i: int) -> tuple:
     """Which of link ``name``'s spheres to highlight when sphere ``i`` of ``link`` is selected: the picked one and its
     twin, each an index or None. ``i`` may be stale: after a delete it can point past the end, and then it means the
@@ -192,6 +212,10 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
                                                       color=(128, 132, 142)))
     drawn, gizmo = {}, [None]
 
+    def safe(action):
+        """A handler for a control: see ``reporting``; the report goes to the line under the save button."""
+        return reporting(action, lambda text: setattr(saved, "content", text))
+
     def world(name: str, centre) -> np.ndarray:
         return (tools.link_pose(name, pose) @ [*centre, 1.0])[:3]
 
@@ -211,7 +235,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
             colour = (255, 140, 0) if picked else (255, 200, 60) if mate else (40, 110, 240)
             handle = server.scene.add_icosphere(f"/spheres/{name}/{i}", radius=r, color=colour, position=world(name, (x, y, z)),
                                                 opacity=0.6 if picked or mate else 0.38)
-            handle.on_click(lambda _, name=name, i=i: select(name, i))
+            handle.on_click(safe(lambda _, name=name, i=i: select(name, i)))
             own.append(handle)
             if name.startswith("left_"):  # its right link shows the mirror, as the generator will write it
                 mirror.append(server.scene.add_icosphere(
@@ -232,7 +256,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
             centre.value, radius.value = (round(x * 1e3, 1), round(y * 1e3, 1), round(z * 1e3, 1)), round(r * 1e3, 1)
             gizmo[0] = server.scene.add_transform_controls("/arrows", scale=max(0.08, 1.6 * r), disable_rotations=True,
                                                            position=world(name, (x, y, z)))
-            gizmo[0].on_update(dragged)
+            gizmo[0].on_update(safe(dragged))
             pair = spheres.twin(name, state["i"]) is not None
             which.content = (f"**{name}**: sphere {state['i'] + 1} of {len(rows)}"
                              + (", one of a pair" if pair else ", on the middle" if name in build.MIDLINE else ""))
@@ -297,7 +321,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
         which = server.gui.add_markdown("")
         step = server.gui.add_button_group("sphere", options=["previous", "next"])
         centre = server.gui.add_vector3("centre (mm)", initial_value=(0.0, 0.0, 0.0), step=1.0)
-        radius = server.gui.add_slider("radius (mm)", min=5.0, max=160.0, step=1.0, initial_value=30.0)
+        radius = server.gui.add_slider("radius (mm)", min=RADIUS_MIN_MM, max=160.0, step=1.0, initial_value=30.0)
         add = server.gui.add_button("add a sphere")
         split = server.gui.add_button("split into a pair")
         merge = server.gui.add_button("merge the pair onto the middle")
@@ -312,36 +336,43 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
         saved = server.gui.add_markdown("")
 
     @chosen.on_update
+    @safe
     def _(_):
         if not state["busy"]:
             select(chosen.value, 0)
 
     @visible.on_update
+    @safe
     def _(_):
         for handle in robot:
             handle.visible = visible.value
 
     @step.on_click
+    @safe
     def _(_):
         count = len(spheres.rows.get(state["link"], []))
         if count:
             select(state["link"], (state["i"] + (1 if step.value == "next" else -1)) % count)
 
     @centre.on_update
+    @safe
     def _(_):
-        if not state["busy"] and spheres.rows.get(state["link"]):
+        if not state["busy"] and spheres.rows.get(state["link"]) and np.all(np.isfinite(centre.value)):
             spheres.checkpoint(f"centre {state['link']} {state['i']}")
             place(np.array(centre.value) / 1e3)
             show()
 
     @radius.on_update
+    @safe
     def _(_):
-        if not state["busy"] and spheres.rows.get(state["link"]):
+        metres = typed_radius(radius.value)
+        if not state["busy"] and spheres.rows.get(state["link"]) and metres is not None:
             spheres.checkpoint(f"radius {state['link']} {state['i']}")
-            spheres.resize(state["link"], state["i"], radius.value / 1e3)
+            spheres.resize(state["link"], state["i"], metres)
             draw(state["link"])
 
     @add.on_click
+    @safe
     def _(_):
         name, rows = state["link"], spheres.rows.get(state["link"], [])
         start = rows[state["i"]] if rows else [0.0, 0.0, 0.0, 0.03]  # beside the selected sphere, at its size
@@ -358,16 +389,17 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
             return
         select(state["link"], result[0] if isinstance(result, tuple) else state["i"] if result is None else result)
 
-    split.on_click(lambda _: change(spheres.split))
-    merge.on_click(lambda _: change(spheres.merge))
-    delete.on_click(lambda _: change(spheres.delete) if spheres.rows.get(state["link"]) else None)
-    back.on_click(lambda _: undo())
+    split.on_click(safe(lambda _: change(spheres.split)))
+    merge.on_click(safe(lambda _: change(spheres.merge)))
+    delete.on_click(safe(lambda _: change(spheres.delete) if spheres.rows.get(state["link"]) else None))
+    back.on_click(safe(lambda _: undo()))
     try:  # viser marks its command palette, which carries the hotkeys, as experimental
-        server.gui.add_command("undo", hotkey="Z", modifier="cmd/ctrl").on_trigger(lambda _: undo())
+        server.gui.add_command("undo", hotkey="Z", modifier="cmd/ctrl").on_trigger(safe(lambda _: undo()))
     except Exception as error:
         print(f"no Ctrl-Z ({type(error).__name__}: {error}); use the undo button", flush=True)
 
     @measure.on_click
+    @safe
     def _(_):
         name = state["link"]
         everything = build.mirror_spheres(spheres.source(), tools._root())
@@ -378,10 +410,15 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
                             f"spheres; the spheres stick out at most **{out * 1e3:.0f} mm**")
 
     @save.on_click
+    @safe
     def _(_):
         spheres.save()
-        if spheres.path.resolve() == build.SOURCE.resolve():
-            build.main([])
+        try:
+            if spheres.path.resolve() == build.SOURCE.resolve():
+                build.main([])
+        except ValueError as error:  # the file is written; the generator would not take it
+            saved.content = f"saved {spheres.path.name}, but the planner's files were **not** rebuilt: {error}"
+            return
         saved.content = f"saved {spheres.path.name} at {time.strftime('%H:%M:%S')}"
 
     for name in editable:

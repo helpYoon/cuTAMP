@@ -412,3 +412,27 @@ def test_editor_highlight_survives_a_delete_at_the_end_of_the_list(tmp_path):
     assert module.marks(s, "head_pitch_link", "trunk", last) == (None, None)   # another link shows no selection
     s.rows["trunk"].clear()
     assert module.marks(s, "trunk", "trunk", 0) == (None, None)                # nor does an emptied link
+
+
+def test_editor_ignores_a_radius_typed_below_the_smallest_allowed():
+    """The radius box sends every value on the way to the one meant: a 0 while the box is being cleared, a 4 on the
+    way to 45. Those are not radii to apply."""
+    module = _module("sphere_editor")
+    assert module.typed_radius(0.0) is None and module.typed_radius(4.0) is None and module.typed_radius(-3.0) is None
+    assert module.typed_radius(5.0) == 0.005 and module.typed_radius(45.0) == 0.045
+
+
+def test_editor_reports_a_failed_action_instead_of_dying_quietly(capsys):
+    """A control's handler that fails must say so in the editor: a failure seen only in the terminal leaves a picture
+    that no longer matches the spheres."""
+    module = _module("sphere_editor")
+    said = []
+
+    def fails(_):
+        raise ValueError("no such sphere")
+
+    module.reporting(fails, said.append)(None)
+    assert len(said) == 1 and "ValueError: no such sphere" in said[0]
+    assert "Traceback" in capsys.readouterr().err            # and the terminal still gets the whole story
+    module.reporting(lambda _: said.append("ran"), said.append)(None)
+    assert said[-1] == "ran"
