@@ -164,6 +164,11 @@ def test_mirror_spheres():
     ({"left_no_such_link": [{"center": [0, 0, 0], "radius": 0.01}]}, "left_no_such_link"),
     ({"trunk": [{"center": [0, 0, 0], "radius": 0.0}]}, "trunk"),
     ({"trunk": [{"center": [0, 0], "radius": 0.01}]}, "trunk"),
+    ({"trunk": [[0, 0, 0, 0.01]]}, "trunk"),                                             # a row that is not a mapping
+    ({"trunk": {"center": [0, 0, 0], "radius": 0.01}}, "trunk"),                         # a link that is not a list
+    ({"trunk": [{"center": [0, 0, 0], "radius": float("inf")}]}, "trunk"),
+    ({"left_knee_pitch_link": [{"center": [0, 0, float("nan")], "radius": 0.01}]}, "left_knee_pitch_link"),
+    ({"trunk": [{"center": [0, 0, 0], "radius": True}]}, "trunk"),                       # true is not a radius
 ])
 def test_bad_sphere_sources_are_named(source, word):
     build = _build_module()
@@ -323,12 +328,30 @@ def test_bulge_is_how_far_a_sphere_passes_the_outer_shell():
     assert 0.10 < out < 0.14, out
 
 
+EDITOR_FIXTURE = """\
+collision_spheres:
+  trunk:  # hand: a middle sphere and two pairs
+  - {center: [0.04, 0.0, 0.18], radius: 0.07}
+  - {center: [0.076, 0.048, 0.002], radius: 0.07}
+  - {center: [0.076, -0.048, 0.002], radius: 0.07}
+  - {center: [0.028, 0.06, 0.098], radius: 0.05}
+  - {center: [0.028, -0.06, 0.098], radius: 0.05}
+  left_knee_pitch_link:  # fitter
+  - {center: [0.03, 0.0, -0.1], radius: 0.06}
+  left_ankle_roll_link:  # hand: grid of equal spheres
+  - {center: [0.0, 0.0, 0.011], radius: 0.033}
+self_collision_extra_ignore:
+- {a: trunk, b: left_knee_pitch_link, why: "a reason kept by hand"}
+"""
+
+
 def _editor(tmp_path):
-    """The editor's model on a copy of the hand-kept file."""
+    """The editor's model on a small sphere file of its own (EDITOR_FIXTURE), so that editing the robot's real layout
+    never breaks these tests."""
     module = _module("sphere_editor")
-    copy = tmp_path / "t2_spheres_source.yml"
-    shutil.copy(T2 / "t2_spheres_source.yml", copy)
-    return module.Spheres(copy), copy
+    file = tmp_path / "t2_spheres_source.yml"
+    file.write_text(EDITOR_FIXTURE)
+    return module.Spheres(file), file
 
 
 def test_editor_keeps_a_midline_link_its_own_mirror(tmp_path):
@@ -483,12 +506,26 @@ def test_the_whole_robot_clears_itself():
     kin = _kin()
     for pose in ({}, tools.DEFAULT_POSE):
         assert _self_collision(kin, _q(kin, pose)) == 0.0, pose
+    placed = _link_spheres_in_trunk(kin, _q(kin, {}), "trunk")
+    from curobo.types import JointState
+    loaded = kin.compute_kinematics(JointState.from_position(_q(kin, {}).view(1, 1, -1))).robot_spheres.shape[-2]
+    assert len(placed) == len(spheres["trunk"]) and loaded == SPHERE_COUNT + 12   # 6 slots per held object
+
+
+@needs_cuda
+def test_self_collision_fires_when_the_legs_cross():
+    """The zeros above mean something only if the model can report a collision: with the left hip rolled inward at
+    the default pose, the left shank passes through the right thigh."""
+    tools = _tools_module()
+    kin = _kin()
+    assert _self_collision(kin, _q(kin, {**tools.DEFAULT_POSE, "left_hip_roll_joint": -0.5})) > 0.0
 
 
 @needs_cuda
 def test_spheres_follow_a_locked_curl():
     """Fingers locked at 0.5 rad: each coupled joint follows its driver (the URDF's mimic tags), the finger spheres
-    move with their links, and the hand still does not collide with itself."""
+    move with their links, and cuRobo reports no collision. cuRobo never checks one hand's links against each other
+    (the skip list's "hand" reason), so this does not say that curled fingers clear each other: their spheres overlap."""
     build = _build_module()
     lock = {j: (0.5 if "thumb" in j or "proximal" in j else 0.0) for j in build.LOCK_JOINTS}
     kin = _kin(lock_joints=lock)
@@ -521,3 +558,26 @@ def test_coverage_is_no_worse_than_the_approved_layout():
     assert set(recorded) == set(gaps)
     for link, value in gaps.items():
         assert value * 1e3 <= recorded[link] + 0.05, (link, value * 1e3, recorded[link])
+
+
+@needs_meshes
+def test_gap_measure_does_not_hang_on_its_sample():
+    """The gap is a maximum over sampled surface points, so a thin sample reads low and moves with the seed. With
+    the measure's own sampling, another seed moves the largest links' gaps by less than half a millimetre."""
+    tools = _tools_module()
+    links = ["trunk", "waist_roll_link", "left_shoulder_pitch_link", "left_knee_pitch_link", "right_knee_pitch_link",
+             "left_ankle_roll_link"]
+    first, second = (tools.link_gaps(_spheres(), seed=seed, links=links) for seed in (0, 1))
+    for link in links:
+        assert abs(first[link] - second[link]) < 0.0005, (link, first[link] * 1e3, second[link] * 1e3)
+
+
+def test_overhang_counts_a_sphere_poking_past_a_tilted_side_of_the_shell():
+    """An object presses on the grasp side squarely or somewhat off: a sphere that rises above nothing straight on can
+    still stand outside the link's outer shell seen from 30 degrees off, and that counts."""
+    tools = _tools_module()
+    slab = np.asarray(trimesh.creation.box(extents=[0.08, 0.08, 0.02]).vertices)   # top face z = 0.01, edges +-0.04
+    up = np.array([0.0, 0.0, 1.0])
+    beside = np.array([[0.045, 0.0, 0.0, 0.008]])                                  # below the top, 5 mm past the edge
+    assert tools.overhang(slab, up, beside, cone=0.0) == 0.0
+    assert 0.0015 < tools.overhang(slab, up, beside) < 0.0022                      # 1.8 mm, 30 degrees off

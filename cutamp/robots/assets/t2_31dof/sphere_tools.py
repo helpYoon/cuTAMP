@@ -36,6 +36,9 @@ SOLE_CLEARANCE = 0.005 + 0.05 * SOLE_LENGTH / 2  # m
 # spheres do. Its pad faces are 0.07 / 2 from the centre (t1_description/graspgenx/sweep_volume.json, extents_open[0])
 # and its deepest finger sphere reaches 0.0445 - 0.012 (t1_29dof_spheres.yml, left_base_link): 0.035 - 0.0325.
 PAD_LIMIT = 0.0025  # m
+# The grasp side of a finger or the palm: the directions within this angle of the way its pad or inner face looks. An
+# object is taken to press on it squarely or up to this far off. A modelling choice, not a robot fact.
+PAD_CONE = np.radians(30.0)
 
 # bfm_wm robot/t2.py DEFAULT_JOINT_POS: the joints not named are 0.
 DEFAULT_POSE = {
@@ -185,11 +188,14 @@ def bare(spheres: dict) -> list:
     return out
 
 
-def link_gaps(spheres: dict, samples: int = 6000, seed: int = 0, angles: int = 5, links=None) -> dict:
+def link_gaps(spheres: dict, samples: int = 60000, seed: int = 0, angles: int = 21, links=None) -> dict:
     """``{link: gap in metres}`` for every link that holds spheres, and those that hold none and lean on their
     neighbours (``bare``; design 7.6). A link's neighbours are the sphere-holding links one joint away: their spheres are
     taken at ``angles`` values across that joint's range, or once across a fixed joint. The slab of each foot below
-    the sole clearance is left out. ``links`` limits the answer to those links."""
+    the sole clearance is left out. ``links`` limits the answer to those links.
+
+    A gap is the largest over ``samples`` seeded surface points, so it is a lower bound on the true one: with 60,000
+    points another seed moves a large link's gap by a few tenths of a millimetre (6,000 read up to 1.7 mm low)."""
     holders = [link for link in build.LINKS if spheres.get(link)]
     gaps = {}
     for link in [k for k in [*holders, *bare(spheres)] if links is None or k in links]:
@@ -227,17 +233,30 @@ def bulge(link: str, spheres: np.ndarray, directions: int = 600) -> float:
     return worst
 
 
-def overhang(vertices: np.ndarray, normal: np.ndarray, spheres: np.ndarray) -> float:
-    """How far the worst of ``spheres`` ``[S, 4]`` sticks out past the surface under it, along ``normal``, in metres
-    (0 if none does). The surface under a sphere is the highest of ``vertices`` ``[V, 3]`` within its radius of its
-    axis along ``normal`` (the highest of all, when none is)."""
+def overhang(vertices: np.ndarray, normal: np.ndarray, spheres: np.ndarray, cone: float = PAD_CONE,
+             directions: int = 20000) -> float:
+    """How far the worst of ``spheres`` ``[S, 4]`` stands outside the outer shell of ``vertices`` ``[V, 3]`` on the
+    side ``normal`` looks at, in metres (0 if none does).
+
+    An object presses on that side squarely or up to ``cone`` radians off. Seen from each such direction, the shell
+    reaches as far as its furthest vertex and a sphere as far as its centre plus its radius; the overhang is the most
+    a sphere passes the shell over those directions. So a sphere that sits in a hollow of the surface, below its rim,
+    has none, and one that pokes past a slanted edge has some."""
     normal = normal / np.linalg.norm(normal)
-    height, worst = vertices @ normal, 0.0
-    for *centre, radius in spheres:
-        offset = vertices - centre
-        under = np.linalg.norm(offset - np.outer(offset @ normal, normal), axis=1) <= radius
-        worst = max(worst, float(np.dot(centre, normal) + radius - height[under if under.any() else slice(None)].max()))
-    return worst
+    i = np.arange(directions) + 0.5
+    polar, turn = np.arccos(1 - 2 * i / directions), np.pi * (1 + 5 ** 0.5) * i
+    unit = np.stack([np.cos(turn) * np.sin(polar), np.sin(turn) * np.sin(polar), np.cos(polar)], axis=1)
+    # The normal itself, the cone around it, and the cone's rim every half degree: a sphere beside a sharp edge passes
+    # the shell most at the rim, and scattered directions alone read that up to a millimetre low.
+    across = np.cross(normal, [1.0, 0.0, 0.0] if abs(normal[0]) < 0.9 else [0.0, 1.0, 0.0])
+    across /= np.linalg.norm(across)
+    around = np.linspace(0.0, 2 * np.pi, 720, endpoint=False)
+    rim = np.cos(cone) * normal + np.sin(cone) * (np.outer(np.cos(around), across)
+                                                  + np.outer(np.sin(around), np.cross(normal, across)))
+    looks = np.vstack([normal, rim, unit[unit @ normal >= np.cos(cone)]])
+    spheres = np.asarray(spheres, dtype=float).reshape(-1, 4)
+    past = spheres[:, :3] @ looks.T + spheres[:, 3:] - (vertices @ looks.T).max(axis=0)
+    return float(max(past.max(), 0.0)) if len(spheres) else 0.0
 
 
 def _pad_normal(link: str) -> np.ndarray:
@@ -260,9 +279,8 @@ def pad_overhang(spheres: dict) -> dict:
         normals[f"{side}_base_link"] = _relative_pose(f"{side}_base_link", index)[:3, :3] @ normals[index]
         for link, normal in normals.items():
             if spheres.get(link):
-                mesh = link_mesh(link)
-                surface = np.vstack([mesh.vertices, trimesh.sample.sample_surface(mesh, 4000, seed=0)[0]])
-                out[link] = overhang(surface, normal, _rows(spheres[link]))
+                shell = np.asarray(link_mesh(link).convex_hull.vertices)  # the shell's corners carry all its reach
+                out[link] = overhang(shell, normal, _rows(spheres[link]))
     return out
 
 
@@ -429,7 +447,7 @@ def picture(out: Path, views: str, pose_name: str, sources: list, labels: list) 
     draw.text((8, 6), f"robot alone ({pose_name} pose)", fill="black", font=font)
     for i, (label, spheres) in enumerate(columns, start=1):
         shown, scope = _IN_VIEW[views]
-        gaps = {k: v for k, v in link_gaps(spheres).items() if k in shown}
+        gaps = link_gaps(spheres, links=shown)
         count = sum(len(spheres.get(k, [])) for k in shown)
         draw.text((i * width + 8, 6), label, fill="black", font=font)
         draw.text((i * width + 8, 26), f"{count} spheres {scope}", fill="black", font=font)

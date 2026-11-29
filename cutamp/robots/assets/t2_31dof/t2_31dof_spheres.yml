@@ -86,13 +86,13 @@ collision_spheres:
   - center: [0.0, 0.042, 0.0]
     radius: 0.04
   left_base_link:
-  - center: [-0.006, 0.016, 0.03]
+  - center: [-0.0089, 0.0155, 0.03]
     radius: 0.022
-  - center: [0.0, -0.017, 0.03]
+  - center: [-0.0003, -0.0171, 0.03]
     radius: 0.022
   - center: [-0.01, 0.015, 0.068]
     radius: 0.022
-  - center: [-0.009, -0.018, 0.068]
+  - center: [-0.0095, -0.0181, 0.068]
     radius: 0.022
   left_thumb_metacarpal_link:
   - center: [0.0, -0.006, -0.004]
@@ -116,7 +116,7 @@ collision_spheres:
   - center: [0.0064, 0.0, 0.025]
     radius: 0.0104
   left_middle_proximal_link:
-  - center: [-0.0023, 0.0, 0.0076]
+  - center: [-0.003, 0.0, 0.0075]
     radius: 0.0104
   - center: [-0.0029, 0.0, 0.031]
     radius: 0.0106
@@ -126,7 +126,7 @@ collision_spheres:
   - center: [0.0035, 0.0, 0.0295]
     radius: 0.011
   left_ring_proximal_link:
-  - center: [-0.0025, 0.0, 0.007]
+  - center: [-0.003, 0.0, 0.0069]
     radius: 0.01
   - center: [-0.0024, 0.0, 0.0295]
     radius: 0.0098
@@ -175,13 +175,13 @@ collision_spheres:
   - center: [0.0, -0.042, 0.0]
     radius: 0.04
   right_base_link:
-  - center: [-0.006, -0.016, 0.03]
+  - center: [-0.0089, -0.0155, 0.03]
     radius: 0.022
-  - center: [0.0, 0.017, 0.03]
+  - center: [-0.0003, 0.0171, 0.03]
     radius: 0.022
   - center: [-0.01, -0.015, 0.068]
     radius: 0.022
-  - center: [-0.009, 0.018, 0.068]
+  - center: [-0.0095, 0.0181, 0.068]
     radius: 0.022
   right_thumb_metacarpal_link:
   - center: [0.0, 0.006, -0.004]
@@ -205,7 +205,7 @@ collision_spheres:
   - center: [0.0064, 0.0, 0.025]
     radius: 0.0104
   right_middle_proximal_link:
-  - center: [-0.0023, 0.0, 0.0076]
+  - center: [-0.003, 0.0, 0.0075]
     radius: 0.0104
   - center: [-0.0029, 0.0, 0.031]
     radius: 0.0106
@@ -215,7 +215,7 @@ collision_spheres:
   - center: [0.007195, 0.0, 0.028822]
     radius: 0.011
   right_ring_proximal_link:
-  - center: [-0.0025, 0.0, 0.007]
+  - center: [-0.003, 0.0, 0.0069]
     radius: 0.01
   - center: [-0.0024, 0.0, 0.0295]
     radius: 0.0098

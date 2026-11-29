@@ -13,6 +13,7 @@ Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source 
 """
 
 import argparse
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -135,12 +136,15 @@ def mirror_spheres(source: dict, root: ET.Element) -> dict:
     for link, rows in source.items():
         if link not in allowed or link not in known:
             raise ValueError(f"{link}: not a midline or left link of the T2 that can hold spheres")
-        rows = rows or []
+        rows = [] if rows is None else rows
+        if not isinstance(rows, list):
+            raise ValueError(f"{link}: its spheres must be a list, got {rows!r}")
         for row in rows:
-            centre, radius = row.get("center"), row.get("radius")
-            if not (isinstance(centre, (list, tuple)) and len(centre) == 3
-                    and all(isinstance(v, (int, float)) for v in (*centre, radius)) and radius > 0):
-                raise ValueError(f"{link}: a sphere needs a centre of three numbers and a positive radius, got {row}")
+            centre, radius = (row.get("center"), row.get("radius")) if isinstance(row, dict) else (None, None)
+            numbers = [*centre, radius] if isinstance(centre, (list, tuple)) and len(centre) == 3 else [None]
+            real = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in numbers)
+            if not real or not radius > 0:
+                raise ValueError(f"{link}: a sphere needs a centre of three numbers and a positive radius, got {row!r}")
         spheres[link] = [{"center": [float(v) for v in row["center"]], "radius": float(row["radius"])} for row in rows]
     for link in MIDLINE:
         rows = np.array([[*s["center"], s["radius"]] for s in spheres.get(link, [])]).reshape(-1, 4)
