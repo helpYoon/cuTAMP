@@ -2,6 +2,7 @@
 ``robots/assets/t2_31dof``. The meshes stay in a booster_assets checkout, so the tests that need them skip without
 one."""
 
+import copy
 import hashlib
 import importlib.util
 import os
@@ -374,3 +375,27 @@ def test_editor_saves_a_file_the_generator_reads(tmp_path):
     run = subprocess.run([sys.executable, "-B", str(T2 / "build_planner_model.py"), "--source", str(copy),
                           "--out", str(tmp_path)], capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+def test_editor_undo_takes_back_one_action_at_a_time(tmp_path):
+    s, _ = _editor(tmp_path)
+    start = copy.deepcopy(s.rows)
+    assert not s.undo()                                   # nothing to take back yet
+    s.checkpoint("move")
+    s.move("trunk", 1, [0.05, 0.03, 0.1])
+    s.checkpoint("resize")
+    s.resize("trunk", 1, 0.05)
+    moved = copy.deepcopy(s.rows)
+    moved["trunk"][1][3] = moved["trunk"][s.twin("trunk", 1)][3] = start["trunk"][1][3]
+    assert s.undo() and s.rows == moved                   # the resize goes, the move stays
+    assert s.undo() and s.rows == start
+    assert not s.undo()
+    s.checkpoint("resize")                                # a slider sends many values: one action
+    s.resize("trunk", 1, 0.05)
+    s.checkpoint("resize")
+    s.resize("trunk", 1, 0.06)
+    assert s.undo() and s.rows == start
+    s.checkpoint("delete")
+    s.delete("trunk", 1)                                  # a deleted pair comes back
+    assert len(s.rows["trunk"]) == len(start["trunk"]) - 2
+    assert s.undo() and s.rows == start

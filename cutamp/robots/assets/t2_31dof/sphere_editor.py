@@ -2,8 +2,9 @@
 
 ``python sphere_editor.py [--link trunk] [--pose default] [--port 8080]`` opens http://127.0.0.1:<port>: the robot's
 meshes with every sphere of ``t2_spheres_source.yml`` over them. Pick a link, click one of its spheres (or step through
-them), drag it by its arrows, set its size with the slider or type its centre, add and delete. Save writes the file
-and regenerates the planner's files (``build_planner_model.py``).
+them), drag it by its arrows, set its size with the slider or type its centre, add and delete. Undo (the button, or
+Ctrl-Z) takes back one action at a time. Save writes the file and regenerates the planner's files
+(``build_planner_model.py``).
 
 Left and right always hold the same spheres. A sphere on a midline link (trunk, head, waist) either sits on the
 middle (y = 0) and stays there, or has a twin on the other side that follows it; "split" turns a middle sphere into such
@@ -13,6 +14,7 @@ It runs on the CPU, and needs Booster's meshes (``sphere_tools.py``).
 """
 
 import argparse
+import copy
 import importlib.util
 import json
 import re
@@ -41,6 +43,7 @@ SKIPS = """\
 # twin.
 self_collision_extra_ignore:"""
 PAIR_MIN = 0.001  # m: a paired sphere stays at least this far off the middle, so it never lands on its twin
+UNDO_JOIN = 1.0  # s: changes under one name closer together than this are one action (a slider sends many values)
 
 
 class Spheres:
@@ -56,6 +59,23 @@ class Spheres:
         self.extra = data.get("self_collision_extra_ignore") or []
         self.comments = dict(re.findall(r"^  (\w+):[^#\n]*#[ \t]*(.*)$", text, flags=re.M))
         self.edited = set()
+        self._undo, self._last = [], (None, 0.0)  # the spheres before each action; the last checkpoint's name and time
+
+    def checkpoint(self, action: str, within: float = UNDO_JOIN) -> None:
+        """Remember the spheres as they are, before a change, so ``undo`` can bring them back. Checkpoints under one
+        ``action`` name less than ``within`` seconds apart are one action: a drag or a slider sends many changes."""
+        now = time.monotonic()
+        if action != self._last[0] or now - self._last[1] > within:
+            self._undo.append((copy.deepcopy(self.rows), set(self.edited)))
+        self._last = (action, now)
+
+    def undo(self) -> bool:
+        """Take the last action back. False when there is none."""
+        if not self._undo:
+            return False
+        self.rows, self.edited = self._undo.pop()
+        self._last = (None, 0.0)
+        return True
 
     def twin(self, link: str, i: int):
         """The index of sphere ``i``'s mirror twin on a midline link; None for a sphere on the middle or a left link."""
@@ -148,7 +168,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     spheres, pose = Spheres(source), tools.POSES[pose_name]
     fix = build.mirror_correction(tools._root())
     editable = [k for k in build.LINKS if not k.startswith("right_")]
-    state = {"link": link if link in editable else "trunk", "i": 0, "busy": False}
+    state = {"link": link if link in editable else "trunk", "i": 0, "busy": False, "action": 0}
     server = viser.ViserServer(host="127.0.0.1", port=port)
     focus = tools.link_pose(state["link"], pose)[:3, 3]  # start close to the selected link, seen from the front left
     server.initial_camera.position = tuple(focus + [1.1, 0.5, 0.35])
@@ -201,7 +221,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
             centre.value, radius.value = (round(x * 1e3, 1), round(y * 1e3, 1), round(z * 1e3, 1)), round(r * 1e3, 1)
             gizmo[0] = server.scene.add_transform_controls("/arrows", scale=max(0.08, 1.6 * r), disable_rotations=True,
                                                            position=world(name, (x, y, z)))
-            gizmo[0].on_update(lambda _: dragged())
+            gizmo[0].on_update(dragged)
             pair = spheres.twin(name, state["i"]) is not None
             which.content = (f"**{name}**: sphere {state['i'] + 1} of {len(rows)}"
                              + (", one of a pair" if pair else ", on the middle" if name in build.MIDLINE else ""))
@@ -227,11 +247,28 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
             spheres.move(name, state["i"], xyz)
             draw(name)
 
-    def dragged() -> None:
+    def started() -> int:
+        """A new action begins (a drag, a button press): what follows is one step for undo."""
+        state["action"] += 1
+        return state["action"]
+
+    def undo() -> None:
+        if not spheres.undo():
+            saved.content = "nothing to undo"
+            return
+        saved.content = "undone"
+        for name in editable:
+            draw(name)
+        show()
+
+    def dragged(event) -> None:
         if state["busy"] or gizmo[0] is None:
             return
+        if getattr(event, "phase", None) == "start":
+            started()
         name = state["link"]
         local = np.linalg.inv(tools.link_pose(name, pose)) @ [*gizmo[0].position, 1.0]
+        spheres.checkpoint(f"drag {state['action']}", within=float("inf"))  # a whole drag is one step
         spheres.move(name, state["i"], local[:3])
         own, mirror = drawn[name]
         for k in {state["i"], spheres.twin(name, state["i"])} - {None}:  # only what moved, so a drag stays smooth
@@ -253,6 +290,7 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
         split = server.gui.add_button("split into a pair")
         merge = server.gui.add_button("merge the pair onto the middle")
         delete = server.gui.add_button("delete (with its twin)", color="red")
+        back = server.gui.add_button("undo (Ctrl-Z)")
     with server.gui.add_folder("Model"):
         visible = server.gui.add_checkbox("show the robot", initial_value=True)
         counts = server.gui.add_markdown("")
@@ -279,13 +317,15 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
 
     @centre.on_update
     def _(_):
-        if not state["busy"]:
+        if not state["busy"] and spheres.rows.get(state["link"]):
+            spheres.checkpoint(f"centre {state['link']} {state['i']}")
             place(np.array(centre.value) / 1e3)
             show()
 
     @radius.on_update
     def _(_):
         if not state["busy"] and spheres.rows.get(state["link"]):
+            spheres.checkpoint(f"radius {state['link']} {state['i']}")
             spheres.resize(state["link"], state["i"], radius.value / 1e3)
             draw(state["link"])
 
@@ -293,12 +333,15 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     def _(_):
         name, rows = state["link"], spheres.rows.get(state["link"], [])
         start = rows[state["i"]] if rows else [0.0, 0.0, 0.0, 0.03]  # beside the selected sphere, at its size
+        spheres.checkpoint(f"press {started()}")
         select(name, spheres.add(name, (start[0], 0.0 if name in build.MIDLINE else start[1], start[2] + 0.03), start[3]))
 
     def change(action) -> None:
+        spheres.checkpoint(f"press {started()}")
         try:
             result = action(state["link"], state["i"])
         except ValueError as error:
+            spheres.undo()  # nothing changed: drop the step just remembered
             saved.content = str(error)
             return
         select(state["link"], result[0] if isinstance(result, tuple) else state["i"] if result is None else result)
@@ -306,6 +349,11 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     split.on_click(lambda _: change(spheres.split))
     merge.on_click(lambda _: change(spheres.merge))
     delete.on_click(lambda _: change(spheres.delete) if spheres.rows.get(state["link"]) else None)
+    back.on_click(lambda _: undo())
+    try:  # viser marks its command palette, which carries the hotkeys, as experimental
+        server.gui.add_command("undo", hotkey="Z", modifier="cmd/ctrl").on_trigger(lambda _: undo())
+    except Exception as error:
+        print(f"no Ctrl-Z ({type(error).__name__}: {error}); use the undo button", flush=True)
 
     @measure.on_click
     def _(_):
