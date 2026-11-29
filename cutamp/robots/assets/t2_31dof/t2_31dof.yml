@@ -58,15 +58,98 @@ robot_cfg:
       left_shoulder_roll_link: [left_elbow_pitch_link, trunk]
       left_elbow_pitch_link: [left_elbow_yaw_link, left_shoulder_roll_link]
       left_elbow_yaw_link: [left_elbow_pitch_link, left_wrist_pitch_link]
-      left_wrist_pitch_link: [left_elbow_yaw_link, left_wrist_yaw_link]
-      left_wrist_yaw_link: [attached_object_left, left_wrist_pitch_link]
+      left_wrist_pitch_link: [left_elbow_yaw_link, left_wrist_roll_link, left_wrist_yaw_link]
+      left_wrist_yaw_link: [left_wrist_pitch_link, left_wrist_roll_link]
+      left_wrist_roll_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link,
+        left_thumb_distal_link, left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_pitch_link, left_wrist_yaw_link]
+      left_base_link: [attached_object_left, left_index_distal_link, left_index_proximal_link, left_middle_distal_link, left_middle_proximal_link,
+        left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_thumb_metacarpal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link,
+        left_middle_distal_link, left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link,
+        left_ring_proximal_link, left_thumb_distal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_thumb_proximal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link,
+        left_thumb_distal_link, left_thumb_metacarpal_link, left_wrist_roll_link]
+      left_thumb_distal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_index_proximal_link: [attached_object_left, left_base_link, left_index_distal_link, left_middle_distal_link, left_middle_proximal_link,
+        left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_index_distal_link: [attached_object_left, left_base_link, left_index_proximal_link, left_middle_distal_link, left_middle_proximal_link,
+        left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_middle_proximal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link,
+        left_middle_distal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link,
+        left_thumb_distal_link, left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_middle_distal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_proximal_link,
+        left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_ring_proximal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_ring_distal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_pinky_proximal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_pinky_proximal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_distal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      left_pinky_distal_link: [attached_object_left, left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link,
+        left_middle_proximal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
       right_shoulder_roll_link: [right_elbow_pitch_link, trunk]
       right_elbow_pitch_link: [right_elbow_yaw_link, right_shoulder_roll_link]
       right_elbow_yaw_link: [right_elbow_pitch_link, right_wrist_pitch_link]
-      right_wrist_pitch_link: [right_elbow_yaw_link, right_wrist_yaw_link]
-      right_wrist_yaw_link: [attached_object_right, right_wrist_pitch_link]
-      attached_object_left: [left_wrist_yaw_link]
-      attached_object_right: [right_wrist_yaw_link]
+      right_wrist_pitch_link: [right_elbow_yaw_link, right_wrist_roll_link, right_wrist_yaw_link]
+      right_wrist_yaw_link: [right_wrist_pitch_link, right_wrist_roll_link]
+      right_wrist_roll_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link,
+        right_ring_proximal_link, right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_pitch_link,
+        right_wrist_yaw_link]
+      right_base_link: [attached_object_right, right_index_distal_link, right_index_proximal_link, right_middle_distal_link,
+        right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_thumb_metacarpal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link,
+        right_ring_proximal_link, right_thumb_distal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_thumb_proximal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link,
+        right_ring_proximal_link, right_thumb_distal_link, right_thumb_metacarpal_link, right_wrist_roll_link]
+      right_thumb_distal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link,
+        right_ring_proximal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_index_proximal_link: [attached_object_right, right_base_link, right_index_distal_link, right_middle_distal_link,
+        right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_index_distal_link: [attached_object_right, right_base_link, right_index_proximal_link, right_middle_distal_link,
+        right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_middle_proximal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_middle_distal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_ring_proximal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_ring_distal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_pinky_proximal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_distal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      right_pinky_distal_link: [attached_object_right, right_base_link, right_index_distal_link, right_index_proximal_link,
+        right_middle_distal_link, right_middle_proximal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
+      attached_object_left: [left_base_link, left_index_distal_link, left_index_proximal_link, left_middle_distal_link, left_middle_proximal_link,
+        left_pinky_distal_link, left_pinky_proximal_link, left_ring_distal_link, left_ring_proximal_link, left_thumb_distal_link,
+        left_thumb_metacarpal_link, left_thumb_proximal_link, left_wrist_roll_link]
+      attached_object_right: [right_base_link, right_index_distal_link, right_index_proximal_link, right_middle_distal_link,
+        right_middle_proximal_link, right_pinky_distal_link, right_pinky_proximal_link, right_ring_distal_link, right_ring_proximal_link,
+        right_thumb_distal_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_wrist_roll_link]
       left_hip_pitch_link: [left_hip_roll_link, waist_yaw_link]
       left_hip_roll_link: [left_hip_pitch_link, left_hip_yaw_link]
       left_hip_yaw_link: [left_hip_roll_link, left_knee_pitch_link]
@@ -78,12 +161,75 @@ robot_cfg:
       left_ankle_roll_link: [left_knee_pitch_link]
       right_ankle_roll_link: [right_knee_pitch_link]
 cutamp:
-  skip_reasons: {attached_object_left|left_wrist_yaw_link: joint, attached_object_right|right_wrist_yaw_link: joint, head_pitch_link|trunk: joint,
-    left_ankle_roll_link|left_knee_pitch_link: joint, left_elbow_pitch_link|left_elbow_yaw_link: joint, left_elbow_pitch_link|left_shoulder_roll_link: joint,
+  skip_reasons: {attached_object_left|left_base_link: joint, attached_object_left|left_index_distal_link: held, attached_object_left|left_index_proximal_link: held,
+    attached_object_left|left_middle_distal_link: held, attached_object_left|left_middle_proximal_link: held, attached_object_left|left_pinky_distal_link: held,
+    attached_object_left|left_pinky_proximal_link: held, attached_object_left|left_ring_distal_link: held, attached_object_left|left_ring_proximal_link: held,
+    attached_object_left|left_thumb_distal_link: held, attached_object_left|left_thumb_metacarpal_link: held, attached_object_left|left_thumb_proximal_link: held,
+    attached_object_left|left_wrist_roll_link: held, attached_object_right|right_base_link: joint, attached_object_right|right_index_distal_link: held,
+    attached_object_right|right_index_proximal_link: held, attached_object_right|right_middle_distal_link: held, attached_object_right|right_middle_proximal_link: held,
+    attached_object_right|right_pinky_distal_link: held, attached_object_right|right_pinky_proximal_link: held, attached_object_right|right_ring_distal_link: held,
+    attached_object_right|right_ring_proximal_link: held, attached_object_right|right_thumb_distal_link: held, attached_object_right|right_thumb_metacarpal_link: held,
+    attached_object_right|right_thumb_proximal_link: held, attached_object_right|right_wrist_roll_link: held, head_pitch_link|trunk: joint,
+    left_ankle_roll_link|left_knee_pitch_link: joint, left_base_link|left_index_distal_link: hand, left_base_link|left_index_proximal_link: joint,
+    left_base_link|left_middle_distal_link: hand, left_base_link|left_middle_proximal_link: joint, left_base_link|left_pinky_distal_link: hand,
+    left_base_link|left_pinky_proximal_link: joint, left_base_link|left_ring_distal_link: hand, left_base_link|left_ring_proximal_link: joint,
+    left_base_link|left_thumb_distal_link: hand, left_base_link|left_thumb_metacarpal_link: joint, left_base_link|left_thumb_proximal_link: hand,
+    left_base_link|left_wrist_roll_link: joint, left_elbow_pitch_link|left_elbow_yaw_link: joint, left_elbow_pitch_link|left_shoulder_roll_link: joint,
     left_elbow_yaw_link|left_wrist_pitch_link: joint, left_hip_pitch_link|left_hip_roll_link: joint, left_hip_pitch_link|waist_yaw_link: joint,
-    left_hip_roll_link|left_hip_yaw_link: joint, left_hip_yaw_link|left_knee_pitch_link: joint, left_shoulder_roll_link|trunk: joint,
-    left_wrist_pitch_link|left_wrist_yaw_link: joint, right_ankle_roll_link|right_knee_pitch_link: joint, right_elbow_pitch_link|right_elbow_yaw_link: joint,
-    right_elbow_pitch_link|right_shoulder_roll_link: joint, right_elbow_yaw_link|right_wrist_pitch_link: joint, right_hip_pitch_link|right_hip_roll_link: joint,
-    right_hip_pitch_link|waist_yaw_link: joint, right_hip_roll_link|right_hip_yaw_link: joint, right_hip_yaw_link|right_knee_pitch_link: joint,
-    right_shoulder_roll_link|trunk: joint, right_wrist_pitch_link|right_wrist_yaw_link: joint, trunk|waist_roll_link: joint,
-    waist_roll_link|waist_yaw_link: joint}
+    left_hip_roll_link|left_hip_yaw_link: joint, left_hip_yaw_link|left_knee_pitch_link: joint, left_index_distal_link|left_index_proximal_link: joint,
+    left_index_distal_link|left_middle_distal_link: hand, left_index_distal_link|left_middle_proximal_link: hand, left_index_distal_link|left_pinky_distal_link: hand,
+    left_index_distal_link|left_pinky_proximal_link: hand, left_index_distal_link|left_ring_distal_link: hand, left_index_distal_link|left_ring_proximal_link: hand,
+    left_index_distal_link|left_thumb_distal_link: hand, left_index_distal_link|left_thumb_metacarpal_link: hand, left_index_distal_link|left_thumb_proximal_link: hand,
+    left_index_distal_link|left_wrist_roll_link: hand, left_index_proximal_link|left_middle_distal_link: hand, left_index_proximal_link|left_middle_proximal_link: hand,
+    left_index_proximal_link|left_pinky_distal_link: hand, left_index_proximal_link|left_pinky_proximal_link: hand, left_index_proximal_link|left_ring_distal_link: hand,
+    left_index_proximal_link|left_ring_proximal_link: hand, left_index_proximal_link|left_thumb_distal_link: hand, left_index_proximal_link|left_thumb_metacarpal_link: hand,
+    left_index_proximal_link|left_thumb_proximal_link: hand, left_index_proximal_link|left_wrist_roll_link: hand, left_middle_distal_link|left_middle_proximal_link: joint,
+    left_middle_distal_link|left_pinky_distal_link: hand, left_middle_distal_link|left_pinky_proximal_link: hand, left_middle_distal_link|left_ring_distal_link: hand,
+    left_middle_distal_link|left_ring_proximal_link: hand, left_middle_distal_link|left_thumb_distal_link: hand, left_middle_distal_link|left_thumb_metacarpal_link: hand,
+    left_middle_distal_link|left_thumb_proximal_link: hand, left_middle_distal_link|left_wrist_roll_link: hand, left_middle_proximal_link|left_pinky_distal_link: hand,
+    left_middle_proximal_link|left_pinky_proximal_link: hand, left_middle_proximal_link|left_ring_distal_link: hand, left_middle_proximal_link|left_ring_proximal_link: hand,
+    left_middle_proximal_link|left_thumb_distal_link: hand, left_middle_proximal_link|left_thumb_metacarpal_link: hand, left_middle_proximal_link|left_thumb_proximal_link: hand,
+    left_middle_proximal_link|left_wrist_roll_link: hand, left_pinky_distal_link|left_pinky_proximal_link: joint, left_pinky_distal_link|left_ring_distal_link: hand,
+    left_pinky_distal_link|left_ring_proximal_link: hand, left_pinky_distal_link|left_thumb_distal_link: hand, left_pinky_distal_link|left_thumb_metacarpal_link: hand,
+    left_pinky_distal_link|left_thumb_proximal_link: hand, left_pinky_distal_link|left_wrist_roll_link: hand, left_pinky_proximal_link|left_ring_distal_link: hand,
+    left_pinky_proximal_link|left_ring_proximal_link: hand, left_pinky_proximal_link|left_thumb_distal_link: hand, left_pinky_proximal_link|left_thumb_metacarpal_link: hand,
+    left_pinky_proximal_link|left_thumb_proximal_link: hand, left_pinky_proximal_link|left_wrist_roll_link: hand, left_ring_distal_link|left_ring_proximal_link: joint,
+    left_ring_distal_link|left_thumb_distal_link: hand, left_ring_distal_link|left_thumb_metacarpal_link: hand, left_ring_distal_link|left_thumb_proximal_link: hand,
+    left_ring_distal_link|left_wrist_roll_link: hand, left_ring_proximal_link|left_thumb_distal_link: hand, left_ring_proximal_link|left_thumb_metacarpal_link: hand,
+    left_ring_proximal_link|left_thumb_proximal_link: hand, left_ring_proximal_link|left_wrist_roll_link: hand, left_shoulder_roll_link|trunk: joint,
+    left_thumb_distal_link|left_thumb_metacarpal_link: hand, left_thumb_distal_link|left_thumb_proximal_link: joint, left_thumb_distal_link|left_wrist_roll_link: hand,
+    left_thumb_metacarpal_link|left_thumb_proximal_link: joint, left_thumb_metacarpal_link|left_wrist_roll_link: hand, left_thumb_proximal_link|left_wrist_roll_link: hand,
+    left_wrist_pitch_link|left_wrist_roll_link: 'the wrist''s yaw and roll joints sit together, so the hand''s base rides
+      against the forearm''s end at every pose', left_wrist_pitch_link|left_wrist_yaw_link: joint, left_wrist_roll_link|left_wrist_yaw_link: joint,
+    right_ankle_roll_link|right_knee_pitch_link: joint, right_base_link|right_index_distal_link: hand, right_base_link|right_index_proximal_link: joint,
+    right_base_link|right_middle_distal_link: hand, right_base_link|right_middle_proximal_link: joint, right_base_link|right_pinky_distal_link: hand,
+    right_base_link|right_pinky_proximal_link: joint, right_base_link|right_ring_distal_link: hand, right_base_link|right_ring_proximal_link: joint,
+    right_base_link|right_thumb_distal_link: hand, right_base_link|right_thumb_metacarpal_link: joint, right_base_link|right_thumb_proximal_link: hand,
+    right_base_link|right_wrist_roll_link: joint, right_elbow_pitch_link|right_elbow_yaw_link: joint, right_elbow_pitch_link|right_shoulder_roll_link: joint,
+    right_elbow_yaw_link|right_wrist_pitch_link: joint, right_hip_pitch_link|right_hip_roll_link: joint, right_hip_pitch_link|waist_yaw_link: joint,
+    right_hip_roll_link|right_hip_yaw_link: joint, right_hip_yaw_link|right_knee_pitch_link: joint, right_index_distal_link|right_index_proximal_link: joint,
+    right_index_distal_link|right_middle_distal_link: hand, right_index_distal_link|right_middle_proximal_link: hand, right_index_distal_link|right_pinky_distal_link: hand,
+    right_index_distal_link|right_pinky_proximal_link: hand, right_index_distal_link|right_ring_distal_link: hand, right_index_distal_link|right_ring_proximal_link: hand,
+    right_index_distal_link|right_thumb_distal_link: hand, right_index_distal_link|right_thumb_metacarpal_link: hand, right_index_distal_link|right_thumb_proximal_link: hand,
+    right_index_distal_link|right_wrist_roll_link: hand, right_index_proximal_link|right_middle_distal_link: hand, right_index_proximal_link|right_middle_proximal_link: hand,
+    right_index_proximal_link|right_pinky_distal_link: hand, right_index_proximal_link|right_pinky_proximal_link: hand, right_index_proximal_link|right_ring_distal_link: hand,
+    right_index_proximal_link|right_ring_proximal_link: hand, right_index_proximal_link|right_thumb_distal_link: hand, right_index_proximal_link|right_thumb_metacarpal_link: hand,
+    right_index_proximal_link|right_thumb_proximal_link: hand, right_index_proximal_link|right_wrist_roll_link: hand, right_middle_distal_link|right_middle_proximal_link: joint,
+    right_middle_distal_link|right_pinky_distal_link: hand, right_middle_distal_link|right_pinky_proximal_link: hand, right_middle_distal_link|right_ring_distal_link: hand,
+    right_middle_distal_link|right_ring_proximal_link: hand, right_middle_distal_link|right_thumb_distal_link: hand, right_middle_distal_link|right_thumb_metacarpal_link: hand,
+    right_middle_distal_link|right_thumb_proximal_link: hand, right_middle_distal_link|right_wrist_roll_link: hand, right_middle_proximal_link|right_pinky_distal_link: hand,
+    right_middle_proximal_link|right_pinky_proximal_link: hand, right_middle_proximal_link|right_ring_distal_link: hand, right_middle_proximal_link|right_ring_proximal_link: hand,
+    right_middle_proximal_link|right_thumb_distal_link: hand, right_middle_proximal_link|right_thumb_metacarpal_link: hand,
+    right_middle_proximal_link|right_thumb_proximal_link: hand, right_middle_proximal_link|right_wrist_roll_link: hand, right_pinky_distal_link|right_pinky_proximal_link: joint,
+    right_pinky_distal_link|right_ring_distal_link: hand, right_pinky_distal_link|right_ring_proximal_link: hand, right_pinky_distal_link|right_thumb_distal_link: hand,
+    right_pinky_distal_link|right_thumb_metacarpal_link: hand, right_pinky_distal_link|right_thumb_proximal_link: hand, right_pinky_distal_link|right_wrist_roll_link: hand,
+    right_pinky_proximal_link|right_ring_distal_link: hand, right_pinky_proximal_link|right_ring_proximal_link: hand, right_pinky_proximal_link|right_thumb_distal_link: hand,
+    right_pinky_proximal_link|right_thumb_metacarpal_link: hand, right_pinky_proximal_link|right_thumb_proximal_link: hand,
+    right_pinky_proximal_link|right_wrist_roll_link: hand, right_ring_distal_link|right_ring_proximal_link: joint, right_ring_distal_link|right_thumb_distal_link: hand,
+    right_ring_distal_link|right_thumb_metacarpal_link: hand, right_ring_distal_link|right_thumb_proximal_link: hand, right_ring_distal_link|right_wrist_roll_link: hand,
+    right_ring_proximal_link|right_thumb_distal_link: hand, right_ring_proximal_link|right_thumb_metacarpal_link: hand, right_ring_proximal_link|right_thumb_proximal_link: hand,
+    right_ring_proximal_link|right_wrist_roll_link: hand, right_shoulder_roll_link|trunk: joint, right_thumb_distal_link|right_thumb_metacarpal_link: hand,
+    right_thumb_distal_link|right_thumb_proximal_link: joint, right_thumb_distal_link|right_wrist_roll_link: hand, right_thumb_metacarpal_link|right_thumb_proximal_link: joint,
+    right_thumb_metacarpal_link|right_wrist_roll_link: hand, right_thumb_proximal_link|right_wrist_roll_link: hand, right_wrist_pitch_link|right_wrist_roll_link: 'the
+      wrist''s yaw and roll joints sit together, so the hand''s base rides against the forearm''s end at every pose', right_wrist_pitch_link|right_wrist_yaw_link: joint,
+    right_wrist_roll_link|right_wrist_yaw_link: joint, trunk|waist_roll_link: joint, waist_roll_link|waist_yaw_link: joint}

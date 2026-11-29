@@ -80,19 +80,75 @@ collision_spheres:
   left_wrist_yaw_link:
   - center: [-0.0047, 0.001, -0.0059]
     radius: 0.04
-  left_wrist_roll_link: []
-  left_base_link: []
-  left_thumb_metacarpal_link: []
-  left_thumb_proximal_link: []
-  left_thumb_distal_link: []
-  left_index_proximal_link: []
-  left_index_distal_link: []
-  left_middle_proximal_link: []
-  left_middle_distal_link: []
-  left_ring_proximal_link: []
-  left_ring_distal_link: []
-  left_pinky_proximal_link: []
-  left_pinky_distal_link: []
+  left_wrist_roll_link:
+  - center: [0.0, 0.0, 0.0]
+    radius: 0.04
+  - center: [0.0, 0.042, 0.0]
+    radius: 0.04
+  left_base_link:
+  - center: [0.0008, -0.0182, 0.0157]
+    radius: 0.0228
+  - center: [0.0006, -0.0182, 0.0472]
+    radius: 0.0223
+  - center: [-0.0122, -0.0199, 0.0788]
+    radius: 0.0219
+  - center: [-0.0061, 0.0151, 0.0158]
+    radius: 0.0256
+  - center: [-0.0156, 0.0159, 0.0474]
+    radius: 0.0274
+  - center: [-0.0064, 0.0182, 0.0783]
+    radius: 0.0174
+  left_thumb_metacarpal_link:
+  - center: [0.0, -0.006, -0.004]
+    radius: 0.016
+  left_thumb_proximal_link:
+  - center: [0.0, -0.038, -0.0152]
+    radius: 0.0262
+  - center: [0.0, -0.0014, -0.0021]
+    radius: 0.0176
+  left_thumb_distal_link:
+  - center: [0.0, -0.0116, -0.0022]
+    radius: 0.0116
+  left_index_proximal_link:
+  - center: [-0.0023, 0.0, 0.0062]
+    radius: 0.0093
+  - center: [-0.0019, 0.0, 0.0272]
+    radius: 0.0093
+  left_index_distal_link:
+  - center: [-0.0004, 0.0, 0.0039]
+    radius: 0.01
+  - center: [0.0064, 0.0, 0.025]
+    radius: 0.0104
+  left_middle_proximal_link:
+  - center: [-0.0023, 0.0, 0.0076]
+    radius: 0.0104
+  - center: [-0.0029, 0.0, 0.031]
+    radius: 0.0106
+  left_middle_distal_link:
+  - center: [-0.0014, 0.0, 0.0051]
+    radius: 0.011
+  - center: [0.0035, 0.0, 0.0295]
+    radius: 0.011
+  left_ring_proximal_link:
+  - center: [-0.0025, 0.0, 0.007]
+    radius: 0.01
+  - center: [-0.0024, 0.0, 0.0295]
+    radius: 0.0098
+  left_ring_distal_link:
+  - center: [-0.0013, 0.0, 0.0049]
+    radius: 0.0106
+  - center: [0.0034, 0.0, 0.0287]
+    radius: 0.0107
+  left_pinky_proximal_link:
+  - center: [-0.002, 0.0, 0.0055]
+    radius: 0.0088
+  - center: [-0.0016, 0.0, 0.0248]
+    radius: 0.0087
+  left_pinky_distal_link:
+  - center: [0.0004, 0.0, 0.003]
+    radius: 0.009
+  - center: [0.0059, 0.0, 0.0228]
+    radius: 0.0096
   right_shoulder_pitch_link: []
   right_shoulder_roll_link:
   - center: [0.007, 0.004, 0.0]
@@ -117,19 +173,75 @@ collision_spheres:
   right_wrist_yaw_link:
   - center: [-0.0047, -0.001, -0.0059]
     radius: 0.04
-  right_wrist_roll_link: []
-  right_base_link: []
-  right_thumb_metacarpal_link: []
-  right_thumb_proximal_link: []
-  right_thumb_distal_link: []
-  right_index_proximal_link: []
-  right_index_distal_link: []
-  right_middle_proximal_link: []
-  right_middle_distal_link: []
-  right_ring_proximal_link: []
-  right_ring_distal_link: []
-  right_pinky_proximal_link: []
-  right_pinky_distal_link: []
+  right_wrist_roll_link:
+  - center: [0.0, 0.0, 0.0]
+    radius: 0.04
+  - center: [0.0, -0.042, 0.0]
+    radius: 0.04
+  right_base_link:
+  - center: [0.0008, 0.0182, 0.0157]
+    radius: 0.0228
+  - center: [0.0006, 0.0182, 0.0472]
+    radius: 0.0223
+  - center: [-0.0122, 0.0199, 0.0788]
+    radius: 0.0219
+  - center: [-0.0061, -0.0151, 0.0158]
+    radius: 0.0256
+  - center: [-0.0156, -0.0159, 0.0474]
+    radius: 0.0274
+  - center: [-0.0064, -0.0182, 0.0783]
+    radius: 0.0174
+  right_thumb_metacarpal_link:
+  - center: [0.0, 0.006, -0.004]
+    radius: 0.016
+  right_thumb_proximal_link:
+  - center: [0.0, 0.038, -0.0152]
+    radius: 0.0262
+  - center: [0.0, 0.0014, -0.0021]
+    radius: 0.0176
+  right_thumb_distal_link:
+  - center: [0.0, 0.0116, -0.0022]
+    radius: 0.0116
+  right_index_proximal_link:
+  - center: [-0.0023, 0.0, 0.0062]
+    radius: 0.0093
+  - center: [-0.0019, 0.0, 0.0272]
+    radius: 0.0093
+  right_index_distal_link:
+  - center: [-0.0004, 0.0, 0.0039]
+    radius: 0.01
+  - center: [0.0064, 0.0, 0.025]
+    radius: 0.0104
+  right_middle_proximal_link:
+  - center: [-0.0023, 0.0, 0.0076]
+    radius: 0.0104
+  - center: [-0.0029, 0.0, 0.031]
+    radius: 0.0106
+  right_middle_distal_link:
+  - center: [-0.000745, 0.0, 0.005236]
+    radius: 0.011
+  - center: [0.007195, 0.0, 0.028822]
+    radius: 0.011
+  right_ring_proximal_link:
+  - center: [-0.0025, 0.0, 0.007]
+    radius: 0.01
+  - center: [-0.0024, 0.0, 0.0295]
+    radius: 0.0098
+  right_ring_distal_link:
+  - center: [-0.000671, 0.0, 0.005025]
+    radius: 0.0106
+  - center: [0.006995, 0.0, 0.028041]
+    radius: 0.0107
+  right_pinky_proximal_link:
+  - center: [-0.002, 0.0, 0.0055]
+    radius: 0.0088
+  - center: [-0.0016, 0.0, 0.0248]
+    radius: 0.0087
+  right_pinky_distal_link:
+  - center: [0.0004, 0.0, 0.003]
+    radius: 0.009
+  - center: [0.0059, 0.0, 0.0228]
+    radius: 0.0096
   left_hip_pitch_link:
   - center: [-0.008, 0.044, -0.055]
     radius: 0.065

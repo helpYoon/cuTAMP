@@ -47,6 +47,47 @@ collision_spheres:
   - {center: [0.001, 0.098, 0.0], radius: 0.047}
   left_wrist_yaw_link:  # hand: one sphere, resized by the user
   - {center: [-0.0047, 0.001, -0.0059], radius: 0.04}
+  left_wrist_roll_link:  # hand: two spheres down the hand's base (a starting layout)
+  - {center: [0.0, 0.0, 0.0], radius: 0.04}
+  - {center: [0.0, 0.042, 0.0], radius: 0.04}
+  left_base_link:  # hand: 2 x 3 grid on the palm, pushed toward the back of the hand (a starting layout)
+  - {center: [0.0008, -0.0182, 0.0157], radius: 0.0228}
+  - {center: [0.0006, -0.0182, 0.0472], radius: 0.0223}
+  - {center: [-0.0122, -0.0199, 0.0788], radius: 0.0219}
+  - {center: [-0.0061, 0.0151, 0.0158], radius: 0.0256}
+  - {center: [-0.0156, 0.0159, 0.0474], radius: 0.0274}
+  - {center: [-0.0064, 0.0182, 0.0783], radius: 0.0174}
+  left_thumb_metacarpal_link:  # hand: one sphere (a starting layout)
+  - {center: [0.0, -0.006, -0.004], radius: 0.016}
+  left_thumb_proximal_link:  # hand: column of 2, toward the back of the thumb (a starting layout)
+  - {center: [0.0, -0.038, -0.0152], radius: 0.0262}
+  - {center: [0.0, -0.0014, -0.0021], radius: 0.0176}
+  left_thumb_distal_link:  # hand: one sphere, toward the back of the thumb (a starting layout)
+  - {center: [0.0, -0.0116, -0.0022], radius: 0.0116}
+  left_index_proximal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0023, 0.0, 0.0062], radius: 0.0093}
+  - {center: [-0.0019, 0.0, 0.0272], radius: 0.0093}
+  left_index_distal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0004, 0.0, 0.0039], radius: 0.01}
+  - {center: [0.0064, 0.0, 0.025], radius: 0.0104}
+  left_middle_proximal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0023, 0.0, 0.0076], radius: 0.0104}
+  - {center: [-0.0029, 0.0, 0.031], radius: 0.0106}
+  left_middle_distal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0014, 0.0, 0.0051], radius: 0.011}
+  - {center: [0.0035, 0.0, 0.0295], radius: 0.011}
+  left_ring_proximal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0025, 0.0, 0.007], radius: 0.01}
+  - {center: [-0.0024, 0.0, 0.0295], radius: 0.0098}
+  left_ring_distal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.0013, 0.0, 0.0049], radius: 0.0106}
+  - {center: [0.0034, 0.0, 0.0287], radius: 0.0107}
+  left_pinky_proximal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [-0.002, 0.0, 0.0055], radius: 0.0088}
+  - {center: [-0.0016, 0.0, 0.0248], radius: 0.0087}
+  left_pinky_distal_link:  # hand: column of 2, toward the back of the finger (a starting layout)
+  - {center: [0.0004, 0.0, 0.003], radius: 0.009}
+  - {center: [0.0059, 0.0, 0.0228], radius: 0.0096}
   left_hip_pitch_link:  # hand: placed by the user in the editor
   - {center: [-0.008, 0.044, -0.055], radius: 0.065}
   - {center: [-0.001, 0.008, -0.007], radius: 0.05}
@@ -76,3 +117,4 @@ collision_spheres:
 # twin.
 self_collision_extra_ignore:
 - {a: trunk, b: left_shoulder_roll_link, why: "the shoulder's two joints sit together, so this link's housing rides against the trunk's side at every pose"}
+- {a: left_wrist_pitch_link, b: left_wrist_roll_link, why: "the wrist's yaw and roll joints sit together, so the hand's base rides against the forearm's end at every pose"}

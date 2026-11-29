@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import trimesh
 import yaml
+import yourdfpy
 
 from cutamp.tests.conftest import needs_cuda
 
@@ -51,15 +52,25 @@ def _tools_module():
     return _module("sphere_tools")
 
 
-def _kin():
-    """A cuRobo Kinematics straight from ``t2_31dof.yml``, its paths resolved against its folder."""
+def _kin(lock_joints=None):
+    """A cuRobo Kinematics straight from ``t2_31dof.yml``, its paths resolved against its folder; ``lock_joints``
+    replaces the file's locked joint values."""
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg
     cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
     kinematics = cfg["robot_cfg"]["kinematics"]
     for key in ("urdf_path", "collision_spheres", "asset_root_path"):
         kinematics[key] = str(T2 / kinematics[key])
+    if lock_joints is not None:
+        kinematics["lock_joints"] = lock_joints
     return Kinematics(KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=DeviceCfg()))
+
+
+def _link_spheres_in_trunk(kin, q, link) -> np.ndarray:
+    """``[n, 4]``: where cuRobo puts ``link``'s spheres at the conf ``q``, in the trunk's frame (the model's root)."""
+    from curobo.types import JointState
+    spheres = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).robot_spheres.reshape(-1, 4)
+    return spheres[kin.kinematics_config.get_sphere_index_from_link_name(link)].cpu().numpy()
 
 
 def _q(kin, pose: dict):
@@ -449,3 +460,44 @@ def test_links_without_spheres_are_still_measured():
     assert not any("thumb" in k or "base_link" in k or "wrist_roll" in k for k in bare)
     bare = tools.bare(build.mirror_spheres({"trunk": one, "left_base_link": one}, build.build_urdf()))
     assert {"left_index_distal_link", "right_index_distal_link", "left_wrist_roll_link"} <= set(bare)
+
+
+def _spheres() -> dict:
+    return yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
+
+
+@needs_meshes
+def test_hand_spheres_keep_the_pad_side_limit():
+    tools = _tools_module()
+    over = tools.pad_overhang(_spheres())
+    assert set(over) >= {"left_index_distal_link", "right_pinky_proximal_link", "left_base_link"}
+    assert max(over.values()) <= tools.PAD_LIMIT + 1e-6, max(over, key=over.get)
+
+
+@needs_cuda
+def test_the_whole_robot_clears_itself():
+    tools = _tools_module()
+    spheres = _spheres()
+    assert spheres["left_index_distal_link"] and spheres["right_thumb_proximal_link"] and spheres["left_base_link"]
+    kin = _kin()
+    for pose in ({}, tools.DEFAULT_POSE):
+        assert _self_collision(kin, _q(kin, pose)) == 0.0, pose
+
+
+@needs_cuda
+def test_spheres_follow_a_locked_curl():
+    """Fingers locked at 0.5 rad: each coupled joint follows its driver (the URDF's mimic tags), the finger spheres
+    move with their links, and the hand still does not collide with itself."""
+    build = _build_module()
+    lock = {j: (0.5 if "thumb" in j or "proximal" in j else 0.0) for j in build.LOCK_JOINTS}
+    kin = _kin(lock_joints=lock)
+    q = _q(kin, {})
+    assert _self_collision(kin, q) == 0.0
+    urdf = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+    urdf.update_cfg({j: lock.get(j, 0.0) for j in urdf.actuated_joint_names})   # yourdfpy applies the mimic tags
+    want = urdf.get_transform("left_index_distal_link", "trunk")
+    kin_spheres = _link_spheres_in_trunk(kin, q, "left_index_distal_link")       # [n, 4]
+    file_spheres = _spheres()["left_index_distal_link"]
+    assert file_spheres and len(kin_spheres) == len(file_spheres)
+    for got, s in zip(kin_spheres, file_spheres):
+        np.testing.assert_allclose(got[:3], want[:3, :3] @ s["center"] + want[:3, 3], atol=1e-4)
