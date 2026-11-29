@@ -426,8 +426,11 @@ def edit(source: Path, port: int, pose_name: str, link: str) -> None:
     show()
     # The port viser really took: it moves on to the next one when the port asked for is busy.
     print(f"editor at http://127.0.0.1:{server.get_port()} (Ctrl-C to stop)", flush=True)
-    while True:
-        time.sleep(1.0)
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:  # Ctrl-C is how the editor is stopped: no traceback for that
+        print("editor stopped; the sphere file holds what was last saved", flush=True)
 
 
 def main(argv=None) -> None:

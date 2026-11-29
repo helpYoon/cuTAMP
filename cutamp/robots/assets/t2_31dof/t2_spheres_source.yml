@@ -50,17 +50,15 @@ collision_spheres:
   left_wrist_roll_link:  # hand: two spheres down the hand's base (a starting layout)
   - {center: [0.0, 0.0, 0.0], radius: 0.04}
   - {center: [0.0, 0.042, 0.0], radius: 0.04}
-  left_base_link:  # hand: 2 x 3 grid on the palm, pushed toward the back of the hand (a starting layout)
-  - {center: [0.0008, -0.0182, 0.0157], radius: 0.0228}
-  - {center: [0.0006, -0.0182, 0.0472], radius: 0.0223}
-  - {center: [-0.0122, -0.0199, 0.0788], radius: 0.0219}
-  - {center: [-0.0061, 0.0151, 0.0158], radius: 0.0256}
-  - {center: [-0.0156, 0.0159, 0.0474], radius: 0.0274}
-  - {center: [-0.0064, 0.0182, 0.0783], radius: 0.0174}
+  left_base_link:  # hand: four equal spheres in a 2 x 2 grid, as the user asked; each sits as far forward as the palm's inner face allows
+  - {center: [-0.006, 0.016, 0.03], radius: 0.022}
+  - {center: [0.0, -0.017, 0.03], radius: 0.022}
+  - {center: [-0.01, 0.015, 0.068], radius: 0.022}
+  - {center: [-0.009, -0.018, 0.068], radius: 0.022}
   left_thumb_metacarpal_link:  # hand: one sphere (a starting layout)
   - {center: [0.0, -0.006, -0.004], radius: 0.016}
-  left_thumb_proximal_link:  # hand: column of 2, toward the back of the thumb (a starting layout)
-  - {center: [0.0, -0.038, -0.0152], radius: 0.0262}
+  left_thumb_proximal_link:  # hand: column of 2, resized and moved by the user
+  - {center: [0.0011, -0.0301, -0.0038], radius: 0.015}
   - {center: [0.0, -0.0014, -0.0021], radius: 0.0176}
   left_thumb_distal_link:  # hand: one sphere, toward the back of the thumb (a starting layout)
   - {center: [0.0, -0.0116, -0.0022], radius: 0.0116}
