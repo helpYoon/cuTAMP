@@ -1,0 +1,306 @@
+{
+ "arm_length_m": 0.5583,
+ "bins": [
+  {
+   "lo": 0.0,
+   "hi": 0.7,
+   "n": 49,
+   "target_arm_lengths": 0.628,
+   "target_vec_arm_lengths": [
+    0.5409278165860648,
+    -0.0877664338169443,
+    -0.2597169980297331
+   ],
+   "arm_extension": 0.583,
+   "chest_turn_deg": 3.8,
+   "pelvis_turn_deg": 2.4,
+   "bend_fwd_deg": -0.3,
+   "chest_turn_iqr": [
+    1.6,
+    12.3
+   ],
+   "bend_iqr": [
+    -1.0,
+    0.2
+   ],
+   "pelvis_turn_iqr": [
+    0.6,
+    8.6
+   ],
+   "arm_iqr": [
+    0.546,
+    0.633
+   ],
+   "side_bend_deg": 0.0,
+   "pelvis_back_m": 0.0
+  },
+  {
+   "lo": 0.7,
+   "hi": 0.8,
+   "n": 18,
+   "target_arm_lengths": 0.7685,
+   "target_vec_arm_lengths": [
+    0.6089915815869604,
+    -0.11732043704101737,
+    -0.28389754612215656
+   ],
+   "arm_extension": 0.7055,
+   "chest_turn_deg": 8.45,
+   "pelvis_turn_deg": 3.8,
+   "bend_fwd_deg": 0.0,
+   "chest_turn_iqr": [
+    3.3,
+    10.0
+   ],
+   "bend_iqr": [
+    -1.5,
+    0.475
+   ],
+   "pelvis_turn_iqr": [
+    0.0,
+    5.1
+   ],
+   "arm_iqr": [
+    0.67725,
+    0.74575
+   ],
+   "side_bend_deg": 0.1,
+   "pelvis_back_m": 0.0
+  },
+  {
+   "lo": 0.8,
+   "hi": 0.9,
+   "n": 33,
+   "target_arm_lengths": 0.852,
+   "target_vec_arm_lengths": [
+    0.7594483252731505,
+    -0.0967221923696937,
+    -0.32061615618842915
+   ],
+   "arm_extension": 0.802,
+   "chest_turn_deg": 7.8,
+   "pelvis_turn_deg": 3.2,
+   "bend_fwd_deg": -0.6,
+   "chest_turn_iqr": [
+    5.7,
+    14.0
+   ],
+   "bend_iqr": [
+    -2.7,
+    0.5
+   ],
+   "pelvis_turn_iqr": [
+    1.6,
+    9.7
+   ],
+   "arm_iqr": [
+    0.729,
+    0.82
+   ],
+   "side_bend_deg": 0.2,
+   "pelvis_back_m": 0.001
+  },
+  {
+   "lo": 0.9,
+   "hi": 1.0,
+   "n": 59,
+   "target_arm_lengths": 0.957,
+   "target_vec_arm_lengths": [
+    0.8078094214579975,
+    -0.13970983342289092,
+    -0.4191295002686728
+   ],
+   "arm_extension": 0.861,
+   "chest_turn_deg": 12.1,
+   "pelvis_turn_deg": 5.6,
+   "bend_fwd_deg": 1.5,
+   "chest_turn_iqr": [
+    3.0,
+    17.1
+   ],
+   "bend_iqr": [
+    -3.0,
+    6.4
+   ],
+   "pelvis_turn_iqr": [
+    1.55,
+    11.4
+   ],
+   "arm_iqr": [
+    0.7955000000000001,
+    0.91
+   ],
+   "side_bend_deg": 0.0,
+   "pelvis_back_m": 0.006
+  },
+  {
+   "lo": 1.0,
+   "hi": 1.1,
+   "n": 112,
+   "target_arm_lengths": 1.0545,
+   "target_vec_arm_lengths": [
+    0.7325810496149023,
+    -0.14956116783091525,
+    -0.7281031703385276
+   ],
+   "arm_extension": 0.936,
+   "chest_turn_deg": 15.6,
+   "pelvis_turn_deg": 10.6,
+   "bend_fwd_deg": 2.8,
+   "chest_turn_iqr": [
+    10.6,
+    21.9
+   ],
+   "bend_iqr": [
+    0.775,
+    7.425000000000001
+   ],
+   "pelvis_turn_iqr": [
+    6.775,
+    17.325
+   ],
+   "arm_iqr": [
+    0.87925,
+    0.964
+   ],
+   "side_bend_deg": 0.9,
+   "pelvis_back_m": 0.0085
+  },
+  {
+   "lo": 1.1,
+   "hi": 1.2,
+   "n": 116,
+   "target_arm_lengths": 1.154,
+   "target_vec_arm_lengths": [
+    0.8803510657352678,
+    -0.17105498835751387,
+    -0.7173562600752283
+   ],
+   "arm_extension": 0.922,
+   "chest_turn_deg": 25.6,
+   "pelvis_turn_deg": 18.5,
+   "bend_fwd_deg": 7.800000000000001,
+   "chest_turn_iqr": [
+    20.45,
+    29.35
+   ],
+   "bend_iqr": [
+    5.2,
+    13.2
+   ],
+   "pelvis_turn_iqr": [
+    13.775,
+    24.0
+   ],
+   "arm_iqr": [
+    0.87475,
+    0.964
+   ],
+   "side_bend_deg": 2.2,
+   "pelvis_back_m": 0.007
+  },
+  {
+   "lo": 1.2,
+   "hi": 1.3,
+   "n": 137,
+   "target_arm_lengths": 1.242,
+   "target_vec_arm_lengths": [
+    0.9779688339602365,
+    -0.17015941250223893,
+    -0.7684040838259
+   ],
+   "arm_extension": 0.942,
+   "chest_turn_deg": 25.1,
+   "pelvis_turn_deg": 17.9,
+   "bend_fwd_deg": 14.2,
+   "chest_turn_iqr": [
+    18.2,
+    33.9
+   ],
+   "bend_iqr": [
+    9.4,
+    23.7
+   ],
+   "pelvis_turn_iqr": [
+    13.1,
+    26.2
+   ],
+   "arm_iqr": [
+    0.9,
+    0.966
+   ],
+   "side_bend_deg": 1.2,
+   "pelvis_back_m": 0.021
+  },
+  {
+   "lo": 1.3,
+   "hi": 1.5,
+   "n": 57,
+   "target_arm_lengths": 1.353,
+   "target_vec_arm_lengths": [
+    1.105140605409278,
+    -0.1200071646068422,
+    -0.691384560272255
+   ],
+   "arm_extension": 0.953,
+   "chest_turn_deg": 32.2,
+   "pelvis_turn_deg": 22.8,
+   "bend_fwd_deg": 16.5,
+   "chest_turn_iqr": [
+    17.8,
+    39.7
+   ],
+   "bend_iqr": [
+    12.9,
+    27.2
+   ],
+   "pelvis_turn_iqr": [
+    16.6,
+    31.7
+   ],
+   "arm_iqr": [
+    0.887,
+    0.967
+   ],
+   "side_bend_deg": 5.1,
+   "pelvis_back_m": 0.021
+  },
+  {
+   "lo": 1.5,
+   "hi": 9.0,
+   "n": 187,
+   "target_arm_lengths": 1.77,
+   "target_vec_arm_lengths": [
+    1.6872649113379903,
+    -0.214938205265986,
+    -0.33852767329392797
+   ],
+   "arm_extension": 0.997,
+   "chest_turn_deg": 20.0,
+   "pelvis_turn_deg": 12.9,
+   "bend_fwd_deg": 52.7,
+   "chest_turn_iqr": [
+    15.05,
+    25.25
+   ],
+   "bend_iqr": [
+    42.0,
+    60.1
+   ],
+   "pelvis_turn_iqr": [
+    6.25,
+    20.9
+   ],
+   "arm_iqr": [
+    0.992,
+    0.998
+   ],
+   "side_bend_deg": -10.3,
+   "pelvis_back_m": 0.057
+  }
+ ],
+ "selection": "feet planted, one hand, hand within 30 deg of straight ahead and 0.6-1.3 m high; shelf_one_hand, take_from_table_R, reaching_far_R, item_pick_up_standing_R",
+ "source": "BONES-SEED: the 4,799 planted-feet reaches of docs/research_notes/human-reach-bones-seed/report.md (statistics only, no motion data)",
+ "built_by": "docs/research_notes/human-reach-bones-seed/reach_measure.py (events, curve) then reach_tables.py (the binned statistics); no script in the note writes human_curve.json itself, an ad hoc snippet did",
+ "date": "2026-11-30"
+}

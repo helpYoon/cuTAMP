@@ -1,0 +1,55 @@
+{
+ "robot": "t1",
+ "groups": {
+  "trunk_turn": {
+   "joints": [
+    "base_j_yaw"
+   ],
+   "weight": 1.0
+  },
+  "trunk_bend": {
+   "joints": [
+    "base_j_pitch",
+    "base_j_roll"
+   ],
+   "weight": 1.0
+  },
+  "trunk_shift": {
+   "joints": [
+    "base_j_x",
+    "base_j_y",
+    "base_j_z"
+   ],
+   "weight": 1.0
+  },
+  "waist_turn": {
+   "joints": [
+    "Waist"
+   ],
+   "weight": 1.0
+  },
+  "legs": {
+   "joints": [
+    "Left_Hip_Pitch",
+    "Left_Hip_Roll",
+    "Left_Hip_Yaw",
+    "Left_Knee_Pitch",
+    "Right_Hip_Pitch",
+    "Right_Hip_Roll",
+    "Right_Hip_Yaw",
+    "Right_Knee_Pitch",
+    "Left_Ankle_Pitch",
+    "Left_Ankle_Roll",
+    "Right_Ankle_Pitch",
+    "Right_Ankle_Roll"
+   ],
+   "weight": 1.0
+  }
+ },
+ "arm_weight": 1.0,
+ "source": {
+  "weights": "all 1.0: the start of the fit (log-weight 0); provisional until it is fitted on the T1 (plan Task 6)",
+  "groups": "joints assigned once by group() of ik_weights_patch.py, then written here; this file is the source"
+ },
+ "date": "2026-11-30"
+}

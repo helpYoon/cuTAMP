@@ -63,6 +63,8 @@ class RobotModel:
     pad_sweeps: Optional[Dict[str, tuple]]  # arm -> [5][S][3], the pads' points from open to closed;
     #                                      None: no thumb rule
     mesh_root: Path                      # where the viewer finds the URDF's meshes
+    posture_weights: Tuple[float, ...]   # per joint, in joint_names order: the human posture cost's weight (the arms'
+    #                                      is 1), read from human_posture.json beside the cuRobo YAML
 
     @property
     def home_lean(self) -> Tuple[float, float]:
@@ -81,6 +83,27 @@ def _span(names: Tuple[str, ...], members) -> slice:
     if not idx or idx != list(range(idx[0], idx[0] + len(idx))):
         raise ValueError(f"joints {sorted(members)} are not contiguous in {names}")
     return slice(idx[0], idx[-1] + 1)
+
+
+def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> Tuple[float, ...]:
+    """A weight per joint of ``joint_names``, from the human posture file ``path``: each group's weight on its joints,
+    ``arm_weight`` on the joints of ``arm_slices`` (slices of ``joint_names``). Raises ``ValueError`` naming the joint
+    when a joint outside the arms is in no group or in two, or when a group names a joint the model lacks."""
+    with open(path) as f:
+        data = json.load(f)
+    arms = {n for sl in arm_slices for n in joint_names[sl]}
+    weight = {n: float(data["arm_weight"]) for n in arms}
+    for group, spec in data["groups"].items():
+        for n in spec["joints"]:
+            if n not in joint_names:
+                raise ValueError(f"{path.name}: group {group!r} names {n!r}, which the model lacks")
+            if n in weight:
+                raise ValueError(f"{path.name}: joint {n!r} is in two groups (or a group and the arms)")
+            weight[n] = float(spec["weight"])
+    for n in joint_names:
+        if n not in weight:
+            raise ValueError(f"{path.name}: joint {n!r} is in no group")
+    return tuple(weight[n] for n in joint_names)
 
 
 # =============================================================================
