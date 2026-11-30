@@ -1,10 +1,12 @@
 """The T2 end to end: the viewer shows the run's robot, the saved plan carries its hand's shapes, and through
-``run_cutamp`` the T2 picks a block standing, opens no T1 file, and has no plan for a target out of standing reach.
+``run_cutamp`` the T2 picks a block standing, opens no T1 file, has no plan for a target out of standing reach, and
+plans the blocks scene's own two-block, two-hand task from the command line.
 Each ``run_cutamp`` call builds its own planning world, so no test here holds a module-scoped world: two at once run a
 24 GiB card out of memory."""
 
 import copy
 import dataclasses
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -14,13 +16,17 @@ import pytest
 import torch
 
 import cutamp.algorithm as alg
+import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
 from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 from cutamp.task_planning import landing_options
 from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
 from cutamp.tests.t2_scene import _boom, t2_blocks_env
+from cutamp.tests.test_motion_anchor import _sole_errors
+from cutamp.tests.test_real_legs_motion import _actuated
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
 #: The Revo2 hand's two shapes, each hand's six driven joints (thumb turn, thumb curl, the four fingers' curl): the
@@ -238,3 +244,52 @@ def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypa
     (attempt,) = metrics["step_attempts"]
     assert attempt["diagnostics"]["failure_counts"]["KinematicConstraint.pos_err"] == cfg.num_particles
     assert "The t2 plans standing only: a target out of standing reach has no plan." in caplog.text
+
+
+@needs_cuda
+@needs_graspgenx
+def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
+    # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks_t1
+    # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
+    # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
+    # planner. Then test_real_legs_plan_audit's checks (test_motion_anchor) on the world solve_curobo saw, and the
+    # --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
+    import cutamp.scripts.run_cutamp as rc
+    seen, run, solve = {}, rc.run_cutamp, ms.solve_curobo
+
+    def solve_spy(plan_info, particle, world, *args, **kwargs):
+        seen["world"] = world  # the last call's: the motion that passed
+        return solve(plan_info, particle, world, *args, **kwargs)
+
+    monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: seen.setdefault("run", run(*a, **kw)))
+    monkeypatch.setattr(ms, "solve_curobo", solve_spy)
+    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--robot", "t2", "--env", "blocks_t1", "--surface_height", "0.75",
+                                      "--seed", "0", "--disable_visualizer", "--experiment_root", str(tmp_path),
+                                      "--experiment_id", "t2_blocks", "--save_plan", "auto"])
+    rc.entrypoint()                                          # the scene's own goal: no test edits it
+    plan, _, metrics = seen["run"]
+    assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
+    assert metrics["status"] == "standing_motion" and metrics["total_steps"] == 0
+    skeleton = metrics["final_plan_skeleton"]
+    picks = sorted(op.split("(")[0] + ":" + op.split("(")[1].split(",")[0] for op in skeleton if "Pick" in op)
+    assert [p.split(":")[0] for p in picks] == ["LeftPick", "RightPick"], picks  # one pick by each hand,
+    assert {p.split(":")[1] for p in picks} == {"block2", "block3"}, picks       # the two blocks between them
+    assert sum("Place" in op for op in skeleton) == 2 and len(plan) == 16
+    assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
+    world = seen["world"]
+    torques = world.segment_torques
+    for k, entry in enumerate(plan):  # both soles planted, every torque within its effort, every speed within its limit
+        pos, rot = _sole_errors(world, ms._full_positions(world, entry["plan"]))
+        assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
+        excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
+        assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
+        speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
+        assert float(speed.max()) <= 1.0, (k, float(speed.max()))
+    with open(tmp_path / "t2_blocks" / "motion_plan.pkl", "rb") as f:
+        raw = pickle.load(f)
+    assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 35, 16)
+    assert raw["hand_shapes"]["closed"] == list(CLOSED_CLAMP)
+    for seg in raw["segments"]:  # each straight segment still on its line from its first frame to its conf
+        if seg["phase"] in ("insert", "lift", "back_out"):
+            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
+            ms.check_line(palm, palm[0], palm[-1])
