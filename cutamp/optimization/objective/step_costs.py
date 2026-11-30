@@ -14,25 +14,28 @@ RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off cent
 
 
 def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
-    """The base's pitch and roll in postures ``q`` and the mean heading of ``stance`` (:func:`stance_heading`)."""
-    p = q[..., model.joint_names.index("base_j_pitch")]
-    r = q[..., model.joint_names.index("base_j_roll")]
+    """The base's pitch and roll in postures ``q``, each less home's (``model.home_lean``: zero on the T1, the T2's
+    trunk 0.05 rad back), and the mean heading of ``stance`` (:func:`stance_heading`)."""
+    home_pitch, home_roll = model.home_lean
+    p = q[..., model.joint_names.index("base_j_pitch")] - home_pitch
+    r = q[..., model.joint_names.index("base_j_roll")] - home_roll
     return p, r, stance_heading(stance[..., 2].to(q))
 
 
 def side_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     """The sine of the side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's
-    x, y, yaw): the trunk's own up axis (``base_j_pitch``, ``base_j_roll``) along the left of the two soles' mean
-    heading. Positive toward the robot's left."""
+    x, y, yaw), measured from home's: the trunk's own up axis (``base_j_pitch``, ``base_j_roll``, less home's) along the
+    left of the two soles' mean heading. Positive toward the robot's left."""
     p, r, h = _trunk_angles(q, stance, model)
     return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin()
 
 
 def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The forward lean ``[...]`` in radians: the trunk's up axis tipped along the two soles' mean heading, the angle
-    of its part along the heading over its vertical part. Positive forward (a bow), negative leaning back. An angle, not
-    a sine as :func:`side_lean`'s: a sine is 0 again with the trunk upside down, and past 90 degrees its slope points
-    there (blocks_t1 folded a place 120 degrees back on it, 2026-11-25)."""
+    """The forward lean ``[...]`` in radians, measured from home's: the trunk's up axis (the base's pitch and roll less
+    home's) tipped along the two soles' mean heading, the angle of its part along the heading over its vertical part.
+    Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
+    with the trunk upside down, and past 90 degrees its slope points there (blocks_t1 folded a place 120 degrees back
+    on it, 2026-11-25)."""
     p, r, h = _trunk_angles(q, stance, model)
     return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos())
 

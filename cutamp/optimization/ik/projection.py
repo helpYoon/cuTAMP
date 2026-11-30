@@ -323,28 +323,30 @@ def _centring_step(ja, jac, jac_com, com_lin, extra):
     return _null_space_step(ja, jac, jac_com.to(f64), -com_lin.to(f64), extra=extra).to(jac_com.dtype)
 
 
-def _side_lean_row(q, cols, free, heading):
+def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     """``(rows [B, 1, dof], target [B, 1])``, float64: the side lean a stepped plan's preferences read
     (:func:`cutamp.optimization.objective.step_costs.side_lean`, the trunk's up axis along the left of the stance heading ``heading`` ``[B]``),
     linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus its
-    value there. The forward bow has no row: those preferences leave it free."""
+    value there. The angles are measured from ``home``'s pitch and roll (the model's ``home_lean``), as the plan's
+    are. The forward bow has no row: those preferences leave it free."""
     f64 = torch.float64
     pitch, roll = cols
-    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
+    p, r, h = q[:, pitch].to(f64) - home[0], q[:, roll].to(f64) - home[1], heading.to(f64)
     rows = torch.zeros(free.shape[0], 1, free.shape[1], device=free.device, dtype=f64)
     rows[:, 0, pitch] = -h.sin() * r.cos() * p.cos() * free[:, pitch].to(f64)
     rows[:, 0, roll] = (h.sin() * r.sin() * p.sin() - h.cos() * r.cos()) * free[:, roll].to(f64)
     return rows, (h.sin() * r.cos() * p.sin() + h.cos() * r.sin()).unsqueeze(-1)
 
 
-def _forward_lean_row(q, cols, free, heading):
+def _forward_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     """``(rows [B, 1, dof], target [B, 1])``, float64: the forward lean (:func:`cutamp.optimization.objective.step_costs.forward_lean`, an
     angle ``atan2(a, z)``: ``a`` the trunk's up axis along the heading ``heading`` ``[B]``, ``z`` its vertical part)
     linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus its
-    value there. The angle's slope points back to upright from any tilt, where a sine's turns past 90 degrees."""
+    value there. The angles are measured from ``home``'s pitch and roll (the model's ``home_lean``), as the plan's
+    are. The angle's slope points back to home's lean from any tilt, where a sine's turns past 90 degrees."""
     f64 = torch.float64
     pitch, roll = cols
-    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
+    p, r, h = q[:, pitch].to(f64) - home[0], q[:, roll].to(f64) - home[1], heading.to(f64)
     a, z = h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()
     da = (h.cos() * r.cos() * p.cos(), -h.cos() * r.sin() * p.sin() - h.sin() * r.cos())       # d/dpitch, d/droll
     dz = (-r.cos() * p.sin(), -r.sin() * p.cos())
@@ -472,7 +474,7 @@ def _region_balance_rows(normals, bounds, seen, at_com, jac_com):
 
 
 def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, region, coll=None, centre=False,
-                   upright=None, heading=None):
+                   upright=None, heading=None, lean_home=(0.0, 0.0)):
     """``(step, step3, step12)``, each ``[N, dof]``: one balance-first step of :func:`gn_project_balanced`, its
     levels 1-2 always and, with ``centre`` (which needs ``coll``, ``upright`` and ``heading``), the three preference
     levels below them; the step without the last two of those, and levels 1-2's alone. It runs on ``jac``,
@@ -497,7 +499,8 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     ``upright`` holds the base's pitch and roll columns and ``heading`` ``[N]`` each row's stance heading: the
     preferences are a plan's, in the order of its rank: level 3 the side lean across that heading
     (:func:`_side_lean_row`), level 4 the CoM toward the centre, below it, and level 5 the Trunk upright, the
-    forward lean along that heading toward 0, below both."""
+    forward lean along that heading toward 0, below both. Both leans are measured from ``lean_home``, home's base
+    pitch and roll (the model's ``home_lean``), so "upright" is home's trunk angle."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
     # Two active sets, re-solved three times: the region's planes the CoM is past
@@ -552,15 +555,17 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
             # 4 is the CoM toward the centre from where levels 1-3 leave it (linear), in the side lean's null space too.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
             q12 = q + _scaled_step(q, dq1, dq2, lower, upper)
-            dq3 = _null_space_step(ja * f3c, jac * f3c, *_side_lean_row(q12, upright, free3, heading)).to(jac.dtype)
+            dq3 = _null_space_step(ja * f3c, jac * f3c,
+                                   *_side_lean_row(q12, upright, free3, heading, home=lean_home)).to(jac.dtype)
             dq4 = _centring_step(ja * f4c, jac * f4c, jac_com * f4c, com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1),
-                                 extra=_side_lean_row(q12, upright, free4, heading)[0])
+                                 extra=_side_lean_row(q12, upright, free4, heading, home=lean_home)[0])
             # Level 5, the last preference: the Trunk upright, the forward lean (:func:`_forward_lean_row`) toward 0
             # from where levels 1-4 leave it, in the null space of the side lean and the CoM rows too.
             f5c = free5.unsqueeze(1)
             q4 = q + _scaled_step(q, dq1, dq2, lower, upper, dq3, dq4)
-            above = torch.cat([_side_lean_row(q12, upright, free5, heading)[0], (jac_com * f5c).double()], 1)
-            dq5 = _null_space_step(ja * f5c, jac * f5c, *_forward_lean_row(q4, upright, free5, heading),
+            above = torch.cat([_side_lean_row(q12, upright, free5, heading, home=lean_home)[0],
+                               (jac_com * f5c).double()], 1)
+            dq5 = _null_space_step(ja * f5c, jac * f5c, *_forward_lean_row(q4, upright, free5, heading, home=lean_home),
                                    extra=above).to(jac.dtype)
         blocked = ((q >= upper - 1e-5) & (dq > 0)) | ((q <= lower + 1e-5) & (dq < 0))
         blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
@@ -642,7 +647,8 @@ def gn_project_balanced(
        :func:`_side_lean_row`); the CoM toward the support's centre
        (:func:`~cutamp.optimization.objective.balance.physical_support_centroid`, :func:`_centring_step`), so a conf
        doesn't stay edge-parked where level 1 stopped its CoM; and last the Trunk upright, the forward lean
-       (:func:`~cutamp.optimization.objective.step_costs.forward_lean`) toward 0. A row in contact, or whose step would end
+       (:func:`~cutamp.optimization.objective.step_costs.forward_lean`) toward 0. Both leans are measured from home's
+       trunk angle (``world.model.home_lean``), as the plan's are. A row in contact, or whose step would end
        in contact or (linearly) with the CoM past a side that levels 1-2 left it inside, takes the levels above
        alone (an FK per iteration tests the step's end): the collision row is blind outside contact, so a
        preference would take a conf back into a contact the row had just cleared. The call serves these in place
@@ -744,7 +750,8 @@ def gn_project_balanced(
             # closes and the last would leave.
             centre = collision and it < iters - 1
             step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
-                                                 region, coll=coll, centre=centre, upright=upright, heading=heading)
+                                                 region, coll=coll, centre=centre, upright=upright, heading=heading,
+                                                 lean_home=world.model.home_lean)
             if centre:
                 # Levels 3 to 5 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
                 # alone, and where only the full step (levels 1-5) does, levels 1-3's. Each test is its own FK, read

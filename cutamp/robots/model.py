@@ -95,12 +95,29 @@ def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
     return pose
 
 
+def _hip_point_in_trunk(model: RobotModel, q: torch.Tensor) -> tuple:
+    """``(x, y, z)``: ``model.hip_point`` in the trunk's frame at confs ``q`` ``[..., dof]``, carried out through
+    ``model.hip_chain``'s joints from the last to the first. Each joint moves its child by its origin's offset then a
+    turn of its angle (read from ``q`` by name) about its unit axis (Rodrigues' formula). Each coordinate is ``[...]``
+    in ``q``'s dtype; with an empty chain it is ``model.hip_point``'s own float."""
+    point = model.hip_point
+    for name, origin, axis in reversed(model.hip_chain):
+        angle = q[..., model.joint_names.index(name)]
+        c, s = angle.cos(), angle.sin()
+        (ax, ay, az), (px, py, pz) = axis, point
+        across = (ay * pz - az * py, az * px - ax * pz, ax * py - ay * px)  # axis x point
+        along = ax * px + ay * py + az * pz  # axis . point
+        point = tuple(o + p * c + x * s + a * along * (1 - c) for o, p, x, a in zip(origin, point, across, axis))
+    return point
+
+
 def hip_height(model: RobotModel, q: torch.Tensor) -> torch.Tensor:
     """``[...]``: the height of the point midway between the hip joints of confs ``q`` ``[..., dof]``, in metres over
     the soles' plane. With the Trunk at (x, y, z) and R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`), it
-    is z plus the third row of R on ``model.hip_point``. Differentiable in ``q``."""
+    is z plus the third row of R on ``model.hip_point`` carried through the waist into the trunk's frame
+    (:func:`_hip_point_in_trunk`; on the T1, whose chain is empty, the point itself). Differentiable in ``q``."""
     z, pitch, roll, yaw = (q[..., model.joint_names.index(f"base_j_{a}")] for a in ("z", "pitch", "roll", "yaw"))
-    px, py, pz = model.hip_point
+    px, py, pz = _hip_point_in_trunk(model, q)
     sp, cp, sr, cr, sy, cy = pitch.sin(), pitch.cos(), roll.sin(), roll.cos(), yaw.sin(), yaw.cos()
     return z + px * (cp * sr * sy - sp * cy) + py * (sp * sy + cp * sr * cy) + pz * cp * cr
 
