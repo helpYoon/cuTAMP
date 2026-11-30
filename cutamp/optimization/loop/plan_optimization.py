@@ -195,22 +195,28 @@ class PlanOptimization:
     planner's IK projection on its new stance (:meth:`project`) and puts the pick, place and retract postures back on
     the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
     (``GN_START_ITERS``).
+
+    A robot whose model cannot step (``world.model.can_step`` False) has no stepping model: its plan has no steps, no
+    adapter and no dynamics context, and runs what a plan without steps runs.
     """
 
     def __init__(self, proposal, world, config, predictor, inputs, checker, *, reducer):
-        """The plan's structure, read from the skeleton. It holds no values until :meth:`start`."""
+        """The plan's structure, read from the skeleton. It holds no values until :meth:`start`. A skeleton with a step
+        on a robot that cannot step is refused (``ValueError``)."""
         self._began = monotonic()
         self.world, self.config, self.predictor, self.pools = world, config, predictor, None
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
         self.groups = action_groups(self.skeleton)
+        if not world.model.can_step and any(steps for steps, _ in self.groups):
+            raise ValueError(f"the {world.model.name} model cannot step")
         self.orders, self.command_names = foot_orders(proposal.orders), command_names(self.groups)
         self.landing_confs = frozenset(step.arg("q_land") for steps, _ in self.groups for step in steps)
         self.rollout_fn = RolloutFunction(self.arm_skeleton, world)
         # Per pick or place, the scene's objects where that conf has them, for its IK projection (:meth:`project`).
         self._objects_at = [movable_spheres_fn(world, self.arm_skeleton, self.arm_skeleton.index(op))
                             for _, op in self.groups]
-        self.adapter = StepStateAdapter(predictor)
+        self.adapter = StepStateAdapter(predictor) if world.model.can_step else None
         empty = [None] * len(self.groups)
         self.standin = StandIn(self.orders, list(empty), list(empty), list(empty))
         self.last, self.start_postures = {}, {}
@@ -243,15 +249,17 @@ class PlanOptimization:
     def settle(self, values, objects, held, *, deadline=None):
         """``[n, 2, 3]``: the feet the first step starts from, for the sampler's draw of the step commands. The first
         group's hold starts from the plan's fixed start, so it is run once, here, when the first group has steps;
-        without them the feet are where the robot stands."""
+        without them the feet are where the robot stands. A robot that cannot step has no dynamics context
+        (``_dynamics`` None)."""
         world, n, like = self.world, self.config.num_particles, self.world.q_init
-        d = nominal_landing_dynamics(like, n, self.config.step_lag)
-        observed = None
-        if self._inputs.initial_state is not None:
-            full = self._inputs.initial_state
-            ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
-            observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
-            d = observed.dynamics
+        d, observed = None, None
+        if world.model.can_step:
+            d = nominal_landing_dynamics(like, n, self.config.step_lag)
+            if self._inputs.initial_state is not None:
+                full = self._inputs.initial_state
+                ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
+                observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
+                d = observed.dynamics
         self._dynamics = d
         check_deadline(deadline, "T1 step refinement exceeded the planner deadline")
         self._first = None
@@ -695,12 +703,14 @@ def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, 
     """A plan through the Adam loop, with or without steps: its starting values, the loop with its
     refreshes, and the rows its last refresh passes, each with what the arm-motion check needs
     (``PlanRow.motion_inputs``; :func:`cutamp.motion.step_preview.check_arm_motion`). Without steps the feet stay where the
-    robot stands, so the loop is the IK projection and Adam on the postures and placements.
+    robot stands, so the loop is the IK projection and Adam on the postures and placements. A robot that cannot step
+    has no stepping model (``predictor`` None) and plans without steps only; a robot that can step needs it for every
+    plan, else ``unavailable``.
 
     ``diagnostics["adam"]`` holds the Adam steps run, their rate over the optimizer's call, the step the loop stopped
     early at (None: it did not) and the plan's ``stats``. A deadline that passes before the loop, or during it with no
     row passing, answers ``budget_exhausted``."""
-    if predictor is None:
+    if predictor is None and world.model.can_step:
         return PlanResult([], None, "unavailable", "missing trained landing predictor")
     try:
         plan = start_optimization(proposal, world, config, predictor, inputs, constraint_checker,

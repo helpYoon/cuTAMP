@@ -1,6 +1,7 @@
 """A robot that cannot step plans standing: the search offers no step and asks no reach map, and the run loads no
 stepping model."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -9,13 +10,27 @@ import torch
 import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import t1_domain
-from cutamp.optimization.loop.plan_result import PlanResult, PlanRow
+from cutamp.optimization.loop.plan_optimization import optimize_plan, start_optimization
+from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, PlanRow, final_rows
+from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots import load_model
+from cutamp.scripts.utils import default_constraint_to_mult
 from cutamp.task_planning import landing_options
 from cutamp.task_planning.astar import astar
+from cutamp.task_planning.plan_search import RankedPlan
 from cutamp.task_planning.step_task import StepTask
 from cutamp.tests import test_search_loop
-from cutamp.tests.t2_scene import _boom
+from cutamp.tests.conftest import (
+    BLOCKS_T1_ACTIONS,
+    default_checker,
+    landing_predictor,
+    needs_cuda,
+    needs_graspgenx,
+    run_optimizer,
+    skeleton_through,
+    with_steps,
+)
+from cutamp.tests.t2_scene import _boom, no_step_world
 from cutamp.tests.test_step_task import follow, offered
 
 harness = test_search_loop.harness  # taken by assignment, as t2_scene's fixtures are (an imported fixture trips F811)
@@ -144,3 +159,82 @@ def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, 
     assert m["grasp_proposals_by_object"] == {key if isinstance(key, str) else ":".join(key): call
                                               for key, call in keys.items()}
     assert m["grasp_generation_calls"] == len(calls) and len(m["step_attempts"]) == 2
+
+
+def _standing_proposal(world, gaps=None):
+    """blocks_t1's plan through ``BLOCKS_T1_ACTIONS`` (:func:`skeleton_through`), with the steps of ``gaps`` (pick or
+    place index -> foot order, :func:`with_steps`; none by default), as the plan search hands it on."""
+    initial, goal = world.initial_state, world.goal_state
+    gaps = gaps or {}
+    skeleton = with_steps(skeleton_through(initial, goal, *BLOCKS_T1_ACTIONS), gaps, initial, goal)
+    return RankedPlan(skeleton, tuple(gaps.get(j, "none") for j in range(len(BLOCKS_T1_ACTIONS))), 0.0)
+
+
+def _candidates(world, predictor, seed=0):
+    """(particles, result): blocks_t1's standing plan (BLOCKS_T1_ACTIONS, 64 particles) through start_optimization,
+    the Adam loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
+    config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
+    reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
+    torch.manual_seed(seed)
+    plan = start_optimization(_standing_proposal(world), world, config, predictor, PlanInputs(), checker,
+                              reducer=reducer)
+    run_optimizer(plan, config)
+    result = final_rows(plan, plan.particles, reducer, checker)
+    return {key: value.detach().clone() for key, value in plan.particles.items()}, result
+
+
+def _worst(a, b):
+    """The largest absolute difference between ``a`` and ``b`` over every number they hold, through dicts, lists and
+    tuples (a NaN equals a NaN); infinite where their keys, lengths, a tensor's shape or dtype, or any value that is
+    not a number differ."""
+    if isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor):
+        if (a.shape, a.dtype) != (b.shape, b.dtype):
+            return math.inf
+        x, y = a.detach().double(), b.detach().double()
+        same = (x == y) | (x.isnan() & y.isnan())
+        return torch.where(same, 0.0, (x - y).abs().nan_to_num(math.inf)).max().item() if x.numel() else 0.0
+    if isinstance(a, dict) and isinstance(b, dict):
+        if a.keys() != b.keys():
+            return math.inf
+        return max((_worst(a[key], b[key]) for key in a), default=0.0)
+    if isinstance(a, (list, tuple)) and type(a) is type(b):
+        return max((_worst(x, y) for x, y in zip(a, b)), default=0.0) if len(a) == len(b) else math.inf
+    numbers = (int, float)
+    if isinstance(a, numbers) and isinstance(b, numbers) and not isinstance(a, bool) and not isinstance(b, bool):
+        return 0.0 if a == b or (math.isnan(a) and math.isnan(b)) else math.fabs(a - b)
+    return 0.0 if type(a) is type(b) and a == b else math.inf
+
+
+@needs_cuda
+@needs_graspgenx
+def test_no_step_candidates_equal_todays(real_world):
+    """Proven on the T1, where the answer is known: a T1 model marked as unable to step (``no_step_world``, a test
+    helper) plans blocks_t1's standing plan with no stepping model and no adapter, and its candidates and rows are
+    today's route's to rounding, with the stepping model's four report keys left out. ``noise`` is what today's route
+    shows against itself."""
+    today, again = _candidates(real_world, landing_predictor()), _candidates(real_world, landing_predictor())
+    standing = _candidates(no_step_world(real_world), None)
+    noise = _worst(again[0], today[0])                       # today's route against itself, over every particle value
+    assert _worst(standing[0], today[0]) <= max(1e-6, noise)
+    a, b = standing[1], today[1]
+    assert a.status == b.status and [r.index for r in a.rows] == [r.index for r in b.rows]
+    assert a.rows and torch.equal(a.endpoint_ok, b.endpoint_ok)
+    stepping = {"deployment_sha256", "checkpoint_sha256", "normalized_dynamics", "step_lag"}
+    for row, old in zip(a.rows, b.rows):
+        assert set(row.metrics) == set(old.metrics) - stepping and stepping <= set(old.metrics)
+        assert row.motion_inputs == (None, {}) and row.evidence is None
+        # Every other key's value, com_margins_m, com_center_distances_m, score, rank and joint_effort among them.
+        assert _worst(row.metrics, {key: old.metrics[key] for key in row.metrics}) <= max(1e-6, noise)
+        assert _worst(row.soft_cost, old.soft_cost) <= max(1e-6, noise)
+
+
+@needs_cuda
+@needs_graspgenx
+def test_a_model_that_cannot_step_refuses_a_stepped_skeleton(real_world):
+    world = no_step_world(real_world)
+    config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
+    result = optimize_plan(_standing_proposal(world, {0: "L"}), world, config,
+                           CostReducer(default_constraint_to_mult.copy()), default_checker(), inputs=PlanInputs(),
+                           predictor=None, timer=None, visualizer=None, deadline=None)
+    assert result.status == "unresolved" and result.rows == []
+    assert result.reason == f"the {world.model.name} model cannot step"
