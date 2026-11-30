@@ -211,6 +211,34 @@ class LandingOptions:
             if _rectangle_separation(offset, half[:2], self.sole_half, yaw - target.yaw) < -1e-12
         )
 
+    def blocked(self, pairs, target):
+        """Per [k, 2, 3] sole pair (array or tensor), whether :meth:`blocked_feet` names a sole."""
+        pairs = np.asarray(pairs, dtype=np.float64)
+        if not target.solid_pick or target.center is None or target.size is None:
+            return np.zeros(len(pairs), dtype=bool)
+        half = np.asarray(target.size) / 2
+        if target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0:
+            return np.zeros(len(pairs), dtype=bool)
+        offset = np.matmul(pairs[..., :2] - np.asarray(target.center[:2]), _rot(-target.yaw))
+        yaw = pairs[..., 2] - target.yaw
+        c, s = np.cos(yaw), np.sin(yaw)
+        eye = np.broadcast_to(np.eye(2), (*yaw.shape, 2, 2))
+        axes = np.concatenate((eye, np.stack((np.stack((c, s), -1), np.stack((-s, c), -1)), -2)), -2)
+        back = np.stack((np.stack((c, -s), -1), np.stack((s, c), -1)), -2)  # _rot(-yaw) per sole
+        extent = np.abs(axes) @ half[:2] + np.abs(axes @ back) @ self.sole_half
+        gap = np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
+        return (gap < -1e-12).any(axis=-1)
+
+    def allowed(self, pairs, target, pick: bool):
+        """``(mask [k], answered)``: per sole pair, no sole on the pick object (a pick only) and, where ``answered``,
+        the hand map reaches the target. ``answered`` is False without a centre, a size and a map for the arm."""
+        pairs = np.asarray(pairs, dtype=np.float64)
+        mask = ~self.blocked(pairs, target) if pick else np.ones(len(pairs), dtype=bool)
+        answered = target.center is not None and target.size is not None and self.hands[target.arm].tree is not None
+        if answered:
+            mask &= self.reaches(pairs, target)
+        return mask, answered
+
     def reaches(self, soles, target):
         """Per [n, 2, 3] sole pair, whether :meth:`reach_miss` is 0: the hand map reaches the target (gap <= 1e-12).
 

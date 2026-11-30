@@ -193,3 +193,28 @@ def test_reaches_matches_the_hand_index(target):
     assert got.dtype == bool and got.shape == (2000,)
     assert np.array_equal(got, np.array(expected))
     assert 0 < got.sum() < 2000  # both outcomes occur; widen or narrow random_pairs' spread if not
+
+
+def test_blocked_answers_blocked_feet_for_many_pairs():
+    search = LandingOptions(atlas())
+    cube = TargetRegion("left", (0.0, 0.1, 0.02), (0.05, 0.05, 0.04), solid_pick=True)
+    pairs = np.array(HOME)[None] + np.random.default_rng(0).uniform(-0.15, 0.15, (200, 2, 3))
+    expected = [bool(search.blocked_feet(pair, cube)) for pair in pairs]
+    assert search.blocked(pairs, cube).tolist() == expected and 0 < sum(expected) < 200
+    assert not search.blocked(pairs, TargetRegion("left", None, None)).any()
+
+
+def test_allowed_joins_the_sole_rule_and_the_maps_reach():
+    search = LandingOptions(atlas(points=[(0.3, 0.005, 0.555)]))
+    box = TargetRegion("left", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1), solid_pick=True)
+    pairs = np.array([HOME, [[0.5, 0.1, 0.0], [0.5, -0.1, 0.0]]])  # the second stands 0.5 m ahead: out of reach
+    mask, answered = search.allowed(pairs, box, pick=True)
+    assert answered and mask.tolist() == [True, False] == search.reaches(pairs, box).tolist()
+    mask, answered = search.allowed(pairs, TargetRegion("right", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1)), pick=False)
+    assert not answered and mask.all()  # no map for the right hand: no answer, every pair passes
+    mask, answered = search.allowed(pairs, TargetRegion("left", None, None), pick=True)
+    assert not answered and mask.all()  # unknown bounds: no answer and no sole rule
+    low = TargetRegion("right", (0.0, 0.1, 0.02), (0.05, 0.05, 0.04), solid_pick=True)  # under the left sole at home
+    mask, answered = search.allowed(pairs, low, pick=True)
+    assert not answered and mask.tolist() == [False, True]  # the sole rule holds without a map answer
+    assert search.allowed(pairs, low, pick=False)[0].all()  # a place has no sole rule
