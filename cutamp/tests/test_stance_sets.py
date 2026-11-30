@@ -1,0 +1,106 @@
+"""Stance sets: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the sampler."""
+
+from types import SimpleNamespace
+
+import torch
+
+from cutamp.sampling import steps
+from cutamp.sampling.steps import STANCE_DRAWS, StanceSet, entering, step_draws, stepped
+from cutamp.stepping.landing_predictor import intended_pair
+from cutamp.stepping.stance import STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
+from cutamp.stepping.step_bound import planner_step_bound, travel
+
+F64 = torch.float64
+HOME = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
+FOOT_HALF = torch.tensor([0.112434, 0.05, 0.02183], dtype=F64)
+NEAR, FAR, STILL = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0), (0.0, 0.20, 0.0)  # STILL moves the sole 0 m: not a legal step
+
+
+def fixed(commands, picks=None):
+    """A stand-in for ``step_draws``: these commands, each from the pair its number in ``picks`` chooses (default 0)."""
+    c = torch.tensor(commands, dtype=F64).reshape(-1, 3)
+    p = torch.zeros(len(c), dtype=F64) if picks is None else torch.tensor(picks, dtype=F64)
+    return lambda seed, index: (c, p)
+
+
+def pad(xy, half=(0.03, 0.03)):
+    """A scene of one 1 cm tall pad on the floor centred at ``xy``."""
+    box = torch.eye(4, dtype=F64)
+    box[:2, 3] = torch.tensor(xy, dtype=F64)
+    box[2, 3] = 0.005
+    return box[None, None], torch.tensor([[*half, 0.005]], dtype=F64)
+
+
+def test_a_steps_draws_follow_the_seed_and_the_steps_number_alone():
+    torch.manual_seed(7)
+    commands, picks = step_draws(11, 3)
+    after = torch.rand(4)  # torch's own stream, which the draw must not touch
+    assert commands.shape == (STANCE_DRAWS, 3) and picks.shape == (STANCE_DRAWS,) and commands.dtype == picks.dtype == F64
+    lo = torch.tensor([-STEP_X_MAX, STEP_Y_RANGE[0], STEP_YAW_RANGE[0]], dtype=F64)
+    hi = torch.tensor([STEP_X_MAX, STEP_Y_RANGE[1], STEP_YAW_RANGE[1]], dtype=F64)
+    assert ((commands >= lo) & (commands <= hi)).all() and ((picks >= 0) & (picks < 1)).all()
+    torch.manual_seed(99)  # a reseed in between changes nothing
+    assert torch.equal(step_draws(11, 3)[0], commands) and torch.equal(step_draws(11, 3)[1], picks)
+    assert not torch.equal(step_draws(11, 4)[0], commands) and not torch.equal(step_draws(12, 3)[0], commands)
+    torch.manual_seed(7)
+    assert torch.equal(torch.rand(4), after)
+
+
+def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, STILL, FAR]))
+    out = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF)
+    assert len(out) == 2 and out.paths.tolist() == [[list(NEAR)], [list(FAR)]]
+    assert torch.allclose(out.pairs[:, 0], torch.tensor([[0.12, 0.10, 0.0], [0.24, 0.10, 0.0]], dtype=F64))
+    assert torch.equal(out.pairs[:, 1], HOME[:, 1].expand(2, -1))  # the planted sole stays
+
+
+def test_a_right_step_is_the_mirror_image_and_extends_the_path(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR]))
+    both = stepped(stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF), "R", 0, 1, None, FOOT_HALF)
+    assert both.paths.tolist() == [[list(NEAR), list(NEAR)]]  # both in the left-swing convention
+    assert torch.allclose(both.pairs[0, 1], torch.tensor([0.24, -0.10, 0.0], dtype=F64))
+
+
+def test_each_draw_takes_the_pair_its_number_picks(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
+    two = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF)  # pair 0 came by NEAR, pair 1 by FAR
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, NEAR, NEAR], picks=[0.0, 0.49, 0.5]))
+    out = stepped(two, "R", 0, 1, None, FOOT_HALF)
+    assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR), list(FAR)]  # floor(pick x 2): 0, 0, 1
+
+
+def test_a_landing_on_an_object_is_dropped(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
+    out = stepped(StanceSet.start(HOME), "L", 0, 0, pad((0.30, 0.10)), FOOT_HALF)  # under FAR's landed sole only
+    assert out.paths.tolist() == [[list(NEAR)]]
+
+
+def test_pairs_entering_a_gap_must_be_clear_of_its_scene():
+    ahead = HOME + torch.tensor([0.5, 0.0, 0.0], dtype=F64)
+    stances = StanceSet.start(torch.cat((HOME, ahead)))
+    out = entering(stances, pad((0.5, 0.10)), FOOT_HALF)  # under the second pair's left sole
+    assert len(out) == 1 and torch.equal(out.pairs, HOME) and len(entering(stances, None, FOOT_HALF)) == 2
+
+
+def test_an_empty_set_stays_empty(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([STILL]))
+    none = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF)
+    assert len(none) == 0 and none.paths.shape == (0, 1, 3)
+    assert len(stepped(none, "R", 0, 1, None, FOOT_HALF)) == 0 and len(entering(none, pad((0, 0)), FOOT_HALF)) == 0
+
+
+def test_the_real_draw_gives_only_legal_landings():
+    out = stepped(StanceSet.start(HOME), "L", 5, 0, None, FOOT_HALF)
+    bound, c = planner_step_bound(torch.device("cpu"), F64), out.paths[:, 0]
+    moved = travel(rel_pose(HOME[:, 1], HOME[:, 0]).expand(len(c), -1), c)
+    assert 0 < len(out) < STANCE_DRAWS
+    assert ((bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= STEP_TRAVEL[0]) & (moved <= STEP_TRAVEL[1])).all()
+    assert torch.equal(out.pairs, intended_pair(HOME.expand(len(c), -1, -1), 0, c))
+
+
+def test_the_scene_leaves_out_the_objects_named():
+    block, table = SimpleNamespace(name="block", dims=(0.1, 0.1, 0.1)), SimpleNamespace(name="pad", dims=(0.2, 0.2, 0.02))
+    world = SimpleNamespace(movables=[block], statics=[table], get_object_pose=lambda obj: torch.eye(4, dtype=F64))
+    assert steps.foot_scene(world, {}, {}, 1)[0].shape == (1, 2, 4, 4)
+    boxes, halves = steps.foot_scene(world, {}, {}, 1, skip=("block",))
+    assert boxes.shape == (1, 1, 4, 4) and halves.tolist() == [[0.1, 0.1, 0.01]]
