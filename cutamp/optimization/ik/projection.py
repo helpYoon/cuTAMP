@@ -682,7 +682,7 @@ def gn_project_balanced(
     limits. Convergence is NOT guaranteed.
     """
     from cutamp.optimization.objective.balance import functional_region_planes, physical_support_centroid, support_region_sides
-    from cutamp.robots.t1 import hip_height_percent
+    from cutamp.robots.model import hip_height_percent
     from cutamp.stepping.stance import stance_heading, stance_joint_limits
 
     N = q_full.shape[0]

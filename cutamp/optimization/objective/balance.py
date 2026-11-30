@@ -195,7 +195,7 @@ def compute_com_polygon_penalties(
     Used by the ``FunctionalStability`` constraint (via :meth:`CostFunction.com_polygon_constraint`), once per
     evaluation.
     """
-    from cutamp.robots.t1 import hip_height_percent
+    from cutamp.robots.model import hip_height_percent
 
     conf_names = [
         p for p in particles

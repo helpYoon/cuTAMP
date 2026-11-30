@@ -30,7 +30,8 @@ from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
 from cutamp.sampling.grasps import GraspSet, drop_grasps
 from cutamp.robots import RobotContainer
-from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM, T1Model
+from cutamp.robots.model import RobotModel
+from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM
 from cutamp.domain.t1_domain import get_initial_state
 from cutamp.task_planning import State
 from cutamp.utils.collision import WorldCollisionCost
@@ -132,7 +133,7 @@ class TAMPWorld:
     # ---- Container delegates ------------------------------------------------
 
     @property
-    def model(self) -> T1Model:
+    def model(self) -> RobotModel:
         """The planning model: joint names, slices, home and support region."""
         return self.robot_container.model
 

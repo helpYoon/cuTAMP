@@ -1,0 +1,155 @@
+"""The planning model type every robot plans on, :class:`RobotModel`, and what is read from one alone: the trunk's
+pose and the hip height of a conf, the hand's GraspGenX description, its tool transforms and its tool links' spheres.
+
+Each robot's module builds its model from its own files (``cutamp.robots.t1.REAL_LEGS``).
+"""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, NamedTuple, Optional, Tuple
+
+import roma
+import torch
+
+from curobo.config_io import load_yaml
+from curobo.types import DeviceCfg
+
+from cutamp.robots.envelope import Envelope
+
+
+class Support(NamedTuple):
+    """The frame the floor's wrench and the ZMP are measured in."""
+    link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
+
+
+@dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
+class RobotModel:
+    """A robot's planning model: its cuRobo config, cspace layout, home and support region, and the facts about its
+    hands, head, feet and hips that the planner reads."""
+    name: str                            # the model's name, which every saved plan records ("real_legs" on the T1)
+    cfg_path: Path                       # the cuRobo robot YAML
+    asset_root: Path                     # where its relative asset paths resolve
+    joint_names: Tuple[str, ...]         # == world.kinematics.joint_names
+    base: slice
+    body: slice                          # legs and trunk joints
+    legs: slice                          # the two legs' Hip, Knee and Ankle joints (body without the Waist)
+    left_arm: slice
+    right_arm: slice
+    home: Tuple[float, ...]
+    support: Support
+    sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
+    sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
+    envelope: Envelope                   # what the policy may be sent; its limits are cut to it (Envelope("none", {}): none)
+    robot: str                           # "t1" | "t2": the --robot name and the viewer's entity
+    can_step: bool                       # has a step set, a reach map and a trained stepping model
+    tool_frames: Dict[str, str]          # arm -> tool frame
+    hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked against them
+    hand_sphere_links: Dict[str, Tuple[str, ...]]  # arm -> links whose spheres, at home in the tool frame, join the
+    #                                      tool link's own for the grasp drops
+    finger_joints: Dict[str, Tuple[str, ...]]  # arm -> the driven finger joints, in fingers_open's order
+    fingers_open: Tuple[float, ...]
+    fingers_closed: Tuple[float, ...]
+    head_joints: Tuple[str, str]         # yaw, pitch
+    foot_box: Tuple[float, float, float]  # the foot's box, full sizes, metres; its bottom face is the sole box
+    hip_point: Tuple[float, float, float]  # midway between the hip joints, in the frame hip_chain's last joint moves
+    #                                      (the trunk's when hip_chain is empty)
+    hip_chain: Tuple[Tuple[str, Tuple[float, float, float], Tuple[float, float, float]], ...]  # trunk-to-pelvis
+    #                                      joints: (name, origin xyz, axis)
+    hip_heights: Tuple[float, float]     # the hip point over the soles: at home, in the deepest flat-footed squat
+    sweep_volume: Dict[str, Path]        # arm -> its hand's GraspGenX description
+    pad_sweeps: Optional[Dict[str, tuple]]  # arm -> [5][S][3], the pads' points from open to closed; None: no thumb rule
+    mesh_root: Path                      # where the viewer finds the URDF's meshes
+
+    @property
+    def home_lean(self) -> Tuple[float, float]:
+        """Home's base pitch and roll, rad."""
+        return tuple(self.home[self.joint_names.index(f"base_j_{a}")] for a in ("pitch", "roll"))
+
+
+def _span(names: Tuple[str, ...], members) -> slice:
+    """The slice of ``names`` that ``members`` fill; raises unless they fill it without a gap."""
+    idx = sorted(names.index(n) for n in members)
+    if not idx or idx != list(range(idx[0], idx[0] + len(idx))):
+        raise ValueError(f"joints {sorted(members)} are not contiguous in {names}")
+    return slice(idx[0], idx[-1] + 1)
+
+
+# =============================================================================
+# The trunk and the hips
+# =============================================================================
+
+def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
+    """``[..., 4, 4]`` float64 world_from_Trunk of confs ``q`` ``[..., len(model.joint_names)]``.
+
+    The floating base's six joints (x, y, z, pitch, roll, yaw) chain ``base_link_z`` -> ``base_link_pitch``
+    (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
+    (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF
+    visualization at the planned base pose.
+    """
+    q = torch.as_tensor(q, dtype=torch.float64)
+    base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]
+    pose = torch.eye(4, dtype=torch.float64).repeat(*q.shape[:-1], 1, 1)
+    pose[..., :3, :3] = roma.euler_to_rotmat("YXZ", base[..., 3:])  # intrinsic: Ry(pitch) Rx(roll) Rz(yaw)
+    pose[..., :3, 3] = base[..., :3]
+    return pose
+
+
+def hip_height(model: RobotModel, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: the height of the point midway between the hip joints of confs ``q`` ``[..., dof]``, in metres over
+    the soles' plane. With the Trunk at (x, y, z) and R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`), it
+    is z plus the third row of R on ``model.hip_point``. Differentiable in ``q``."""
+    z, pitch, roll, yaw = (q[..., model.joint_names.index(f"base_j_{a}")] for a in ("z", "pitch", "roll", "yaw"))
+    px, py, pz = model.hip_point
+    sp, cp, sr, cr, sy, cy = pitch.sin(), pitch.cos(), roll.sin(), roll.cos(), yaw.sin(), yaw.cos()
+    return z + px * (cp * sr * sy - sp * cy) + py * (sp * sy + cp * sr * cy) + pz * cp * cr
+
+
+def hip_height_percent(model: RobotModel, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: :func:`hip_height` of ``q`` as a percentage of the way from the deepest squat (0) to upright (100)
+    (``model.hip_heights``), the hip-height scale of Sugama et al. (2020). Not clamped."""
+    upright, deepest = model.hip_heights
+    return 100.0 * (hip_height(model, q) - deepest) / (upright - deepest)
+
+
+# =============================================================================
+# The hands
+# =============================================================================
+
+def load_sweep_volume(path: Path) -> dict:
+    """A hand's GraspGenX description, as its file holds it (with its ``sha256`` and ``base_from_G``)."""
+    with open(path) as f:
+        return json.load(f)
+
+
+def tool_from_ee(model: RobotModel, device_cfg: DeviceCfg = None) -> Dict[str, torch.Tensor]:
+    """``{tool frame: G_from_tool [4, 4]}``, one per hand: ``world_from_ee = world_from_obj @ obj_from_G @
+    tool_from_ee``.
+
+    A grasp is the pose of GraspGenX's gripper frame G in the object frame. Each arm's description
+    (``model.sweep_volume[arm]``) places G in that arm's tool frame (its ``base_from_G``), so the rigid inverse of it
+    is the tool transform.
+    """
+    if device_cfg is None:
+        device_cfg = DeviceCfg()
+    out = {}
+    for arm, frame in model.tool_frames.items():
+        base_from_G = torch.tensor(load_sweep_volume(model.sweep_volume[arm])["base_from_G"], device=device_cfg.device,
+                                   dtype=torch.float32)
+        G_from_tool = torch.eye(4, device=device_cfg.device, dtype=torch.float32)
+        G_from_tool[:3, :3] = base_from_G[:3, :3].T
+        G_from_tool[:3, 3] = -base_from_G[:3, :3].T @ base_from_G[:3, 3]
+        out[frame] = G_from_tool
+    return out
+
+
+def tool_link_spheres(model: RobotModel, arm: str, device_cfg: DeviceCfg) -> torch.Tensor:
+    """``[n, 4]`` collision spheres of ``arm``'s tool link, in its frame: those the model's sphere file (its cuRobo
+    config's ``collision_spheres``, the file cuRobo loads) lists on ``model.tool_frames[arm]``; ``[0, 4]`` where it
+    lists none."""
+    if arm not in model.tool_frames:
+        raise ValueError(f"Invalid arm: {arm}")
+    sphere_file = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["collision_spheres"]
+    spheres = load_yaml(str(model.asset_root / sphere_file))["collision_spheres"].get(model.tool_frames[arm]) or []
+    return torch.tensor([[*s["center"], s["radius"]] for s in spheres], dtype=torch.float32,
+                        device=device_cfg.device).reshape(-1, 4)

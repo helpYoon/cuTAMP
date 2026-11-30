@@ -11,14 +11,14 @@ import torch
 from curobo.types import JointState
 
 if TYPE_CHECKING:
-    from cutamp.robots.t1 import T1Model
+    from cutamp.robots.model import RobotModel
 
 
 # raw_motion_plan's schema_version: a plan as planned, until stage 6's schema 4.
 RAW_SCHEMA_VERSION = "stage4-raw"
 
 
-def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "T1Model") -> Dict[str, Any]:
+def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> Dict[str, Any]:
     """A ``solve_curobo`` plan as planned (decision 9), until stage 6's schema-4 export::
 
         {
