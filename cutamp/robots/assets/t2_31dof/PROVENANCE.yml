@@ -85,3 +85,7 @@ not_copied:
 sources:
   home_pose: {from: booster_deploy 7bb1462e2ac742eba5c01659b815e2e99fbe617f, path: booster_deploy/robots/t2.py, lines: 109-116, sha1: c4b41fe65624cdc9e65221cf3c7463cedb6b9605}
   sole_box: {from: booster_assets 12a97516f57469078707afb587a5f84c1cb110d1, path: robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.xml, sha1: 9f97e49bad484496101f53eba27f230b07395839}
+  t2_xml: {from: bfm_wm 19f7588f8ba23f81ff7d5483a645daf978bba5a5, path: assets/t2/t2_description/mjcf/t2.xml, sha1: c9bb094c8f8e704ae51e33b145ff07ca09a8a03a}
+  soft_limit_factor: {from: bfm_wm 19f7588f8ba23f81ff7d5483a645daf978bba5a5, path: robot/t2.py, lines: 149}
+  motor_table: {from: bfm_wm 19f7588f8ba23f81ff7d5483a645daf978bba5a5, path: robot/t2.py, lines: 54-69}
+  joint_names: {from: bfm_wm 19f7588f8ba23f81ff7d5483a645daf978bba5a5, path: robot/t2.py, lines: 26-37}

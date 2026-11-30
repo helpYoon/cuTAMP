@@ -35,6 +35,8 @@ PREPARE = {"left_shoulder_pitch_joint": 0.2, "left_shoulder_roll_joint": -1.3, "
            "left_knee_pitch_joint": 0.23, "left_ankle_pitch_joint": -0.18,
            "right_knee_pitch_joint": 0.23, "right_ankle_pitch_joint": -0.18}
 DEPLOY = Path("~/booster_deploy/booster_deploy/robots/t2.py").expanduser()
+BFM_WM = Path("/home/yoonwoo/bfm_wm")
+WXYZ_TO_XYZW = [1, 2, 3, 0]
 # bfm_wm 19f7588 robot/t2.py lines 26-37, copied: the T2's 31 body joints in bfm_wm's order.
 T2_JOINT_NAMES = [
     "aa_head_yaw_joint", "head_pitch_joint",
@@ -110,9 +112,9 @@ def _tools_module():
     return _module("sphere_tools")
 
 
-def _kin(lock_joints=None):
-    """A cuRobo Kinematics straight from ``t2_31dof.yml``, its paths resolved against its folder; ``lock_joints``
-    replaces the file's locked joint values."""
+def _kin(lock_joints=None, tool_frames=None):
+    """A cuRobo Kinematics straight from ``t2_31dof.yml``, with the mass centre on, its paths resolved against its
+    folder; ``lock_joints`` replaces the file's locked joint values and ``tool_frames`` its tool frames."""
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg
     cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
@@ -121,7 +123,8 @@ def _kin(lock_joints=None):
         kinematics[key] = str(T2 / kinematics[key])
     if lock_joints is not None:
         kinematics["lock_joints"] = lock_joints
-    return Kinematics(KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=DeviceCfg()))
+    return Kinematics(KinematicsCfg.from_robot_yaml_file(cfg, tool_frames=tool_frames, device_cfg=DeviceCfg()),
+                      compute_com=True)
 
 
 def _link_spheres_in_trunk(kin, q, link) -> np.ndarray:
@@ -907,3 +910,136 @@ def test_home_stands_flat_on_the_floor():
     np.testing.assert_allclose(stance, soles.mean(axis=0), atol=1e-5)
     np.testing.assert_allclose(stance, block["home_mid_sole"], atol=1e-6)
     assert abs(np.linalg.norm(soles[0] - soles[1]) - 2 * block["sole_y"]) < 1e-5
+
+
+# ---- The simulator cross-check: write_mujoco_fixture.py runs once on bfm_wm's own MuJoCo and stores its view of
+# bfm_wm's t2.xml in mujoco_fixture.npz; the planner model, which reads Booster's URDF, is held to it.
+
+def _fixture():
+    return np.load(T2 / "mujoco_fixture.npz")
+
+
+def _joint_state(kin, fx):
+    """The fixture's confs in ``kin``'s joint order, ``[n, 1, dof]``: the base joints at 0 put the trunk at the world
+    origin, where MuJoCo's free joint at the identity puts it. The head, which the planner locks at 0, is 0 there."""
+    from curobo.types import JointState
+    names, fx_names, confs = list(kin.joint_names), [str(j) for j in fx["joint_names"]], fx["confs"]
+    assert not confs[:, [fx_names.index(h) for h in ("aa_head_yaw_joint", "head_pitch_joint")]].any()
+    q = np.zeros((len(confs), len(names)))
+    for i, name in enumerate(names):
+        if name in fx_names:
+            q[:, i] = confs[:, fx_names.index(name)]
+        else:
+            assert name.startswith("base_j_"), name
+    return JointState.from_position(kin.device_cfg.to_device(q).view(len(confs), 1, -1), joint_names=names)
+
+
+def _welded(fx) -> dict:
+    """``{MuJoCo body: [URDF links with mass that it holds]}``, in the fixture's body order. bfm_wm's t2.xml welds
+    each fixed link into its parent (the palm into the hand base, each touch pad into its fingertip, the logo into the
+    trunk), so a link belongs to the nearest link at or above it that the file keeps as a body."""
+    root = ET.parse(T2 / "t2_planner.urdf").getroot()
+    parent = {j.find("child").get("link"): j.find("parent").get("link") for j in root.findall("joint")}
+    held = {str(body): [] for body in fx["body_names"]}
+    for link in root.findall("link"):
+        if link.find("inertial") is not None:
+            at = link.get("name")
+            while at not in held:
+                at = parent[at]
+            held[at].append(link.get("name"))
+    return held
+
+
+def test_fixture_is_bfm_wms_t2_xml():
+    fx, source = _fixture(), _provenance()["sources"]["t2_xml"]
+    assert str(fx["t2_xml_sha1"]) == source["sha1"] == "c9bb094c8f8e704ae51e33b145ff07ca09a8a03a"
+    if (BFM_WM / source["path"]).is_file():
+        assert _sha1(BFM_WM / source["path"]) == source["sha1"]  # a changed t2.xml: write the fixture again
+    assert [str(j) for j in fx["joint_names"]] == _body_joints()
+    assert fx["confs"].shape == (22, 31) and len(fx["body_names"]) == 54 and str(fx["body_names"][0]) == "trunk"
+    urdf = {j.get("name"): j.find("limit") for j in ET.parse(T2 / "t2_planner.urdf").getroot().findall("joint")}
+    # bfm_wm's soft limits on its MJCF ranges are the planner's on the URDF's. Booster's MJCF prints each range to six
+    # digits where its URDF prints nine, so they agree to 1e-5 rad, not exactly (the largest difference is 3.9e-6).
+    for k, joint in enumerate(_body_joints()):
+        lower, upper = float(urdf[joint].get("lower")), float(urdf[joint].get("upper"))
+        mid, half = (lower + upper) / 2, (upper - lower) / 2
+        assert abs(fx["soft_lower"][k] - (mid - 0.9 * half)) < 1e-5, joint
+        assert abs(fx["soft_upper"][k] - (mid + 0.9 * half)) < 1e-5, joint
+    block = _robot_yaml()["cutamp"]
+    home = dict(zip(block["joint_order"], block["home"]))
+    np.testing.assert_allclose(fx["confs"][0], [home.get(j, 0.0) for j in _body_joints()], atol=1e-12)  # home first
+    assert not fx["confs"][1].any()                                                                       # then zero
+
+
+@needs_cuda
+def test_fk_matches_mujoco():
+    fx = _fixture()
+    bodies = [str(b) for b in fx["body_names"]]
+    kin = _kin(tool_frames=bodies)
+    assert list(kin.tool_frames) == bodies
+    poses = kin.compute_kinematics(_joint_state(kin, fx)).tool_poses
+    position = poses.position[:, 0].double().cpu().numpy()
+    assert position.shape == fx["body_pos"].shape == (22, 54, 3)
+    assert np.abs(position - fx["body_pos"]).max() < 1e-4
+    ours = Rotation.from_quat(poses.quaternion[:, 0].double().cpu().numpy().reshape(-1, 4)[:, WXYZ_TO_XYZW])
+    theirs = Rotation.from_quat(fx["body_quat"].reshape(-1, 4)[:, WXYZ_TO_XYZW])
+    assert (ours.inv() * theirs).magnitude().max() < 1e-4
+
+
+@needs_cuda
+def test_masses_and_com_match_mujoco():
+    fx = _fixture()
+    kin = _kin()
+    kp = kin.kinematics_config
+    mass = {name: float(kp.link_masses_com[i, 3]) for name, i in kp.link_name_to_idx_map.items()}
+    welded = _welded(fx)
+    for (body, links), ref in zip(welded.items(), fx["body_mass"]):
+        assert abs(sum(mass[link] for link in links) - ref) < 1e-6, body
+    counted = {link for links in welded.values() for link in links}
+    assert all(m == 0.0 for name, m in mass.items() if name not in counted)  # the extra links weigh nothing
+    assert abs(sum(mass.values()) - 42.2354) < 1e-3
+    # The largest difference is 0.72 mm, nearly all of it the two hand bases, whose mass Booster's two files place
+    # 46 mm apart (test_inertias_match_mujoco).
+    com = kin.compute_kinematics(_joint_state(kin, fx)).robot_com[..., :3].reshape(-1, 3).double().cpu().numpy()
+    assert np.abs(com - fx["com"]).max() < 1e-3
+
+
+@needs_cuda
+def test_inertias_match_mujoco():
+    """Each MuJoCo body's mass centre and inertia about it, in the body's frame, against the links welded into it:
+    their mass centres weighted by mass, and their inertias moved to the common centre by the parallel-axis rule.
+
+    The 42 bodies that are one URDF link agree, and so does the trunk with its logo. Booster's two files DISAGREE on
+    the other twelve, and the test holds the disagreement as it stood on 2026-11-29 so that a change either way shows:
+    each hand base (wrist roll link plus palm, 0.394 kg) has its mass centre 46 mm from where the URDF's two links
+    put it, and each fingertip (distal link plus touch pad, 11 or 12 g) 1.6 to 5.3 mm. The masses agree. The URDF's
+    composition follows its own joint origins, which the FK test confirms against MuJoCo's; the MJCF gives each welded
+    body one inertial with no parts, so which file is right cannot be told from the files."""
+    fx = _fixture()
+    kp = _kin().kinematics_config
+    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+
+    def link(name):
+        i = kp.link_name_to_idx_map[name]
+        x, y, z, m = kp.link_masses_com[i, :4].double().tolist()
+        ixx, iyy, izz, ixy, ixz, iyz = kp.link_inertias[i, :6].double().tolist()
+        return m, np.array([x, y, z]), np.array([[ixx, ixy, ixz], [ixy, iyy, iyz], [ixz, iyz, izz]])
+
+    for k, (body, links) in enumerate(_welded(fx).items()):
+        parts = []
+        for name in links:
+            m, centre, inertia = link(name)
+            pose = u.get_transform(name, body)  # a welded link's frame in its body's: fixed joints only
+            parts.append((m, pose[:3, :3] @ centre + pose[:3, 3], pose[:3, :3] @ inertia @ pose[:3, :3].T))
+        total = sum(m for m, _, _ in parts)
+        centre = sum(m * c for m, c, _ in parts) / total
+        whole = sum(inertia + m * ((d @ d) * np.eye(3) - np.outer(d, d))
+                    for m, c, inertia in parts for d in [c - centre])
+        apart = float(np.linalg.norm(centre - fx["body_ipos"][k]))
+        if body.endswith("_wrist_roll_link"):
+            assert links == [body, body.replace("wrist_roll_link", "base_link")] and 0.045 < apart < 0.047, (body, apart)
+        elif body.endswith("_distal_link"):
+            assert links == [body, body.replace("distal_link", "touch_link")] and 0.0015 < apart < 0.0055, (body, apart)
+        else:
+            assert apart < 1e-6, body
+            assert np.abs(whole - fx["body_inertia"][k]).max() < 1e-6, body
