@@ -1,10 +1,11 @@
-"""The T2's Revo2 hand as cuTAMP grasps with it: a whole-hand clamp, described to GraspGenX by two boxes in its
-gripper frame G (``robots/assets/t2_31dof/sweep_volume.json``, written by ``write_sweep_volume.py``)."""
+"""The T2's Revo2 hand as cuTAMP grasps with it: a whole-hand clamp, described to GraspGenX by two boxes in each
+hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, written by ``write_sweep_volume.py``)."""
 
 import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 import yaml
 
@@ -12,10 +13,19 @@ import cutamp
 from cutamp.tests.test_t2_31dof_assets import T2, _build_module, _module, _robot_yaml, _tools_module, needs_meshes
 
 T1_SWEEP = Path(cutamp.__file__).parent / "robots/assets/t1_description/graspgenx/sweep_volume.json"
+SIDES = ("left", "right")
+# Each hand's open box as measured (write_sweep_volume.py), metres: extents and offset in its own G. The probes:
+# X from the thumb pad's face to the index pad's, the nearest finger; Y across the outer edges of the pinky and index
+# pads; Z from the pinky pad's low edge to the middle pad's high one. In mm, left: X -37.21 to 33.17, Y -33.16 to
+# 32.21, Z 49.84 to 80.53; right (its Y the other way): X -37.91 to 33.17, Y -32.20 to 33.16, Z 49.86 to 80.55.
+OPEN_BOX = {
+    "left": ([0.0704, 0.0654, 0.0307], [-0.0020, -0.0005, 0.0652]),
+    "right": ([0.0711, 0.0654, 0.0307], [-0.0024, 0.0005, 0.0652]),
+}
 
 
-def _sweep() -> dict:
-    return json.loads((T2 / "sweep_volume.json").read_text())
+def _sweep(side: str) -> dict:
+    return json.loads((T2 / f"sweep_volume_{side}.json").read_text())
 
 
 def hand_spheres_cpu(side: str) -> torch.Tensor:
@@ -43,59 +53,59 @@ def _depth_in_box(spheres: np.ndarray, extents, offset) -> np.ndarray:
 
 
 @needs_meshes
-def test_stored_numbers_match_the_meshes():
-    assert _sweep() == _module("write_sweep_volume").compute()
+@pytest.mark.parametrize("side", SIDES)
+def test_stored_numbers_match_the_meshes(side):
+    assert _sweep(side) == _module("write_sweep_volume").compute(side)
 
 
 def test_g_sits_in_the_tool_frame_as_in_t1s_gripper_base():
-    assert _sweep()["base_from_G"] == [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
-    assert _sweep()["base_from_G"] == json.loads(T1_SWEEP.read_text())["base_from_G"]
-    assert "gripper_type" not in _sweep()                                    # GraspGenX's default, as for T1
+    t1 = json.loads(T1_SWEEP.read_text())
+    for side in SIDES:
+        sv = _sweep(side)
+        assert sv["base_from_G"] == t1["base_from_G"] == [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
+        # T1's fields, the half shape named by its fraction and joint values; no gripper_type (GraspGenX's default)
+        assert set(sv) == (set(t1) - {"theta_mid"}) | {"s_mid", "mid_clamp"}
+    assert _sweep("left")["sha256"] != _sweep("right")["sha256"]              # each hand its own description
 
 
-def test_open_box_is_the_open_clamp():
-    sv, build = _sweep(), _build_module()
-    g = build.grasp_frame(build.build_urdf(), "left") @ np.array(build.BASE_FROM_G, dtype=float)
-    pads = (build.pad_points(build.build_urdf(), "left", build.OPEN_CLAMP) - g[:3, 3]) @ g[:3, :3]  # origins in G
+@pytest.mark.parametrize("side", SIDES)
+def test_open_box_is_the_open_clamp(side):
+    sv, build = _sweep(side), _build_module()
+    root = build.build_urdf()
+    g = build.grasp_frame(root, side) @ np.array(build.BASE_FROM_G, dtype=float)
+    pads = (build.pad_points(root, side, build.OPEN_CLAMP) - g[:3, 3]) @ g[:3, :3]  # origins in G
     assert 0.05 < sv["extents_open"][0] < 0.0807        # wider than the 50 mm block; the faces lie inside the origins
     assert sv["extents_open"][1] > np.ptp(pads[1:, 1])  # at least the four finger pads' origins across
     assert sv["fingertip_depth"] == sv["offset_open"][2] > 0
-    # Review Focus 4, the premise of the right hand's grasp frame: the box is nearer centred across the fingers than
-    # along the closing axis, so the right frame reverses the across axis, which moves the box the less of the two.
-    assert abs(sv["offset_open"][1]) < abs(sv["offset_open"][0]), (
-        "the open box is no longer nearer centred across the fingers than along the closing axis: the right hand's "
-        "grasp frame reverses the wrong axis (build_planner_model.grasp_frame)")
-    # probes: X from the thumb pad's face (-37.21 mm) to the index pad's (33.17), the nearest finger; Y from the pinky
-    # pad's outer edge (-33.16) to the index pad's (32.21); Z from the pinky pad's low edge (49.84) to the middle's (80.53)
-    np.testing.assert_allclose(sv["extents_open"], [0.0704, 0.0654, 0.0307], atol=5e-4)
-    np.testing.assert_allclose(sv["offset_open"], [-0.0020, -0.0005, 0.0652], atol=5e-4)
+    extents, offset = OPEN_BOX[side]
+    np.testing.assert_allclose(sv["extents_open"], extents, atol=5e-4)
+    np.testing.assert_allclose(sv["offset_open"], offset, atol=5e-4)
 
 
-def test_mid_box_is_half_the_gap():
-    sv, build = _sweep(), _build_module()
+@pytest.mark.parametrize("side", SIDES)
+def test_mid_box_is_half_the_gap(side):
+    sv, build = _sweep(side), _build_module()
     assert abs(sv["extents_mid"][0] - sv["extents_open"][0] / 2) < 5e-4 and 0 < sv["s_mid"] < 1
     want = [o + sv["s_mid"] * (c - o) for o, c in zip(build.OPEN_CLAMP, build.CLOSED_CLAMP)]
     np.testing.assert_allclose(sv["mid_clamp"], want, atol=1e-12)
 
 
 @needs_meshes
-def test_right_hand_pads_fill_the_same_box():          # Review Focus 4
-    """The right hand is given the left hand's box. Its own pads, in its own G (the left's mirrored with Y reversed),
-    make the left's box with Y reversed, to Booster's ~1 mm between the hands; so its box is off the described one by
-    about twice the across offset (0.96 mm measured)."""
-    extents, offset = _module("write_sweep_volume").box("right", _build_module().OPEN_CLAMP)
-    sv = _sweep()
-    assert np.abs(np.subtract(extents, sv["extents_open"])).max() < 0.002
-    assert np.abs(np.subtract(offset, np.multiply(sv["offset_open"], [1, -1, 1]))).max() < 0.002
-    assert np.abs(np.subtract(offset, sv["offset_open"])).max() < 0.0015
+@pytest.mark.parametrize("side", SIDES)
+def test_each_hands_pads_fill_its_own_boxes(side):     # Review Focus 4
+    """Each hand is described by its own pads in its own G: its open box at the open clamp and its half-open box at
+    its own half shape."""
+    box, sv = _module("write_sweep_volume").box, _sweep(side)
+    assert box(side, _build_module().OPEN_CLAMP) == (sv["extents_open"], sv["offset_open"])
+    assert box(side, sv["mid_clamp"]) == (sv["extents_mid"], sv["offset_mid"])
 
 
-def test_open_clamp_spheres_leave_the_box_free():
-    sv, tools = _sweep(), _tools_module()
+@pytest.mark.parametrize("side", SIDES)
+def test_open_clamp_spheres_leave_the_box_free(side):
+    sv, tools = _sweep(side), _tools_module()
     g_from_tool = np.linalg.inv(np.array(sv["base_from_G"], dtype=float))   # a rotation about the tool's origin
-    for side in ("left", "right"):
-        spheres = hand_spheres_cpu(side).double().numpy()
-        in_g = np.column_stack([spheres[:, :3] @ g_from_tool[:3, :3].T, spheres[:, 3]])
-        assert len(spheres) == 26
-        depth = _depth_in_box(in_g, sv["extents_open"], sv["offset_open"])
-        assert depth.max() <= tools.PAD_LIMIT, (side, depth.max())
+    spheres = hand_spheres_cpu(side).double().numpy()
+    in_g = np.column_stack([spheres[:, :3] @ g_from_tool[:3, :3].T, spheres[:, 3]])
+    assert len(spheres) == 26
+    depth = _depth_in_box(in_g, sv["extents_open"], sv["offset_open"])
+    assert depth.max() <= tools.PAD_LIMIT, depth.max()

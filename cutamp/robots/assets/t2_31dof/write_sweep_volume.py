@@ -1,13 +1,15 @@
-"""The T2 clamp's GraspGenX swept-volume numbers, computed from the Revo2 hand's touch pad meshes: ``sweep_volume.json``.
+"""The T2 clamp's GraspGenX swept-volume numbers, one description per hand, computed from that hand's touch pad
+meshes: ``sweep_volume_left.json`` and ``sweep_volume_right.json``.
 
 GraspGenX conditions on two boxes in its gripper frame G, the clamp open and half-open, plus a fingertip depth, as
 for T1's gripper (``cutamp/scripts/graspgenx_sweep_volume.py``). G is each hand's tool frame by ``BASE_FROM_G``
-(``build_planner_model.grasp_frame``): X_G closes, Z_G approaches. Each box spans, in G, the five ``*_touch_link``
-meshes: X from the thumb pad's face toward the fingers to the nearest finger pad's face toward the thumb, Y the four
-finger pads' whole extent (the design's width: as wide as the four fingers), Z all five pads' whole extent. T1's rule,
-whose pads are alike, takes their common Y and Z extent instead. The numbers are the left hand's, and they describe
-both hands: the right's G is the left's mirrored with Y reversed, so its own box differs by about twice the left
-box's Y offset.
+(``build_planner_model.grasp_frame``): X_G closes from the thumb toward the fingers, Z_G approaches. Each box spans,
+in G, the five ``*_touch_link`` meshes: X from the thumb pad's face toward the fingers to the nearest finger pad's
+face toward the thumb, Y the four finger pads' whole extent (the design's width: as wide as the four fingers), Z all
+five pads' whole extent. T1's rule, whose pads are alike, takes their common Y and Z extent instead.
+
+Each hand gets its own description: the right's G is the left's mirrored with Y reversed, and the left hand's boxes
+are off-centre across the fingers by different amounts open and half-open, so they do not fit the right hand.
 
 Needs Booster's meshes (``sphere_tools.MESHES``). Run with cuTAMP's python: ``python write_sweep_volume.py``.
 """
@@ -26,7 +28,11 @@ _spec = importlib.util.spec_from_file_location("sphere_tools", HERE / "sphere_to
 tools = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tools)
 build = tools.build
-OUT = HERE / "sweep_volume.json"
+
+
+def out_path(side: str) -> Path:
+    """Where ``side``'s description is written."""
+    return HERE / f"sweep_volume_{side}.json"
 
 
 def _pad_vertices(side: str, shape: tuple) -> list:
@@ -65,15 +71,15 @@ def _shape(s: float) -> list:
     return [o + s * (c - o) for o, c in zip(build.OPEN_CLAMP, build.CLOSED_CLAMP)]
 
 
-def compute() -> dict:
-    """The sweep volume, as T1's: the open box (``OPEN_CLAMP``), the half-open box at ``s_mid``, where the box's X
-    extent is half the open one (rounded to 4 places as T1's ``theta_mid``), with its six joint values ``mid_clamp``;
-    the fingertip depth, the open box's centre along the approach (T1's rule); ``base_from_G``; and the sha256 of the
-    GraspGenX numbers, as T1's."""
-    extents_open, offset_open = box("left", build.OPEN_CLAMP)
-    s_mid = round(brentq(lambda s: box("left", _shape(s))[0][0] - extents_open[0] / 2, 0.0, 1.0), 4)
+def compute(side: str) -> dict:
+    """``side``'s sweep volume, as T1's, from its own pads: the open box (``OPEN_CLAMP``), the half-open box at
+    ``s_mid``, where the box's X extent is half the open one (rounded to 4 places as T1's ``theta_mid``), with its
+    six joint values ``mid_clamp``; the fingertip depth, the open box's centre along the approach (T1's rule);
+    ``base_from_G``; and the sha256 of the GraspGenX numbers, as T1's."""
+    extents_open, offset_open = box(side, build.OPEN_CLAMP)
+    s_mid = round(brentq(lambda s: box(side, _shape(s))[0][0] - extents_open[0] / 2, 0.0, 1.0), 4)
     mid_clamp = _shape(s_mid)
-    extents_mid, offset_mid = box("left", mid_clamp)
+    extents_mid, offset_mid = box(side, mid_clamp)
     nums = {
         "extents_open": extents_open, "offset_open": offset_open,
         "extents_mid": extents_mid, "offset_mid": offset_mid,
@@ -89,15 +95,19 @@ def mm(values) -> str:
 
 
 def main() -> None:
-    sv = compute()
-    OUT.write_text(json.dumps(sv, indent=2) + "\n")
-    print(f"wrote {OUT}")
-    print(f"open box: extents {mm(sv['extents_open'])} mm, offset {mm(sv['offset_open'])} mm")
-    print(f"s_mid {sv['s_mid']}: mid_clamp {[round(v, 4) for v in sv['mid_clamp']]}, "
-          f"extents {mm(sv['extents_mid'])} mm, offset {mm(sv['offset_mid'])} mm")
-    extents, offset = box("right", build.OPEN_CLAMP)
-    print(f"right hand's own open box less this one, which it is described by: extents "
-          f"{mm(np.subtract(extents, sv['extents_open']))} mm, offset {mm(np.subtract(offset, sv['offset_open']))} mm")
+    described = {}
+    for side in build.SIDES:
+        described[side] = sv = compute(side)
+        out_path(side).write_text(json.dumps(sv, indent=2) + "\n")
+        print(f"wrote {out_path(side)}")
+        print(f"  open box: extents {mm(sv['extents_open'])} mm, offset {mm(sv['offset_open'])} mm")
+        print(f"  s_mid {sv['s_mid']}, mid_clamp {[round(v, 4) for v in sv['mid_clamp']]}: half-open box: extents "
+              f"{mm(sv['extents_mid'])} mm, offset {mm(sv['offset_mid'])} mm")
+    left, right = described["left"], described["right"]
+    for name, label in (("open", "open"), ("mid", "half-open")):
+        print(f"right less left, {label} box: extents "
+              f"{mm(np.subtract(right[f'extents_{name}'], left[f'extents_{name}']))} mm, offset "
+              f"{mm(np.subtract(right[f'offset_{name}'], left[f'offset_{name}']))} mm")
 
 
 if __name__ == "__main__":

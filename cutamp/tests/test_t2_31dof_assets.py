@@ -405,10 +405,14 @@ def test_right_grasp_frame_is_the_lefts_mirror():
     for side in build.SIDES:
         tool = build.grasp_frame(root, side)
         in_tool[side] = (build.pad_points(root, side, build.OPEN_CLAMP) - tool[:3, 3]) @ tool[:3, :3]
-    thumb, fingers = in_tool["right"][0], in_tool["right"][1:].mean(0)
-    assert (fingers - thumb)[1] / np.linalg.norm(fingers - thumb) > 0.999         # +y closes on the right hand too
     # the right hand's own pads sit where the left's do, the across axis turned back (Booster's hands differ by ~1 mm)
-    assert np.abs(in_tool["right"] * [1.0, 1.0, -1.0] - in_tool["left"]).max() < 0.002
+    tol = 0.002
+    assert np.abs(in_tool["right"] * [1.0, 1.0, -1.0] - in_tool["left"]).max() < tol
+    # +y closes on the right hand too. The left's thumb-to-fingers line is its +y (grasp_frame); the match above moves
+    # each coordinate of the right's by under 2 tol, so the right's lies within this cosine of +y.
+    line = {side: pads[1:].mean(0) - pads[0] for side, pads in in_tool.items()}
+    along = np.linalg.norm(line["left"]) - 2 * tol
+    assert line["right"][1] / np.linalg.norm(line["right"]) > along / np.hypot(along, 2 * tol * np.sqrt(2))
 
 
 @needs_meshes
