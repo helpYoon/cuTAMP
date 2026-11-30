@@ -1,18 +1,23 @@
-"""Derive cuTAMP's collision model of the Booster T2 from the pinned copy of Booster's URDF (PROVENANCE.yml).
+"""Derive cuTAMP's planner model of the Booster T2 from the pinned copy of Booster's URDF (PROVENANCE.yml).
 
 Writes into ``--out`` (default: this folder), byte for byte the same each run, on the CPU and without the meshes:
 
-- ``t2_planner.urdf``: ``urdf/T2_31dof_Revo2Hand.urdf`` with bfm_wm's ankle pitch range.
+- ``t2_planner.urdf``: ``urdf/T2_31dof_Revo2Hand.urdf`` with bfm_wm's ankle pitch range and a ``world`` link the trunk
+  is fixed to.
 - ``t2_31dof_spheres.yml``: the hand-kept spheres of ``t2_spheres_source.yml`` (midline and left links), with each
   left link's spheres mirrored onto its right link.
-- ``t2_31dof.yml``: the cuRobo robot config of the collision model, on a fixed trunk, with paths relative to its
-  folder and a ``cutamp:`` block (why each link pair is skipped in self-collision) that cuRobo never reads. It has no
-  cspace, base, limits or sole frames yet.
+- ``t2_31dof.yml``: the cuRobo robot config, with paths relative to its folder: six base joints that float the trunk,
+  limited by the legs' reach (``base_limits``); bfm_wm's soft joint limits; Booster's speed and torque limits, as the
+  URDF has them; a sole frame under each foot and a stance frame between them; Booster's prepare pose as home, both
+  soles flat on z = 0; and a ``cutamp:`` block (joint order, home, sole box, sole spacing, home mid-sole, and why each
+  link pair is skipped in self-collision) that cuRobo never reads.
 
-Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``.
+Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes about 11 s, nearly
+all of it the legs' reach.
 """
 
 import argparse
+import functools
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -44,6 +49,10 @@ FOOT = "ankle_roll_link"
 LINKS = [*MIDLINE, *(f"{s}_{n}" for s in SIDES for n in (*ARM, *HAND)), *(f"{s}_{n}" for s in SIDES for n in LEG),
          *(f"{s}_{FOOT}" for s in SIDES)]
 HELD = [f"attached_object_{s}" for s in SIDES]  # each fixed to its palm, {side}_base_link
+# Links with mass that hold no spheres: the logo on the trunk and each fingertip's touch pad, 21 g in all. cuRobo keeps
+# only tool frames, collision links and the parents of extra links, and drops every other link with its mass, so
+# these are collision links too, listed last, each with no spheres.
+MASS_ONLY = ["logo", *(f"{s}_{f}_touch_link" for s in SIDES for f in ("thumb", "index", "middle", "ring", "pinky"))]
 HELD_OBJECT_SPHERES = 6  # each held-object link's sphere slots, as on T1
 
 # The head, and each finger's driving joints at bfm_wm's welded-open hand; the URDF's mimic tags move the rest.
@@ -58,7 +67,16 @@ LOCK_JOINTS = {
 BASE = (("x", "X_PRISM"), ("y", "Y_PRISM"), ("z", "Z_PRISM"), ("pitch", "Y_ROT"), ("roll", "X_ROT"), ("yaw", "Z_ROT"))
 BASE_JOINTS = [f"base_j_{n}" for n, _ in BASE]
 WAIST_JOINTS = ("waist_pitch_joint", "waist_roll_joint", "waist_yaw_joint")
+ARM_JOINTS = ("shoulder_pitch", "shoulder_roll", "elbow_pitch", "elbow_yaw", "wrist_pitch", "wrist_yaw", "wrist_roll")
 LEG_JOINTS = ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")  # f"{side}_{name}_joint"
+# The cspace's joints in cuRobo's own order for TOOL_FRAMES and the collision links below: the base, each arm (its
+# palm is a tool frame), then the joints the collision links first need, in their order: the waist, each leg down to
+# its ankle pitch, and the two ankle rolls (the feet come last in LINKS). The head and fingers are locked and not
+# among them. cuRobo adds position_limit_clip after putting the cspace in this order and never reorders the clip
+# itself, so the file must list it so already; test_joint_order_is_curobos holds the list to what cuRobo builds.
+JOINT_ORDER = [*BASE_JOINTS, *(f"{s}_{n}_joint" for s in SIDES for n in ARM_JOINTS), *WAIST_JOINTS,
+               *(f"{s}_{n}_joint" for s in SIDES for n in LEG_JOINTS[:-1]),
+               *(f"{s}_{LEG_JOINTS[-1]}_joint" for s in SIDES)]
 
 # Home: Booster's "prepare" pose, which its deploy code stands the T2 in before a policy starts (booster_deploy
 # 7bb1462, booster_deploy/robots/t2.py lines 109-116, prepare_state.joint_pos); a joint not listed is at 0. It leaves
@@ -78,6 +96,7 @@ HOME_POSE = {
 SOLE_OFFSET = (0.042485, 0.0, -0.032506)
 SOLE_BOX = (0.21582, 0.081772)
 SOLE_FRAMES = ("left_sole_link", "right_sole_link")
+TOOL_FRAMES = ["left_base_link", "right_base_link", *SOLE_FRAMES, "stance"]  # the palms, the soles, the stance: T1's five
 
 SOFT_LIMIT_FACTOR = 0.9  # bfm_wm 19f7588 robot/t2.py line 149, soft_joint_pos_limit_factor: the planner's joint ranges
 # The base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach (base_limits),
@@ -90,14 +109,27 @@ LEG_GRID = 5
 REFINE_STARTS = 8
 BASE_MARGIN = 0.01  # m
 ROLL_MARGIN = 0.1  # rad
+# cuRobo's trajectory pacing, T1's values carried over (t1_29dof/build_planner_model.py says how they came about):
+# trajopt times each segment against them. They are not robot limits, and they are not checked on the T2: nothing
+# plans on it yet.
+TRAJOPT_MAX_ACCELERATION = 15.0  # rad/s^2 (m/s^2 on the base's x, y, z)
+TRAJOPT_MAX_JERK = 100.0  # rad/s^3
+BASE_VELOCITY_LIMIT = 2.0  # rad/s, m/s: each of the six virtual base joints
 
 HEADER = "# Generated by build_planner_model.py from the pinned copy of Booster's T2 (PROVENANCE.yml). Do not edit.\n"
 ROBOT_HEADER = HEADER + (
-    "# cuRobo robot config of the T2's collision model, on a fixed trunk; paths are relative to this folder. Every\n"
-    "# link that can hold spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain.\n"
-    "# cutamp.skip_reasons says why each pair of self_collision_ignore is skipped: joint (a link and the nearest\n"
-    "# sphere-holding link above it), hand (two links of one hand), held (a held object and the hand holding it), or\n"
-    "# the hand-kept reason from t2_spheres_source.yml. cuRobo never reads the cutamp: block.\n")
+    "# cuRobo robot config of the T2's planner model; paths are relative to this folder. The six base joints float the\n"
+    "# trunk; their limits are the legs' reach, never a bound of their own. The cspace lists cuRobo's own joint order\n"
+    "# for these tool frames and collision links, because cuRobo adds position_limit_clip (bfm_wm's soft limits) after\n"
+    "# reordering the cspace and never reorders the clip itself. Speed and torque limits are the URDF's (Booster's\n"
+    "# motor table); cuRobo applies velocity_scale twice, so read velocity limits from cuRobo, not from this file.\n"
+    "# max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings, carried over from\n"
+    "# T1: not robot limits, and not checked on the T2. Every link that can hold spheres is a collision link, with or\n"
+    "# without spheres, so its joints stay in cuRobo's chain; so is every other link with mass, because cuRobo drops\n"
+    "# the mass of a link it does not keep. cutamp.skip_reasons says why each pair of self_collision_ignore is skipped:\n"
+    "# joint (a link and the nearest sphere-holding link above it), hand (two links of one hand), held (a held object\n"
+    "# and the hand holding it), or the hand-kept reason from t2_spheres_source.yml. cuRobo never reads the cutamp:\n"
+    "# block.\n")
 
 
 def _floats(text: str) -> list:
@@ -380,26 +412,67 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
     return dict(sorted(skip.items()))
 
 
-def _kinematics(spheres: dict, skip: dict) -> dict:
-    """The robot config's kinematics."""
-    after_hands = LINKS.index(f"right_{HAND[-1]}") + 1
-    collision_links = [*LINKS[:after_hands], *HELD, *LINKS[after_hands:]]
-    ignore = {link: sorted({b if a == link else a for a, b in skip if link in (a, b)}) for link in collision_links}
+@functools.lru_cache(maxsize=None)
+def _stance() -> tuple:
+    """``home()``'s three values and ``base_limits`` of the two legs' reach, checked: a ValueError names a joint whose
+    home lies outside its soft range, or a base coordinate outside its limits. Worked out once a process: the reach
+    takes about 11 s, and none of it depends on the spheres (the sphere editor's save runs ``main`` each time)."""
+    root = build_urdf()
+    pose, mid_sole, sole_y = home(root)
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    for name, value in pose.items():
+        if name not in BASE_JOINTS:
+            lower, upper = soft_limits(joints[name])
+            if not lower <= value <= upper:
+                raise ValueError(f"{name}: its home, {value}, is outside its soft range [{lower:.4f}, {upper:.4f}]")
+    limits = base_limits([leg_reach(root, pose, side) for side in SIDES])
+    for n, (lower, upper) in limits.items():
+        if not lower <= pose[f"base_j_{n}"] <= upper:
+            raise ValueError(f"base_j_{n}: its home, {pose[f'base_j_{n}']}, is outside the legs' reach [{lower}, {upper}]")
+    return pose, mid_sole, sole_y, limits
+
+
+def _extra_links(mid_sole: list, limits: dict) -> dict:
+    """The YAML's extra links, every one massless: the base chain, the sole frames, the held-object links and
+    stance."""
     identity = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    extra, parent = {}, "world"
+    for i, (n, joint_type) in enumerate(BASE):
+        link = {"parent_link_name": parent}
+        if i == len(BASE) - 1:
+            link["child_link_name"] = "trunk"
+        link.update(link_name=f"base_link_{n}", joint_name=f"base_j_{n}", joint_type=joint_type,
+                    fixed_transform=list(identity), joint_limits=list(limits[n]),
+                    joint_velocity_limits=[-BASE_VELOCITY_LIMIT, BASE_VELOCITY_LIMIT], link_mass=0.0)
+        extra[f"base_link_{n}"] = link
+        parent = f"base_link_{n}"
+    for side, sole in zip(SIDES, SOLE_FRAMES):
+        extra[sole] = {"parent_link_name": f"{side}_{FOOT}", "link_name": sole, "joint_name": f"{sole}_joint",
+                       "joint_type": "FIXED", "fixed_transform": [*SOLE_OFFSET, 1.0, 0.0, 0.0, 0.0], "link_mass": 0.0}
+    for held, side in zip(HELD, SIDES):
+        extra[held] = {"parent_link_name": f"{side}_base_link", "link_name": held, "joint_name": f"attach_joint_{side}",
+                       "joint_type": "FIXED", "fixed_transform": list(identity), "link_mass": 0.0}
+    extra["stance"] = {"parent_link_name": "world", "link_name": "stance", "joint_name": "stance_joint",
+                       "joint_type": "FIXED", "fixed_transform": [*mid_sole, 1.0, 0.0, 0.0, 0.0], "link_mass": 0.0}
+    return extra
+
+
+def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict) -> dict:
+    """The robot config's kinematics, except its cspace."""
+    after_hands = LINKS.index(f"right_{HAND[-1]}") + 1
+    collision_links = [*LINKS[:after_hands], *HELD, *LINKS[after_hands:], *MASS_ONLY]
+    ignore = {link: sorted({b if a == link else a for a, b in skip if link in (a, b)}) for link in collision_links}
     return {
         "asset_root_path": "",  # cuRobo then takes the URDF's folder, this one
         "urdf_path": PLANNER_URDF,
-        "base_link": "trunk",
-        "tool_frames": [f"{s}_base_link" for s in SIDES],
+        "base_link": "world",
+        "tool_frames": list(TOOL_FRAMES),
         "grasp_contact_link_names": [*(f"{s}_{n}" for s in SIDES for n in HAND), *HELD],
         "collision_link_names": collision_links,
         "collision_spheres": SPHERES_YML,
         "collision_sphere_buffer": {},
         "extra_collision_spheres": dict.fromkeys(HELD, HELD_OBJECT_SPHERES),
-        "extra_links": {
-            held: {"parent_link_name": f"{side}_base_link", "link_name": held, "joint_name": f"attach_joint_{side}",
-                   "joint_type": "FIXED", "fixed_transform": list(identity), "link_mass": 0.0}
-            for held, side in zip(HELD, SIDES)},
+        "extra_links": _extra_links(mid_sole, limits),
         "lock_joints": dict(LOCK_JOINTS),
         "self_collision_buffer": {},
         "self_collision_ignore": {link: others for link, others in ignore.items() if others},
@@ -428,12 +501,32 @@ def main(argv=None) -> None:
     source = yaml.safe_load(args.source.read_text()) or {}
     spheres = mirror_spheres(source.get("collision_spheres") or {}, root)
     skip = skip_list(root, spheres, source.get("self_collision_extra_ignore") or [])
+    pose, mid_sole, sole_y, limits = _stance()  # raises before anything is written
+
+    kinematics = _kinematics(spheres, skip, mid_sole, limits)
+    half = {j.get("name"): (float(j.find("limit").get("upper")) - float(j.find("limit").get("lower"))) / 2
+            for j in root.findall("joint") if j.get("name") in JOINT_ORDER}
+    kinematics["cspace"] = {
+        "joint_names": list(JOINT_ORDER),
+        "default_joint_position": [pose[j] for j in JOINT_ORDER],
+        "cspace_distance_weight": [1.0] * len(JOINT_ORDER),
+        "null_space_weight": [1.0] * len(JOINT_ORDER),
+        "velocity_scale": [1.0] * len(JOINT_ORDER),
+        # the soft limits: cuRobo takes this much off each end of a joint's URDF range; the base keeps its own
+        "position_limit_clip": [0.0 if j in BASE_JOINTS else half[j] - SOFT_LIMIT_FACTOR * half[j] for j in JOINT_ORDER],
+        "max_acceleration": TRAJOPT_MAX_ACCELERATION,
+        "max_jerk": TRAJOPT_MAX_JERK,
+    }
+    config = {
+        "robot_cfg": {"kinematics": kinematics},
+        "cutamp": {"joint_order": list(JOINT_ORDER), "home": [pose[j] for j in JOINT_ORDER], "sole_box": list(SOLE_BOX),
+                   "sole_y": sole_y, "home_mid_sole": list(mid_sole),
+                   "skip_reasons": {f"{a}|{b}": reason for (a, b), reason in skip.items()}},
+    }
 
     ET.indent(root, space="  ")
     (out / PLANNER_URDF).write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n")
-    (out / SPHERES_YML).write_text(HEADER + _dump({"collision_spheres": spheres}))
-    config = {"robot_cfg": {"kinematics": _kinematics(spheres, skip)},
-              "cutamp": {"skip_reasons": {f"{a}|{b}": reason for (a, b), reason in skip.items()}}}
+    (out / SPHERES_YML).write_text(HEADER + _dump({"collision_spheres": {**spheres, **{n: [] for n in MASS_ONLY}}}))
     (out / ROBOT_YML).write_text(ROBOT_HEADER + _dump(config))
 
 

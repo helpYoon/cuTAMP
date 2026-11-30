@@ -75,6 +75,36 @@ def _body_joints() -> list:
     return list(T2_JOINT_NAMES)
 
 
+def _robot_yaml() -> dict:
+    return yaml.safe_load((T2 / "t2_31dof.yml").read_text())
+
+
+# bfm_wm 19f7588 robot/t2.py lines 54-69, copied: Booster's T2 motors (effort [N m], top speed [rpm]), the
+# linkage-driven waist and ankles as ratios of a B6025 (effort then speed, each pitch then roll), and each joint's
+# motor (side and "_joint" dropped).
+MOTORS = {"B4522": (22.0, 177), "B6030": (74.0, 224), "B6025": (60.0, 227), "B7629": (135.0, 200)}
+PARALLEL = {"waist": ((2.3, 2.4), (0.5, 0.4)), "ankle": ((2.2, 1.2), (0.7, 1.0))}
+JOINT_MOTOR = {
+    "aa_head_yaw": "B4522", "head_pitch": "B4522",
+    "shoulder_pitch": "B6030", "shoulder_roll": "B6025", "elbow_pitch": "B6025", "elbow_yaw": "B6025",
+    "wrist_pitch": "B4522", "wrist_yaw": "B4522", "wrist_roll": "B4522",
+    "waist_pitch": ("waist", 0), "waist_roll": ("waist", 1), "waist_yaw": "B7629",
+    "hip_pitch": "B7629", "hip_roll": "B7629", "hip_yaw": "B7629", "knee_pitch": "B7629",
+    "ankle_pitch": ("ankle", 0), "ankle_roll": ("ankle", 1),
+}
+
+
+def _motor(joint: str) -> tuple[float, float]:
+    """A body joint's effort [N m] and top speed [rad/s] by bfm_wm's motor table."""
+    motor = JOINT_MOTOR[joint.removeprefix("left_").removeprefix("right_").removesuffix("_joint")]
+    rpm = 2 * math.pi / 60
+    if isinstance(motor, str):
+        effort, speed = MOTORS[motor]
+        return effort, speed * rpm
+    (efforts, speeds), i = PARALLEL[motor[0]], motor[1]
+    return efforts[i] * MOTORS["B6025"][0], speeds[i] * MOTORS["B6025"][1] * rpm
+
+
 def _tools_module():
     """``sphere_tools.py``: the meshes, the coverage measures and the fitting commands."""
     return _module("sphere_tools")
@@ -248,7 +278,14 @@ def test_bad_skip_entries_raise(extra):
 
 def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
-    run = subprocess.run([sys.executable, "-B", str(T2 / "build_planner_model.py"), "--out", str(tmp_path)],
+    code = ("import importlib.util as u, sys\n"
+            "spec = u.spec_from_file_location('build_planner_model', sys.argv[1])\n"
+            "build = u.module_from_spec(spec)\n"
+            "spec.loader.exec_module(build)\n"
+            "build.main(['--out', sys.argv[2]])\n"
+            "loaded = sorted({'torch', 'curobo'} & set(sys.modules))\n"
+            "assert not loaded, loaded  # the sphere editor's save runs this: no GPU library\n")
+    run = subprocess.run([sys.executable, "-B", "-c", code, str(T2 / "build_planner_model.py"), str(tmp_path)],
                          capture_output=True, text=True, env=env)
     assert run.returncode == 0, run.stderr
     for name in ("t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml"):
@@ -259,15 +296,38 @@ def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
 
 def test_robot_file_lists():
     build = _build_module()
-    kin = yaml.safe_load((T2 / "t2_31dof.yml").read_text())["robot_cfg"]["kinematics"]
+    cfg = _robot_yaml()
+    kin = cfg["robot_cfg"]["kinematics"]
     spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
-    assert kin["base_link"] == "trunk" and kin["tool_frames"] == ["left_base_link", "right_base_link"]
+    assert kin["base_link"] == "world"
+    assert kin["tool_frames"] == build.TOOL_FRAMES == ["left_base_link", "right_base_link", "left_sole_link",
+                                                       "right_sole_link", "stance"]
     assert kin["lock_joints"] == build.LOCK_JOINTS and len(build.LOCK_JOINTS) == 14
     assert kin["extra_collision_spheres"] == {"attached_object_left": 6, "attached_object_right": 6}
     assert kin["collision_sphere_buffer"] == {} and kin["self_collision_buffer"] == {}
     held = ["attached_object_left", "attached_object_right"]
-    assert [n for n in kin["collision_link_names"] if n not in held] == list(spheres) == build.LINKS
-    assert kin["collision_link_names"][-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last
+    assert [n for n in kin["collision_link_names"] if n not in held] == list(spheres) == [*build.LINKS, *build.MASS_ONLY]
+    assert all(spheres[n] == [] for n in build.MASS_ONLY) and len(build.MASS_ONLY) == 11
+    bodies = [n for n in kin["collision_link_names"] if n not in build.MASS_ONLY]
+    assert bodies[-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last of the sphere-holding links
+    extra = kin["extra_links"]
+    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *held, "stance"]
+    assert all(link["link_mass"] == 0.0 for link in extra.values())
+    base = [extra[f"base_link_{n}"] for n, _ in build.BASE]
+    assert [link["joint_name"] for link in base] == build.BASE_JOINTS
+    assert [link["joint_type"] for link in base] == ["X_PRISM", "Y_PRISM", "Z_PRISM", "Y_ROT", "X_ROT", "Z_ROT"]
+    assert [link["parent_link_name"] for link in base] == ["world", *(f"base_link_{n}" for n, _ in build.BASE[:-1])]
+    assert base[-1]["child_link_name"] == "trunk" and all("child_link_name" not in link for link in base[:-1])
+    assert all(link["joint_velocity_limits"] == [-2.0, 2.0] for link in base)   # cuRobo's pacing, not a robot limit
+    for side, frame in zip(build.SIDES, build.SOLE_FRAMES):
+        assert extra[frame]["parent_link_name"] == f"{side}_ankle_roll_link" and extra[frame]["joint_type"] == "FIXED"
+        assert extra[frame]["fixed_transform"] == [0.042485, 0.0, -0.032506, 1.0, 0.0, 0.0, 0.0]
+    assert extra["stance"]["parent_link_name"] == "world"
+    assert extra["stance"]["fixed_transform"] == [*cfg["cutamp"]["home_mid_sole"], 1.0, 0.0, 0.0, 0.0]
+    cspace = kin["cspace"]
+    assert cspace["max_acceleration"] == 15.0 and cspace["max_jerk"] == 100.0             # T1's pacing, as is
+    assert cspace["velocity_scale"] == cspace["cspace_distance_weight"] == cspace["null_space_weight"] == [1.0] * 35
+    assert cfg["cutamp"]["sole_box"] == [0.21582, 0.081772] and abs(cfg["cutamp"]["sole_y"] - 0.099997) < 1e-6
     assert kin["collision_link_names"].index("attached_object_left") == kin["collision_link_names"].index(
         "right_pinky_distal_link") + 1                                                            # after the hands
 
@@ -580,7 +640,7 @@ def test_spheres_follow_a_locked_curl():
 def test_right_is_the_left_mirrored_and_the_count_is_recorded():
     build = _build_module()
     source = yaml.safe_load((T2 / "t2_spheres_source.yml").read_text())["collision_spheres"]
-    spheres = _spheres()
+    spheres = {link: rows for link, rows in _spheres().items() if link not in build.MASS_ONLY}
     assert spheres == build.mirror_spheres(source, build.build_urdf())
     assert not any(k.startswith("right_") for k in source)
     assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total, written here
@@ -690,6 +750,9 @@ def test_base_limits_are_the_legs_reach():
     for n in "xyz":  # the overlap of the two legs, 10 mm wider, rounded out to the millimetre
         lo, hi = max(r[n][0] for r in reach), min(r[n][1] for r in reach)
         assert box[n] == (math.floor((lo - 0.01) * 1000) / 1000, math.ceil((hi + 0.01) * 1000) / 1000)
+    assert {n: box[n] for n in "xyz"} == {"x": (-0.776, 0.689), "y": (-0.429, 0.429), "z": (-0.268, 1.031)}
+    extra = _robot_yaml()["robot_cfg"]["kinematics"]["extra_links"]
+    assert {n: tuple(extra[f"base_link_{n}"]["joint_limits"]) for n in box} == box  # the robot file holds them
 
     # The refined extremes are at least as far as 100,000 random poses of each leg reach.
     joints = {j.get("name"): j for j in root.findall("joint")}
@@ -730,3 +793,117 @@ def test_base_limits_are_the_legs_reach():
         pitch, roll, yaw = Rotation.from_matrix(trunk[:3, :3]).as_euler("YXZ")
         base = dict(zip("xyz", trunk[:3, 3]), pitch=pitch, roll=roll, yaw=yaw)
         assert all(box[n][0] <= v <= box[n][1] for n, v in base.items()), (q, base)
+
+
+def test_urdf_speed_and_torque_are_the_motor_table():
+    """Booster's URDF already holds bfm_wm's motor table on all 31 body joints, the linkage-driven waist and ankles
+    included, so the planner needs no cap of its own (T1 needed one on ankle pitch)."""
+    limits = {j.get("name"): j.find("limit") for j in ET.parse(T2 / "t2_planner.urdf").getroot().findall("joint")}
+    for joint in _body_joints():
+        effort, speed = _motor(joint)
+        assert abs(float(limits[joint].get("effort")) - effort) < 1e-6, joint
+        assert abs(float(limits[joint].get("velocity")) - speed) < 1e-6, joint
+
+
+def test_every_link_with_mass_is_kept():
+    """cuRobo keeps only tool frames, collision links and the parents of extra links, and drops every other link's
+    mass. The logo and the ten fingertip touch pads (21 g) hold no spheres, so they are listed as collision links."""
+    build = _build_module()
+    kin = _robot_yaml()["robot_cfg"]["kinematics"]
+    root = ET.parse(T2 / "t2_planner.urdf").getroot()
+    heavy = {link.get("name") for link in root.findall("link") if link.find("inertial") is not None}
+    assert heavy <= set(kin["collision_link_names"])
+    assert kin["collision_link_names"][-11:] == build.MASS_ONLY
+    assert build.MASS_ONLY[0] == "logo" and all(name.endswith("_touch_link") for name in build.MASS_ONLY[1:])
+
+
+@pytest.mark.parametrize("joint,value", [("knee_pitch_joint", 0.1), ("ankle_pitch_joint", -0.62)])
+def test_a_home_outside_its_limits_is_refused(tmp_path, monkeypatch, joint, value):
+    """The knee's soft range starts at 0.1292 rad and the ankle pitch's at -0.5969."""
+    build = _build_module()
+    other = {"knee_pitch_joint": "ankle_pitch_joint", "ankle_pitch_joint": "knee_pitch_joint"}[joint]
+    total = build.HOME_POSE["left_knee_pitch_joint"] + build.HOME_POSE["left_ankle_pitch_joint"]
+    pose = dict(build.HOME_POSE)
+    for side in build.SIDES:  # keep the feet's pitch against the trunk, so the soles can still lie flat
+        pose[f"{side}_{joint}"], pose[f"{side}_{other}"] = value, total - value
+    monkeypatch.setattr(build, "HOME_POSE", pose)
+    with pytest.raises(ValueError, match=f"left_{joint}"):
+        build.main(["--out", str(tmp_path)])
+    assert not list(tmp_path.iterdir())  # nothing half-written
+
+
+@needs_cuda
+def test_joint_order_is_curobos():
+    """cuRobo orders the cspace by walking the tool frames and collision links, then adds position_limit_clip (the
+    soft limits) without reordering it, so the file must list the cspace in cuRobo's own order already."""
+    build, cfg = _build_module(), _robot_yaml()
+    names = list(_kin().joint_names)
+    assert names == build.JOINT_ORDER == cfg["robot_cfg"]["kinematics"]["cspace"]["joint_names"]
+    assert names == cfg["cutamp"]["joint_order"] and names[:6] == build.BASE_JOINTS and len(names) == 35
+    assert sorted(names[6:]) == sorted(j for j in _body_joints() if j not in build.LOCK_JOINTS)
+
+
+@needs_cuda
+def test_limits_are_the_middle_ninety_percent():
+    build, cfg = _build_module(), _robot_yaml()
+    kin = _kin()
+    names = list(kin.joint_names)
+    lo, hi = kin.get_joint_limits().position.double().cpu().numpy()
+    urdf = {j.get("name"): j.find("limit") for j in ET.parse(T2 / "t2_planner.urdf").getroot().findall("joint")}
+    for joint in names[6:]:
+        lower, upper = float(urdf[joint].get("lower")), float(urdf[joint].get("upper"))
+        mid, half, i = (lower + upper) / 2, (upper - lower) / 2, names.index(joint)
+        assert abs(lo[i] - (mid - 0.9 * half)) < 1e-6 and abs(hi[i] - (mid + 0.9 * half)) < 1e-6, joint
+    for link in cfg["robot_cfg"]["kinematics"]["extra_links"].values():  # the base keeps its ranges (clip 0)
+        if "joint_limits" in link:
+            i = names.index(link["joint_name"])
+            assert np.abs([lo[i], hi[i]] - np.array(link["joint_limits"])).max() < 1e-6, link["joint_name"]
+    expected = {"left_knee_pitch_joint": (0.1292, 2.4539), "right_ankle_pitch_joint": (-0.5969, 0.2827),
+                "waist_yaw_joint": (-2.1677, 2.1677)}
+    for joint, (want_lo, want_hi) in expected.items():
+        assert abs(lo[names.index(joint)] - want_lo) < 1e-3 and abs(hi[names.index(joint)] - want_hi) < 1e-3, joint
+
+
+@needs_cuda
+def test_curobo_speed_and_torque_are_the_motor_table():
+    """Read back from cuRobo, which applies velocity_scale twice: with every scale at 1 the URDF's values survive."""
+    build = _build_module()
+    kin = _kin()
+    names = list(kin.joint_names)
+    limits = kin.get_joint_limits()
+    effort, velocity = limits.effort.double().cpu().numpy(), limits.velocity.double().cpu().numpy()
+    for joint in names[6:]:
+        i, (want_effort, want_speed) = names.index(joint), _motor(joint)
+        assert effort[0, i] == -effort[1, i] and abs(effort[1, i] - want_effort) < 1e-4, joint
+        assert velocity[0, i] == -velocity[1, i] and abs(velocity[1, i] - want_speed) < 1e-4, joint
+    for joint in build.BASE_JOINTS:
+        assert abs(velocity[1, names.index(joint)] - 2.0) < 1e-6, joint
+
+
+@needs_cuda
+def test_home_stands_flat_on_the_floor():
+    import torch
+    from curobo.types import JointState
+    cfg = _robot_yaml()
+    block, cspace = cfg["cutamp"], cfg["robot_cfg"]["kinematics"]["cspace"]
+    assert cspace["default_joint_position"] == block["home"] and cspace["joint_names"] == block["joint_order"]
+    home = dict(zip(block["joint_order"], block["home"]))
+    assert {j: v for j, v in home.items() if v != 0.0 and not j.startswith("base_j_")} == PREPARE
+    np.testing.assert_allclose([home[f"base_j_{n}"] for n in ("x", "y", "z", "pitch", "roll", "yaw")],
+                               [-0.037032, 0.0, 0.974646, -0.05, 0.0, 0.0], atol=1e-6)
+    kin = _kin()
+    q = torch.tensor(block["home"], device=kin.device_cfg.device, dtype=torch.float32)
+    lo, hi = kin.get_joint_limits().position
+    assert bool(((q >= lo) & (q <= hi)).all())
+    poses = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).tool_poses
+    frames = list(kin.tool_frames)
+    position = poses.position[0, 0].double().cpu().numpy()
+    quaternion = poses.quaternion[0, 0].double().cpu().numpy()
+    soles = np.array([position[frames.index(f)] for f in ("left_sole_link", "right_sole_link")])
+    for frame in ("left_sole_link", "right_sole_link"):        # flat, straight ahead, on the floor
+        assert abs(position[frames.index(frame), 2]) < 1e-5, frame
+        np.testing.assert_allclose(np.abs(quaternion[frames.index(frame)]), [1.0, 0.0, 0.0, 0.0], atol=1e-5)
+    stance = position[frames.index("stance")]
+    np.testing.assert_allclose(stance, soles.mean(axis=0), atol=1e-5)
+    np.testing.assert_allclose(stance, block["home_mid_sole"], atol=1e-6)
+    assert abs(np.linalg.norm(soles[0] - soles[1]) - 2 * block["sole_y"]) < 1e-5
