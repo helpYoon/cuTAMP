@@ -6,6 +6,7 @@ Each ``run_cutamp`` call builds its own planning world, so no test here holds a 
 
 import copy
 import dataclasses
+import gc
 import pickle
 import subprocess
 import sys
@@ -164,9 +165,11 @@ def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, m
 
 # A fresh process, cwd this tree's root, so ``-c`` imports this tree's cutamp. After cutamp.algorithm's own imports,
 # an audit hook records every file opened under one of the T1's asset folders (its robot files, its URDF and meshes,
-# its grasp description, its reach map, its stepping model), and the child runs the keyframe pick above. A file opened
-# by compiled code raises no audit event: TorchScript's loader, which reads the stepping model, opens its file in C++,
-# so torch.jit.load reports its path to the same record.
+# its grasp description, its reach map, its stepping model), and the child runs the pick above with the motion check
+# (the run's default). A file opened by compiled code raises no audit event: TorchScript's loader, which reads the
+# stepping model, opens its file in C++, so torch.jit.load reports its path to the same record. The hook cannot see
+# files read at import time (it is installed after ``import cutamp.algorithm``, and importing ``cutamp.robots.t1``
+# builds T1's model and parses T1's URDF) nor files opened from C code other than torch.jit.load's.
 _NO_T1_FILE = """
 import os, sys
 import cutamp.algorithm as alg
@@ -195,13 +198,13 @@ from cutamp.tests.t2_scene import t2_blocks_env
 assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
 env = t2_blocks_env()
 env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
-cfg = TAMPConfiguration(robot="t2", curobo_plan=False, num_particles=16, num_opt_steps=20, enable_visualizer=False,
+cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20, enable_visualizer=False,
                         cuda_graphs=False, experiment_root=sys.argv[1])
 first_schedules(pytest.MonkeyPatch(), 1)
 torch.manual_seed(1)
-_, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                               ConstraintChecker(default_constraint_to_tol), experiment_id="t2-no-t1-file")
-assert n > 0, metrics["step_attempts"]  # the whole standing path ran, through to its row
+motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
+                                    ConstraintChecker(default_constraint_to_tol), experiment_id="t2-no-t1-file")
+assert n > 0 and motion is not None, metrics["step_attempts"]  # the whole standing path ran, through its motion
 assert not opened, opened
 print("no T1 file")
 """
@@ -210,6 +213,8 @@ print("no T1 file")
 @needs_cuda
 @needs_graspgenx
 def test_a_t2_run_opens_no_t1_file(tmp_path):
+    gc.collect()
+    torch.cuda.empty_cache()  # the child plans on the same card: hand it what this process holds cached
     child = subprocess.run([sys.executable, "-B", "-c", _NO_T1_FILE, str(tmp_path)], capture_output=True, text=True,
                            cwd=Path(__file__).resolve().parents[2], timeout=900, check=False)
     assert child.returncode == 0 and "no T1 file" in child.stdout, child.stderr[-2000:]

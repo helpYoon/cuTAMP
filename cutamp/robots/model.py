@@ -40,11 +40,13 @@ class RobotModel:
     support: Support
     sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
     sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
-    envelope: Envelope                   # what the policy may be sent; its limits are cut to it (Envelope("none", {}): none)
+    envelope: Envelope                   # what the policy may be sent; its limits are cut to it
+    #                                      (Envelope("none", {}): none)
     robot: str                           # "t1" | "t2": the --robot name and the viewer's entity
     can_step: bool                       # has a step set, a reach map and a trained stepping model
     tool_frames: Dict[str, str]          # arm -> tool frame
-    hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked against them
+    hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked
+    #                                      against them
     hand_sphere_links: Dict[str, Tuple[str, ...]]  # arm -> links whose spheres, at home in the tool frame, join the
     #                                      tool link's own for the grasp drops
     finger_joints: Dict[str, Tuple[str, ...]]  # arm -> the driven finger joints, in fingers_open's order
@@ -58,12 +60,18 @@ class RobotModel:
     #                                      joints: (name, origin xyz, axis)
     hip_heights: Tuple[float, float]     # the hip point over the soles: at home, in the deepest flat-footed squat
     sweep_volume: Dict[str, Path]        # arm -> its hand's GraspGenX description
-    pad_sweeps: Optional[Dict[str, tuple]]  # arm -> [5][S][3], the pads' points from open to closed; None: no thumb rule
+    pad_sweeps: Optional[Dict[str, tuple]]  # arm -> [5][S][3], the pads' points from open to closed;
+    #                                      None: no thumb rule
     mesh_root: Path                      # where the viewer finds the URDF's meshes
 
     @property
     def home_lean(self) -> Tuple[float, float]:
-        """Home's base pitch and roll, rad."""
+        """Home's base pitch and roll, rad. The leans subtract them from a posture's own (``_trunk_angles`` in
+        ``cutamp.optimization.objective.step_costs``), which measures the lean from home's exactly only while the
+        stance's heading is 0 and home's roll is 0 (R = Ry(pitch) Rx(roll) Rz(yaw), :func:`trunk_pose_from_q`: the
+        pitch and roll turn before the yaw, so they do not turn with the heading, and turns about two different axes
+        do not subtract angle by angle). Every model meets that: T1's home lean is zero, and the T2 cannot step and
+        stands on its home stance, heading 0, with home's roll 0."""
         return tuple(self.home[self.joint_names.index(f"base_j_{a}")] for a in ("pitch", "roll"))
 
 
@@ -84,8 +92,8 @@ def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
 
     The floating base's six joints (x, y, z, pitch, roll, yaw) chain ``base_link_z`` -> ``base_link_pitch``
     (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
-    (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF
-    visualization at the planned base pose.
+    (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with
+    R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF visualization at the planned base pose.
     """
     q = torch.as_tensor(q, dtype=torch.float64)
     base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]

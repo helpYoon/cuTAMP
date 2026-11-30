@@ -138,10 +138,14 @@ def _pad_sweeps(side: str) -> np.ndarray:
     return np.array(_robot_yaml()["cutamp"]["pad_sweeps"][side])
 
 
+def _g_from_tool(side: str) -> torch.Tensor:
+    """``[4, 4]`` float64: ``side``'s G_from_tool, the inverse of its ``base_from_G``."""
+    return torch.from_numpy(np.linalg.inv(np.array(_sweep(side)["base_from_G"], dtype=float)))
+
+
 def _touch(side: str, obj_from_G: torch.Tensor, mesh: trimesh.Trimesh) -> list:
-    """``pads_touch`` with ``side``'s stored sweeps and its G_from_tool (the inverse of its ``base_from_G``)."""
-    g_from_tool = torch.from_numpy(np.linalg.inv(np.array(_sweep(side)["base_from_G"], dtype=float)))
-    return pads_touch(obj_from_G, torch.from_numpy(_pad_sweeps(side)), mesh, g_from_tool).tolist()
+    """``pads_touch`` with ``side``'s stored sweeps and its G_from_tool (:func:`_g_from_tool`)."""
+    return pads_touch(obj_from_G, torch.from_numpy(_pad_sweeps(side)), mesh, _g_from_tool(side)).tolist()
 
 
 def _grasp_with_block_at(point, size):
@@ -248,7 +252,8 @@ def test_some_t2_grasps_survive_the_drops_and_the_thumb_rule(side):
     grasps = g.grasp_sets([block], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep(side))["block"].grasps.cpu()
     obj_from_G = grasp_7dof_to_mat4x4(grasps)
     spheres = sample_greedy_surface_spheres(block, n_spheres=50, sphere_radius=0.005).cpu()  # TAMPWorld's
-    keep = g.drop_grasps(obj_from_G, hand_spheres_cpu(side), spheres, float(mesh.bounds[0, 2]))
+    keep = g.drop_grasps(obj_from_G, hand_spheres_cpu(side), spheres, float(mesh.bounds[0, 2]),
+                         G_from_tool=_g_from_tool(side))
     held = _touch(side, obj_from_G[keep], mesh)
     counts = {"given": len(grasps), "spheres": int(keep.sum()), "thumb": sum(held)}
     print(f"\n{side} hand, 50 mm block: {counts}")

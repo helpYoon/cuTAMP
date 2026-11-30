@@ -221,6 +221,7 @@ def test_no_step_candidates_equal_todays(real_world):
     today, again = _candidates(real_world, landing_predictor()), _candidates(real_world, landing_predictor())
     standing = _candidates(no_step_world(real_world), None)
     noise = _worst(again[0], today[0])                       # today's route against itself, over every particle value
+    assert math.isfinite(noise)                              # else the bound below would pass anything
     assert _worst(standing[0], today[0]) <= max(1e-6, noise)
     a, b = standing[1], today[1]
     assert a.status == b.status and [r.index for r in a.rows] == [r.index for r in b.rows]
@@ -313,7 +314,9 @@ def test_no_step_motion_equals_todays_on_the_same_feet(real_world, monkeypatch):
         return [(e["op_idx"], e["phase"], e["gripper"], e["motion_source"], e["plan"].position.shape[-2]) for e in plan]
 
     assert tags(standing.motion_plan) == tags(today.motion_plan)
+    assert tags(again.motion_plan) == tags(today.motion_plan)
     noise = _worst_position(again.motion_plan, today.motion_plan)  # today's route against itself
+    assert math.isfinite(noise)                                     # else the bound below would pass anything
     assert _worst_position(standing.motion_plan, today.motion_plan) <= max(1e-5, noise)
     # The standing motion predicts no landing and leaves no stepping model's evidence.
     landing = {"max_predicted_landing_xy_m", "max_predicted_landing_yaw_deg"}

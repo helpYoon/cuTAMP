@@ -15,7 +15,9 @@ RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off cent
 
 def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
     """The base's pitch and roll in postures ``q``, each less home's (``model.home_lean``: zero on the T1, the T2's
-    trunk 0.05 rad back), and the mean heading of ``stance`` (:func:`stance_heading`)."""
+    trunk 0.05 rad back), and the mean heading of ``stance`` (:func:`stance_heading`). The difference is the lean
+    from home's exactly only while the stance's heading is 0 and home's roll is 0, as on every model today
+    (``RobotModel.home_lean`` says why)."""
     home_pitch, home_roll = model.home_lean
     p = q[..., model.joint_names.index("base_j_pitch")] - home_pitch
     r = q[..., model.joint_names.index("base_j_roll")] - home_roll

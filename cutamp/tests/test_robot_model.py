@@ -1,5 +1,6 @@
 """The one model type both robots plan on (``cutamp.robots.model.RobotModel``), and each robot's facts in it."""
 
+import json
 import sys
 
 import numpy as np
@@ -36,14 +37,27 @@ def test_t1_is_the_generalised_type_with_its_own_facts():
     assert m.mesh_root == t1.T1_29DOF_DIR and m.home_lean == (0.0, 0.0)
 
 
+def _t1_tool_from_ee_as_it_was(device_cfg: DeviceCfg) -> dict:
+    # The old formula frozen as the oracle T1's numbers must still equal: get_t1_tool_from_ee's body at e9a73c8
+    # (before it called tool_from_ee), with the load_sweep_volume() it called inlined.
+    from cutamp.robots import t1
+    with open(t1.SWEEP_VOLUME_PATH) as f:
+        base_from_G = torch.tensor(json.load(f)["base_from_G"], device=device_cfg.device, dtype=torch.float32)
+    G_from_base = torch.eye(4, device=device_cfg.device, dtype=torch.float32)
+    G_from_base[:3, :3] = base_from_G[:3, :3].T
+    G_from_base[:3, 3] = -base_from_G[:3, :3].T @ base_from_G[:3, 3]
+    return {t1.LEFT_TOOL_FRAME: G_from_base, t1.RIGHT_TOOL_FRAME: G_from_base.clone()}
+
+
 def test_t1s_tool_data_is_what_it_was():
     from cutamp.robots import t1
     from cutamp.robots.model import tool_from_ee, tool_link_spheres
-    new, old = tool_from_ee(t1.REAL_LEGS, CPU), t1.get_t1_tool_from_ee(CPU)
-    assert list(new) == list(old) == [t1.LEFT_TOOL_FRAME, t1.RIGHT_TOOL_FRAME]
+    new, frozen = tool_from_ee(t1.REAL_LEGS, CPU), _t1_tool_from_ee_as_it_was(CPU)
+    named = t1.get_t1_tool_from_ee(CPU)
+    assert list(new) == list(frozen) == list(named) == [t1.LEFT_TOOL_FRAME, t1.RIGHT_TOOL_FRAME]
     base_from_G = torch.tensor(t1.load_sweep_volume()["base_from_G"], dtype=torch.float64)
-    for frame in old:
-        assert torch.equal(new[frame], old[frame])
+    for frame in frozen:
+        assert torch.equal(new[frame], frozen[frame]) and torch.equal(named[frame], frozen[frame])
         torch.testing.assert_close(base_from_G @ new[frame].double(), torch.eye(4, dtype=torch.float64),
                                    atol=1e-7, rtol=0)  # its rigid inverse, to float32 rounding
     rows = load_yaml(str(t1.T1_29DOF_DIR / "t1_29dof_spheres.yml"))["collision_spheres"]
