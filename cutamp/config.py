@@ -19,6 +19,9 @@ ROBOTS = ("t1", "t2")
 
 @dataclass(frozen=True)
 class TAMPConfiguration:
+    # The robot the run plans on, one of ROBOTS (cutamp.robots.load_model's name).
+    robot: str = "t1"
+
     # Number of particles to initialize and optimize over.
     num_particles: int = 128
 
@@ -78,6 +81,8 @@ class TAMPConfiguration:
 
 
 def validate_tamp_config(config: TAMPConfiguration):
+    if config.robot not in ROBOTS:
+        raise ValueError(f"robot must be one of {ROBOTS}, not {config.robot!r}")
     if config.num_particles <= 0:
         raise ValueError(f"num_particles must be positive, not {config.num_particles}")
 

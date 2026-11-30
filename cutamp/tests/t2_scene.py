@@ -1,8 +1,12 @@
 """The T2's first scene and its planning world, for the tests: T1's blocks scene on a 0.75 m table (``--env blocks_t1
 --surface_height 0.75``), the robot at its home, each hand with its own GraspGenX grasps.
 
-A test module takes the world by importing the fixtures ``_t2_world_slot`` and ``t2_world`` by name. It must not build
-a second world while it holds this one: two planning worlds at once run a 24 GiB card out of memory.
+A test module takes the world by assigning the fixtures to the same names in its own namespace (pytest finds a fixture
+by its name in the module; an imported fixture trips ruff's F811), both of them, so teardown can free the world::
+
+    _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
+
+It must not build a second world while it holds this one: two planning worlds at once run a 24 GiB card out of memory.
 """
 
 from __future__ import annotations

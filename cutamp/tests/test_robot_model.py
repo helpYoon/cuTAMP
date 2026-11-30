@@ -1,11 +1,14 @@
 """The one model type both robots plan on (``cutamp.robots.model.RobotModel``), and each robot's facts in it."""
 
+import sys
+
 import numpy as np
 import pytest
 import torch
 from curobo.config_io import load_yaml
 from curobo.types import DeviceCfg
 
+from cutamp.config import TAMPConfiguration, validate_tamp_config
 from cutamp.tests import t2_scene
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 from cutamp.tests.test_t2_31dof_assets import BOOSTER, T2, _build_module, _robot_yaml
@@ -83,6 +86,21 @@ def test_t2_model_is_the_generators_block():
         load_model("t3")
 
 
+def test_cli_takes_the_robot(monkeypatch):
+    import cutamp.scripts.run_cutamp as rc
+    seen = []
+    monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append(config))
+    for argv, robot in (([], "t1"), (["--robot", "t2", "--env", "blocks_t1", "--surface_height", "0.75"], "t2")):
+        monkeypatch.setattr(sys, "argv", ["run_cutamp", *argv])
+        rc.entrypoint()
+        assert seen[-1].robot == robot
+    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--robot", "t3"])
+    with pytest.raises(SystemExit):
+        rc.entrypoint()
+    with pytest.raises(ValueError, match="t1"):
+        validate_tamp_config(TAMPConfiguration(robot="t3"))
+
+
 # ---- The T2's planning world ---------------------------------------------------------------------------------------
 
 
@@ -124,7 +142,8 @@ def test_t2_grasp_candidates_keep_the_thumb_rule(t2_world):
         obj_from_G, G_from_tool = grasp_7dof_to_mat4x4(kept.grasps), w.tool_from_ee[w.tool_frame_for_arm(arm)]
         assert drop_grasps(obj_from_G, w.hand_spheres(arm), w.get_collision_spheres(obj), float(mesh.bounds[0, 2]),
                            G_from_tool=G_from_tool).all(), arm
-        assert pads_touch(obj_from_G, torch.tensor(w.model.pad_sweeps[arm]), mesh, G_from_tool).all(), arm
+        assert pads_touch(obj_from_G, torch.tensor(w.model.pad_sweeps[arm], dtype=torch.float64), mesh,
+                          G_from_tool).all(), arm
         # test_t2_hand measured these with the drops on the CPU; the world drops on the GPU
         assert {"given": given, "spheres": by_spheres, "thumb": by_thumb} == BLOCK_GRASPS[arm], arm
 
@@ -136,3 +155,68 @@ def test_no_step_world_is_a_copy_that_cannot_step(t2_world):
     assert w.model.joint_names == t2_world.model.joint_names and w.model.tool_frames == t2_world.model.tool_frames
     assert w.kinematics is t2_world.kinematics and w.grasps is t2_world.grasps
     assert t2_world.robot_container.model is t2_world.model  # the world it copies keeps its own model
+
+
+@pytest.fixture(scope="module")
+def t2_planner(t2_world):
+    """``t2_world``'s motion planner as solve_curobo builds it, on the home stance, built once."""
+    from cutamp.motion import motion_solver as ms
+    from cutamp.stepping.stance import planar
+    with ms.build_motion_planner(t2_world, initial_soles=planar(t2_world.stance_soles)) as planner:
+        yield planner
+
+
+@needs_cuda
+def test_the_motion_planner_builds_and_plans_on_the_t2(t2_world, t2_planner):
+    # The motion planner on the T2's model, standing on its home stance: its joints are the model's; from home, a
+    # move of the left elbow pitch by 0.2 rad plans, and the balance gate passes the planned path on that stance (the
+    # soles on it, the CoM and the ZMP inside its support region, every torque and speed within its limit).
+    from curobo.types import JointState
+
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.stepping.stance import planar
+    w, m, planner = t2_world, t2_world.model, t2_planner
+    names = list(m.joint_names)
+    assert tuple(planner.kinematics.joint_names) == m.joint_names
+    home = torch.tensor(m.home, device=w.device)
+    goal = home.clone()
+    goal[names.index("left_elbow_pitch_joint")] += 0.2
+    start = JointState.from_position(home[None], joint_names=names)
+    result = ms._plan_arm_to_conf(planner, goal, start, disable_obstacle=None, ground_op="left elbow pitch")
+    path = result.get_interpolated_plan()
+    _, stats, _ = ms._supported_segment_gate(w, path, MOTION_INTERPOLATION_DT, planar(w.stance_soles))  # or raises
+    assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
+
+
+@needs_cuda
+def test_the_motion_solver_uses_the_t2s_tool_frames(t2_world, t2_planner):
+    # A straight segment's hand row, a held object's spheres and its pose along a path are in the arm's tool frame on
+    # the run's model (world.tool_frame_for_arm), the T2's grasp frame, not T1's.
+    from curobo.types import JointState, ToolPoseCriteria
+
+    from cutamp.motion import motion_solver as ms
+    from cutamp.tests.test_approach_segments import _criteria_rows, _row_is
+    w, planner, arm, obj = t2_world, t2_planner, "left", "block3"
+    frame, dc = w.tool_frame_for_arm(arm), planner.device_cfg
+    with ms._line_motion(planner, arm, frame=frame):
+        assert _row_is(_criteria_rows(planner), frame, ToolPoseCriteria.linear_motion(axis="x", device_cfg=dc))
+    tracked = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=0.0, device_cfg=dc)
+    assert _row_is(_criteria_rows(planner), frame, tracked)
+    home = JointState.from_position(w.q_init.reshape(1, -1), joint_names=list(w.model.joint_names))
+    world_from_obj = w.get_object_pose(obj)
+    ms._attach_object(planner, obj, home, arm, frame=frame)
+    try:
+        kp = planner.attachment_manager.kinematics_params
+        idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])
+        idx = idx[kp.link_spheres[0, idx, 3] > 0]
+        spheres = planner.kinematics.compute_kinematics(home).robot_spheres.view(-1, 4)[idx]
+        assert float((spheres[:, :3].mean(0) - world_from_obj[:3, 3]).norm()) < 0.01  # on the block, not off the hand
+        world_from_tool = planner.kinematics.compute_kinematics(home).tool_poses.get_link_pose(frame).get_matrix()[0]
+        world_from_G = world_from_tool @ torch.linalg.inv(w.tool_from_ee[frame])
+        held = {arm: (obj, torch.linalg.inv(world_from_G) @ world_from_obj)}
+        # 1e-3: float32 CUDA matmuls run in TF32 here (0.37 mm and 0.37 mrad seen); another frame is centimetres off
+        torch.testing.assert_close(ms._held_obj_poses(w, planner, held, home)[arm][1][0], world_from_obj,
+                                   atol=1e-3, rtol=0)
+    finally:
+        ms._detach_object(planner, obj, arm)

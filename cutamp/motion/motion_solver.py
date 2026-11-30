@@ -47,7 +47,8 @@ from curobo.types import JointState, Pose
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
-from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, TOOL_FRAME_FOR_ARM, get_t1_motion_planner
+from cutamp.robots import get_motion_planner
+from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, TOOL_FRAME_FOR_ARM
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     Particles,
@@ -123,19 +124,20 @@ def _disabled_world_obstacle(planner, name):
 
 
 @contextlib.contextmanager
-def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = None):
+def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = None, *, frame: Optional[str] = None):
     """Hold ``arm``'s hand on a straight line in the ``plan_cspace`` calls inside the block.
 
-    The hand's ``ToolPoseCriteria`` row becomes ``linear_motion(axis="x")``: at every waypoint, the palm's offset
+    The hand's ``ToolPoseCriteria`` row, that of its tool frame ``frame`` (None: T1's, ``TOOL_FRAME_FOR_ARM[arm]``),
+    becomes ``linear_motion(axis="x")``: at every waypoint, the palm's offset
     from the line through the goal conf's palm along the goal palm's +x (the approach; cuRobo's GOAL error frame),
     and the hand's rotation from the goal's. Given ``world_direction`` ``[3]``, the line runs along that world
     direction instead (``linear_motion(direction=...)``, the WORLD error frame), and only its axis matters. The line
     is a soft cost; the soles keep their rows. On exit, even if the block raises, the row is
-    ``get_t1_motion_planner``'s terminal-only hand tracking again, ``track_position_and_orientation`` at non-terminal
+    ``get_motion_planner``'s terminal-only hand tracking again, ``track_position_and_orientation`` at non-terminal
     scale 0. cuRobo copies the rows in place, so the captured CUDA graphs see both changes."""
     from curobo.types import ToolPoseCriteria
 
-    device_cfg, frame = planner.device_cfg, TOOL_FRAME_FOR_ARM[arm]
+    device_cfg, frame = planner.device_cfg, TOOL_FRAME_FOR_ARM[arm] if frame is None else frame
     line = (ToolPoseCriteria.linear_motion(axis="x", device_cfg=device_cfg) if world_direction is None
             else ToolPoseCriteria.linear_motion(direction=world_direction, device_cfg=device_cfg))
     planner.update_tool_pose_criteria({frame: line})
@@ -195,11 +197,12 @@ def held_fit_obstacle(obstacle: Obstacle) -> Obstacle:
     return Mesh(name=obstacle.name, vertices=hull.vertices, faces=hull.faces, pose=[0, 0, 0, 1, 0, 0, 0])
 
 
-def _attach_object(planner, obj_name: str, last_js: JointState, arm: str):
-    """Attach a scene obstacle to ``arm``'s attach link via cuRobo's attach.
+def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, frame: Optional[str] = None):
+    """Attach a scene obstacle to ``arm``'s attach link via cuRobo's attach. ``frame``: the arm's tool frame, the
+    attach link's parent (None: T1's, ``TOOL_FRAME_FOR_ARM[arm]``).
 
     ``attach`` fits spheres for the obstacle, mounts them on the
-    attach link (which has reserved sphere slots in t1_29dof.yml), and
+    attach link (which has reserved sphere slots in the robot's YAML), and
     disables the obstacle by name in the world collision checker so it isn't
     double-counted; ``_detach_object`` undoes both. The held block then
     travels with the robot in subsequent plans and keeps collision against the
@@ -233,8 +236,9 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str):
     am.attach(last_js, [held_fit_obstacle(obstacle)], link_name=link_name, num_spheres=len(idx),
               sphere_fit_type=SphereFitType.VOXEL, disable_obstacle_names=[obj_name])
     # The attach link is a FIXED identity child of the arm's tool frame
-    # (t1_29dof.yml), so the tool-frame pose is the link pose.
-    world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(TOOL_FRAME_FOR_ARM[arm])
+    # (t1_29dof.yml, t2_31dof.yml), so the tool-frame pose is the link pose.
+    frame = TOOL_FRAME_FOR_ARM[arm] if frame is None else frame
+    world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(frame)
     idx = idx[kp.link_spheres[0, idx, 3] > 0]  # fitted spheres, not the radius -100 padding
     kp.link_spheres[0, idx, :3] = world_from_link.inverse().transform_points(kp.link_spheres[0, idx, :3]).view(-1, 3)
 
@@ -267,7 +271,7 @@ def _held_obj_poses(world: TAMPWorld, planner, held: dict, plan: JointState) -> 
         obj_name, grasp_tf = held[arm]
         js = JointState.from_position(_full_positions(world, plan).to(grasp_tf.device))
         kin_state = planner.kinematics.compute_kinematics(js)
-        tool_frame = TOOL_FRAME_FOR_ARM[arm]
+        tool_frame = world.tool_frame_for_arm(arm)
         world_from_ee = kin_state.tool_poses.get_link_pose(tool_frame, make_contiguous=True).get_matrix()
         out[arm] = (obj_name, world_from_ee @ torch.inverse(world.tool_from_ee[tool_frame]) @ grasp_tf)
     return out
@@ -283,7 +287,7 @@ def build_motion_planner(world: TAMPWorld, *, initial_soles, robot_cfg=None) -> 
     graph-seeded attempts: ~0.9 s, plus ~20 s the first time a machine compiles
     its kernels, which Warp caches on disk. ``initial_soles`` (``[2, 3]``) is the stance its balance cost starts on.
     """
-    return get_t1_motion_planner(
+    return get_motion_planner(
         world.model,
         get_world_cfg(world.env, include_movables=True),
         device_cfg=world.device_cfg,
@@ -545,7 +549,8 @@ def solve_curobo(
                     _log.debug("Direct path for %s rejected: %s", what, exc)
                 if solved is None:
                     fallback = step_motion.fallback_planner(obj_to_current_pose, held)
-                    with _line_motion(fallback, arm, direction) if line else contextlib.nullcontext():
+                    with (_line_motion(fallback, arm, direction, frame=world.tool_frame_for_arm(arm)) if line
+                          else contextlib.nullcontext()):
                         with timer.time("curobo_planning"):
                             result = _plan_arm_to_conf(
                                 fallback, conf, last_js, disable_obstacle=disable, ground_op=what,
@@ -614,7 +619,7 @@ def solve_curobo(
             # there by inverse(obj_from_grasp).
             segment(ground_op, idx, arm, q_pre, "approach")
             segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True)
-            _attach_object(planner, obj_name, last_js, arm)
+            _attach_object(planner, obj_name, last_js, arm, frame=world.tool_frame_for_arm(arm))
             held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
             segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical else up)
 

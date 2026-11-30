@@ -50,8 +50,15 @@ _log = logging.getLogger(__name__)
 #: retract confs' (cost_function._retract_values); "stepped_scene" is cost_function.stepped_scene_costs in the loop.
 FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
 
-#: A key of ``TAMPWorld.grasps`` (``TAMPWorld.grasp_key``): an object's name, or an (object, arm) pair.
+#: A key of ``TAMPWorld.grasps`` (``grasp_key``): an object's name, or an (object, arm) pair.
 GraspKey = Union[str, Tuple[str, str]]
+
+
+def grasp_key(model: RobotModel, obj_name: str, arm: str) -> GraspKey:
+    """Where a world on ``model`` keeps ``arm``'s grasps of ``obj_name`` (``TAMPWorld.grasps``): under the object's
+    name where both arms name one GraspGenX description (``model.sweep_volume``; the T1's do), else under
+    ``(obj_name, arm)``, each hand's grasps made with its own description."""
+    return obj_name if len(set(model.sweep_volume.values())) == 1 else (obj_name, arm)
 
 
 class TAMPWorld:
@@ -200,10 +207,8 @@ class TAMPWorld:
         return self._grasps
 
     def grasp_key(self, obj_name: str, arm: str) -> GraspKey:
-        """Where ``grasps`` keeps ``arm``'s grasps of ``obj_name``: under the object's name where both arms name one
-        GraspGenX description (``model.sweep_volume``; the T1's do), else under ``(obj_name, arm)``, each hand's grasps
-        made with its own description."""
-        return obj_name if len(set(self.model.sweep_volume.values())) == 1 else (obj_name, arm)
+        """Where ``grasps`` keeps ``arm``'s grasps of ``obj_name``: the module's ``grasp_key`` on ``model``."""
+        return grasp_key(self.model, obj_name, arm)
 
     def hand_spheres(self, arm: str) -> torch.Tensor:
         """``[n, 4]``: ``arm``'s hand spheres in its tool frame (``model.tool_frames``), for the grasp drops: the tool
