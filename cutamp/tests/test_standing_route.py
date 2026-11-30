@@ -1,0 +1,146 @@
+"""A robot that cannot step plans standing: the search offers no step and asks no reach map, and the run loads no
+stepping model."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+import cutamp.algorithm as alg
+from cutamp.config import TAMPConfiguration
+from cutamp.domain import t1_domain
+from cutamp.optimization.loop.plan_result import PlanResult, PlanRow
+from cutamp.robots import load_model
+from cutamp.task_planning import landing_options
+from cutamp.task_planning.astar import astar
+from cutamp.task_planning.step_task import StepTask
+from cutamp.tests import test_search_loop
+from cutamp.tests.t2_scene import _boom
+from cutamp.tests.test_step_task import follow, offered
+
+harness = test_search_loop.harness  # taken by assignment, as t2_scene's fixtures are (an imported fixture trips F811)
+HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
+
+
+def test_a_robot_that_cannot_step_loads_no_stepping_model_or_reach_map_and_is_offered_no_step(harness, monkeypatch):
+    run, _, _ = harness
+    monkeypatch.setattr(alg, "_load_predictor", _boom)
+    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
+    monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([], None, "unresolved"))
+    torch.manual_seed(7)
+    _, n, m = run(robot="t2")  # the T2's model on the harness's world, block and left-hand operators
+    assert n == 0 and not m["found_solution"] and m["status"] == "unresolved"
+    assert m["step_search"] == {"map": None, "seed": 7}
+    (attempt,) = m["step_attempts"]  # one pick and one place, standing; then the search runs out
+    assert attempt["step_count"] == 0 and attempt["orders"] == ["none", "none"]
+    assert not any("Step(" in op for op in attempt["skeleton"])
+    assert attempt["map_reaches"] == [False, False] and attempt["missing_reach_evidence"]  # no map, so no answer
+    assert attempt["reach_pairs"] == [1, 1]  # the standing pair, kept by the pick and by the place
+
+
+def test_a_standing_start_scene_is_refused_on_the_t2(harness, monkeypatch, tmp_path):                 # Review Focus 1
+    # The harness stubs the sampler load and leaves the landing bundle missing.
+    monkeypatch.setattr(alg, "setup_cutamp", lambda *a, **kw: pytest.fail("set up a scene it refuses"))
+    scene = SimpleNamespace(robot_start="synthetic_standing", name="standing-start")
+    cfg = TAMPConfiguration(robot="t2", enable_visualizer=False, experiment_root=str(tmp_path))
+    with pytest.raises(ValueError, match="t2 cannot step"):
+        alg.run_cutamp(scene, cfg, SimpleNamespace(cost_config={}), SimpleNamespace(constraint_config={}),
+                       experiment_id="test")
+
+
+def _standing_task(block):
+    """The search on the T2's soles with no step operators, for putting a 5 cm block at ``block`` on a 5 cm table at
+    the same place. The world has no ``model``: a search that never steps reads no step facts."""
+    things = {name: SimpleNamespace(name=name, pose=(*block, 1, 0, 0, 0), dims=(0.05, 0.05, 0.05))
+              for name in ("block", "table")}
+    world = SimpleNamespace(
+        initial_state=t1_domain.get_initial_state(["block"], ["table"]),
+        goal_state=frozenset([t1_domain.On.ground("block", "table")]),
+        get_object=things.__getitem__, movables=[things["block"]], statics=[things["table"]],
+        arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
+    )
+    return StepTask(landing_options.StandingOptions(load_model("t2")), world, t1_domain.all_t1_operators, HOME,
+                    seed=0, step_operators=())
+
+
+def test_the_search_still_refuses_a_pick_under_a_foot():
+    under = _standing_task((0.0, 0.10, 0.025))  # centred on the left sole, below the T2's foot height
+    assert not {"LeftStep", "RightStep"} & offered(under, under.initial_node)
+    for arm in ("Left", "Right"):
+        assert f"{arm}Pick" not in offered(under, follow(under, under.initial_node, f"{arm}MoveFree"))
+    assert list(astar(under)) == []
+    ahead = _standing_task((0.40, 0.10, 0.025))  # the same block 0.4 m ahead of the left sole
+    pick = follow(ahead, ahead.initial_node, "LeftMoveFree", "LeftPick")
+    assert pick.answered is False and pick.missing_reach and pick.count == 1 and pick.g == 0
+    plans = list(astar(ahead))  # one per hand
+    assert len(plans) == 2
+    assert all(p.g == 0 and p.foot_orders() == ("none", "none") and p.reach_counts() == (1, 1) for p in plans)
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_the_run_says_the_t2_plans_standing_only(monkeypatch, caplog, tmp_path, robot):             # Review Focus 1
+    import cutamp.scripts.run_cutamp as rc
+
+    monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: (None, 0, {}))
+    cfg = TAMPConfiguration(robot=robot, enable_visualizer=False, experiment_root=str(tmp_path))
+    rc.cutamp_demo(SimpleNamespace(name="blocks_t1"), cfg, experiment_id="no-plan")
+    assert "No complete motion was found." in caplog.text
+    says = "The t2 plans standing only: a target out of standing reach has no plan." in caplog.text
+    assert says == (robot == "t2")
+
+
+def test_a_standing_plan_with_motion_is_standing_motion(harness, monkeypatch):
+    run, _, _ = harness
+    monkeypatch.setattr(alg, "_load_predictor", _boom)
+    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
+    monkeypatch.setattr(alg, "play_curobo_motion", lambda *a: None)
+    row = PlanRow(1, {}, 0.0, {"com_center_distances_m": [0.02], "score": 0.0, "rank": 0.0, "joint_effort": 0.0},
+                  ["motion"])
+    monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([row], None, "model_feasible"))
+    motion, n, m = run(robot="t2", curobo_plan=True)
+    assert motion == ["motion"] and n == 1 and m["total_steps"] == 0 and m["status"] == "standing_motion"
+
+
+def _pick(obj, arm):
+    """A pick of ``obj`` with ``arm``, as much of a ground operator as the run reads from it."""
+    meta = SimpleNamespace(action_type="pick", arm=arm)
+    return SimpleNamespace(name=f"{arm}Pick({obj})", values=(obj,), operator=SimpleNamespace(metadata=meta))
+
+
+@pytest.mark.parametrize("robot,calls,keys", [
+    ("t1", [("left", ["block", "cup"])], {"block": 1, "cup": 1}),
+    ("t2", [("left", ["block"]), ("right", ["cup", "block"])],
+     {("block", "left"): 1, ("cup", "right"): 2, ("block", "right"): 2}),
+])
+def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, calls, keys):
+    """One grasp call per distinct GraspGenX description among the arms that pick, each with its own counts, its sets
+    kept per object on the T1 (whose arms share a description) and per object and arm on the T2 (whose hands have one
+    each). The skeleton picks the block with the left hand, then the cup and the block with the right."""
+    from cutamp.robots.model import load_sweep_volume
+    from cutamp.task_planning import plan_search
+
+    run, _, world = harness
+    model = load_model(robot)
+    sha = {arm: load_sweep_volume(path)["sha256"] for arm, path in model.sweep_volume.items()}
+    made = []
+
+    def grasp_sets(objs, device, *, max_grasps, counts, sweep_volume):
+        assert counts == {} and all(counts is not c for _, _, c in made)  # a new counts dict for every call
+        made.append((sweep_volume["sha256"], [o.name for o in objs], counts))
+        counts.update({o.name: len(made) for o in objs})
+        return {o.name: f"set{len(made)}:{o.name}" for o in objs}
+
+    skeleton = [_pick("block", "left"), _pick("cup", "right"), _pick("block", "right")]
+    proposal = SimpleNamespace(skeleton=skeleton, orders=("none",) * 3, step_count=0, cost=(0, 0), arm_approach_m=0.0,
+                               reach=(True,) * 3, pairs=(1,) * 3)
+    monkeypatch.setattr(alg, "grasp_sets", grasp_sets)
+    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([], None, "unresolved"))
+    # Proposed twice: the second time every pick has its grasps, so nothing new is made.
+    monkeypatch.setattr(plan_search, "plan_search", lambda *a, **kw: iter([proposal, proposal]))
+    _, _, m = run(robot=robot)
+    assert [(s, names) for s, names, _ in made] == [(sha[arm], names) for arm, names in calls]
+    assert world.grasps == {key: f"set{call}:{key if isinstance(key, str) else key[0]}" for key, call in keys.items()}
+    assert m["grasp_proposals_by_object"] == {key if isinstance(key, str) else ":".join(key): call
+                                              for key, call in keys.items()}
+    assert m["grasp_generation_calls"] == len(calls) and len(m["step_attempts"]) == 2

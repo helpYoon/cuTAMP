@@ -61,6 +61,12 @@ def make_t2_world() -> TAMPWorld:
     return world
 
 
+def _boom(*args, **kwargs):
+    """Stands in, in a test, for the loader of the stepping model or of the reach map: a robot that cannot step must
+    ask for neither."""
+    raise AssertionError("a robot that cannot step asked for the stepping model or the reach map")
+
+
 def no_step_world(world: TAMPWorld) -> TAMPWorld:
     """A shallow copy of ``world`` whose model cannot step (``can_step`` False), sharing its kinematics and everything
     else. For tests only: nothing in cuTAMP turns stepping off on a robot that can step."""

@@ -91,6 +91,9 @@ def cutamp_demo(
         ]
         if failures:
             details.append(f"The first reported failure was ‘{failures[0]}’.")
+        from cutamp.robots import load_model
+        if not load_model(config.robot).can_step:
+            details.append(f"The {config.robot} plans standing only: a target out of standing reach has no plan.")
         details.append(f"See {Path(config.experiment_root) / experiment_id / 'overall_metrics.json'}")
         _log.warning(" ".join(details))
     elif save_plan is not None and curobo_plan is None:

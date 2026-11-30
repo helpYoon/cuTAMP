@@ -107,14 +107,17 @@ def _search_key(state):
 
 
 class StepTask:
-    """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and the step
-    operators, with ``options`` (:class:`LandingOptions`) for the hand-reach map and the rule for a sole on a pick
-    object. A step's set is drawn by the run's ``seed`` (:func:`cutamp.sampling.steps.stepped`) and kept clear of the
-    step's scene by the model's foot box, ``foot_half``."""
+    """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and
+    ``step_operators`` (none for a robot that cannot step: then every set is the start's one stance), with ``options``
+    (:class:`LandingOptions`, or :class:`StandingOptions` for a robot that cannot step) for the hand-reach map and the
+    rule for a sole on a pick object. A step's set is drawn by the run's ``seed``
+    (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
+    ``foot_half``."""
 
-    def __init__(self, options, world, operators, incoming, *, seed, deadline=None):
+    def __init__(self, options, world, operators, incoming, *, seed, deadline=None,
+                 step_operators=all_t1_step_operators):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
-        self.operators = [*operators, *all_t1_step_operators]
+        self.operators = [*operators, *step_operators]
         self.goal = world.goal_state
         start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())
