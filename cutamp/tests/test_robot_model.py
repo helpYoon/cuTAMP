@@ -151,8 +151,8 @@ def test_t2_grasp_candidates_keep_the_thumb_rule(t2_world):
     mesh = w.get_object(obj).get_trimesh_mesh()  # the unit pose: the object frame
     for arm in ("left", "right"):
         kept = w.grasp_candidates(obj, arm)
-        given, by_spheres, by_thumb = w.grasp_counts[(obj, arm)]
-        assert given == 128 and by_spheres >= by_thumb == len(kept.grasps) > 0
+        given, gate, by_spheres, by_thumb = w.grasp_counts[(obj, arm)]
+        assert given == 128 and gate <= given and by_spheres >= by_thumb == len(kept.grasps) > 0
         obj_from_G, G_from_tool = grasp_7dof_to_mat4x4(kept.grasps), w.tool_from_ee[w.tool_frame_for_arm(arm)]
         assert drop_grasps(obj_from_G, w.hand_spheres(arm), w.get_collision_spheres(obj), float(mesh.bounds[0, 2]),
                            G_from_tool=G_from_tool).all(), arm

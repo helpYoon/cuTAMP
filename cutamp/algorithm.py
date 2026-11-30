@@ -425,7 +425,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
     ):
         metrics["status"] = "unavailable"
     metrics["search_elapsed_s"] = search_end - start
-    # Each (object, arm)'s grasps: given, kept by the hand's spheres, kept in the end (TAMPWorld.grasp_counts), where
+    # Each (object, arm)'s grasps: given, over the score gate, kept by the hand's spheres, kept in the end (TAMPWorld.grasp_counts), where
     # the world has them (T1's search tests hand the planner a bare world).
     grasp_counts = getattr(world, "grasp_counts", None)
     if grasp_counts:

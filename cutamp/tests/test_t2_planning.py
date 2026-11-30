@@ -160,7 +160,7 @@ def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, m
     assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
     assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
     assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
-    assert metrics["grasp_candidates"]["block3:left"][2] > 0
+    assert metrics["grasp_candidates"]["block3:left"][3] > 0
 
 
 # A fresh process, cwd this tree's root, so ``-c`` imports this tree's cutamp. After cutamp.algorithm's own imports,

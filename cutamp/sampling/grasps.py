@@ -94,6 +94,10 @@ def pads_touch(
 
 # ---- GraspGenX's grasps, made in-process for the objects a skeleton picks -----------------------------------------
 
+GRASP_GATE = 0.7  # GraspGenX/SKILL.md: "`grasp_threshold`: `0.7` keeps confident grasps"
+"""The lowest GraspGenX score a grasp may have to be a candidate (``TAMPWorld.grasp_candidates``); GraspGenX's own
+default threshold for a confident grasp."""
+
 GRASP_SEED = 0
 """Seeds each shape's surface sample, and every generator right before GraspGenX runs: every process, and a cold
 sampler as well as a warm one, then gives the same grasps."""
@@ -350,10 +354,11 @@ def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, Grasp
         obj, grasp, _q = ground_op.values
         candidates = world.grasp_candidates(obj, arm)
         if not len(candidates.grasps):
-            given = len(world.grasps[world.grasp_key(obj, arm)].grasps)
+            counts = world.grasp_counts[(obj, arm)]
             thumb = (", or closes without the thumb's pad and a finger's on it"
                      if world.model.pad_sweeps is not None else "")
-            raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {given} grasps is left for the {arm} "
-                                    f"hand: each reaches below its bottom face or touches it{thumb}")
+            raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {counts[0]} grasps is left for the {arm} "
+                                    f"hand: each scores under {GRASP_GATE}, or reaches below its bottom face or touches "
+                                    f"it{thumb} (given, over {GRASP_GATE}, by the spheres, kept) = {counts}")
         pools[grasp] = candidates
     return pools

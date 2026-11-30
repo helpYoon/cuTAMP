@@ -10,7 +10,7 @@ import torch
 from curobo.scene import Cuboid
 from curobo.types import DeviceCfg
 
-from cutamp.sampling.grasps import GraspSet, drop_grasps
+from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps
 from cutamp.sampling.placements import AZIMUTH_CONE
 from cutamp.robots.t1 import get_t1_gripper_spheres, load_sweep_volume
 from cutamp.tests.conftest import needs_cuda
@@ -100,7 +100,8 @@ def test_drops_run_per_arm(real_world):
         assert torch.equal(hand[:12], world.gripper_spheres[world.tool_frame_for_arm(arm)]), arm
         assert hand.shape == (22, 4), arm  # the gripper's 12, the *_hand_link's 9, the wrist's 1
         torch.testing.assert_close(hand[[12, -1]].cpu(), torch.tensor(WRIST_SPHERES[arm]), atol=1e-6, rtol=0)
-        keeps[arm] = drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM)
+        keeps[arm] = (drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM)
+                      & (grasps.scores >= GRASP_GATE))
         candidates = world.grasp_candidates(obj, arm)
         assert torch.equal(candidates.grasps, grasps.grasps[keeps[arm]]), arm
         assert torch.equal(candidates.scores, grasps.scores[keeps[arm]]), arm
@@ -143,7 +144,7 @@ def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
     below = [_moved(x=0.15, z=-0.04) @ top, _moved(y=0.15, z=-0.04) @ top]
     touching = [_moved(yaw=a) @ top for a in (math.pi / 4, 3 * math.pi / 4, -math.pi / 4)]
     bad = GraspSet(mat4x4_to_grasp_7dof(torch.stack(below + touching)).to(world.device),
-                   torch.full((5,), 0.5, device=world.device))
+                   torch.full((5,), 0.9, device=world.device))
     monkeypatch.setattr(world, "_grasps", {name: bad for name in world.grasps})
     monkeypatch.setattr(world, "_grasp_candidates", {})
     skeleton, obj, arm = _first_plan(world)
@@ -151,7 +152,7 @@ def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
         pick_pools(world, skeleton)
     message = str(err.value)
     assert obj in message and f"{arm} hand" in message, message
-    assert "5 grasps" in message and "each reaches below its bottom face or touches it" in message, message
+    assert "5 grasps" in message and "(5, 5, 0, 0)" in message and "or reaches below its bottom face or touches it" in message, message
 
 
 def test_place_yaw_follows_the_grasp():

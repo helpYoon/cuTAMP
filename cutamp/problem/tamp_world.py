@@ -28,7 +28,7 @@ from curobo.types import DeviceCfg, JointState
 
 from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
-from cutamp.sampling.grasps import GraspSet, drop_grasps, pads_touch
+from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
 from cutamp.robots import RobotContainer
 from cutamp.robots.model import RobotModel
 from cutamp.domain.t1_domain import get_initial_state
@@ -133,7 +133,7 @@ class TAMPWorld:
             self._hand_spheres[arm] = torch.cat([self.gripper_spheres[tool], hand.float()])
         # Each (object, arm)'s grasp candidates and their counts, made at first use (grasp_candidates).
         self._grasp_candidates: Dict[Tuple[str, str], GraspSet] = {}
-        self._grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int]] = {}
+        self._grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int, int]] = {}
 
     # ---- Container delegates ------------------------------------------------
 
@@ -219,7 +219,8 @@ class TAMPWorld:
         return self._hand_spheres[arm]
 
     def grasp_candidates(self, obj_name: str, arm: str) -> GraspSet:
-        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those ``grasps.drop_grasps`` keeps with
+        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those scoring at least ``GRASP_GATE``, of
+        which ``grasps.drop_grasps`` keeps with
         ``hand_spheres(arm)``, the object's spheres and its bottom face, in the arm's tool transform; then, where the
         model has pad sweeps (``model.pad_sweeps``), those whose closing brings the thumb's pad and a finger's onto
         the object (``grasps.pads_touch``). Made at first use and kept, with its counts (``grasp_counts``).
@@ -231,22 +232,23 @@ class TAMPWorld:
             mesh = self.get_object(obj_name).get_trimesh_mesh()  # unit pose: the object frame
             G_from_tool = self.tool_from_ee[self.tool_frame_for_arm(arm)]
             obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
-            keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool)
+            confident = grasps.scores >= GRASP_GATE
+            keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool) & confident
             by_spheres = int(keep.sum())
             if self.model.pad_sweeps is not None:
                 idx = keep.nonzero().flatten()
                 sweeps = torch.tensor(self.model.pad_sweeps[arm], dtype=torch.float64)
                 keep[idx] = pads_touch(obj_from_G[idx], sweeps, mesh, G_from_tool)
             self._grasp_candidates[key] = GraspSet(grasps.grasps[keep], grasps.scores[keep])
-            self._grasp_counts[key] = (len(keep), by_spheres, int(keep.sum()))
-            _log.debug(f"{obj_name}, {arm} hand: {self._grasp_counts[key][2]} of {len(keep)} grasps kept "
-                       f"({by_spheres} by the spheres)")
+            self._grasp_counts[key] = (len(keep), int(confident.sum()), by_spheres, int(keep.sum()))
+            _log.debug(f"{obj_name}, {arm} hand: {self._grasp_counts[key][3]} of {len(keep)} grasps kept "
+                       f"({self._grasp_counts[key][1]} over {GRASP_GATE}, {by_spheres} by the spheres)")
         return self._grasp_candidates[key]
 
     @property
-    def grasp_counts(self) -> Dict[Tuple[str, str], Tuple[int, int, int]]:
-        """Per (object, arm) that ``grasp_candidates`` has made: the grasps given, those ``drop_grasps`` kept, and those
-        kept in the end (after ``pads_touch``, where the model has pad sweeps)."""
+    def grasp_counts(self) -> Dict[Tuple[str, str], Tuple[int, int, int, int]]:
+        """Per (object, arm) that ``grasp_candidates`` has made: the grasps given, those scoring at least ``GRASP_GATE``,
+        those ``drop_grasps`` also kept, and those kept in the end (after ``pads_touch``, where the model has pad sweeps)."""
         return self._grasp_counts
 
     def get_aabb(self, obj: Union[Obstacle, str]) -> torch.Tensor:
