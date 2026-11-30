@@ -2,9 +2,11 @@
 ``robots/assets/t2_31dof``. The meshes stay in a booster_assets checkout, so the tests that need them skip without
 one."""
 
+import ast
 import copy
 import hashlib
 import importlib.util
+import math
 import os
 import shutil
 import subprocess
@@ -26,6 +28,25 @@ needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), rea
 SPHERE_COUNT = 133  # the layout the user approved on 2026-11-29: 81 on the body, 26 on each hand
 needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
                                   reason="needs booster_assets' T2 meshes")
+# Booster's "prepare" pose, the planner's home: booster_deploy 7bb1462, booster_deploy/robots/t2.py lines 109-116.
+PREPARE = {"left_shoulder_pitch_joint": 0.2, "left_shoulder_roll_joint": -1.3, "left_elbow_yaw_joint": -0.5,
+           "right_shoulder_pitch_joint": 0.2, "right_shoulder_roll_joint": 1.3, "right_elbow_yaw_joint": 0.5,
+           "left_knee_pitch_joint": 0.23, "left_ankle_pitch_joint": -0.18,
+           "right_knee_pitch_joint": 0.23, "right_ankle_pitch_joint": -0.18}
+DEPLOY = Path("~/booster_deploy/booster_deploy/robots/t2.py").expanduser()
+# bfm_wm 19f7588 robot/t2.py lines 26-37, copied: the T2's 31 body joints in bfm_wm's order.
+T2_JOINT_NAMES = [
+    "aa_head_yaw_joint", "head_pitch_joint",
+    "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_elbow_pitch_joint", "left_elbow_yaw_joint",
+    "left_wrist_pitch_joint", "left_wrist_yaw_joint", "left_wrist_roll_joint",
+    "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_elbow_pitch_joint", "right_elbow_yaw_joint",
+    "right_wrist_pitch_joint", "right_wrist_yaw_joint", "right_wrist_roll_joint",
+    "waist_pitch_joint", "waist_roll_joint", "waist_yaw_joint",
+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint", "left_knee_pitch_joint",
+    "left_ankle_pitch_joint", "left_ankle_roll_joint",
+    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint", "right_knee_pitch_joint",
+    "right_ankle_pitch_joint", "right_ankle_roll_joint",
+]
 
 
 def _sha1(path: Path) -> str:
@@ -46,6 +67,11 @@ def _module(name: str):
 def _build_module():
     """``build_planner_model.py``, the generator."""
     return _module("build_planner_model")
+
+
+def _body_joints() -> list:
+    """The T2's 31 body joints (the fingers' are not among them)."""
+    return list(T2_JOINT_NAMES)
 
 
 def _tools_module():
@@ -115,11 +141,20 @@ def test_provenance_matches_booster_assets():
     for section in ("copied", "not_copied"):
         for rel, entry in prov[section].items():
             assert _sha1(BOOSTER / entry["path"]) == entry["sha1"], rel
+    sole = prov["sources"]["sole_box"]  # the MJCF the sole numbers were read from
+    assert sole["from"] == f"booster_assets {prov['booster_assets']}" and _sha1(BOOSTER / sole["path"]) == sole["sha1"]
 
 
 def test_planner_urdf_is_the_vendor_file_with_bfm_wm_ankles():
     build = _build_module()
     vendor, planner = ET.parse(build.VENDOR_URDF).getroot(), ET.parse(T2 / build.PLANNER_URDF).getroot()
+    world, joint = planner[0], planner[1]  # cuRobo cannot float a file's root, so the trunk hangs from a world link
+    assert (world.tag, world.attrib, len(world)) == ("link", {"name": "world"}, 0)
+    assert (joint.get("name"), joint.get("type")) == ("world_joint", "fixed")
+    assert (joint.find("parent").get("link"), joint.find("child").get("link")) == ("world", "trunk")
+    assert joint.find("origin").attrib == {"xyz": "0 0 0", "rpy": "0 0 0"}
+    planner.remove(world)
+    planner.remove(joint)
     for side in build.SIDES:
         limit = planner.find(f"joint[@name='{side}_ankle_pitch_joint']/limit")
         assert (float(limit.get("lower")), float(limit.get("upper"))) == (-0.645771823, 0.331612558)
@@ -581,3 +616,59 @@ def test_overhang_counts_a_sphere_poking_past_a_tilted_side_of_the_shell():
     beside = np.array([[0.045, 0.0, 0.0, 0.008]])                                  # below the top, 5 mm past the edge
     assert tools.overhang(slab, up, beside, cone=0.0) == 0.0
     assert 0.0015 < tools.overhang(slab, up, beside) < 0.0022                      # 1.8 mm, 30 degrees off
+
+
+def test_home_is_boosters_prepare_pose_standing_flat():
+    build = _build_module()
+    assert build.HOME_POSE == PREPARE
+    home, mid_sole, sole_y = build.home(build.build_urdf())
+    base = [home[j] for j in build.BASE_JOINTS]
+    np.testing.assert_allclose(base, [-0.037032, 0.0, 0.974646, -0.05, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(mid_sole, [0.042485, 0.0, 0.0], atol=1e-6)
+    assert abs(sole_y - 0.099997) < 1e-6
+    assert set(home) == set(build.BASE_JOINTS) | {j for j in _body_joints() if j not in build.LOCK_JOINTS}
+    # an independent FK: with that base, both soles are flat, straight, and on the floor
+    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+    u.update_cfg({j: home.get(j, 0.0) for j in u.actuated_joint_names})
+    world = np.eye(4)
+    world[:3, :3], world[:3, 3] = _ry(home["base_j_pitch"]), base[:3]
+    for side in build.SIDES:
+        sole = world @ u.get_transform(f"{side}_ankle_roll_link", "trunk")
+        np.testing.assert_allclose(sole[:3, :3], np.eye(3), atol=1e-9)
+        assert abs((sole @ [*build.SOLE_OFFSET, 1.0])[2]) < 1e-9
+
+
+def test_home_refuses_a_pose_whose_soles_are_not_flat(monkeypatch):
+    build = _build_module()
+    crouch = {f"{s}_{j}_joint": v for s in build.SIDES
+              for j, v in (("hip_pitch", -0.2), ("knee_pitch", 0.4), ("ankle_pitch", -0.2))}
+    monkeypatch.setattr(build, "HOME_POSE", crouch)   # bfm_wm's T1-style crouch: the canted hip tips each foot
+    with pytest.raises(ValueError, match="flat"):
+        build.home(build.build_urdf())
+
+
+@needs_booster
+def test_sole_numbers_are_boosters_foot_box():
+    build = _build_module()
+    xml = ET.parse(BOOSTER / "robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.xml").getroot()
+    for side in build.SIDES:
+        (geom,) = [g for g in xml.iter("geom") if g.get("name") == f"{side}_ankle_collision"]
+        half, at = [float(v) for v in geom.get("size").split()], [float(v) for v in geom.get("pos").split()]
+        np.testing.assert_allclose(build.SOLE_OFFSET, [at[0], at[1], at[2] - half[2]], atol=1e-9)
+        np.testing.assert_allclose(build.SOLE_BOX, [2 * half[0], 2 * half[1]], atol=1e-9)
+    assert build.SOLE_FRAMES == ("left_sole_link", "right_sole_link")
+
+
+@pytest.mark.skipif(not DEPLOY.is_file(), reason="needs booster_deploy")
+def test_home_pose_is_boosters_file():
+    """HOME_POSE against prepare_state.joint_pos of booster_deploy's T2 config, read with ast (no import)."""
+    (call,) = [node.value for node in ast.parse(DEPLOY.read_text()).body
+               if isinstance(node, ast.Assign) and node.targets[0].id == "T2_31DOF_CFG"]
+    keywords = {k.arg: k.value for k in call.keywords}
+    names = ast.literal_eval(keywords["joint_names"])
+    prepare = {k.arg: k.value for k in keywords["prepare_state"].keywords}
+    angles = ast.literal_eval(prepare["joint_pos"])
+    assert names == _body_joints() and len(angles) == 31
+    assert {n: a for n, a in zip(names, angles) if a != 0.0} == PREPARE == _build_module().HOME_POSE
+    source = _provenance()["sources"]["home_pose"]
+    assert _sha1(DEPLOY) == source["sha1"] and source["path"] == "booster_deploy/robots/t2.py"

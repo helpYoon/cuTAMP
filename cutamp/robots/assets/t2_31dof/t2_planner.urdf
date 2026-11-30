@@ -1,5 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="T2_31dof">
+  <link name="world" />
+  <joint name="world_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="world" />
+    <child link="trunk" />
+  </joint>
   <link name="trunk">
     <inertial>
       <origin xyz="0.050015 -0.000463 0.074569" rpy="0 0 0" />
