@@ -1,6 +1,7 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
 (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: fewest steps first, then plans
-with a map answer for every target, then the nearer arm. A pick or a place is proposed only from a stance whose hand-reach map reaches its target."""
+with a map answer for every target, then the nearer arm. A pick or a place is proposed only when the hand-reach map
+reaches its target from some stance of the set its plan's steps could give, drawn by the run's seed."""
 
 from dataclasses import dataclass
 
@@ -17,7 +18,9 @@ class RankedPlan:
     ``TargetRegion`` per pick and place), and per pick and place whether the hand-reach map answered for it
     (``reach``: True where the map reaches the target, False where it had no answer). ``landing_options`` is the
     reach map the search used, for the sampler's own reach test of the step commands it draws
-    (:func:`cutamp.sampling.steps.draw_step_paths`). ``arm_approach_m`` is the search's arm tie-break."""
+    (:func:`cutamp.sampling.steps.draw_step_paths`). ``arm_approach_m`` is the search's arm tie-break. ``pairs`` is,
+    per pick and place, how many stances of the search's set it kept, for the run's record; ``seed`` is the run's
+    seed, which the sets were drawn by."""
 
     skeleton: PlanSkeleton
     orders: tuple[str, ...]
@@ -25,6 +28,8 @@ class RankedPlan:
     targets: tuple = ()
     reach: tuple = ()
     landing_options: LandingOptions | None = None
+    pairs: tuple = ()
+    seed: int = 0
 
     @property
     def cost(self) -> tuple[int, int]:
@@ -36,11 +41,12 @@ class RankedPlan:
         return sum(len(order) for order in self.orders if order != "none")
 
 
-def plan_search(options, world, operators, incoming, *, admitted, deadline=None):
+def plan_search(options, world, operators, incoming, *, admitted, seed=0, deadline=None):
     """Ranked plans, best first, from the feet ``incoming``, over ``operators`` and the step operators, with
-    ``options`` (:class:`LandingOptions`) for the step menu and the hand-reach map. ``admitted`` maps each distinct
-    order of picks and places handed out so far to the foot orders already yielded with it."""
-    task = StepTask(options, world, operators, incoming, deadline=deadline)
+    ``options`` (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's
+    ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the foot orders already
+    yielded with it."""
+    task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()
         orders = node.foot_orders()
@@ -49,5 +55,6 @@ def plan_search(options, world, operators, incoming, *, admitted, deadline=None)
         if orders in seen:
             continue
         seen.add(orders)
-        yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(), reach=tuple(miss is not None for miss in node.reach_misses()),
-                         landing_options=options)
+        yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(),
+                         reach=tuple(miss is not None for miss in node.reach_misses()), landing_options=options,
+                         pairs=node.reach_counts(), seed=seed)

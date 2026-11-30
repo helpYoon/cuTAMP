@@ -117,13 +117,16 @@ def run_cutamp(
 
     Keyframe-only searches can compare feasible solutions across skeletons.
     """
+    # The run's seed, which the plan search draws its steps' landings by. Read before anything else, since the grasp
+    # sampler's background load and grasp generation reseed torch later.
+    seed = torch.initial_seed()
     preload = config.curobo_plan
     if preload:
         # Only sampler construction overlaps world setup and search. Grasp generation itself
         # changes process-wide CUDA settings and runs synchronously for the selected objects.
         start_sampler_load()
     try:
-        return _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id)
+        return _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
@@ -165,7 +168,7 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, 
     return result
 
 
-def _run_step_planner(env, config, reducer, checker, experiment_id):
+def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
     start = monotonic()
     from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, furthest_endpoint
 
@@ -197,7 +200,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id):
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
         admitted = {}
-        for proposal in plan_search(options, world, all_t1_operators, incoming, admitted=admitted, deadline=deadline):
+        for proposal in plan_search(options, world, all_t1_operators, incoming, admitted=admitted, seed=seed,
+                                    deadline=deadline):
             metrics["num_symbolic_skeletons"] = len(admitted)
             yield proposal
 
@@ -263,6 +267,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id):
         }
         attempt["arm_approach_m"] = proposal.arm_approach_m
         attempt["map_reaches"] = list(proposal.reach)  # per pick and place: False without a map answer
+        attempt["reach_pairs"] = list(proposal.pairs)  # per pick and place: the stances of the search's set it kept
         attempt["missing_reach_evidence"] = not all(proposal.reach)
         attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
         metrics["step_attempts"].append(attempt)

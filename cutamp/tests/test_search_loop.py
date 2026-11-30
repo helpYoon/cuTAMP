@@ -10,6 +10,9 @@ import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import t1_domain
 from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_endpoint
+from cutamp.robots.t1 import REAL_LEGS
+from cutamp.sampling import steps
+from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning import landing_options
 from cutamp.tests.conftest import first_schedules
 
@@ -67,6 +70,10 @@ def harness(monkeypatch, tmp_path):
         get_object=lambda name: SimpleNamespace(name=name, pose=(0.3, 0, 0.55, 1, 0, 0, 0), dims=(0.1, 0.1, 0.1)),
         stance_soles=torch.eye(4).repeat(2, 1, 1),
         arm_home_ee_world={"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])},
+        movables=[],
+        statics=[],
+        get_object_pose=lambda obj: torch.eye(4),
+        model=REAL_LEGS,
     )
     world.stance_soles[:, 1, 3] = torch.tensor([0.1, -0.1])
     seen = []
@@ -81,18 +88,18 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(alg, "wait_for_sampler_load", lambda: seen.append("wait"))
 
     class Search(LandingOptions):
-        def reach_miss(self, *args, **kwargs):
+        def allowed(self, *args, **kwargs):
             seen.append("rank")
-            return super().reach_miss(*args, **kwargs)
+            return super().allowed(*args, **kwargs)
 
-    # The left hand reaches the block and its place from the home stance and from every stance one or two steps of
-    # the menu's one command ahead of it (up to four steps, 0.42 m of stance travel), so plans with steps are
-    # proposed too.
+    # Every step draws one landing, for the whole test. The left hand reaches the block and its place from the home
+    # stance and from every stance one or two steps of that landing ahead of it (up to four steps, 0.42 m of stance
+    # travel), so plans with steps are proposed too.
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (
+        torch.tensor([[0.12, 0.21, 0.0]], dtype=torch.float64), torch.zeros(1, dtype=torch.float64)))
     reach = atlas(points=[(.3 - .06 * i, .005, z) for i in range(8) for z in (.555, .655)])
     def options(*a, **kw):
-        with monkeypatch.context() as m:  # the menu's one command, while the options are built
-            m.setattr(landing_options, "COMMANDS", ((0.12, 0.21, 0),))
-            return Search(reach), {}
+        return Search(reach), {}
 
     monkeypatch.setattr(landing_options, "load_landing_options", options)
     monkeypatch.setattr(landing_predictor, "LANDING_BUNDLE", tmp_path / "no-checkpoint")
@@ -213,9 +220,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
             "points": [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)],
         })
     atlas.add_stance(soles, layers)
-    with monkeypatch.context() as m:  # a one-command menu, while the options are built
-        m.setattr(landing_options, "COMMANDS", ((.12, .2, 0),))
-        search = LandingOptions(atlas)
+    search = LandingOptions(atlas)
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *args, **kwargs: (search, {}))
     # Always declare the expected winner last, so declaration order alone cannot pass.
     winner = near_arm if near_can_reach else far_arm
@@ -243,9 +248,9 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
     world.get_object = lambda name: SimpleNamespace(name=name, pose=(*pick, 1., 0., 0., 0.))
     homes = {"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])}
     world.arm_home_ee_world = homes
-    with monkeypatch.context() as m:  # no step menu
-        m.setattr(landing_options, "COMMANDS", ())
-        search = LandingOptions(atlas())
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (  # no landing
+        torch.zeros(0, 3, dtype=torch.float64), torch.zeros(0, dtype=torch.float64)))
+    search = LandingOptions(atlas())
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
     monkeypatch.setattr(alg, "all_t1_operators", t1_domain.all_t1_operators)
     _no_refinement(monkeypatch)
@@ -286,23 +291,36 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
     assert attempts[0]["orders"] == ["none", "none"]
     assert seen.index("rank") < seen.index("generate") and seen.count("generate") == 1
     assert seen.index("generate") < seen.index("wait")
-    from cutamp.task_planning.reachability import apply_command
+    foot_half = torch.tensor(foot_half_extents(REAL_LEGS), dtype=torch.float64)
 
-    def landings(feet):
-        """Every legal landing of the menu's one command from ``feet``, by foot order."""
-        yield "none", feet
+    def landings(stances):
+        """Every foot order whose set is not empty, from ``stances``, with the harness's one landing."""
+        yield "none", stances
         for first, second in ("LR", "RL"):
-            one = apply_command(feet, first, (.12, .21 if first == "L" else -.21, 0))
-            if one is not None:
+            one = steps.stepped(stances, first, 0, 0, None, foot_half)
+            if len(one):
                 yield first, one
-                two = apply_command(one, second, (.12, .21 if second == "L" else -.21, 0))
-                if two is not None:
+                two = steps.stepped(one, second, 0, 1, None, foot_half)
+                if len(two):
                     yield first + second, two
 
-    home = ((0., .1, 0.), (0., -.1, 0.))
-    legal = {(a, b) for a, feet in landings(home) for b, _ in landings(feet)}  # every one is in reach (harness)
+    home = steps.StanceSet.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
+    legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances)}  # every one is in reach (harness)
     assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) < 25
     assert {tuple(a["orders"]) for a in attempts} == legal
+    assert attempts[0]["reach_pairs"] == [1, 1]
+
+
+def test_the_search_gets_the_seed_the_run_started_with(harness, monkeypatch):
+    from cutamp.task_planning import plan_search as search_module
+
+    run, _, _ = harness
+    seeds, real = [], search_module.plan_search
+    monkeypatch.setattr(search_module, "plan_search", lambda *a, **kw: seeds.append(kw["seed"]) or real(*a, **kw))
+    _no_refinement(monkeypatch)
+    torch.manual_seed(1234)
+    run()
+    assert seeds == [1234]
 
 
 def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypatch):

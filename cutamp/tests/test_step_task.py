@@ -3,16 +3,16 @@
 from itertools import islice
 from math import dist
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 import torch
 
 from cutamp.domain import t1_domain
-from cutamp.task_planning import landing_options
+from cutamp.robots.t1 import REAL_LEGS
+from cutamp.sampling import steps
 from cutamp.task_planning.astar import astar
-from cutamp.task_planning.landing_options import LandingOptions, _tuples
-from cutamp.task_planning.reachability import ReachMap, apply_command
+from cutamp.task_planning.landing_options import LandingOptions
+from cutamp.task_planning.reachability import ReachMap
 from cutamp.task_planning.step_task import StepTask
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
@@ -20,32 +20,46 @@ NEAR, FAR = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0)  # left-foot commands: the stan
 CELLS = ((0.3, 0.005, 0.555), (0.3, 0.005, 0.655))  # where a mapped hand reaches, in the stance frame
 
 
-def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), commands=(NEAR, FAR), dims=(0.1, 0.1, 0.1),
-         junk=None):
-    """A task to put ``block`` on ``table`` (by default at the block's own pose, so its top is one box higher), with
-    the hands of ``arms`` reaching ``CELLS`` from any stance and the other hand unmapped. ``junk`` is the pose of a
-    second movable the goal does not mention."""
+@pytest.fixture(autouse=True)
+def two_landings(monkeypatch):
+    """Every step draws two landings, NEAR and FAR, each from the first pair of the set it steps from."""
+    c = torch.tensor([NEAR, FAR], dtype=torch.float64)
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (c, torch.zeros(2, dtype=torch.float64)))
+
+
+def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.1, 0.1, 0.1), junk=None, seed=0):
+    """A task to put ``block`` on ``table`` (by default at the block's own pose), with the hands of ``arms`` reaching
+    ``CELLS`` from any stance and the other hand unmapped. ``junk`` is the pose of a second movable the goal does not
+    mention."""
     poses = {"block": block, "table": block if table is None else table, "junk": junk}
+    things = {name: SimpleNamespace(name=name, pose=(*pose, 1, 0, 0, 0), dims=dims)
+              for name, pose in poses.items() if pose}
+
+    def pose_of(obj):
+        matrix = torch.eye(4, dtype=torch.float64)
+        matrix[:3, 3] = torch.tensor(obj.pose[:3], dtype=torch.float64)
+        return matrix
+
+    soles = torch.eye(4, dtype=torch.float64).repeat(2, 1, 1)  # float64: the sampler's start equals HOME to the bit
+    soles[:, 1, 3] = torch.tensor([0.10, -0.10], dtype=torch.float64)
     world = SimpleNamespace(
         initial_state=t1_domain.get_initial_state(["block"] + (["junk"] if junk else []), ["table"]),
         goal_state=frozenset([t1_domain.On.ground("block", "table")]),
-        get_object=lambda name: SimpleNamespace(name=name, pose=(*poses[name], 1, 0, 0, 0), dims=dims),
+        get_object=lambda name: things[name],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
+        movables=[things[name] for name in ("block", "junk") if name in things], statics=[things["table"]],
+        get_object_pose=pose_of, model=REAL_LEGS, stance_soles=soles,
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=CELLS, q=[[0.0]] * 2, margin=[0.06] * 2)
                             for arm in arms])
-    with mock.patch.object(landing_options, "COMMANDS", commands):  # the menu the options are built on
-        options = LandingOptions(atlas)
-    return StepTask(options, world, t1_domain.all_t1_operators, HOME)
+    return StepTask(LandingOptions(atlas), world, t1_domain.all_t1_operators, HOME, seed=seed)
 
 
 def follow(task, node, *names):
-    """The node after the actions ``names`` from ``node``: an operator name, or ``(operator name, command)`` for a
-    step. Exactly one successor must match each."""
+    """The node after the actions ``names`` from ``node``. Exactly one successor must match each."""
     for name in names:
-        name, command = name if isinstance(name, tuple) else (name, None)
-        (node,) = [s for s in task.successors(node) if s.operator.operator.name == name and s.command == command]
+        (node,) = [s for s in task.successors(node) if s.operator.operator.name == name]
     return node
 
 
@@ -53,42 +67,39 @@ def offered(task, node):
     return {s.operator.operator.name for s in task.successors(node)}
 
 
-def test_a_step_has_one_successor_per_legal_menu_command():
+def test_a_step_has_one_successor_per_foot_and_no_set_until_it_is_expanded():
     task = make()
-    steps = [s for s in task.successors(task.initial_node) if s.operator.operator.name == "LeftStep"]
-    assert [s.command for s in steps] == [NEAR, FAR]
-    assert [s.feet for s in steps] == [_tuples(apply_command(HOME, "L", c)) for c in (NEAR, FAR)]
-    assert all(s.g == 1 and s.history == ("L",) for s in steps)
-    mirrored = [s.command for s in task.successors(task.initial_node) if s.operator.operator.name == "RightStep"]
-    assert mirrored == [(x, -y, -yaw) for x, y, yaw in (NEAR, FAR)]
+    first = [s for s in task.successors(task.initial_node) if s.operator.operator.metadata.action_type == "step"]
+    assert [s.operator.operator.name for s in first] == ["LeftStep", "RightStep"]
+    assert all(s.stances is None and s.g == 1 and s.h == 0 for s in first)
+    assert [s.history for s in first] == [("L",), ("R",)]
+    assert follow(task, first[0], "LeftMoveFree").stances.paths.tolist() == [[list(NEAR)], [list(FAR)]]
 
 
 def test_a_foot_steps_once_between_picks():
     task = make()
-    stepped = follow(task, task.initial_node, ("LeftStep", NEAR))
+    stepped = follow(task, task.initial_node, "LeftStep")
     assert "LeftStep" not in offered(task, stepped) and "RightStep" in offered(task, stepped)
     picked = follow(task, task.initial_node, "LeftMoveFree", "LeftPick", "LeftRetractHolding")
     assert {"LeftStep", "RightStep"} <= offered(task, picked)
 
 
-def test_a_pick_is_offered_only_from_a_stance_in_reach():
-    task = make(block=(0.45, 0.0, 0.55))  # 0.09 m beyond the hands' reach from the home stance
+def test_a_pick_is_offered_when_some_stance_reaches_and_keeps_those():
+    task = make(block=(0.45, 0.0, 0.55))  # 0.09 m beyond reach at home, 0.03 after NEAR, in reach after FAR
     assert "LeftPick" not in offered(task, follow(task, task.initial_node, "LeftMoveFree"))
-    short = follow(task, task.initial_node, ("LeftStep", NEAR), "LeftMoveFree")
-    assert "LeftPick" not in offered(task, short)
-    pick = follow(task, task.initial_node, ("LeftStep", FAR), "LeftMoveFree", "LeftPick")
-    assert pick.g == 1 and pick.reach == 0 and not pick.missing_reach
+    pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
+    assert pick.g == 1 and pick.reach == 0 and not pick.missing_reach and pick.count == 1
+    assert pick.stances.paths.tolist() == [[list(FAR)]]  # only the stance that reaches is kept
 
 
-def test_a_place_is_offered_only_from_a_stance_in_reach():
-    task = make(table=(0.45, 0.0, 0.45))  # the block is in reach at home; its place on the table is 0.09 m beyond
+def test_a_place_is_offered_only_from_a_set_in_reach():
+    task = make(table=(0.45, 0.0, 0.45))  # the block is in reach at home; its place is 0.09 m beyond
     picked = follow(task, task.initial_node, "LeftMoveFree", "LeftPick")
-    assert picked.h == 1  # the retract gives the feet back: a step can still come before the place
+    assert picked.h == 1
     held = follow(task, picked, "LeftRetractHolding")
-    assert held.h == 1
-    assert "LeftPlace" not in offered(task, follow(task, held, "LeftMoveHolding"))
-    place = follow(task, held, ("LeftStep", FAR), "LeftMoveHolding", "LeftPlace")
-    assert place.g == 1 and task.goal_reached(place)
+    assert held.h == 1 and "LeftPlace" not in offered(task, follow(task, held, "LeftMoveHolding"))
+    place = follow(task, held, "LeftStep", "LeftMoveHolding", "LeftPlace")
+    assert place.g == 1 and task.goal_reached(place) and place.reach_counts() == (1, 1)
 
 
 def test_a_pick_with_a_sole_on_the_object_is_not_offered():
@@ -102,26 +113,27 @@ def test_a_pick_with_a_sole_on_the_object_is_not_offered():
 def test_no_map_answer_counts_as_in_reach_and_sets_the_flag():
     task = make(block=(0.9, 0.0, 0.55), arms=("left",))  # far beyond the left hand; the right hand has no map
     pick = follow(task, task.initial_node, "RightMoveFree", "RightPick")
-    assert pick.reach is None and pick.missing_reach and pick.after[0] is True
-    assert follow(task, pick, "RightRetractHolding").missing_reach  # the flag stays on the path
+    assert pick.reach is None and pick.missing_reach and pick.after[0] is True and pick.count == 1
+    assert follow(task, pick, "RightRetractHolding").missing_reach
 
 
 def test_the_heuristic_is_zero_in_reach_and_one_out_of_reach():
     task = make(block=(0.45, 0.0, 0.55))
     root = task.initial_node
-    assert root.h == 1 and root.d == pytest.approx(0.09) and task.heuristic(root) == 1
-    short, far = (follow(task, root, ("LeftStep", c)) for c in (NEAR, FAR))
-    assert (short.h, far.h) == (1, 0) and 0 < short.d < root.d and far.d == 0
-    assert follow(task, root, "LeftMoveFree").h == 1  # out of reach stays 1 whatever else may come first
-    done = follow(task, far, "LeftMoveFree", "LeftPick", "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
-    assert task.goal_reached(done) and (done.h, done.d) == (0, 0)
+    assert root.h == 1 and task.heuristic(root) == 1
+    step = follow(task, root, "LeftStep")
+    assert step.h == 0 and step.stances is None  # not built yet: counted as 0
+    moved = follow(task, step, "LeftMoveFree")
+    assert moved.h == 0 and follow(task, root, "LeftMoveFree").h == 1
+    done = follow(task, moved, "LeftPick", "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
+    assert task.goal_reached(done) and done.h == 0
 
 
-def test_the_approach_is_measured_from_the_feet_before_the_picks_own_steps():
+def test_the_approach_is_measured_from_the_set_before_the_picks_own_steps():
     task = make(block=(0.45, 0.0, 0.55))
-    pick = follow(task, task.initial_node, ("LeftStep", FAR), "LeftMoveFree", "LeftPick")
+    pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
     assert pick.approach == pytest.approx(dist((0.0, 0.2, 0.5), (0.45, 0.0, 0.55)))  # the palm at the home stance
-    assert pick.anchor == pick.feet != HOME
+    assert pick.anchor is pick.stances and len(pick.anchor) == 1
 
 
 def test_two_arms_to_the_same_goal_are_two_plans():
@@ -135,18 +147,18 @@ def test_two_arms_to_the_same_goal_are_two_plans():
 def test_the_search_steps_only_as_far_as_reach_needs():
     plan = next(astar(make(block=(0.45, 0.0, 0.55))))
     assert plan.g == 1 and plan.foot_orders() in (("L", "none"), ("R", "none"))
-    assert plan.reach_misses() == (0.0, 0.0)
-    assert list(astar(make(block=(1.5, 0.0, 0.55)))) == []  # beyond two steps of this menu: no plan
+    assert plan.reach_misses() == (0.0, 0.0) and plan.reach_counts() == (1, 1)
+    assert list(astar(make(block=(1.5, 0.0, 0.55)))) == []  # beyond two steps of these landings: no plan
 
 
 def test_foot_orders_group_the_steps_before_each_pick_or_place():
-    task = make(arms=("left",))  # the right hand is unmapped, so its pick and place are offered from any stance
-    right = (NEAR[0], -NEAR[1], 0.0)
-    node = follow(task, task.initial_node, ("LeftStep", NEAR), ("RightStep", right), "RightMoveFree", "RightPick",
+    task = make(arms=("left",))  # the right hand is unmapped, so its pick and place are offered from any set
+    node = follow(task, task.initial_node, "LeftStep", "RightStep", "RightMoveFree", "RightPick",
                   "RightRetractHolding", "RightMoveHolding", "RightPlace")
     assert node.foot_orders() == ("LR", "none") and node.reach_misses() == (None, None)
     assert [t.arm for t in node.targets()] == ["right", "right"]
     assert [op.operator.name for op in node.extract_solution()][:2] == ["LeftStep", "RightStep"]
+    assert node.stances.paths.shape == (2, 2, 3) and node.reach_counts() == (2, 2)
 
 
 def test_a_plan_may_handle_an_object_the_goal_does_not_need():
@@ -177,3 +189,40 @@ def test_a_stepped_plans_names_are_those_of_steps_inserted_into_the_plan_without
         bare = skeleton_through(world.initial_state, world.goal_state, *actions)
         expected = with_steps(bare, gaps, world.initial_state, world.goal_state)
         assert [op.name for op in plan.extract_solution()] == [op.name for op in expected]
+
+
+def test_no_set_is_built_before_a_plan_that_needs_no_step(monkeypatch):
+    built, real = [], steps.stepped
+    monkeypatch.setattr(steps, "stepped", lambda *a, **kw: built.append(a[1]) or real(*a, **kw))
+    assert next(astar(make())).g == 0 and built == []  # in reach from the home stance
+
+
+def test_a_step_with_no_legal_landing_ends_its_branch(monkeypatch):
+    still = torch.tensor([[0.0, 0.20, 0.0]], dtype=torch.float64)  # moves the sole 0 m: not a legal step
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (still, torch.zeros(1, dtype=torch.float64)))
+    task = make(block=(0.45, 0.0, 0.55))
+    assert list(task.successors(follow(task, task.initial_node, "LeftStep"))) == [] and list(astar(task)) == []
+
+
+def test_the_scene_is_the_statics_and_the_objects_not_yet_picked():
+    task = make(junk=(0.3, 0.3, 0.55))
+    assert task.scene(task.initial_node.state)[0].shape == (1, 3, 4, 4)  # block, junk, table
+    picked = follow(task, task.initial_node, "LeftMoveFree", "LeftPick")
+    assert task.scene(picked.state)[0].shape == (1, 2, 4, 4)  # the block is in the hand
+
+
+def test_a_landing_on_an_object_is_not_in_the_set():
+    task = make(block=(0.45, 0.0, 0.55), junk=(0.40, 0.10, 0.05))  # junk lies under the left sole's FAR landing
+    left = follow(task, task.initial_node, "LeftStep", "LeftMoveFree")
+    assert left.stances.paths.tolist() == [[list(NEAR)]] and "LeftPick" not in offered(task, left)
+    assert next(astar(task)).foot_orders() == ("R", "none")
+
+
+def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):
+    seen, real = [], steps.entering
+    monkeypatch.setattr(steps, "entering", lambda stances, *a: seen.append(len(stances)) or real(stances, *a))
+    task = make(block=(0.45, 0.0, 0.55))
+    held = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick", "LeftRetractHolding")
+    assert seen == []  # the first gap's steps start from the standing feet
+    follow(task, held, "RightStep", "LeftMoveHolding")  # expanding the step builds its set
+    assert seen == [1]  # the one pair coming into the second gap
