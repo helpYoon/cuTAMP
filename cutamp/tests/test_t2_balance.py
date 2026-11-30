@@ -38,9 +38,33 @@ def _col(m, name: str) -> int:
     return m.joint_names.index(name)
 
 
-# The base's side and forward lean and the T1's hip height as e9a73c8 computes them (step_costs.side_lean and
-# forward_lean, robots.t1.hip_height on HIP_POINT_IN_TRUNK): today's formulas frozen as the oracle that T1's numbers
-# must still equal.
+# The base's side and forward lean, the IK's two lean rows and the T1's hip height as e9a73c8 computes them
+# (step_costs.side_lean and forward_lean, projection._side_lean_row and _forward_lean_row, robots.t1.hip_height on
+# HIP_POINT_IN_TRUNK): today's formulas frozen as the oracle that T1's numbers must still equal.
+def _side_lean_row_then(q, cols, free, heading):
+    f64 = torch.float64
+    pitch, roll = cols
+    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
+    rows = torch.zeros(free.shape[0], 1, free.shape[1], device=free.device, dtype=f64)
+    rows[:, 0, pitch] = -h.sin() * r.cos() * p.cos() * free[:, pitch].to(f64)
+    rows[:, 0, roll] = (h.sin() * r.sin() * p.sin() - h.cos() * r.cos()) * free[:, roll].to(f64)
+    return rows, (h.sin() * r.cos() * p.sin() + h.cos() * r.sin()).unsqueeze(-1)
+
+
+def _forward_lean_row_then(q, cols, free, heading):
+    f64 = torch.float64
+    pitch, roll = cols
+    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
+    a, z = h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()
+    da = (h.cos() * r.cos() * p.cos(), -h.cos() * r.sin() * p.sin() - h.sin() * r.cos())
+    dz = (-r.cos() * p.sin(), -r.sin() * p.cos())
+    n = a * a + z * z
+    rows = torch.zeros(free.shape[0], 1, free.shape[1], device=free.device, dtype=f64)
+    for k, col in enumerate(cols):
+        rows[:, 0, col] = (z * da[k] - a * dz[k]) / n * free[:, col].to(f64)
+    return rows, -torch.atan2(a, z).unsqueeze(-1)
+
+
 def _side_lean_then(q, stance, model):
     p, r = q[..., model.joint_names.index("base_j_pitch")], q[..., model.joint_names.index("base_j_roll")]
     h = stance_heading(stance[..., 2].to(q))
@@ -82,9 +106,11 @@ def test_t1s_lean_and_hip_height_are_bit_for_bit_what_they_were():
         assert torch.equal(hip_height(m, q), _hip_height_then(m, q))
         free = (torch.rand(n, dof, generator=g) > 0.2).to(dtype)
         heading = stance_heading(stance[..., 2])
-        for row in (_side_lean_row, _forward_lean_row):
-            for got, want in zip(row(q, cols, free, heading), row(q, cols, free, heading, home=(0.0, 0.0))):
-                assert torch.equal(got, want), row.__name__
+        # With no home, and with T1's own (+0.0, +0.0), the form gn_project_balanced passes on the planning path.
+        for row, then in ((_side_lean_row, _side_lean_row_then), (_forward_lean_row, _forward_lean_row_then)):
+            want = then(q, cols, free, heading)
+            for got in (row(q, cols, free, heading), row(q, cols, free, heading, home=m.home_lean)):
+                assert all(torch.equal(x, y) for x, y in zip(got, want)), row.__name__
 
 
 def test_lean_rows_measure_from_home():
