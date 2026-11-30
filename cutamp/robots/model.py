@@ -4,6 +4,7 @@ pose and the hip height of a conf, the hand's GraspGenX description, its tool tr
 Each robot's module builds its model from its own files (``cutamp.robots.t1.REAL_LEGS``).
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,8 @@ class RobotModel:
     mesh_root: Path                      # where the viewer finds the URDF's meshes
     posture_weights: Tuple[float, ...]   # per joint, in joint_names order: the human posture cost's weight (the arms'
     #                                      is 1), read from human_posture.json beside the cuRobo YAML
+    posture_cut: float                   # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
+    #                                      lengths), from the fit's record of those weights (read_posture_cut)
 
     @property
     def home_lean(self) -> Tuple[float, float]:
@@ -104,6 +107,27 @@ def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> 
         if n not in weight:
             raise ValueError(f"{path.name}: joint {n!r} is in no group")
     return tuple(weight[n] for n in joint_names)
+
+
+def posture_fit_path(path: Path) -> Path:
+    """The fit's record beside the human posture file ``path``: ``human_posture_fit.json``, which
+    ``cutamp/scripts/fit_posture_weights.py`` writes. The step set's fingerprint hashes the weights file, not the
+    record, so re-measuring a robot never makes its step set stale."""
+    return path.with_name("human_posture_fit.json")
+
+
+def read_posture_cut(path: Path) -> float:
+    """The cut of the human posture file ``path``: its fit record's ``cut``, the posture cost of the farthest natural
+    human reach (:func:`posture_fit_path`). Raises ``ValueError`` when the record was measured on other weights (its
+    ``posture_sha1`` is not the sha1 of ``path``'s bytes): a cut is never used under weights it was not measured on."""
+    record_path = posture_fit_path(path)
+    record = json.loads(record_path.read_text())
+    sha1 = hashlib.sha1(path.read_bytes()).hexdigest()
+    if record["posture_sha1"] != sha1:
+        raise ValueError(f"{record_path.name}: measured on a {path.name} whose posture_sha1 is {record['posture_sha1']},"
+                         f" not this one's {sha1}; rerun python -B cutamp/scripts/fit_posture_weights.py --robot "
+                         f"{record['robot']} --keep-weights")
+    return float(record["cut"])
 
 
 # =============================================================================
