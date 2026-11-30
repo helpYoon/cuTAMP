@@ -420,7 +420,10 @@ provenance.
   height). One barrier, `com_barrier` (outside quadratic plus an inside margin,
   `COM_INSIDE_MARGIN` / `COM_INSIDE_WEIGHT`, with `COM_TOL` its value on the
   side), serves `compute_com_polygon_penalties` (the `FunctionalStability`
-  constraint) and `ComOverAchievedStanceCost` (trajopt's cost). Also here: the
+  constraint) and `ComOverAchievedStanceCost` (trajopt's cost), both on the
+  functional stability region: a motion's CoM is pushed to stay inside the
+  region its end postures are held to, each frame at its own hip height. Also
+  here: the
   soles' tolerances (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`) and, for
   the trajectory gate, `com_zmp_in_support` (each frame's CoM and multibody
   ZMP, the ZMP from the floor's wrench, RNEA's first-pass base wrench).

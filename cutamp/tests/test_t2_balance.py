@@ -185,6 +185,32 @@ def test_the_t2s_hip_height_goes_through_the_waist():
     assert abs(change) > 1e3 * 1e-9
 
 
+def test_trajopts_balance_cost_pushes_where_the_t2s_transfers_rocked_back():
+    """cuRobo's hand transfers on the T2 carried the mass centre 61 to 67 mm behind the stance's centre, where the
+    cost on the old keyframe region (the soles' outline less 25 mm, then its 20 mm band: 62.9 mm) had only begun. On
+    the functional stability region at home's hip height the region ends 0.610 x 0.10791 = 0.0658251 m behind the
+    centre, so the barrier starts at 45.8 mm: 40 mm behind is free, 55 mm behind costs (0.02 - 0.0108251)^2."""
+    from types import SimpleNamespace
+
+    from curobo.types import DeviceCfg
+
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+
+    m = load_model("t2")
+    stance = _home_stance(m)[0].float()
+    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
+    cost = ComOverAchievedStanceCost(cfg, stance, m)
+    com = torch.zeros(1, 2, 4)
+    com[0, :, :2] = stance[:, :2].mean(0)
+    com[0, 0, 0] -= 0.040
+    com[0, 1, 0] -= 0.055
+    home = torch.tensor(m.home, dtype=torch.float32)
+    state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com),
+                            joint_state=SimpleNamespace(position=home.expand(1, 2, -1)))
+    expected = torch.tensor([0.0, (0.02 - 0.0108251) ** 2])
+    torch.testing.assert_close(cost.forward(state)[0, :, 0], expected, rtol=1e-3, atol=1e-8)
+
+
 @needs_cuda
 @needs_graspgenx
 def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world):

@@ -343,9 +343,9 @@ def get_t1_motion_planner(
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
-    COM projects outside the keyframes' support region of the stance ``initial_soles`` (``[2, 3]``, left then right
-    sole as x, y, yaw; ``planner.set_support_stance`` moves it), on trajopt's FK with the CoM on
-    (``install_floor_wrench`` turns it on).
+    COM projects outside the functional stability region of the stance ``initial_soles`` (``[2, 3]``, left then right
+    sole as x, y, yaw; ``planner.set_support_stance`` moves it), each frame at its own hip height, on trajopt's FK
+    with the CoM on (``install_floor_wrench`` turns it on).
 
     The joint limits are bfm_wm's soft limits cut by the envelope, with no further margin; trajopt bounds
     them at ``TRAJOPT_POSITION_BOUND_WEIGHT``.
@@ -399,12 +399,14 @@ def get_t1_motion_planner(
     from cutamp._curobo_internals import add_extra_cost
     from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
-    # A barrier on the trajectory's CoM: zero inside the stance's keyframe support region less COM_INSIDE_MARGIN,
+    # A barrier on the trajectory's CoM: zero inside the stance's functional stability region less COM_INSIDE_MARGIN,
     # quadratic past it, at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real
-    # legs).
+    # legs). The region is the one the planner's postures are held to; until 2026-11-30 it was the keyframe support
+    # region (looser, except by up to 2 mm on a few staggered stepped stances), and cuRobo's hand transfers on the T2
+    # rocked the trunk back until the CoM reached it.
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
     cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
-                                     initial_soles, model.sole_box)
+                                     initial_soles, model)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
     return planner
