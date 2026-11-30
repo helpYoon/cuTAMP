@@ -42,7 +42,7 @@ class RankedPlan:
         return sum(len(order) for order in self.orders if order != "none")
 
 
-def plan_search(options, world, operators, incoming, *, admitted, seed=0, deadline=None):
+def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
     """Ranked plans, best first, from the feet ``incoming``, over ``operators`` and the step operators, with
     ``options`` (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's
     ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the foot orders already
@@ -56,6 +56,5 @@ def plan_search(options, world, operators, incoming, *, admitted, seed=0, deadli
         if orders in seen:
             continue
         seen.add(orders)
-        yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(),
-                         reach=tuple(miss is not None for miss in node.reach_misses()), landing_options=options,
-                         pairs=node.reach_counts(), seed=seed)
+        yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(), reach=node.reach_answers(),
+                         landing_options=options, pairs=node.reach_counts(), seed=seed)

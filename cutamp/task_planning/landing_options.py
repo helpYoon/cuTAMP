@@ -17,7 +17,6 @@ from scipy.spatial.transform import Rotation
 from cutamp.task_planning.reachability import (
     ReachMap,
     _box_gaps_rows,
-    _rectangle_separation,
     _rot,
     stance_frame,
 )
@@ -163,29 +162,14 @@ class LandingOptions:
         if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
             raise ValueError("invalid sole footprint")
 
-    def blocked_feet(self, soles, target):
-        """Soles known to overlap a solid pick object within the physical sole height band."""
-        if not target.solid_pick or target.center is None or target.size is None:
-            return ()
-        half = np.asarray(target.size) / 2
-        if target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0:
-            return ()
-        poses = np.asarray(soles)
-        xy = (poses[:, :2] - target.center[:2]) @ _rot(-target.yaw)
-        return tuple(
-            side
-            for side, offset, yaw in zip("LR", xy, poses[:, 2])
-            if _rectangle_separation(offset, half[:2], self.sole_half, yaw - target.yaw) < -1e-12
-        )
-
-    def blocked(self, pairs, target):
-        """Per [k, 2, 3] sole pair (array or tensor), whether :meth:`blocked_feet` names a sole."""
-        pairs = np.asarray(pairs, dtype=np.float64)
-        if not target.solid_pick or target.center is None or target.size is None:
-            return np.zeros(len(pairs), dtype=bool)
-        half = np.asarray(target.size) / 2
-        if target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0:
-            return np.zeros(len(pairs), dtype=bool)
+    def _sole_gaps(self, pairs, target):
+        """Per [k, 2, 3] sole pair, each sole's largest separating-axis gap ``[k, 2]`` to the solid pick object's
+        upright box in the plane (negative where they overlap), or ``None`` where no rule applies: the target is not a
+        solid pick, has no centre or size, or lies outside the sole's height band."""
+        half = None if target.size is None else np.asarray(target.size) / 2
+        if (not target.solid_pick or target.center is None or half is None
+                or target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0):
+            return None
         offset = np.matmul(pairs[..., :2] - np.asarray(target.center[:2]), _rot(-target.yaw))
         yaw = pairs[..., 2] - target.yaw
         c, s = np.cos(yaw), np.sin(yaw)
@@ -193,15 +177,31 @@ class LandingOptions:
         axes = np.concatenate((eye, np.stack((np.stack((c, s), -1), np.stack((-s, c), -1)), -2)), -2)
         back = np.stack((np.stack((c, -s), -1), np.stack((s, c), -1)), -2)  # _rot(-yaw) per sole
         extent = np.abs(axes) @ half[:2] + np.abs(axes @ back) @ self.sole_half
-        gap = np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
-        return (gap < -1e-12).any(axis=-1)
+        return np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
+
+    def _answers(self, target):
+        """Whether the hand map has an answer for ``target``: it has a centre, a size and a non-empty map for its
+        arm."""
+        return target.center is not None and target.size is not None and self.hands[target.arm].tree is not None
+
+    def blocked_feet(self, soles, target):
+        """Soles known to overlap a solid pick object within the physical sole height band."""
+        gap = self._sole_gaps(np.asarray(soles, dtype=np.float64)[None], target)
+        return () if gap is None else tuple(side for side, g in zip("LR", gap[0]) if g < -1e-12)
+
+    def blocked(self, pairs, target):
+        """Per [k, 2, 3] sole pair (array or tensor), whether :meth:`blocked_feet` names a sole."""
+        pairs = np.asarray(pairs, dtype=np.float64)
+        gap = self._sole_gaps(pairs, target)
+        return np.zeros(len(pairs), dtype=bool) if gap is None else (gap < -1e-12).any(axis=-1)
 
     def allowed(self, pairs, target, pick: bool):
         """``(mask [k], answered)``: per sole pair, no sole on the pick object (a pick only) and, where ``answered``,
-        the hand map reaches the target. ``answered`` is False without a centre, a size and a map for the arm."""
+        the hand map reaches the target. ``answered`` is whether the map has an answer for the target
+        (:meth:`_answers`)."""
         pairs = np.asarray(pairs, dtype=np.float64)
         mask = ~self.blocked(pairs, target) if pick else np.ones(len(pairs), dtype=bool)
-        answered = target.center is not None and target.size is not None and self.hands[target.arm].tree is not None
+        answered = self._answers(target)
         if answered:
             mask &= self.reaches(pairs, target)
         return mask, answered
@@ -210,7 +210,7 @@ class LandingOptions:
         """Per [n, 2, 3] sole pair, whether the hand map reaches the target: some mapped cell, carried to the pair's
         stance frame, touches or overlaps the target's box (gap <= 1e-12).
 
-        The target needs a centre, a size and a non-empty map for its arm.
+        The target must be one the map has an answer for (:meth:`_answers`).
         """
         soles = np.asarray(soles, dtype=np.float64)
         frame = stance_frame(soles)

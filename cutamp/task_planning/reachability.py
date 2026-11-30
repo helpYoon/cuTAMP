@@ -56,13 +56,6 @@ def stance_key(soles):
     return tuple(np.round(local.ravel(), 7))
 
 
-def _rectangle_separation(offset, first_half, second_half, yaw):
-    """Largest separating-axis gap between two rectangles in the first rectangle’s frame."""
-    axes = np.vstack((np.eye(2), _rot(yaw)))
-    extent = np.abs(axes) @ first_half + np.abs(axes @ _rot(-yaw)) @ second_half
-    return np.max(np.abs(axes @ offset) - extent)
-
-
 class ReachMap:
     """One FK witness per occupied cell, arm, posture and relative sole pair."""
 

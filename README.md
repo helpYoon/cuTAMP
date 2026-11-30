@@ -166,17 +166,26 @@ graph LR
     D --> E["Playback / save<br/>(Rerun · raw plan pickle)"]
 ```
 
-1. **Task planning** — The plan search, a best-first (A*-like) search with a nominal hand map, puts arm,
-   object and foot choices in one queue. It charges the nominal palm-to-object
-   distance when a pick chooses its hand, then scores reach and landing evidence
-   for the candidate steps. Taking no step (`none`) is one of a pick's landing
-   options, so a plan without steps wins when no step shortens its reach.
+1. **Task planning** — The plan search (`plan_search`), an A* search over picks,
+   places and steps, hands out plans fewest steps first. A step is an action of
+   its own; each foot may step once before each pick or place. A search node
+   carries the set of sole pairs its steps could have produced: a step replaces
+   the set by the legal landings, clear of the scene's objects, among 8,192
+   uniform draws from it by the run's seed (`sampling/steps.py`), and a pick or
+   place keeps the pairs from which the hand-reach map reaches its target (all
+   of them where the map has no answer for it) and, for a pick, with no sole on
+   the object. A pick or place that keeps no pair is not offered, so a plan the
+   map cannot reach is refused. Among plans with equally many steps, those with
+   a map answer for every target come first, then the one whose picking hands
+   rest nearer their objects.
 2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
-   plan's particles, with or without steps. When the plan steps, the step
-   commands start on half-foot grid paths over the task planner's foot orders
-   that reach each target and keep the feet off objects, with noise within half
-   a cell (`step_refresh.draw_grid_paths`; a right swing mirrored); when no grid
-   path reaches, they start on legal, feet-clear paths that do not reach. Each
+   plan's particles, with or without steps. When the plan steps, the sampler
+   rebuilds the search's sets from the standing soles and the plan's seed
+   (`sampling/plan.reaching_set`) and starts each particle on one of the
+   surviving paths of step commands: the first, counted from the particle's own
+   turn, that is legal, in reach where the map has an answer and clear of its
+   own scene from the particle's own feet, or the path at its turn when none is
+   (`sampling/steps.draw_step_paths`). Each
    pick takes its object's grasps in score order (`world.grasp_candidates`: none
    with a hand sphere below the object's bottom face or touching the object,
    `grasps.drop_grasps`), each place row draws its placement
@@ -582,10 +591,11 @@ sequence for each pick and place. It requests one GraspGen-X grasp per particle
 for each object (128 by default) and optimizes the particles in the Adam loop.
 A plan with steps is optimized in the same loop: each step's command (where the
 swung sole lands, x, y and yaw in the planted sole's frame) is an Adam variable,
-and the commands start on half-foot grid paths over the task planner's foot
-orders that reach each target and keep the feet off objects, with noise within
-half a cell (`step_refresh.draw_grid_paths`); when no grid path reaches, they
-start on legal, feet-clear paths that do not reach. Every `reik_interval` Adam
+and the commands start on the landings the plan search found: the sampler
+rebuilds the search's sets of legal landings from the plan's seed, and each
+particle takes a surviving path that passes the tests from its own feet, or the
+path at its turn when none does (`sampling/steps.draw_step_paths`). Every
+`reik_interval` Adam
 steps a refresh runs `landing-seed3.pt`, the controller and world model, on
 every particle's commands; its landings and their slope enter the costs, and
 each pick and place posture goes through the planner's IK projection on its new

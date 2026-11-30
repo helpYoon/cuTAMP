@@ -183,8 +183,8 @@ class PlanOptimization:
     plan's stance sets, the legal landings the plan search found, rebuilt by the sampler from the standing soles
     (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the first path from its turn that passes its own
     test from its own feet: legal, reaching each target and keeping the feet off objects
-    (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which reaches from the
-    standing soles. A particle's pick, place and retract postures are Adam variables
+    (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which from the standing
+    soles reaches the targets the map answered for. A particle's pick, place and retract postures are Adam variables
     that start from the posture the robot stands in on the stance the first refresh gives, projected onto its hand
     target, and are held on their hand target and stance: each evaluation puts them back first (:meth:`rollout`; in
     the loop, :meth:`put_back` and then the recorded step on :attr:`rollout_fn`), their slope along that hold reaches

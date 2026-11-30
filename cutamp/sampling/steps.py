@@ -37,11 +37,12 @@ def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -
 
 
 def foot_scene(world, poses: dict, held: dict, n: int, skip=()) -> tuple[torch.Tensor, torch.Tensor]:
-    """The refresh's foot scene (:func:`cutamp.stepping.step_validation.validate_step_geometry`) without its carried objects,
-    the scene the starting draw keeps the feet clear of: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
+    """The refresh's foot scene (:func:`cutamp.stepping.step_validation.validate_step_geometry`) without its carried
+    objects, the scene the stance sets' landings keep clear of, in the plan search and in the sampler, and the one each
+    candidate's starting path is tested in: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
     of ``world.movables + world.statics`` except the objects ``held`` (arm -> (name, grasp)) carries, each posed by
     ``poses`` (name -> ``[n, 4, 4]``) or else ``world.get_object_pose`` and boxed by :func:`object_box`. The refresh
-    also tests the object in the hand; the draw cannot, as the hand's pose is not known there.
+    also tests the object in the hand; the search and the draw cannot, as the hand's pose is not known there.
     Objects named in ``skip`` are left out too."""
     carried = {name for name, _ in held.values()} | set(skip)
     boxes, halves = [], []
@@ -61,7 +62,8 @@ class NoStartingPath(ValueError):
     """The plan's stance sets kept no path to start the candidates on."""
 
 
-# Step candidates drawn per step: the round the draw made before the sets, 128 candidates times 64 paths.
+# The draws a step makes, of which its set keeps the legal ones: the size of the sampler's old round, 128
+# candidates times 64 paths, which is where the number came from.
 STANCE_DRAWS = 8192
 
 
@@ -173,7 +175,7 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
 
     Returns ``(commands, info)``: per gap, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
     (``None`` for a gap without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
-    An empty pool raises :class:`NoStartingPath`."""
+    An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises ``TimeoutError``."""
     if not len(pool):
         raise NoStartingPath("the plan's stance sets kept no path")
     check_deadline(deadline, "the step-command draw reached the planner deadline")

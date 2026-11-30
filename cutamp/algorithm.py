@@ -117,8 +117,8 @@ def run_cutamp(
 
     Keyframe-only searches can compare feasible solutions across skeletons.
     """
-    # The run's seed, which the plan search draws its steps' landings by. Read before anything else, since the grasp
-    # sampler's background load and grasp generation reseed torch later.
+    # The run's seed, which the plan search draws its steps' landings by. Read once, here, and carried as a value, so
+    # the search and the sampler use the same number whatever touches torch's generator in between.
     seed = torch.initial_seed()
     preload = config.curobo_plan
     if preload:
@@ -195,7 +195,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
 
         load_start = monotonic()
         options, cache_info = load_landing_options()
-        metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start)
+        metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start, seed=seed)
         if deadline is not None and monotonic() >= deadline:
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()

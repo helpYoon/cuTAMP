@@ -1,4 +1,5 @@
-"""Stance sets: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the sampler."""
+"""Stance sets: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the
+sampler."""
 
 from types import SimpleNamespace
 
@@ -35,7 +36,8 @@ def test_a_steps_draws_follow_the_seed_and_the_steps_number_alone():
     torch.manual_seed(7)
     commands, picks = step_draws(11, 3)
     after = torch.rand(4)  # torch's own stream, which the draw must not touch
-    assert commands.shape == (STANCE_DRAWS, 3) and picks.shape == (STANCE_DRAWS,) and commands.dtype == picks.dtype == F64
+    assert (commands.shape == (STANCE_DRAWS, 3) and picks.shape == (STANCE_DRAWS,)
+            and commands.dtype == picks.dtype == F64)
     lo = torch.tensor([-STEP_X_MAX, STEP_Y_RANGE[0], STEP_YAW_RANGE[0]], dtype=F64)
     hi = torch.tensor([STEP_X_MAX, STEP_Y_RANGE[1], STEP_YAW_RANGE[1]], dtype=F64)
     assert ((commands >= lo) & (commands <= hi)).all() and ((picks >= 0) & (picks < 1)).all()
@@ -94,12 +96,14 @@ def test_the_real_draw_gives_only_legal_landings():
     bound, c = planner_step_bound(torch.device("cpu"), F64), out.paths[:, 0]
     moved = travel(rel_pose(HOME[:, 1], HOME[:, 0]).expand(len(c), -1), c)
     assert 0 < len(out) < STANCE_DRAWS
-    assert ((bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= STEP_TRAVEL[0]) & (moved <= STEP_TRAVEL[1])).all()
+    assert ((bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= STEP_TRAVEL[0])
+            & (moved <= STEP_TRAVEL[1])).all()
     assert torch.equal(out.pairs, intended_pair(HOME.expand(len(c), -1, -1), 0, c))
 
 
 def test_the_scene_leaves_out_the_objects_named():
-    block, table = SimpleNamespace(name="block", dims=(0.1, 0.1, 0.1)), SimpleNamespace(name="pad", dims=(0.2, 0.2, 0.02))
+    block = SimpleNamespace(name="block", dims=(0.1, 0.1, 0.1))
+    table = SimpleNamespace(name="pad", dims=(0.2, 0.2, 0.02))
     world = SimpleNamespace(movables=[block], statics=[table], get_object_pose=lambda obj: torch.eye(4, dtype=F64))
     assert steps.foot_scene(world, {}, {}, 1)[0].shape == (1, 2, 4, 4)
     boxes, halves = steps.foot_scene(world, {}, {}, 1, skip=("block",))
@@ -118,7 +122,8 @@ def test_pairs_entering_a_later_gap_must_be_clear_of_its_scene(monkeypatch):
     under_far = pad((0.30, 0.10))  # under the left sole where FAR put it; in the second gap's scene only
     out = plan_stances(HOME, ("L", "R"), [None, None], [None, under_far], FOOT_HALF, 0)
     assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR)]  # FAR's pair may not enter the second gap
-    assert len(plan_stances(HOME, ("L", ""), [None, None], [None, under_far], FOOT_HALF, 0)) == 2  # no step there: no test
+    # No step in the second gap: no test there.
+    assert len(plan_stances(HOME, ("L", ""), [None, None], [None, under_far], FOOT_HALF, 0)) == 2
 
 
 def test_the_sampler_rebuilds_the_set_the_search_ended_on():
@@ -130,8 +135,32 @@ def test_the_sampler_rebuilds_the_set_the_search_ended_on():
     plan = next(astar(task))
     assert plan.g >= 1 and len(plan.stances) > 1
     proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=tuple(miss is not None for miss in plan.reach_misses()),
+                               reach=plan.reach_answers(),
                                landing_options=task.options, seed=3)
     torch.manual_seed(99)  # a reseed between the two stages changes nothing
     again = reaching_set(proposal, task.world, task.foot_half)
     assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
+
+
+def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets():
+    """End to end through ``plan_search``, with plans whose steps fall in two gaps."""
+    from itertools import islice
+
+    from cutamp.domain import t1_domain
+    from cutamp.sampling.plan import reaching_set
+    from cutamp.task_planning.astar import astar
+    from cutamp.task_planning.plan_search import plan_search
+    from cutamp.tests.test_step_task import make
+
+    seed, scene = 5, dict(block=(0.45, 0.0, 0.55), table=(0.0, 0.45, 0.55))
+    task = make(**scene, seed=seed)
+    plans = list(islice(plan_search(task.options, task.world, t1_domain.all_t1_operators, HOME[0], admitted={},
+                                    seed=seed), 3))
+    nodes = list(islice(astar(make(**scene, seed=seed)), len(plans)))  # the search's own nodes, in the same order
+    assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)
+    torch.manual_seed(99)  # a reseed between the search and the rebuild changes nothing
+    for plan, node in zip(plans, nodes):
+        assert plan.seed == seed and [op.name for op in plan.skeleton] == [op.name for op in node.extract_solution()]
+        again = reaching_set(plan, task.world, task.foot_half)
+        assert len(again) == plan.pairs[-1]
+        assert torch.equal(again.pairs, node.stances.pairs) and torch.equal(again.paths, node.stances.paths)

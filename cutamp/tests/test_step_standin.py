@@ -207,9 +207,11 @@ def test_a_small_pool_is_shared_by_turns():
 
 def test_a_candidate_skips_a_path_that_fails_its_own_scene():
     inc = incoming()[:1].repeat(16, 1, 1).double()
-    pool = torch.tensor([[[0.24, 0.20, 0.0]], [[0.12, 0.20, 0.0]]], dtype=torch.float64)  # the far landing, then the near
+    # The far landing, then the near.
+    pool = torch.tensor([[[0.24, 0.20, 0.0]], [[0.12, 0.20, 0.0]]], dtype=torch.float64)
     scene = pad_at(16, (5.0, 5.0), (0.03, 0.03))
-    scene[0][8:, 0, :2, 3] = torch.tensor([0.30, 0.10], dtype=torch.float64)  # under the far landing, for candidates 8-15
+    # Under the far landing, for candidates 8-15.
+    scene[0][8:, 0, :2, 3] = torch.tensor([0.30, 0.10], dtype=torch.float64)
     draws, info = draw_step_paths(("L",), inc, [None], [scene], FOOT_HALF, pool)
     assert info == {"paths": 2, "own": 16}
     assert torch.allclose(draws[0][8:, 0, 0].double(), torch.full((8,), 0.12, dtype=torch.float64), atol=1e-6)
@@ -238,6 +240,9 @@ def test_a_later_gaps_incoming_pair_is_feet_tested_for_each_candidate():
     orders, inc = ("L", "", "R"), incoming()[:1].repeat(32, 1, 1).double()
     pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where gap 0's left sole often lands; in gap 2's scene only
     pool = plan_stances(inc[:1], orders, [None] * 3, [None] * 3, FOOT_HALF, 0).paths
+    turns = pool[torch.arange(32) % min(len(pool), 32)]  # the path at each candidate's turn
+    landed = torch.from_numpy(end_pairs(orders[:1], inc, [turns[:, :1]])[0][:, :1])  # gap 0's left sole
+    assert not feet_clear(landed, *pad, FOOT_HALF).all()  # some candidate's turn lands it on the pad
     draws, info = draw_step_paths(orders, inc, [None] * 3, [None, None, pad], FOOT_HALF, pool)
     assert info["own"] == 32 and feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()
 

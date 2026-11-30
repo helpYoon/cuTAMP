@@ -7,7 +7,7 @@ step costs 1 and every other action 0.
 """
 
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, cached_property
 
 import numpy as np
 import torch
@@ -35,10 +35,11 @@ class SearchNode(_Node):
     - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the anchor of
       that pick, to its object, averaged over the anchor, summed over the picks;
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
-    - ``target``, ``reach``, ``count``: the target of the pick or place that led here, its reach miss (0, or ``None``
-      when the map had no answer) and the number of stances of the set it kept, else ``None``;
+    - ``target``, ``answered``, ``count``: the target of the pick or place that led here, whether the map had an
+      answer for it (a bool) and the number of stances of the set it kept, else ``None``;
     - ``h``: the heuristic, as ``StepTask`` sets it;
-    - ``tests``: the reach tests of ``stances`` by target, computed once and shared by the nodes that carry the set.
+    - ``reach_tests``: the reach tests of ``stances`` by target, computed once and shared by the nodes that carry the
+      set; :func:`_replace` starts it empty for a new set.
     """
 
     g: int = 0
@@ -48,11 +49,11 @@ class SearchNode(_Node):
     approach: float = 0.0
     missing_reach: bool = False
     target: TargetRegion | None = None
-    reach: float | None = None
+    answered: bool | None = None
     count: int | None = None
     h: float = 0.0
     key: tuple = field(default=(), repr=False)
-    tests: dict = field(default_factory=dict, repr=False)
+    reach_tests: dict = field(default_factory=dict, repr=False)
 
     @property
     def after(self):
@@ -77,9 +78,10 @@ class SearchNode(_Node):
                 order = ""
         return tuple(orders)
 
-    def reach_misses(self):
-        """Per pick or place on the path: 0.0 where the map reached its target, ``None`` where it had no answer."""
-        return tuple(node.reach for node in self._actions() if node.target is not None)
+    def reach_answers(self):
+        """Per pick or place on the path: whether the map had an answer for its target (where it had, it reached the
+        target)."""
+        return tuple(node.answered for node in self._actions() if node.target is not None)
 
     def reach_counts(self):
         """Per pick or place on the path: how many stances of the set it kept."""
@@ -101,12 +103,10 @@ class StepTask:
     object. A step's set is drawn by the run's ``seed`` (:func:`cutamp.sampling.steps.stepped`) and kept clear of the
     step's scene by the model's foot box, ``foot_half``."""
 
-    def __init__(self, options, world, operators, incoming, *, seed=0, deadline=None):
+    def __init__(self, options, world, operators, incoming, *, seed, deadline=None):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
         self.operators = [*operators, *all_t1_step_operators]
         self.goal = world.goal_state
-        #: The half extents of the model's foot box, which the sets' landings keep clear of the scene.
-        self.foot_half = torch.tensor(foot_half_extents(world.model), dtype=torch.float64)
         start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())
         # Each palm's resting position in the frame of the starting stance: it is carried with the feet.
@@ -126,6 +126,12 @@ class StepTask:
         self._foot_scene = cache(lambda skip: steps.foot_scene(world, {}, {}, 1, skip=skip))
         root = SearchNode(initial, None, None, stances=start, anchor=start)
         self.initial_node = self._scored(root)
+
+    @cached_property
+    def foot_half(self):
+        """The half extents of the model's foot box, which the sets' landings keep clear of the scene. Read when the
+        first step's set is built, so a search that never steps needs no step facts."""
+        return torch.tensor(foot_half_extents(self.world.model), dtype=torch.float64)
 
     # ---------------------------------------------------------------- targets and reach
     def _pick_target(self, arm, name):
@@ -157,9 +163,9 @@ class StepTask:
     def _allowed(self, node, target, pick):
         """:meth:`LandingOptions.allowed` of ``node``'s set for ``target``, ``(mask, answered)``, computed once per set
         and target."""
-        if (target, pick) not in node.tests:
-            node.tests[target, pick] = self.options.allowed(node.stances.pairs, target, pick)
-        return node.tests[target, pick]
+        if (target, pick) not in node.reach_tests:
+            node.reach_tests[target, pick] = self.options.allowed(node.stances.pairs, target, pick)
+        return node.reach_tests[target, pick]
 
     def _approach(self, anchor, arm, point):
         """The metres from ``arm``'s resting palm, carried to each stance of the set ``anchor``, to ``point``, averaged
@@ -185,7 +191,7 @@ class StepTask:
         if node.g > 1 and node.history[-2] not in _FOOT.values():
             stances = steps.entering(stances, scene, self.foot_half)
         stances = steps.stepped(stances, node.history[-1], self.seed, node.g - 1, scene, self.foot_half)
-        return _replace(node, stances=stances, tests={})
+        return _replace(node, stances=stances)
 
     def _scored(self, node):
         """``node`` with its duplicate key and the heuristic ``h``: 0 when some stance of its set is kept for some next
@@ -216,8 +222,8 @@ class StepTask:
             if meta.action_type == "step":
                 side = _FOOT[op.operator.name]
                 yield self._scored(_replace(
-                    node, state=state, parent=node, operator=op, g=node.g + 1, stances=None, tests={},
-                    history=(*node.history, side), target=None, reach=None, count=None))
+                    node, state=state, parent=node, operator=op, g=node.g + 1, stances=None,
+                    history=(*node.history, side), target=None, answered=None, count=None))
             elif meta.is_actionable:
                 name, pick = op.arg("obj"), meta.action_type == "pick"
                 if pick:
@@ -236,15 +242,19 @@ class StepTask:
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 yield self._scored(_replace(
-                    node, state=state, parent=node, operator=op, stances=stances, anchor=stances, tests={},
+                    node, state=state, parent=node, operator=op, stances=stances, anchor=stances,
                     approach=approach, history=(*node.history, label), missing_reach=node.missing_reach or not answered,
-                    target=target, reach=0.0 if answered else None, count=count))
+                    target=target, answered=answered, count=count))
             else:
-                yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, reach=None,
+                yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, answered=None,
                                             count=None))
 
 
 def _replace(node, **changes):
+    """A copy of ``node`` with ``changes``. A change of ``stances`` starts the copy's memo of reach tests empty; any
+    other copy shares ``node``'s."""
     values = {name: getattr(node, name) for name in node.__dataclass_fields__}
     values.update(changes)
+    if "stances" in changes:
+        values["reach_tests"] = {}
     return SearchNode(**values)

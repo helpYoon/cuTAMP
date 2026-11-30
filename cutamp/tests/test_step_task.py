@@ -1,7 +1,7 @@
 """The plan search's task: steps as actions, reach as the precondition of a pick or a place."""
 
 from itertools import islice
-from math import dist
+from math import cos, dist, sin
 from types import SimpleNamespace
 
 import pytest
@@ -88,7 +88,7 @@ def test_a_pick_is_offered_when_some_stance_reaches_and_keeps_those():
     task = make(block=(0.45, 0.0, 0.55))  # 0.09 m beyond reach at home, 0.03 after NEAR, in reach after FAR
     assert "LeftPick" not in offered(task, follow(task, task.initial_node, "LeftMoveFree"))
     pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
-    assert pick.g == 1 and pick.reach == 0 and not pick.missing_reach and pick.count == 1
+    assert pick.g == 1 and pick.answered is True and not pick.missing_reach and pick.count == 1
     assert pick.stances.paths.tolist() == [[list(FAR)]]  # only the stance that reaches is kept
 
 
@@ -113,7 +113,7 @@ def test_a_pick_with_a_sole_on_the_object_is_not_offered():
 def test_no_map_answer_counts_as_in_reach_and_sets_the_flag():
     task = make(block=(0.9, 0.0, 0.55), arms=("left",))  # far beyond the left hand; the right hand has no map
     pick = follow(task, task.initial_node, "RightMoveFree", "RightPick")
-    assert pick.reach is None and pick.missing_reach and pick.after[0] is True and pick.count == 1
+    assert pick.answered is False and pick.missing_reach and pick.after[0] is True and pick.count == 1
     assert follow(task, pick, "RightRetractHolding").missing_reach
 
 
@@ -136,6 +136,20 @@ def test_the_approach_is_measured_from_the_set_before_the_picks_own_steps():
     assert pick.anchor is pick.stances and len(pick.anchor) == 1
 
 
+def test_the_approach_carries_the_palm_to_each_yawed_stance_of_the_anchor():
+    task = make()
+    pairs = (((0.1, 0.1, 0.3), (0.1, -0.1, 0.3)), ((0.0, 0.2, 0.6), (0.1, 0.0, 0.2)),
+             ((0.3, 0.1, 1.2), (0.2, -0.1, 1.0)))
+    point = (0.45, 0.0, 0.55)
+    expected = []
+    for (lx, ly, lyaw), (rx, ry, ryaw) in pairs:
+        x, y, yaw = (lx + rx) / 2, (ly + ry) / 2, (lyaw + ryaw) / 2  # the stance frame
+        # The left palm rests 0.2 m to the left of the home stance frame and 0.5 m up; carried to this frame:
+        expected.append(dist((x - 0.2 * sin(yaw), y + 0.2 * cos(yaw), 0.5), point))
+    anchor = steps.StanceSet.start(torch.tensor(pairs, dtype=torch.float64))
+    assert task._approach(anchor, "left", point) == pytest.approx(sum(expected) / len(expected))
+
+
 def test_two_arms_to_the_same_goal_are_two_plans():
     first, second = islice(astar(make()), 2)
     arms = [{op.operator.metadata.arm for op in node.extract_solution() if op.operator.metadata.is_actionable}
@@ -147,7 +161,7 @@ def test_two_arms_to_the_same_goal_are_two_plans():
 def test_the_search_steps_only_as_far_as_reach_needs():
     plan = next(astar(make(block=(0.45, 0.0, 0.55))))
     assert plan.g == 1 and plan.foot_orders() in (("L", "none"), ("R", "none"))
-    assert plan.reach_misses() == (0.0, 0.0) and plan.reach_counts() == (1, 1)
+    assert plan.reach_answers() == (True, True) and plan.reach_counts() == (1, 1)
     assert list(astar(make(block=(1.5, 0.0, 0.55)))) == []  # beyond two steps of these landings: no plan
 
 
@@ -155,18 +169,24 @@ def test_foot_orders_group_the_steps_before_each_pick_or_place():
     task = make(arms=("left",))  # the right hand is unmapped, so its pick and place are offered from any set
     node = follow(task, task.initial_node, "LeftStep", "RightStep", "RightMoveFree", "RightPick",
                   "RightRetractHolding", "RightMoveHolding", "RightPlace")
-    assert node.foot_orders() == ("LR", "none") and node.reach_misses() == (None, None)
+    assert node.foot_orders() == ("LR", "none") and node.reach_answers() == (False, False)
     assert [t.arm for t in node.targets()] == ["right", "right"]
     assert [op.operator.name for op in node.extract_solution()][:2] == ["LeftStep", "RightStep"]
     assert node.stances.paths.shape == (2, 2, 3) and node.reach_counts() == (2, 2)
 
 
-def test_a_plan_may_handle_an_object_the_goal_does_not_need():
+def test_a_plan_may_handle_an_object_the_goal_does_not_need(monkeypatch):
+    asked, real = [], LandingOptions.allowed
+    monkeypatch.setattr(LandingOptions, "allowed", lambda self, *a: asked.append(a) or real(self, *a))
     # The block is out of reach at home; the other movable is in reach. Picking it up first is a legal plan.
     plans = list(astar(make(block=(0.45, 0.0, 0.55), junk=(0.3, 0.0, 0.55))))
     through_junk = [p for p in plans if any(name.endswith(":junk") or ":junk:" in name for name in p.history)]
     assert through_junk and len(through_junk) < len(plans)
     assert plans[0].g == 1 and not any("junk" in name for name in plans[0].history)  # the direct plan comes first
+    # A set's reach test runs once per target: the nodes that carry the set share it. ``asked`` holds every set's
+    # pairs, so no two sets share an id.
+    tests = [(id(pairs), target, pick) for pairs, target, pick in asked]
+    assert tests and len(set(tests)) == len(tests)
 
 
 def test_among_plans_with_equal_steps_those_with_every_map_answer_come_first():
