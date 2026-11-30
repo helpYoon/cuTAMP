@@ -4,8 +4,8 @@ produced, as drawn legal landings (:class:`cutamp.sampling.steps.StanceSet`). A 
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
 is offered when the hand-reach map reaches its target from some stance of the set, and keeps only those stances. A
 step costs 1 and every other action 0. Plans come out fewest steps first; among those, the ones with a map answer for
-every target, then the one whose picking hands rest nearer their objects, then the one with the largest reach
-margin: the stances its picks and places keep, added up.
+every target, then the one whose picking hands rest nearer their objects, then the one that ends on the largest set
+of stances, its surviving landing paths.
 """
 
 from dataclasses import dataclass, field
@@ -41,8 +41,8 @@ class SearchNode(_Node):
     - ``target``, ``answered``, ``count``: the target of the pick or place that led here, whether the map had an
       answer for it (a bool) and the number of stances of the set it kept, else ``None``;
     - ``h``: the heuristic, as ``StepTask`` sets it;
-    - ``margin``: on a node that completes the plan, the stances its picks and places kept, added up (the plan's
-      reach margin); ``inf`` on every other node;
+    - ``paths``: on a node that completes the plan, the number of stances its set holds, the plan's surviving landing
+      paths; ``inf`` on every other node;
     - ``reach_tests``: the reach tests of ``stances`` by target, computed once and shared by the nodes that carry the
       set; :func:`_replace` starts it empty for a new set.
     """
@@ -57,16 +57,16 @@ class SearchNode(_Node):
     answered: bool | None = None
     count: int | None = None
     h: float = 0.0
-    margin: float = inf
+    paths: float = inf
     key: tuple = field(default=(), repr=False)
     reach_tests: dict = field(default_factory=dict, repr=False)
 
     @property
     def after(self):
         """What orders nodes with equally many steps: no missing map answer first, then the nearer hands, then the
-        largest reach margin. An unfinished node carries minus infinity there, so it leaves the queue before a
+        most surviving landing paths. An unfinished node carries minus infinity there, so it leaves the queue before a
         finished plan it ties with, and every plan that ties is found before one of them is handed out."""
-        return (self.missing_reach, self.approach, -self.margin)
+        return (self.missing_reach, self.approach, -self.paths)
 
     def _actions(self):
         """The nodes of the path from the start, in order."""
@@ -203,15 +203,14 @@ class StepTask:
         return _replace(node, stances=stances)
 
     def _scored(self, node):
-        """``node`` with its duplicate key, the heuristic ``h`` and, when it completes the plan, its reach ``margin``
-        (:meth:`SearchNode.reach_counts`, added up: every pick and place counts, so a plan whose early pick hangs on
-        one landing does not come first for a few more landings at its last place). ``h`` is 0 when some stance of
-        its set is kept for some next target, when no target is left, or when its set is not built yet (a step's, so
-        ``h`` never overestimates); else 1, since a step must come before any of them."""
+        """``node`` with its duplicate key, the heuristic ``h`` and, when it completes the plan, the size of its set as
+        ``paths``. ``h`` is 0 when some stance of its set is kept for some next target, when no target is left, or
+        when its set is not built yet (a step's, so ``h`` never overestimates); else 1, since a step must come before
+        any of them."""
         targets = self.next_targets(node.state)
         kept = node.stances is None or not targets or any(self._allowed(node, t, pick)[0].any() for t, pick in targets)
         return _replace(node, h=0.0 if kept else 1.0, key=(_search_key(node.state), node.history),
-                        margin=sum(node.reach_counts()) if self.goal_reached(node) else inf)
+                        paths=len(node.stances) if self.goal_reached(node) else inf)
 
     # ---------------------------------------------------------------- the task
     def goal_reached(self, node):

@@ -1,7 +1,8 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
 (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: fewest steps first, then plans
-with a map answer for every target, then the nearer arm. A pick or a place is proposed only when the hand-reach map
-reaches its target from some stance of the set its plan's steps could give, drawn by the run's seed."""
+with a map answer for every target, then the nearer arm, then the most surviving landing paths. A pick or a place is
+proposed only when the hand-reach map reaches its target from some stance of the set its plan's steps could give,
+drawn by the run's seed."""
 
 from dataclasses import dataclass
 
@@ -44,7 +45,7 @@ class RankedPlan:
 
 def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
     """Ranked plans, best first (fewest steps, then a map answer for every target, then the nearer picking
-    hands, then the largest reach margin), from the feet ``incoming``, over ``operators`` and the step
+    hands, then the most surviving landing paths), from the feet ``incoming``, over ``operators`` and the step
     operators, with ``options`` (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances
     drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the
     foot orders already yielded with it."""
