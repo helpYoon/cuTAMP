@@ -3,9 +3,9 @@
 A relative stance ``c = (x, y, yaw)`` is the swung (left) sole's pose in the planted (right) sole's frame; a right swing
 reads the mirror. The set is computed from the planner's own model (``REAL_LEGS``) on a grid and stored as a signed
 distance (metres, negative inside, yaw counted at ``RHO`` per radian). Every robot fact it uses is read from the model's
-files: the sole box from ``t1_planner.urdf``, the home width and the mid-sole from ``t1_29dof.yml``,
-the limits from cuRobo. :func:`step_set_fingerprint` hashes those files; :func:`load_step_set` refuses an asset built
-from other ones.
+files: the sole box from ``t1_planner.urdf``, the home width and the mid-sole from ``t1_29dof.yml``, the limits from
+cuRobo, the IK's joint weights from ``human_posture.json``. :func:`step_set_fingerprint` hashes those files;
+:func:`load_step_set` refuses an asset built from other ones.
 
 Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). The planner's own IK, the
 balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) with no hand target, solves a
@@ -62,12 +62,12 @@ class StepSetGrid(NamedTuple):
 
 def step_set_fingerprint(model: T1Model = REAL_LEGS) -> str:
     """sha256 over the bytes of every file the model's cuRobo config names (``urdf_path``, ``collision_spheres``),
-    ``t1_29dof.yml`` and every file of ``assets/envelopes/``."""
+    ``t1_29dof.yml``, the human posture weights beside it (``human_posture.json``, which the IK's levels read) and
+    every file of ``assets/envelopes/``."""
     h = hashlib.sha256()
     kin = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]
-    files = [model.asset_root / kin["urdf_path"], model.asset_root / kin["collision_spheres"], model.cfg_path] + sorted(
-        p for p in ENVELOPES_DIR.iterdir() if p.is_file()
-    )
+    files = [model.asset_root / kin["urdf_path"], model.asset_root / kin["collision_spheres"], model.cfg_path,
+             model.cfg_path.parent / "human_posture.json"] + sorted(p for p in ENVELOPES_DIR.iterdir() if p.is_file())
     for p in files:
         h.update(p.read_bytes())
     return h.hexdigest()

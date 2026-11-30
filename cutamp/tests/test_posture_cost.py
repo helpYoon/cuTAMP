@@ -117,3 +117,24 @@ def test_scale_follows_a_replaced_model():
     other = dataclasses.replace(m, posture_weights=(4.0,) * 35)
     assert torch.equal(posture_scale(other, torch.device("cpu")), torch.full((35,), 0.5, dtype=F64))
     assert torch.equal(posture_scale(m, torch.device("cpu")), before)
+
+
+def test_step_set_fingerprint_covers_the_human_posture(tmp_path):
+    # The step set is built by the IK, whose last level reads the weights: a set built on other weights is refused.
+    # The model is the T1's with its cuRobo YAML and weights file copied to tmp_path (the same asset root).
+    import shutil
+
+    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.stepping.step_set import step_set_fingerprint
+
+    for name in (REAL_LEGS.cfg_path.name, "human_posture.json"):
+        shutil.copy(REAL_LEGS.cfg_path.parent / name, tmp_path / name)
+    model = dataclasses.replace(REAL_LEGS, cfg_path=tmp_path / REAL_LEGS.cfg_path.name)
+    assert step_set_fingerprint(model) == step_set_fingerprint()        # the copy stands in for the tree's files
+    path = tmp_path / "human_posture.json"
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps(data))
+    before = step_set_fingerprint(model)
+    data["groups"]["trunk_turn"]["weight"] = 2.0
+    path.write_text(json.dumps(data))
+    assert step_set_fingerprint(model) != before

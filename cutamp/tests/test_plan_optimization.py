@@ -1014,11 +1014,13 @@ def test_the_rows_traces_reach_the_host_in_one_copy_per_tensor(stepped_call, mon
 @needs_cuda
 def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_call, monkeypatch):
     """A stepped plan's pick and place postures go through the planner's IK projection (balance and feet, the hand, the
-    side lean to 0, the CoM to the centre) at the start, every posture in one call, and gap by gap at each refresh (a
-    call of another size would re-size the buffers the recorded Adam step replays on), with the scene's objects; not at
-    the loop's last refresh, after which nothing is judged again, and not in the Adam step's put-back. The starting
-    postures on record are the projected ones, retracts included: the projection's put-back moves those too."""
-    import cutamp.optimization.loop.plan_optimization as SL
+    side lean to 0, the CoM to the centre, the least human posture cost) at the start, every posture in one call, and
+    gap by gap at each refresh (a call of another size would re-size the buffers the recorded Adam step replays on),
+    with the scene's objects; not at the loop's last refresh, after which nothing is judged again, and not in the Adam
+    step's put-back. The starting postures on record are the projected ones, retracts included: the projection's
+    put-back moves those too. The calls are the staging's (``projection.gn_project_staged``), so the spy sits in
+    the IK's module."""
+    from cutamp.optimization.ik import projection as SL
     from cutamp.optimization.ik.projection import GN_ITERS
     from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
 

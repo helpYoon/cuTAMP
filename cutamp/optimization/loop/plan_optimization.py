@@ -7,13 +7,12 @@ from dataclasses import replace
 from functools import partial
 from time import monotonic
 
-import roma
 import torch
 
 from cutamp.optimization.ik import held
-from cutamp.optimization.objective.balance import hand_poses, physical_support_centroid
+from cutamp.optimization.objective.balance import physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
-from cutamp.optimization.ik.projection import GN_ITERS, gn_project_balanced
+from cutamp.optimization.ik.projection import GN_ITERS, gn_project_staged
 from cutamp.stepping.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
 from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
 from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
@@ -69,16 +68,6 @@ def targets_of_values(groups, world, pools, values, *, project=True, poses=None)
                                            world.get_aabb(op.arg("surface")))
 
     return walk_targets(groups, world, len(values["left_q0"]), grasp_of, placement_of, poses)
-
-
-def _between(start, target, fraction):
-    """``[N, 4, 4]``: the pose ``fraction`` of the way from ``start`` to ``target``, the position along the straight
-    line and the rotation about the one axis that takes ``start`` to ``target``."""
-    turn = roma.rotmat_to_rotvec(start[:, :3, :3].mT @ target[:, :3, :3])
-    pose = target.clone()
-    pose[:, :3, 3] = torch.lerp(start[:, :3, 3], target[:, :3, 3], fraction)
-    pose[:, :3, :3] = start[:, :3, :3] @ roma.rotvec_to_rotmat(turn * fraction)
-    return pose
 
 
 def landing_constraint_rows(predictor, incoming, order, u, pred):
@@ -527,11 +516,12 @@ class PlanOptimization:
         (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`, 2026-11-25), all in one call (the start's; a refresh hands over
         one gap at a time), each on its stand-in stance and hand target, with the scene's objects where that pick or
         place has them: balance and feet, then the hand, then the side lean toward 0, then the CoM toward the centre,
-        then last the Trunk upright (the forward lean toward 0), which Adam's small moves reach only over many
-        refreshes. Then :meth:`put_back` on the same gaps: the hand and feet exact, each ``J`` kept. A row with anything
-        not finite keeps its posture, and a retract, which has no hand target, is only put back. With ``stages`` above
-        1 (the start's, where the hand begins far away) the ``iters`` are shared among that many calls, the target
-        of each a step further along the way from where the hand is (:func:`_between`)."""
+        then last the least human posture cost (every joint toward the standing posture, each by its weight), which
+        Adam's small moves reach only over many refreshes. Then :meth:`put_back` on the same gaps: the hand and feet
+        exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no hand
+        target, is only put back. With ``stages`` above 1 (the start's, where the hand begins far away) the ``iters``
+        are shared among that many calls, the target of each a step further along the way from where the hand is
+        (:func:`~cutamp.optimization.ik.projection.gn_project_staged`)."""
         gaps = set(gaps)
         with torch.no_grad():
             table, targets = self.stance_table(particles), self.hand_targets(particles)
@@ -548,14 +538,7 @@ class PlanOptimization:
                 names.append(name), arms.append(self.groups[j][1].operator.metadata.arm), fines.append(fine)
             if names:
                 q, stance, target, objects = (torch.cat(x) for x in zip(*rows))
-                # A hand far from its target is led there in stages: aimed straight at a target half a metre away,
-                # the projection stalled with the hand 12 to 45 cm short on a third of a stepped plan's starting
-                # postures (2026-11-28).
-                start, new = hand_poses(self.world, q, arms).to(target) if stages > 1 else None, q
-                for stage in range(1, stages + 1):
-                    goal = target if stage == stages else _between(start, target, stage / stages)
-                    new = gn_project_balanced(self.world, new, goal, arms, stances=stance, iters=iters // stages,
-                                              movables=objects).to(q)
+                new = gn_project_staged(self.world, q, target, arms, stance, iters, stages, movables=objects)
                 for name, fine, block in zip(names, fines, new.split(len(fines[0]))):
                     _keep_finite(particles[name], torch.where(fine[:, None], block, particles[name]))
         self.put_back(particles, gaps)

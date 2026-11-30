@@ -5,11 +5,13 @@ import pytest
 import roma
 import torch
 
-from cutamp.optimization.ik.projection import GN_COM_MARGIN, _balanced_step, _rotmat_to_rotvec, _row_layout
+from cutamp.optimization.ik.projection import GN_COM_MARGIN, GN_DAMPING, _balanced_step, _rotmat_to_rotvec, _row_layout
+from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
 from cutamp.robots.t1 import REAL_LEGS
 
 #: The base's pitch and roll columns, which the lean levels read.
 UPRIGHT = (list(REAL_LEGS.joint_names).index("base_j_pitch"), list(REAL_LEGS.joint_names).index("base_j_roll"))
+F64 = torch.float64
 
 
 #: The half-widths (x, y) of the synthetic balance region, metres.
@@ -23,12 +25,21 @@ def _rectangle_region(half, rows):
     return normals, bounds, torch.zeros(rows, 2)
 
 
-def _step(args, region=None, heading=None):
+def _stance(heading):
+    """``[B, 2, 3]`` float64: both soles at the origin, each turned ``heading`` ``[B]``: the stance whose heading the
+    lean levels read and whose standing posture the last level measures from."""
+    stance = torch.zeros(len(heading), 2, 3, dtype=F64)
+    stance[..., 2] = heading.to(F64)[:, None]
+    return stance
+
+
+def _step(args, region=None, heading=None, **kwargs):
     """``_balanced_step`` on ``_synthetic``'s argument tuple, on ``region`` (default: its own rectangle) and
-    ``heading`` (default: 0 on every row)."""
+    ``heading`` (default: 0 on every row), the last level measuring from the standing posture on :func:`_stance`."""
     region = args[10] if region is None else region
     heading = torch.zeros(len(args[0]), dtype=args[0].dtype) if heading is None else heading
-    return _balanced_step(*args[:10], region, *args[11:], upright=UPRIGHT, heading=heading)
+    return _balanced_step(*args[:10], region, *args[11:], upright=UPRIGHT, heading=heading,
+                          standing=standing_posture(REAL_LEGS, _stance(heading)), model=REAL_LEGS, **kwargs)
 
 
 def _violation(region, com):
@@ -218,14 +229,15 @@ def test_the_side_lean_row_reads_the_heading():
 
 def test_with_a_heading_the_side_lean_comes_before_the_centring():
     # A stepped plan's lower levels, in the order its plans are ranked by: level 3 the side lean, level 4 the CoM toward
-    # the centre in what the side lean leaves, then level 5 the forward lean toward 0 in what both leave (``d4`` holds
-    # levels 4 and 5). Levels 1-2 are as without the heading; no lower level moves the soles or the hand; levels 4-5
-    # keep the side lean where level 3 put it; and the whole step crosses no plane that levels 1-2's leaves the CoM
+    # the centre in what the side lean leaves, then level 5 the least human posture cost in what both leave (``d4``
+    # holds levels 4 and 5). Levels 1-2 are as without the heading; no lower level moves the soles or the hand; levels
+    # 4-5 keep the side lean where level 3 put it; and the whole step crosses no plane that levels 1-2's leaves the CoM
     # inside.
     from unittest import mock
 
-    from cutamp.optimization.ik.projection import _null_space_step, _side_lean_row
-    from cutamp.optimization.objective.step_costs import forward_lean, side_lean
+    from cutamp.optimization.ik import projection
+    from cutamp.optimization.ik.projection import _side_lean_row
+    from cutamp.optimization.objective.step_costs import side_lean
 
     stack, _ = _synthetic(0, coll=True)
     q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
@@ -251,22 +263,121 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring():
 
     assert float(after(step)[centred].norm(dim=-1).median()) < float(after(step3)[centred].norm(dim=-1).median())
 
-    # Level 5 alone, the whole step against the same call with its step zeroed (its solve is the one with three rows
-    # above it, the side lean's and the CoM's two): it lowers the forward lean wherever it moves a row, and moves
-    # neither the soles, the hand, the CoM nor the side lean.
-    def without_level_5(*args, extra=None, **kwargs):
-        out = _null_space_step(*args, extra=extra, **kwargs)
-        return out * 0 if extra is not None and extra.shape[1] == 3 else out
+    # Level 5 alone, the whole step against the same call with its step zeroed. Its solve has three rows above it, the
+    # side lean's and the CoM's two, and its step is in their null space; it lowers the posture cost wherever it moves
+    # a row, and moves neither the soles, the hand, the CoM nor the side lean.
+    real, calls = projection._posture_step, []
 
-    with mock.patch("cutamp.optimization.ik.projection._null_space_step", without_level_5):
+    def spy(ja, jac, target, extra=None):
+        out = real(ja, jac, target, extra)
+        calls.append((extra, out))
+        return out
+
+    with mock.patch.object(projection, "_posture_step", spy):
+        assert torch.equal(_step(stack, heading=heading)[0], step)
+    extra, dq5 = calls[-1]                                   # the last active-set round's: the step it returns
+    assert extra.shape[1] == 3
+    # Under 1e-6, as the other null-space checks below: the projector's eps leak is about eps / s^2 of the step along
+    # a direction the rows above hold at singular value s, so on these rows (s down to 6e-4) it is not a fixed share.
+    assert float((extra @ dq5.unsqueeze(-1)).abs().max()) < 1e-6
+    with mock.patch.object(projection, "_posture_step", lambda ja, jac, target, extra=None: torch.zeros_like(target)):
         step4 = _step(stack, heading=heading)[0]
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
     assert int(moved.sum()) >= 40
-    bow4, bow5 = (forward_lean(q + s, stance, REAL_LEGS).abs() for s in (step4, step))
-    assert bool((bow5[moved] < bow4[moved]).all())
+    cost4, cost5 = (posture_cost(q + s, stance, REAL_LEGS) for s in (step4, step))
+    assert bool((cost5[moved] < cost4[moved]).all())
     for rows in (jac_sole, jac, jac_com, row):
         assert float((rows @ d5.unsqueeze(-1))[moved].abs().max()) < 1e-6
     kept_inside = _violation(region, after(step12)) <= 0
     assert bool((_violation(region, after(step))[kept_inside] <= 1e-6).all())
     assert bool((_violation(region, after(step3))[kept_inside] <= 1e-6).all())
+
+
+def _null_space_step_then(ja, jac, rows, target, extra=None):
+    """``projection._null_space_step`` at 198905c, before its projections moved into ``_null_space_off``: frozen as
+    the oracle the refactor must equal bit for bit."""
+    f64, eps = torch.float64, 1e-9
+
+    def eye(n):
+        return torch.eye(n, device=jac.device, dtype=f64)
+
+    ja, jac, rows, target = ja.to(f64), jac.to(f64), rows.to(f64), target.to(f64)
+    rows0 = rows
+    ja_pinv = ja.mT @ torch.linalg.inv_ex(ja @ ja.mT + eps * eye(ja.shape[1]))[0]
+    jn = jac - (jac @ ja_pinv) @ ja
+    s_inv = torch.linalg.inv_ex(jn @ jac.mT + eps * eye(6))[0]
+
+    def off(x):
+        x = x - (x @ ja_pinv) @ ja
+        return x - ((x @ jac.mT) @ s_inv) @ jn
+
+    rows = off(rows)
+    if extra is not None:
+        extra = extra.to(f64)
+        en = off(extra)
+        rows = rows - ((rows @ extra.mT) @ torch.linalg.inv_ex(en @ extra.mT + eps * eye(extra.shape[1]))[0]) @ en
+    damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
+    y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye(rows.shape[1]), target.unsqueeze(-1))[0]
+    return (rows.mT @ y).squeeze(-1)
+
+
+def test_null_space_step_is_unchanged_by_the_refactor():
+    # As the levels call it: level 1's rows in float64, the hand rows in float32, a level's own rows in float64.
+    from cutamp.optimization.ik.projection import _null_space_step
+
+    dof = len(REAL_LEGS.joint_names)
+    for seed in range(3):
+        g = torch.Generator().manual_seed(seed)
+        ja = torch.randn(16, 15, dof, generator=g, dtype=F64)
+        jac = torch.randn(16, 6, dof, generator=g)
+        rows, target = torch.randn(16, 2, dof, generator=g, dtype=F64), torch.randn(16, 2, generator=g, dtype=F64)
+        extra = torch.randn(16, 3, dof, generator=g, dtype=F64)
+        for e in (None, extra):
+            assert torch.equal(_null_space_step(ja, jac, rows, target, extra=e),
+                               _null_space_step_then(ja, jac, rows, target, extra=e))
+
+
+def test_posture_step_is_the_null_space_step_with_identity_rows():
+    # Where the projector off the rows above is exact, the closed form is the damped least squares of identity rows.
+    # Columns 14 and 15 are pinned, as _balanced_step masks them: zero in every Jacobian and in the target.
+    from cutamp.optimization.ik.projection import _null_space_step, _posture_step
+
+    g = torch.Generator().manual_seed(0)
+    B, dof = 3, 16
+    keep = torch.ones(B, dof, dtype=F64)
+    keep[:, 14:] = 0
+    ja, jac, extra = (torch.randn(B, m, dof, generator=g, dtype=F64) * keep.unsqueeze(1) for m in (4, 6, 3))
+    t = torch.randn(B, dof, generator=g, dtype=F64) * keep
+    t = t / t.norm(dim=-1, keepdim=True)
+    s = torch.linalg.svdvals(torch.cat([ja, jac, extra], 1)).amin(-1)             # [B]
+    assert bool((s >= 0.1).all())
+    d = GN_DAMPING + (t * t).sum(-1)
+    want = _null_space_step(ja, jac, torch.diag_embed(keep), t, extra)
+    got = _posture_step(ja, jac, t, extra)
+    assert bool(((got - want).abs().amax(-1) <= 10 * 1e-9 / (s ** 2 * d)).all())  # the eps leak, 10x
+    assert not bool(got[:, 14:].any())
+
+
+def test_with_weights_one_levels_one_to_four_are_unchanged(monkeypatch):
+    from cutamp.optimization.ik import projection
+
+    stack, _ = _synthetic(0, coll=True)
+    ones = torch.ones(stack[0].shape[1], dtype=F64)
+    for got, want in zip(_balanced_step(*stack[:12], centre=False, scale=ones),
+                         _balanced_step(*stack[:12], centre=False)):
+        assert torch.equal(got, want)
+    monkeypatch.setattr(projection, "_posture_step", lambda ja, jac, target, extra=None: torch.zeros_like(target))
+    for got, want in zip(_step(stack, scale=ones), _step(stack)):
+        assert torch.equal(got, want)
+
+
+def test_a_heavier_joint_moves_less():
+    # A weight of 100 on one free column (its Jacobian columns scaled by 1/10 in every level, its step scaled back).
+    stack, _ = _synthetic(0, coll=True)
+    col = REAL_LEGS.joint_names.index("base_j_yaw")
+    assert bool(stack[7][:, col].all())                                        # free on every row
+    scale = torch.ones(stack[0].shape[1], dtype=F64)
+    scale[col] = 100 ** -0.5
+    light, heavy = _step(stack)[0], _step(stack, scale=scale)[0]
+    assert float(heavy[:, col].abs().sum()) < float(light[:, col].abs().sum())

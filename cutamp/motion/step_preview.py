@@ -105,8 +105,9 @@ class PredictedSteppedMotion:
         the loop's last refresh left on that stance and which is taken as it is: the planner's IK
         projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the hand to each of the two
         approach targets, balance and feet first, and the put-back closes the hand and the feet
-        (:func:`~cutamp.optimization.ik.held.put_back`). Raises where either leaves the hand or a sole outside
-        ``ik_tol``."""
+        (:func:`~cutamp.optimization.ik.held.put_back`). Its collision row is off, so only the projection's levels 1
+        and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
+        them, never do. Raises where either leaves the hand or a sole outside ``ik_tol``."""
         from cutamp.motion.approach import approach_targets, is_vertical
         from cutamp.optimization.ik import held
         from cutamp.optimization.ik.projection import gn_project_balanced

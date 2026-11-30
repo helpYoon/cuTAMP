@@ -11,7 +11,6 @@ The GPU tests share conftest's module-scoped ``real_world``. Most draw their con
 
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
 from cutamp.tests.conftest import balanced, clone_particles, fixed_stances, link_kinematics, needs_cuda, world_stances
 from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _home, _noisy_start, _poses, _sole_errors
 
@@ -32,14 +31,6 @@ def _ik_inputs(world, skeleton, particles, conf):
     world_from_obj = world.get_object_pose(obj) if pick else action_4dof_to_mat4x4(particles[op.values[2]])
     target = world_from_obj @ grasp_7dof_to_mat4x4(particles[grasp]) @ world.tool_from_ee[world.tool_frame_for_arm(arm)]
     return arm, target, movable_spheres_fn(world, skeleton, idx)(particles)
-
-
-def _tilt(q):
-    """``[B]`` float64: the Trunk tilt from the vertical, ``arccos(cos(pitch) cos(roll))`` of the base."""
-    names = list(REAL_LEGS.joint_names)
-    q = q.double()
-    c = q[:, names.index("base_j_pitch")].cos() * q[:, names.index("base_j_roll")].cos()
-    return torch.arccos(c.clamp(-1.0, 1.0))
 
 
 def _accepted(world, plan, conf):
