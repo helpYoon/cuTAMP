@@ -19,6 +19,7 @@ import pytest
 import trimesh
 import yaml
 import yourdfpy
+from scipy.spatial.transform import Rotation
 
 from cutamp.tests.conftest import needs_cuda
 
@@ -672,3 +673,60 @@ def test_home_pose_is_boosters_file():
     assert {n: a for n, a in zip(names, angles) if a != 0.0} == PREPARE == _build_module().HOME_POSE
     source = _provenance()["sources"]["home_pose"]
     assert _sha1(DEPLOY) == source["sha1"] and source["path"] == "booster_deploy/robots/t2.py"
+
+
+def test_base_limits_are_the_legs_reach():
+    """The six base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach over the
+    soft limits, never a bound of their own: x, y and z 1 cm past the overlap of the two legs' reach, pitch and yaw
+    the whole turn, roll 0.1 rad short of YXZ's singularity (the trunk on its side)."""
+    build = _build_module()
+    root = build.build_urdf()
+    home, _, _ = build.home(root)
+    reach = [build.leg_reach(root, home, side) for side in build.SIDES]
+    box = build.base_limits(reach)
+    cap = math.pi / 2 - 0.1
+    assert box["pitch"] == (-math.pi, math.pi) and box["yaw"] == (-math.pi, math.pi) and box["roll"] == (-cap, cap)
+    assert all(box[n][0] <= home[f"base_j_{n}"] <= box[n][1] for n in box)
+    for n in "xyz":  # the overlap of the two legs, 10 mm wider, rounded out to the millimetre
+        lo, hi = max(r[n][0] for r in reach), min(r[n][1] for r in reach)
+        assert box[n] == (math.floor((lo - 0.01) * 1000) / 1000, math.ceil((hi + 0.01) * 1000) / 1000)
+
+    # The refined extremes are at least as far as 100,000 random poses of each leg reach.
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    base_at_home = np.array([home[j] for j in build.BASE_JOINTS[:3]])
+    rng = np.random.default_rng(0)
+    for side, one in zip(build.SIDES, reach):
+        leg = build.leg_chain(side)
+        lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
+        at_home, _ = build._trunk_on_sole(joints, leg, np.array([[home[name] for name in leg]]))
+        trunk, _ = build._trunk_on_sole(joints, leg, rng.uniform(lower, upper, size=(100_000, len(leg))))
+        trunk = trunk + (base_at_home - at_home[0])  # the sole on its home pose, where it is flat and along x
+        for k, n in enumerate("xyz"):
+            assert one[n][0] <= trunk[:, k].min() + 1e-9 and one[n][1] >= trunk[:, k].max() - 1e-9, (side, n)
+
+    # Planted soles: the knees and ankle pitches bent alike, the waist anywhere, keep both soles on their home poses,
+    # so every trunk pose they reach lies inside the box. (The hips stay out: the T2's hip pitch axis is canted 15
+    # degrees, so bending both alike turns the feet against each other.) yourdfpy's FK, not the generator's.
+    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+    sole = np.eye(4)
+    sole[:3, 3] = build.SOLE_OFFSET
+
+    def trunk_on_sole(q):
+        u.update_cfg({j: q.get(j, 0.0) for j in u.actuated_joint_names})
+        return np.linalg.inv(u.get_transform("left_ankle_roll_link", "trunk") @ sole)
+
+    base_home = np.eye(4)
+    base_home[:3, :3], base_home[:3, 3] = _ry(home["base_j_pitch"]), base_at_home
+    left_sole_home = base_home @ np.linalg.inv(trunk_on_sole(home))
+    np.testing.assert_allclose(left_sole_home[:3, :3], np.eye(3), atol=1e-9)
+    moved = ("left_knee_pitch_joint", "left_ankle_pitch_joint", *build.WAIST_JOINTS)
+    ranges = [build.soft_limits(joints[name]) for name in moved]
+    samples = np.concatenate([np.stack(np.meshgrid(*[np.linspace(lo, hi, 5) for lo, hi in ranges]), -1).reshape(-1, 5),
+                              rng.uniform(*np.array(ranges).T, size=(400, 5))])
+    for knee, ankle, *waist in samples:
+        q = {**{f"{s}_knee_pitch_joint": knee for s in build.SIDES},
+             **{f"{s}_ankle_pitch_joint": ankle for s in build.SIDES}, **dict(zip(build.WAIST_JOINTS, waist))}
+        trunk = left_sole_home @ trunk_on_sole(q)
+        pitch, roll, yaw = Rotation.from_matrix(trunk[:3, :3]).as_euler("YXZ")
+        base = dict(zip("xyz", trunk[:3, 3]), pitch=pitch, roll=roll, yaw=yaw)
+        assert all(box[n][0] <= v <= box[n][1] for n, v in base.items()), (q, base)
