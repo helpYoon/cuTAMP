@@ -29,14 +29,15 @@ from cutamp.stepping.stance import stance_joint_limits
 from cutamp.utils.common import get_world_cfg
 
 
-def set_stance_base_limits(cfg, soles):
+def set_stance_base_limits(cfg, soles, model=None):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
-    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`), into the kinematics ``cfg``'s base limits."""
+    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes; None: the T1's), into the
+    kinematics ``cfg``'s base limits."""
     soles = torch.as_tensor(soles, dtype=torch.float64)
     if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
     none = torch.zeros(2, dtype=torch.float64)
-    lower, upper = stance_joint_limits(soles, none, none)
+    lower, upper = stance_joint_limits(soles, none, none, model=model)
     if (lower >= upper).any():
         raise ValueError("The two leg workspaces have no shared virtual-base XY range")
     for k, axis in enumerate("xy"):
@@ -169,7 +170,7 @@ class PredictedSteppedMotion:
         cfg = deepcopy(self.charts)
         kin_cfg = cfg["robot_cfg"]["kinematics"]
         kin_cfg["lock_joints"].update(dict(zip(HEAD_JOINTS, angles.tolist())))
-        set_stance_base_limits(kin_cfg, self.stance.tolist())
+        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.

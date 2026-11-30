@@ -694,7 +694,7 @@ def gn_project_balanced(
     with torch.no_grad():
         heading = stance_heading(stances[..., 2])
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
-        lower, upper = stance_joint_limits(stances, lower, upper)
+        lower, upper = stance_joint_limits(stances, lower, upper, model=world.model)
         centroid = physical_support_centroid(stances, world.model.sole_box)
         if not hand:
             r = torch.zeros(N, 6, device=q.device, dtype=q.dtype)

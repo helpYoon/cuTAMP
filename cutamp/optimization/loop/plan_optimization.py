@@ -308,7 +308,7 @@ class PlanOptimization:
             q[:, other] = particles[self._start_of[j]][:, other]
         else:
             q[:, other] = seed.new_tensor(world.model.home[other])
-        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q))
+        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model)
         q = q.clamp(lower, upper)
         _write(particles, name, q)
         if retract is not None:
@@ -618,7 +618,8 @@ class PlanOptimization:
             table = self.stance_table(particles)
             for name in self.gap_of:
                 q = particles[name]
-                lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q))
+                lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q),
+                                                   model=self.world.model)
                 _keep_finite(q, q.clamp(lower, upper))
             for _, op in self.groups:
                 if op.operator.metadata.action_type == "place":

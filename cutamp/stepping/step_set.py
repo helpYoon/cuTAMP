@@ -98,13 +98,9 @@ def hard_joint_limits(model: T1Model) -> dict:
 def _facts(model: T1Model) -> dict:
     """The robot facts the set needs, read from the model's files."""
     block = load_yaml(str(model.cfg_path))["cutamp"]
-    box = None
-    for link in ET.parse(str(model.asset_root / "t1_planner.urdf")).getroot().findall("link"):
-        if link.get("name") == "left_foot_link":
-            box = [float(v) for v in link.find("collision").find("geometry").find("box").get("size").split()]
     return dict(
         sole_box=tuple(model.sole_box),
-        foot_box=tuple(box),
+        foot_box=tuple(model.foot_box),
         home_width=2.0 * float(block["sole_y"]),
         mid_x=float(block["home_mid_sole"][0]),
     )

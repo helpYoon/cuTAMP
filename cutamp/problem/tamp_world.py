@@ -11,10 +11,10 @@
 
 """TAMPWorld for cuTAMP (cuRobo single-MotionPlanner architecture).
 
-The world wraps a TAMPEnvironment with: collision Scene and T1 Kinematics, on the planning model
+The world wraps a TAMPEnvironment with: collision Scene and the robot's Kinematics, on the planning model
 ``world.model``; ``motion_solver.build_motion_planner`` builds the MotionPlanner from it. The IK projection is GN's
-(``projection.gn_project_balanced``), on these kinematics. T1 has two tool frames, one per arm
-(``robots.t1.TOOL_FRAME_FOR_ARM``).
+(``projection.gn_project_balanced``), on these kinematics. The robot has two tool frames, one per arm
+(``model.tool_frames``).
 """
 
 import logging
@@ -28,10 +28,9 @@ from curobo.types import DeviceCfg, JointState
 
 from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
-from cutamp.sampling.grasps import GraspSet, drop_grasps
+from cutamp.sampling.grasps import GraspSet, drop_grasps, pads_touch
 from cutamp.robots import RobotContainer
 from cutamp.robots.model import RobotModel
-from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM
 from cutamp.domain.t1_domain import get_initial_state
 from cutamp.task_planning import State
 from cutamp.utils.collision import WorldCollisionCost
@@ -51,13 +50,16 @@ _log = logging.getLogger(__name__)
 #: retract confs' (cost_function._retract_values); "stepped_scene" is cost_function.stepped_scene_costs in the loop.
 FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
 
+#: A key of ``TAMPWorld.grasps`` (``TAMPWorld.grasp_key``): an object's name, or an (object, arm) pair.
+GraspKey = Union[str, Tuple[str, str]]
+
 
 class TAMPWorld:
-    """A TAMPEnvironment plus T1 kinematics and a Scene.
+    """A TAMPEnvironment plus the robot's kinematics and a Scene.
 
-    T1 exposes two tool frames (left + right base_link) via the
-    ``RobotContainer``. ``q_init`` is a single full-cspace vector of the
-    container's model (``world.model``).
+    The robot exposes a tool frame per arm (``model.tool_frames``) via the ``RobotContainer``. ``q_init`` is a single
+    full-cspace vector of the container's model (``world.model``). ``grasps``: GraspGenX's grasps under
+    ``grasp_key``'s keys.
     """
 
     def __init__(
@@ -66,7 +68,7 @@ class TAMPWorld:
         device_cfg: DeviceCfg,
         robot: RobotContainer,
         q_init: torch.Tensor,
-        grasps: Dict[str, GraspSet],
+        grasps: Dict[GraspKey, GraspSet],
     ):
         self.env = env
         self.device_cfg = device_cfg
@@ -95,21 +97,17 @@ class TAMPWorld:
 
         self._obj_to_aabb: Dict[str, torch.Tensor] = {}
 
-        # Arm-home end-effector positions in world frame. Used by the
-        # plan search (task_planning/plan_search.py) for each palm's home
-        # position. Uses palm frames (*_base_link) because they're already in
-        # tool_frames per t1_29dof.yml.
+        # Arm-home end-effector positions in world frame: each tool frame's (model.tool_frames) home position, which
+        # the plan search (task_planning/plan_search.py) reads.
         home_js = JointState.from_position(
             self._q_init.to(self.kinematics.device_cfg.device).unsqueeze(0)
         )
         home_ks = self.kinematics.compute_kinematics(home_js)
         self.arm_home_ee_world: Dict[str, torch.Tensor] = {
-            "left":  home_ks.tool_poses.get_link_pose(
-                "left_base_link", make_contiguous=True,
-            ).position.flatten().detach().cpu(),
-            "right": home_ks.tool_poses.get_link_pose(
-                "right_base_link", make_contiguous=True,
-            ).position.flatten().detach().cpu(),
+            arm: home_ks.tool_poses.get_link_pose(
+                self.tool_frame_for_arm(arm), make_contiguous=True,
+            ).position.flatten().detach().cpu()
+            for arm in ("left", "right")
         }
 
         # A fixed-feet action locks both planted soles to the supplied initial configuration.
@@ -120,15 +118,15 @@ class TAMPWorld:
         self._hand_spheres: Dict[str, torch.Tensor] = {}
         for arm in ("left", "right"):
             tool = self.tool_frame_for_arm(arm)
-            links = (f"{arm}_hand_link", f"A{arm[0].upper()}6")
-            idx = torch.cat([kp.get_sphere_index_from_link_name(link) for link in links])
+            idx = torch.cat([kp.get_sphere_index_from_link_name(link) for link in self.model.hand_sphere_links[arm]])
             world_from_tool = stance_ks.tool_poses.get_link_pose(tool, make_contiguous=True).get_matrix().reshape(4, 4)
             # In float64: a float32 CUDA matmul runs in TF32 here, 0.2 mm off at these world coordinates.
-            wrist = transform_spheres(stance_ks.robot_spheres.reshape(-1, 4)[idx].double(),
-                                      torch.linalg.inv(world_from_tool.double()))
-            self._hand_spheres[arm] = torch.cat([self.gripper_spheres[tool], wrist.float()])
-        # Each (object, arm)'s grasp candidates, made at first use (grasp_candidates).
+            hand = transform_spheres(stance_ks.robot_spheres.reshape(-1, 4)[idx].double(),
+                                     torch.linalg.inv(world_from_tool.double()))
+            self._hand_spheres[arm] = torch.cat([self.gripper_spheres[tool], hand.float()])
+        # Each (object, arm)'s grasp candidates and their counts, made at first use (grasp_candidates).
         self._grasp_candidates: Dict[Tuple[str, str], GraspSet] = {}
+        self._grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int]] = {}
 
     # ---- Container delegates ------------------------------------------------
 
@@ -143,12 +141,12 @@ class TAMPWorld:
         return self.robot_container.kinematics
 
     def tool_frame_for_arm(self, arm: str) -> str:
-        """The tool-frame name of an arm, "left" or "right"."""
-        return TOOL_FRAME_FOR_ARM[arm]
+        """The tool-frame name of an arm, "left" or "right" (``model.tool_frames``)."""
+        return self.model.tool_frames[arm]
 
     @property
     def tool_from_ee(self) -> Dict[str, torch.Tensor]:
-        """Dict keyed by tool-frame name. T1 has two entries; others have one."""
+        """``{tool frame: G_from_tool [4, 4]}``, one per arm (``robots.model.tool_from_ee``)."""
         return self.robot_container.tool_from_ee
 
     @property
@@ -196,31 +194,55 @@ class TAMPWorld:
         return self._obj_to_spheres[obj_name]
 
     @property
-    def grasps(self) -> Dict[str, GraspSet]:
-        """GraspGenX's grasps by object name (``grasps.grasp_sets``), for the movables a skeleton has picked so far
-        (``algorithm.run_cutamp`` adds them); same-shaped movables share one set."""
+    def grasps(self) -> Dict[GraspKey, GraspSet]:
+        """GraspGenX's grasps (``grasps.grasp_sets``) under ``grasp_key``'s keys, for the movables a skeleton has
+        picked so far (``algorithm.run_cutamp`` adds them); same-shaped movables share one set per hand description."""
         return self._grasps
 
+    def grasp_key(self, obj_name: str, arm: str) -> GraspKey:
+        """Where ``grasps`` keeps ``arm``'s grasps of ``obj_name``: under the object's name where both arms name one
+        GraspGenX description (``model.sweep_volume``; the T1's do), else under ``(obj_name, arm)``, each hand's grasps
+        made with its own description."""
+        return obj_name if len(set(self.model.sweep_volume.values())) == 1 else (obj_name, arm)
+
     def hand_spheres(self, arm: str) -> torch.Tensor:
-        """``[n, 4]``: ``arm``'s hand spheres in its tool frame (``*_base_link``), for the grasp drops: the gripper's 12
-        (``gripper_spheres``), then the ``*_hand_link`` and the wrist (AL6 / AR6) spheres, placed by FK at
-        ``model.home``. Hand_Roll moves the wrist sphere less than 2 mm in that frame across its range, so the set is
-        taken as rigid."""
+        """``[n, 4]``: ``arm``'s hand spheres in its tool frame (``model.tool_frames``), for the grasp drops: the tool
+        link's own (``gripper_spheres``), then those of ``model.hand_sphere_links[arm]``, placed by FK at ``q_init``.
+        Those links are taken as rigid in the tool frame: on the T1, the ``*_hand_link`` and the wrist (AL6 / AR6),
+        which Hand_Roll moves less than 2 mm there across its range; on the T2, the hand's links, the fingers locked
+        open."""
         return self._hand_spheres[arm]
 
     def grasp_candidates(self, obj_name: str, arm: str) -> GraspSet:
         """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those ``grasps.drop_grasps`` keeps with
-        ``hand_spheres(arm)``, the object's spheres and its bottom face. Made at first use and kept. Same-shaped
-        objects get equal sets."""
+        ``hand_spheres(arm)``, the object's spheres and its bottom face, in the arm's tool transform; then, where the
+        model has pad sweeps (``model.pad_sweeps``), those whose closing brings the thumb's pad and a finger's onto
+        the object (``grasps.pads_touch``). Made at first use and kept, with its counts (``grasp_counts``).
+        Same-shaped objects get equal sets."""
         key = (obj_name, arm)
         if key not in self._grasp_candidates:
-            grasps, hand, spheres = self.grasps[obj_name], self.hand_spheres(arm), self.get_collision_spheres(obj_name)
-            bottom = float(self.get_object(obj_name).get_trimesh_mesh().bounds[0, 2])  # unit pose: the object frame
+            grasps = self.grasps[self.grasp_key(obj_name, arm)]
+            hand, spheres = self.hand_spheres(arm), self.get_collision_spheres(obj_name)
+            mesh = self.get_object(obj_name).get_trimesh_mesh()  # unit pose: the object frame
+            G_from_tool = self.tool_from_ee[self.tool_frame_for_arm(arm)]
             obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
-            keep = drop_grasps(obj_from_G, hand, spheres, bottom)
+            keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool)
+            by_spheres = int(keep.sum())
+            if self.model.pad_sweeps is not None:
+                idx = keep.nonzero().flatten()
+                sweeps = torch.tensor(self.model.pad_sweeps[arm], dtype=torch.float64)
+                keep[idx] = pads_touch(obj_from_G[idx], sweeps, mesh, G_from_tool)
             self._grasp_candidates[key] = GraspSet(grasps.grasps[keep], grasps.scores[keep])
-            _log.debug(f"{obj_name}, {arm} hand: {int(keep.sum())} of {len(keep)} grasps kept")
+            self._grasp_counts[key] = (len(keep), by_spheres, int(keep.sum()))
+            _log.debug(f"{obj_name}, {arm} hand: {self._grasp_counts[key][2]} of {len(keep)} grasps kept "
+                       f"({by_spheres} by the spheres)")
         return self._grasp_candidates[key]
+
+    @property
+    def grasp_counts(self) -> Dict[Tuple[str, str], Tuple[int, int, int]]:
+        """Per (object, arm) that ``grasp_candidates`` has made: the grasps given, those ``drop_grasps`` kept, and those
+        kept in the end (after ``pads_touch``, where the model has pad sweeps)."""
+        return self._grasp_counts
 
     def get_aabb(self, obj: Union[Obstacle, str]) -> torch.Tensor:
         obj_name = obj.name if isinstance(obj, Obstacle) else obj

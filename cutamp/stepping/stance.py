@@ -51,17 +51,22 @@ def abs_pose(planted: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
     )
 
 @lru_cache(maxsize=None)  # never evicted: a recorded put-back reads these at their addresses
-def _base_reach(device, dtype):
-    from cutamp.robots.t1 import REAL_LEGS
-
-    data = json.loads((REAL_LEGS.asset_root / "sole_base_reach.json").read_text())
+def _base_reach(path, device, dtype):
+    """``(center, radius, padding)``: each sole's base reach box, its centre and half sizes in that sole's frame
+    ``[2, 2]``, and the base margin, from the reach file ``path``."""
+    data = json.loads(path.read_text())
     reach = torch.tensor(data["sole_base_xy"], device=device, dtype=dtype)
     return reach.mean(-1), (reach[..., 1] - reach[..., 0]) * 0.5, data["base_margin"]
 
 
-def stance_joint_limits(soles, lower, upper):
-    """Transport both leg reach boxes into world XY and intersect them for each stance."""
-    center, radius, padding = _base_reach(soles.device, soles.dtype)
+def stance_joint_limits(soles, lower, upper, model=None):
+    """Transport both leg reach boxes into world XY and intersect them for each stance. The boxes are ``model``'s
+    (``sole_base_reach.json`` in its ``asset_root``); None is the T1's (``REAL_LEGS``)."""
+    if model is None:
+        from cutamp.robots.t1 import REAL_LEGS
+
+        model = REAL_LEGS
+    center, radius, padding = _base_reach(model.asset_root / "sole_base_reach.json", soles.device, soles.dtype)
     yaw = soles[..., 2]
     c, s = yaw.cos(), yaw.sin()
     rot = torch.stack((c, -s, s, c), -1).reshape(*yaw.shape, 2, 2)

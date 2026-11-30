@@ -4,8 +4,8 @@ planning is on, else on the first call. Init chooses among them, after ``drop_gr
 take. The motion solver's grasp geometry: each pick and place approaches along the grasp's axis and leaves the same
 way, or lifts and comes in from above.
 
-``world_from_ee`` is the hand's tool frame (``*_base_link``, ``robots/t1.py``), whose +x is GraspGenX's approach axis
-(G's +z). The knobs are search settings, not robot limits.
+``world_from_ee`` is the hand's tool frame (``model.tool_frames``; the T1's ``*_base_link``), whose +x is GraspGenX's
+approach axis (G's +z). The knobs are search settings, not robot limits.
 """
 
 from __future__ import annotations
@@ -41,21 +41,26 @@ _log = logging.getLogger(__name__)
 
 
 def drop_grasps(
-    obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float,
+    obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float, *,
+    G_from_tool: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """``[K]`` bool, True where the hand can take the grasp ``obj_from_G`` ``[K, 4, 4]`` (G in the object frame). With
-    the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame, ``*_base_link``) placed at the grasp, it is dropped
-    when either holds:
+    the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame) placed at the grasp, it is dropped when either
+    holds:
 
     - a sphere's lowest point (z - r, in the object frame) is below ``obj_bottom_z``, the object's bottom face. Objects
       stand upright on a support at every pick and place, so such a grasp goes into the support;
     - a sphere overlaps one of the object's own spheres ``obj_spheres`` ``[M, 4]`` (object frame). GN's collision row
       would push the hand off such a grasp's target, and the checker rejects the conf.
+
+    ``G_from_tool`` ``[4, 4]``: the tool frame in G (the robot container's ``tool_from_ee`` of the hand's tool frame);
+    None is the T1's (``*_base_link``, both hands alike).
     """
+    if G_from_tool is None:
+        G_from_tool = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]  # both hands share it
     # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
     # spheres by about 0.1 mm and flipped 3 of blocks_t1's 4,100 grasps per hand.
-    G_from_base = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]  # both hands share it
-    hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_base.double())  # [K, S, 4], obj frame
+    hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_tool.double())  # [K, S, 4], obj frame
     below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
     touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0
     return ~(below | touching)
@@ -345,7 +350,10 @@ def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, Grasp
         obj, grasp, _q = ground_op.values
         candidates = world.grasp_candidates(obj, arm)
         if not len(candidates.grasps):
-            raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {len(world.grasps[obj].grasps)} grasps "
-                                    f"is left for the {arm} hand: each reaches below its bottom face or touches it")
+            given = len(world.grasps[world.grasp_key(obj, arm)].grasps)
+            thumb = (", or closes without the thumb's pad and a finger's on it"
+                     if world.model.pad_sweeps is not None else "")
+            raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {given} grasps is left for the {arm} "
+                                    f"hand: each reaches below its bottom face or touches it{thumb}")
         pools[grasp] = candidates
     return pools
