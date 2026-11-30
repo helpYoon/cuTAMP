@@ -17,7 +17,7 @@ import torch
 from curobo.scene import Mesh
 
 from cutamp.config import TAMPConfiguration
-from cutamp.robots import REAL_LEGS, load_t1_rerun
+from cutamp.robots import REAL_LEGS, RobotModel, load_rerun
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, log_curobo_mesh_to_rerun, AXIS_LENGTH
 
@@ -66,8 +66,8 @@ class Visualizer:
 
 
 class RerunVisualizer(Visualizer):
-    """Wrapper around rerun for easier visualization, and switching in different visualizers. Shows the robot on
-    its planning model, ``REAL_LEGS``."""
+    """Wrapper around rerun for easier visualization, and switching in different visualizers. Shows the run's robot
+    on its planning model, ``model`` (the T1's ``REAL_LEGS`` unless given)."""
 
     def __init__(
         self,
@@ -76,9 +76,10 @@ class RerunVisualizer(Visualizer):
         application_id: str,
         recording_id: str,
         spawn: bool,
+        model: RobotModel = REAL_LEGS,
     ):
         rr.init(application_id, recording_id=recording_id, spawn=spawn)
-        self.robot = load_t1_rerun(REAL_LEGS)
+        self.robot = load_rerun(model)
         super().__init__(config, q_init)
 
     def set_time_sequence(self, timeline: str, val: int):

@@ -23,7 +23,6 @@ from cutamp.optimization.loop.conf_locking import apply_grad_masks, build_grad_m
 from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
-from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN
 from cutamp.optimization.loop.rollout import get_conf_to_arm
 from cutamp.utils.timer import TorchTimer
 from cutamp.utils.visualizer import Visualizer
@@ -268,7 +267,7 @@ def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfyin
     visualizer.set_time_sequence("opt_0", step)
     q_last = rollout["confs"][best_idx, -1].tolist()
 
-    # Configs are the model's full cspace; T1RerunRobot maps them onto the URDF.
+    # Configs are the model's full cspace; RerunRobot maps them onto the URDF.
     visualizer.set_joint_positions(q_last)
     for obj in rollout["obj_to_pose"]:
         mat4x4_last = rollout["obj_to_pose"][obj][best_idx, -1]
@@ -285,7 +284,8 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
     movable's pose."""
     conf_to_arm = get_conf_to_arm(plan_skeleton)
     rr_robot = getattr(visualizer, "robot", None)
-    grippers = {"left": GRIPPER_OPEN, "right": GRIPPER_OPEN}
+    hand_open, hand_closed = world.model.fingers_open, world.model.fingers_closed
+    grippers = {"left": hand_open, "right": hand_open}
 
     def show(q: torch.Tensor) -> None:
         if hasattr(rr_robot, "set_grippers"):
@@ -300,7 +300,7 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
         visualizer.set_time_sequence("rollout_0", ts + 1)
         arm = conf_to_arm.get(rollout["conf_params"][ts])
         if arm is not None:
-            grippers[arm] = GRIPPER_CLOSED if rollout["gripper_close"][ts] else GRIPPER_OPEN
+            grippers[arm] = hand_closed if rollout["gripper_close"][ts] else hand_open
         show(rollout["confs"][best_idx, ts])
         visualizer.log_mat4x4("rollout/ee_pose", rollout["world_from_ee"][best_idx, ts].cpu())
         visualizer.log_spheres("rollout/robot_spheres", rollout["robot_spheres"][best_idx, ts].cpu())

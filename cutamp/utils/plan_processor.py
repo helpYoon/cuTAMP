@@ -23,7 +23,7 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
 
         {
             "schema_version": "stage4-raw",
-            "model": model.name,                     # "real_legs"
+            "model": model.name,                     # "real_legs" | "t2_31dof"
             "joint_names": list(model.joint_names),  # the base's six joints included
             "segments": [{
                 "arm": "left" | "right" | None,
@@ -42,6 +42,9 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 # Step entries carry their source, the frozen policy and world model.
                 # A swing record also carries its foot, command, landing errors and hold ticks.
             }],
+            # Each hand's shapes, for whoever executes the plan: its driven finger joints (the planner locks them, so
+            # they are not among joint_names), and their values open (as planned) and closed (a "close" event's).
+            "hand_shapes": {"joint_names": {"left": [...], "right": [...]}, "open": [...], "closed": [...]},
         }
 
     The joint positions use the planner's columns. Predicted trajectories also preserve the two head angles
@@ -77,7 +80,9 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 key: value.detach().cpu().numpy().copy() if torch.is_tensor(value) else value
                 for key, value in entry["step"].items()
             }
-    result = {"schema_version": RAW_SCHEMA_VERSION, "model": model.name, "joint_names": names, "segments": segments}
+    result = {"schema_version": RAW_SCHEMA_VERSION, "model": model.name, "joint_names": names, "segments": segments,
+              "hand_shapes": {"joint_names": {arm: list(joints) for arm, joints in model.finger_joints.items()},
+                              "open": list(model.fingers_open), "closed": list(model.fingers_closed)}}
     if any(s.get("step", {}).get("source") == "frozen_policy_world_model" for s in segments):
-        result.update(motion_validation="model_predicted", head_joint_names=["AAHead_yaw", "Head_pitch"])
+        result.update(motion_validation="model_predicted", head_joint_names=list(model.head_joints))
     return result

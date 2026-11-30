@@ -48,7 +48,7 @@ from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
-from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, TOOL_FRAME_FOR_ARM
+from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     Particles,
@@ -679,16 +679,16 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
         return
     visualizer.set_time_seconds("curobo", 0.0)
     rr_robot = visualizer.robot
-    grippers = {"left": list(GRIPPER_OPEN), "right": list(GRIPPER_OPEN)}
+    grippers = {"left": "open", "right": "open"}  # the viewer's robot's own hand shapes
     rr_robot.set_grippers(**grippers)
     visualizer.set_joint_positions(_full_positions(world, accum_plans[0]["plan"])[0])
     for obj in world.movables:
         visualizer.log_mat4x4(f"world/{obj.name}", world.get_object_pose(obj))
 
     # Play back the accumulated trajectories on the visualizer's "curobo" axis, frame by frame, in the model's full
-    # cspace (its 33 joints, the form T1RerunRobot takes: _full_positions), so Rerun shows the legs and arms animating.
+    # cspace (its joints, the form RerunRobot takes: _full_positions), so Rerun shows the legs and arms animating.
     def _set_gripper(arm_name, closed):
-        grippers[arm_name] = list(GRIPPER_CLOSED if closed else GRIPPER_OPEN)
+        grippers[arm_name] = "closed" if closed else "open"
         rr_robot.set_grippers(left=grippers["left"], right=grippers["right"])
 
     cur_t = 0.0

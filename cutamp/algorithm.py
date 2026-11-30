@@ -124,7 +124,7 @@ def setup_cutamp(
 
     # Setup visualizer (doesn't count towards timing)
     visualizer = (
-        RerunVisualizer(config, q_init, application_id=env.name, recording_id=experiment_id, spawn=True)
+        RerunVisualizer(config, q_init, application_id=env.name, recording_id=experiment_id, spawn=True, model=model)
         if config.enable_visualizer
         else Visualizer(config, None)
     )

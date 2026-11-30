@@ -18,6 +18,7 @@ The head (2 DOF) and grippers (4+4 DOF) are construction-time lock_joints in
 import copy
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import xml.etree.ElementTree as ET
@@ -51,6 +52,8 @@ from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent:
 from cutamp.robots.model import load_sweep_volume as _load_sweep_volume
 from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
+
+_log = logging.getLogger(__name__)
 
 # =============================================================================
 # Arms, tool frames and grippers
@@ -467,22 +470,22 @@ def _get_scene_transforms(
     return path_to_transform
 
 
-class T1RerunRobot:
-    """Rerun URDF robot for the T1 on ``model``, its base pose logged as a ``Transform3D`` on the robot's root
+class RerunRobot:
+    """Rerun URDF robot for the robot on ``model``, its base pose logged as a ``Transform3D`` on the robot's root
     entity (``name``), so the rendered robot moves with the planner.
 
-    It accepts the model's 33-DOF conf, in ``model.joint_names`` order. The six base joints, cuRobo
-    ``extra_links`` the URDF doesn't include, give the Trunk's world pose (:func:`trunk_pose_from_q`). Every URDF
-    joint is set by name: the model's from the conf, the fingers from the gripper state (:meth:`set_grippers`), and
-    the others the planner locks (the head) at their locked values, 0.
+    It accepts the model's conf, in ``model.joint_names`` order. The six base joints, cuRobo ``extra_links`` the URDF
+    doesn't include, give the trunk's world pose (:func:`trunk_pose_from_q`). Every actuated URDF joint is set by
+    name: the model's from the conf, each hand's driven finger joints (``model.finger_joints``) from its shape
+    (:meth:`set_grippers`; both open at the start), and the others the planner locks (the head) at their locked
+    values, 0. The URDF's coupled (mimic) finger joints follow the driven ones.
     """
 
     def __init__(self, name: str, urdf: URDF, model: RobotModel, load_mesh: bool = True):
         self.name = name
         self.urdf = urdf
         self.model = model
-        self._left_gripper: Tuple[float, ...] = GRIPPER_OPEN
-        self._right_gripper: Tuple[float, ...] = GRIPPER_OPEN
+        self._grippers: Dict[str, Tuple[float, ...]] = {"left": model.fingers_open, "right": model.fingers_open}
         self._locked = dict(t1_curobo_cfg(model)["robot_cfg"]["kinematics"].get("lock_joints") or {})
         unset = set(urdf.actuated_joint_names) - set(model.joint_names) - set(self._locked)
         if unset:
@@ -490,9 +493,16 @@ class T1RerunRobot:
         rr.log(self.urdf.base_link, rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, add_mesh=load_mesh)
 
-    def set_grippers(self, left=GRIPPER_OPEN, right=GRIPPER_OPEN) -> None:
-        self._left_gripper = tuple(left)
-        self._right_gripper = tuple(right)
+    def set_grippers(self, left="open", right="open") -> None:
+        """Each hand's shape: its driven finger joints' values (``model.finger_joints``' order), or ``"open"`` /
+        ``"closed"`` for the model's own shapes."""
+        shapes = {"open": self.model.fingers_open, "closed": self.model.fingers_closed}
+        for side, state in (("left", left), ("right", right)):
+            state = tuple(shapes[state] if isinstance(state, str) else state)
+            if len(state) != len(self.model.finger_joints[side]):
+                raise ValueError(f"Expected the {side} hand's {len(self.model.finger_joints[side])} finger joints, "
+                                 f"got {len(state)} values")
+            self._grippers[side] = state
 
     def _log_base_transform(self, q_curobo) -> None:
         """Apply the Trunk pose of the conf ``q_curobo`` to the robot's root entity."""
@@ -509,8 +519,8 @@ class T1RerunRobot:
     def _real_legs_urdf_cfg(self, q: list) -> list:
         """Every one of the URDF's actuated joints, by name, at the conf ``q``."""
         value = {**self._locked, **dict(zip(self.model.joint_names, q))}
-        for side, state in (("left", self._left_gripper), ("right", self._right_gripper)):
-            value.update(zip(GRIPPER_JOINT_NAMES[side], state))
+        for side, state in self._grippers.items():
+            value.update(zip(self.model.finger_joints[side], state))
         return [value[n] for n in self.urdf.actuated_joint_names]
 
     def set_joint_positions(self, joint_positions) -> None:
@@ -552,7 +562,7 @@ class T1RerunRobot:
         if head is not None:
             if head.shape != (len(confs), 2):
                 raise ValueError("Expected one head yaw and pitch for each motion frame")
-            cols = [self.urdf.actuated_joint_names.index(n) for n in ("AAHead_yaw", "Head_pitch")]
+            cols = [self.urdf.actuated_joint_names.index(n) for n in self.model.head_joints]
             joint_positions[:, cols] = torch.as_tensor(head, dtype=joint_positions.dtype, device="cpu")
         path_to_tforms = {}  # map of path to list of transforms
 
@@ -574,15 +584,24 @@ class T1RerunRobot:
         return path_to_components
 
 
-def load_t1_rerun(model: RobotModel, load_mesh: bool = True) -> T1RerunRobot:
-    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization."""
+#: The T1's name for the Rerun robot, which shows either robot.
+T1RerunRobot = RerunRobot
+
+
+def load_t1_rerun(model: RobotModel, load_mesh: bool = True) -> RerunRobot:
+    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization, as the entity
+    ``model.robot``. Its meshes come from ``model.mesh_root``; where that folder is missing (the T2's are in a
+    booster_assets checkout, not in this repository) it warns once and loads none, so the robot's frames still show."""
     urdf_path = Path(t1_curobo_cfg(model)["robot_cfg"]["kinematics"]["urdf_path"])
     if not urdf_path.exists():
-        raise FileNotFoundError(f"T1 URDF not found at {urdf_path}")
+        raise FileNotFoundError(f"The {model.robot}'s URDF is not at {urdf_path}")
+    has_meshes = model.mesh_root.is_dir()
+    if not has_meshes:
+        _log.warning(f"The {model.robot}'s meshes are not at {model.mesh_root}: the viewer shows its frames only")
 
-    def _locate_t1_asset(fname: str) -> str:
-        full_path = model.asset_root / fname
+    def _locate_mesh(fname: str) -> str:
+        full_path = model.mesh_root / fname
         return str(full_path) if full_path.exists() else fname
 
-    urdf = URDF.load(str(urdf_path), filename_handler=_locate_t1_asset)
-    return T1RerunRobot("t1", urdf, model, load_mesh=load_mesh)
+    urdf = URDF.load(str(urdf_path), filename_handler=_locate_mesh, load_meshes=has_meshes)
+    return RerunRobot(model.robot, urdf, model, load_mesh=load_mesh)
