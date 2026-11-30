@@ -6,7 +6,7 @@ import roma
 import torch
 
 from cutamp.optimization.ik.projection import GN_COM_MARGIN, GN_DAMPING, _balanced_step, _rotmat_to_rotvec, _row_layout
-from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
+from cutamp.optimization.objective.posture_cost import posture_cost, posture_scale, standing_posture
 from cutamp.robots.t1 import REAL_LEGS
 
 #: The base's pitch and roll columns, which the lean levels read.
@@ -244,8 +244,11 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring():
     heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
     stance = torch.zeros(len(q), 2, 3)
     stance[..., 2] = heading[:, None]
-    step, step3, step12 = _step(stack, heading=heading)
-    assert torch.equal(step12, _step(stack)[2])  # levels 1-2 do not read the heading
+    # Every level on the T1's weights, as the planner's IK runs them (gn_project_balanced's scale): level 5's cost is
+    # the one posture_cost measures below.
+    scale = posture_scale(REAL_LEGS, "cpu")
+    step, step3, step12 = _step(stack, heading=heading, scale=scale)
+    assert torch.equal(step12, _step(stack, scale=scale)[2])  # levels 1-2 do not read the heading
     d3, d4 = step3 - step12, step - step3
     leaned = d3.norm(dim=-1) > 1e-3
     centred = leaned & (d4.norm(dim=-1) > 1e-3)
@@ -274,14 +277,14 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring():
         return out
 
     with mock.patch.object(projection, "_posture_step", spy):
-        assert torch.equal(_step(stack, heading=heading)[0], step)
+        assert torch.equal(_step(stack, heading=heading, scale=scale)[0], step)
     extra, dq5 = calls[-1]                                   # the last active-set round's: the step it returns
     assert extra.shape[1] == 3
     # Under 1e-6, as the other null-space checks below: the projector's eps leak is about eps / s^2 of the step along
     # a direction the rows above hold at singular value s, so on these rows (s down to 6e-4) it is not a fixed share.
     assert float((extra @ dq5.unsqueeze(-1)).abs().max()) < 1e-6
     with mock.patch.object(projection, "_posture_step", lambda ja, jac, target, extra=None: torch.zeros_like(target)):
-        step4 = _step(stack, heading=heading)[0]
+        step4 = _step(stack, heading=heading, scale=scale)[0]
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
     assert int(moved.sum()) >= 40

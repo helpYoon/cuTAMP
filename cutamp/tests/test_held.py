@@ -42,8 +42,8 @@ def test_put_back_returns_the_hand_and_the_soles(stepped_call):
     # closes it. The projected starting postures sit near their limits, where the starting solve alone parked them on
     # those limits (2026-11-25).
     met = (on_a_limit(q) & ~on_a_limit(q0)).any(1)
-    # 3 rows at the T1's provisional posture weights of 1 (5 before the posture level, 2026-11-30); re-read after the
-    # T1's weights are fitted.
+    # 5 rows at the T1's fitted posture weights (5 before the posture level, 3 at its provisional weights of 1,
+    # 2026-11-30); the guard against a vacuous closure stays at 3.
     assert (near & ~met).sum() >= 3 and left(q, target, arm)[near & ~met].amax() < 1e-4
     again, _, _ = held.put_back(plan.world, q, stance, target, arm)
     assert left(again, target, arm)[near].amax() < 1e-4

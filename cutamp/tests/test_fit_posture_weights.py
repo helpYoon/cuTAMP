@@ -1,6 +1,6 @@
 """The fit of a robot's human posture weights to the human reach curve (``cutamp/scripts/fit_posture_weights.py``): its
-loss, its hand targets, the T2's arm length, the T2's table at its stored weights, and each model's cut, read from the
-fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
+loss, its hand targets, the T2's arm length, each robot's table at its stored weights, and each model's cut, read from
+the fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
 
 import gc
 import json
@@ -53,9 +53,10 @@ PEOPLE_BOUNDS = {"chest": ("chest_turn_deg", 8.0), "pelvis": ("pelvis_turn_deg",
                  "bend": ("bend_fwd_deg", 14.0)}
 
 
-@needs_cuda
-def test_t2_stored_weights_reproduce_the_stored_table():
-    m = load_model("t2")
+def reproduce_stored_table(robot):
+    """The robot's table measured now on its stored weights, after checking it against the stored one (the fit's
+    record): each measure within half the unit the table prints, 0.1 deg, 0.01 of the arm, 0.1 mm; the cut's 0.01."""
+    m = load_model(robot)
     stored = json.loads(record_file(m).read_text())
     curve = json.loads(CURVE_PATH.read_text())
     world = reach_world(m)
@@ -66,11 +67,22 @@ def test_t2_stored_weights_reproduce_the_stored_table():
         gc.collect()
         torch.cuda.empty_cache()
     assert len(rows) == len(stored["table"]) == len(curve["bins"])
-    # Each measure within half the unit the table prints: 0.1 deg, 0.01 of the arm, 0.1 mm; the cut's 0.01.
     for i, (row, was) in enumerate(zip(rows, stored["table"])):
         for key, half in (("chest", 0.05), ("pelvis", 0.05), ("bend", 0.05), ("arm", 0.005), ("miss", 0.05e-3)):
             assert abs(row[key] - was[key]) <= half, (i, key, row[key], was[key])
     assert abs(rows[7]["cost"] - stored["cut"]) <= 0.005, (rows[7]["cost"], stored["cut"])
+    return rows, curve
+
+
+@needs_cuda
+def test_t1_stored_weights_reproduce_the_stored_table():
+    # The T1's closeness to people is reported (human_posture_fit.json's table), not bounded.
+    reproduce_stored_table("t1")
+
+
+@needs_cuda
+def test_t2_stored_weights_reproduce_the_stored_table():
+    rows, curve = reproduce_stored_table("t2")
     for i, (row, people) in enumerate(zip(rows[:FIT_BINS], curve["bins"])):
         for key, (theirs, bound) in PEOPLE_BOUNDS.items():
             assert abs(row[key] - people[theirs]) <= bound, (i, key, row[key], people[theirs])

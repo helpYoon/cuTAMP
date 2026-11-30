@@ -36,6 +36,14 @@ def _sole_errors(world, q, stances):
     return curobo_pose_error(soles, stance_sole_goals(stances))
 
 
+def _tilt(q):
+    """``[B]`` float64: the Trunk tilt from the vertical, ``arccos(cos(pitch) cos(roll))`` of the base."""
+    names = list(REAL_LEGS.joint_names)
+    q = q.double()
+    c = q[:, names.index("base_j_pitch")].cos() * q[:, names.index("base_j_roll")].cos()
+    return torch.arccos(c.clamp(-1.0, 1.0))
+
+
 def _margin(world, q, stances):
     com = _fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
     return margin_from_support_planes(com[..., :2], *support_region_planes(stances, world.model.sole_box, keyframe=True))
@@ -143,10 +151,10 @@ def test_a_posture_follows_a_foot_that_moved(real_world, real_plan):
 
 @needs_cuda
 def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
-    # Tilted 0.3 rad further sideways: the side lean's level takes the sideways tilt out. The forward bow has no level
-    # of its own: the last one weighs it as it weighs every joint toward the standing posture, so on the T1, whose
-    # weights are all 1 until its fit, the whole tilt can grow while the bow deepens (median 0.804 to 0.820 rad,
-    # 2026-11-30).
+    # Tilted 0.3 rad further sideways: the side lean's level takes the sideways tilt out, and the whole tilt ends below
+    # the tilted start's. The forward bow has no level of its own: the last one weighs it with the T1's fitted weights
+    # toward the standing posture (medians 0.767 to 0.732 rad on them, 2026-11-30; at weights of 1 the whole tilt grew,
+    # 0.804 to 0.820 rad).
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets = _poses(real_world, q0, real_world.tool_frame_for_arm(arm))
     stances = _home(real_world, len(q0))
@@ -159,6 +167,7 @@ def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
         q = gn_project_balanced(real_world, q, targets, arm, stances=stances)
     sideways = [float(side_lean(x, stances, REAL_LEGS).abs().median()) for x in (q, tilted)]
     assert sideways[0] < sideways[1]
+    assert float(_tilt(q).median()) < float(_tilt(tilted).median())
     assert float(_hand_error(real_world, q, targets, arm).median()) <= POS_TOL
     assert float(_sole_errors(real_world, q, stances)[0].median()) <= POS_TOL
 

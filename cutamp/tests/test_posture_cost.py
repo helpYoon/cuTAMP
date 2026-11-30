@@ -15,6 +15,10 @@ from cutamp.robots.model import read_human_posture
 T2_W = {"turn": 2.065758241198949, "bend": 19.031318809525203, "shift": 0.7590491428693995,
         "waist_yaw": 45.08151270730186, "waist": 1.1559437526674596, "leg": 12.799424723829246}
 T2_FILE = load_model("t2").cfg_path.parent / "human_posture.json"
+# The five weights of cutamp/robots/assets/t1_29dof/human_posture.json (the T1's fit to the BONES-SEED curve,
+# cutamp/scripts/fit_posture_weights.py --robot t1, 2026-11-30; its record is human_posture_fit.json beside it).
+T1_W = {"trunk_turn": 3.6925385030814373, "trunk_bend": 1.0983415363593365, "trunk_shift": 0.48575286860415184,
+        "waist_turn": 4.059992130008181, "legs": 0.7209967547038043}
 F64 = torch.float64
 
 
@@ -41,9 +45,16 @@ def test_t2_weights_by_joint():
     assert all(w[n] == 1.0 for n in m.joint_names[m.left_arm] + m.joint_names[m.right_arm])
 
 
-def test_t1_weights_are_the_fits_start():
+def test_t1_weights_are_its_fit():
     m = load_model("t1")
-    assert len(m.posture_weights) == 33 and set(m.posture_weights) == {1.0}
+    w = named(m)
+    assert len(m.posture_weights) == 33
+    assert w["base_j_yaw"] == T1_W["trunk_turn"]
+    assert w["base_j_pitch"] == w["base_j_roll"] == T1_W["trunk_bend"]
+    assert w["base_j_x"] == w["base_j_y"] == w["base_j_z"] == T1_W["trunk_shift"]
+    assert w["Waist"] == T1_W["waist_turn"]
+    assert all(w[n] == T1_W["legs"] for n in m.joint_names[m.legs])
+    assert all(w[n] == 1.0 for n in m.joint_names[m.left_arm] + m.joint_names[m.right_arm])
 
 
 @pytest.mark.parametrize("edit, joint", [
