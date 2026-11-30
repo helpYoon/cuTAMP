@@ -1,13 +1,26 @@
-"""The T2 end to end: the viewer shows the run's robot, and the saved plan carries its hand's shapes."""
+"""The T2 end to end: the viewer shows the run's robot, the saved plan carries its hand's shapes, and through
+``run_cutamp`` the T2 picks a block standing, opens no T1 file, and has no plan for a target out of standing reach.
+Each ``run_cutamp`` call builds its own planning world, so no test here holds a module-scoped world: two at once run a
+24 GiB card out of memory."""
 
 import copy
 import dataclasses
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
-from cutamp.tests.conftest import needs_cuda
+import cutamp.algorithm as alg
+from cutamp.config import TAMPConfiguration
+from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
+from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
+from cutamp.task_planning import landing_options
+from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
+from cutamp.tests.t2_scene import _boom, t2_blocks_env
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
 #: The Revo2 hand's two shapes, each hand's six driven joints (thumb turn, thumb curl, the four fingers' curl): the
@@ -108,3 +121,120 @@ def test_the_saved_plan_carries_the_hand_shapes():
     assert raw["hand_shapes"]["joint_names"]["left"][0] == "left_thumb_metacarpal_joint"
     cols = [names.index(n) for n in model.joint_names]
     np.testing.assert_array_equal(raw["segments"][1]["position"], plan[1]["plan"].position[0][:, cols].numpy())
+
+
+def _left_pick(env):
+    """``env`` with its goal narrowed to the left hand holding block3, the scene's left block."""
+    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+    return env
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.parametrize("with_motion", [False, True])
+def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, monkeypatch, with_motion):
+    # The T2 twin of test_real_pick_only_checks_bound_configuration_and_returns_its_row (test_search_loop): a left-hand
+    # pick of block3 from the scene's 0.75 m table, standing. No object is moved; T1's test settings.
+    env = _left_pick(t2_blocks_env())
+    cfg = TAMPConfiguration(robot="t2", curobo_plan=with_motion, num_particles=16, num_opt_steps=20,
+                            enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
+    monkeypatch.setattr(alg, "_load_predictor", _boom)
+    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
+    first_schedules(monkeypatch, 1)
+    torch.manual_seed(1)
+    motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
+                                        ConstraintChecker(default_constraint_to_tol), experiment_id="t2-standing-pick")
+    assert n > 0 and metrics["total_steps"] == 0
+    if with_motion:
+        assert motion is not None and metrics["status"] == "standing_motion"
+        assert "max_predicted_landing_xy_m" not in metrics and metrics["traj_com_min_margin"] >= 0
+    else:
+        assert motion is None and metrics["status"] == "model_feasible"
+    assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
+    assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
+    assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
+    assert metrics["grasp_candidates"]["block3:left"][2] > 0
+
+
+# A fresh process, cwd this tree's root, so ``-c`` imports this tree's cutamp. After cutamp.algorithm's own imports,
+# an audit hook records every file opened under one of the T1's asset folders (its robot files, its URDF and meshes,
+# its grasp description, its reach map, its stepping model), and the child runs the keyframe pick above. A file opened
+# by compiled code raises no audit event: TorchScript's loader, which reads the stepping model, opens its file in C++,
+# so torch.jit.load reports its path to the same record.
+_NO_T1_FILE = """
+import os, sys
+import cutamp.algorithm as alg
+T1_FOLDERS = ("/t1_29dof/", "/t1_description/", "/t1_landing/")
+opened = []
+def record(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        path = os.fsdecode(args[0])
+        if any(folder in path for folder in T1_FOLDERS):
+            opened.append(path)
+sys.addaudithook(record)
+import torch
+jit_load = torch.jit.load
+def recorded_jit_load(f, *args, **kwargs):
+    record("open", (f,))
+    return jit_load(f, *args, **kwargs)
+torch.jit.load = recorded_jit_load
+import pytest
+import cutamp
+from cutamp.config import TAMPConfiguration
+from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
+from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
+from cutamp.tests.conftest import first_schedules
+from cutamp.tests.t2_scene import t2_blocks_env
+assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
+env = t2_blocks_env()
+env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+cfg = TAMPConfiguration(robot="t2", curobo_plan=False, num_particles=16, num_opt_steps=20, enable_visualizer=False,
+                        cuda_graphs=False, experiment_root=sys.argv[1])
+first_schedules(pytest.MonkeyPatch(), 1)
+torch.manual_seed(1)
+_, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
+                               ConstraintChecker(default_constraint_to_tol), experiment_id="t2-no-t1-file")
+assert n > 0, metrics["step_attempts"]  # the whole standing path ran, through to its row
+assert not opened, opened
+print("no T1 file")
+"""
+
+
+@needs_cuda
+@needs_graspgenx
+def test_a_t2_run_opens_no_t1_file(tmp_path):
+    child = subprocess.run([sys.executable, "-B", "-c", _NO_T1_FILE, str(tmp_path)], capture_output=True, text=True,
+                           cwd=Path(__file__).resolve().parents[2], timeout=900, check=False)
+    assert child.returncode == 0 and "no T1 file" in child.stdout, child.stderr[-2000:]
+
+
+@needs_cuda
+@needs_graspgenx
+def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypatch, caplog):
+    # The pick above with block3, in this test's own copy of the scene, moved to 1.5 m ahead of the robot (x 1.5 m, at
+    # its height on the table, which stays as it is), far past the T2's standing reach (its arm is about 0.55 m long).
+    # The run ends with no plan, no particle's hand on its target, never asks for the stepping model or a reach map,
+    # and says that the t2 plans standing only. The search would offer every standing plan (four), each optimized
+    # before the run ends: its first only (first_schedules) bounds the test.
+    import cutamp.scripts.run_cutamp as rc
+
+    env = _left_pick(t2_blocks_env())
+    block = next(obj for obj in env.movables if obj.name == "block3")
+    block.pose[0] = 1.5
+    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20,
+                            enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
+    monkeypatch.setattr(alg, "_load_predictor", _boom)
+    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
+    first_schedules(monkeypatch, 1)
+    runs = []
+    run = rc.run_cutamp
+    monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: runs.append(run(*a, **kw)) or runs[-1])
+    torch.manual_seed(1)
+    rc.cutamp_demo(env, cfg, experiment_id="t2-out-of-reach")
+    (motion, n, metrics), = runs
+    assert motion is None and n == 0 and not metrics["found_solution"]
+    assert metrics["step_search"]["map"] is None
+    (attempt,) = metrics["step_attempts"]
+    assert attempt["diagnostics"]["failure_counts"]["KinematicConstraint.pos_err"] == cfg.num_particles
+    assert "The t2 plans standing only: a target out of standing reach has no plan." in caplog.text
