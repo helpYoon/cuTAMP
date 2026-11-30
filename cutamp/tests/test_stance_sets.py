@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import torch
 
 from cutamp.sampling import steps
-from cutamp.sampling.steps import STANCE_DRAWS, StanceSet, entering, step_draws, stepped
+from cutamp.sampling.steps import STANCE_DRAWS, StanceSet, entering, plan_stances, step_draws, stepped
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.stepping.stance import STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
 from cutamp.stepping.step_bound import planner_step_bound, travel
@@ -104,3 +104,34 @@ def test_the_scene_leaves_out_the_objects_named():
     assert steps.foot_scene(world, {}, {}, 1)[0].shape == (1, 2, 4, 4)
     boxes, halves = steps.foot_scene(world, {}, {}, 1, skip=("block",))
     assert boxes.shape == (1, 1, 4, 4) and halves.tolist() == [[0.1, 0.1, 0.01]]
+
+
+def test_the_plans_set_is_built_gap_by_gap(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
+    far_only = lambda pairs: pairs[:, 0, 0] > 0.2  # keeps the pairs whose left sole landed by FAR
+    out = plan_stances(HOME, ("L", "R"), [far_only, None], [None, None], FOOT_HALF, 0)
+    assert out.paths.tolist() == [[list(FAR), list(NEAR)], [list(FAR), list(FAR)]]
+
+
+def test_pairs_entering_a_later_gap_must_be_clear_of_its_scene(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
+    under_far = pad((0.30, 0.10))  # under the left sole where FAR put it; in the second gap's scene only
+    out = plan_stances(HOME, ("L", "R"), [None, None], [None, under_far], FOOT_HALF, 0)
+    assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR)]  # FAR's pair may not enter the second gap
+    assert len(plan_stances(HOME, ("L", ""), [None, None], [None, under_far], FOOT_HALF, 0)) == 2  # no step there: no test
+
+
+def test_the_sampler_rebuilds_the_set_the_search_ended_on():
+    from cutamp.sampling.plan import reaching_set
+    from cutamp.task_planning.astar import astar
+    from cutamp.tests.test_step_task import make
+
+    task = make(block=(0.45, 0.0, 0.55), seed=3)
+    plan = next(astar(task))
+    assert plan.g >= 1 and len(plan.stances) > 1
+    proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
+                               reach=tuple(miss is not None for miss in plan.reach_misses()),
+                               landing_options=task.options, seed=3)
+    torch.manual_seed(99)  # a reseed between the two stages changes nothing
+    again = reaching_set(proposal, task.world, task.foot_half)
+    assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)

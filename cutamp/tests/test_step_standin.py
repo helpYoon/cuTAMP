@@ -122,17 +122,10 @@ import pytest
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.stepping.stance import STEP_TRAVEL
 from cutamp.stepping.step_bound import planner_step_bound, travel
-from cutamp.sampling.steps import NoStartingPath
-from cutamp.sampling.steps import draw_step_paths as _draw_step_paths
+from cutamp.sampling.steps import NoStartingPath, draw_step_paths, plan_stances
 from cutamp.stepping.stance import STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
 
 FOOT_HALF = torch.tensor([0.1124, 0.05, 0.0218], dtype=torch.float64)
-
-
-def draw_step_paths(orders, inc, seed, *args, **kwargs):
-    """The sampler's draw after seeding torch's generators with ``seed``."""
-    torch.manual_seed(seed)
-    return _draw_step_paths(orders, inc, *args, **kwargs)
 
 
 def pad_at(n, xy, half):
@@ -142,9 +135,6 @@ def pad_at(n, xy, half):
     T[:2, 3] = torch.tensor(xy, dtype=torch.float64)
     T[2, 3] = 0.005
     return T.expand(n, 1, 4, 4).clone(), torch.tensor([[*half, 0.005]], dtype=torch.float64)
-
-
-PAD32 = pad_at(32, (0.25, 0.35), (0.06, 0.06))
 
 
 def legal64(orders, inc, draws):
@@ -183,95 +173,79 @@ def in_trained_range(draws):
     return bool(((u >= lo) & (u <= hi)).all())
 
 
-def lands_near(pairs, target, slack=0.03):
-    """Per pair, whether its left sole lands within ``slack`` metres of ``target`` (x, y) on both axes."""
-    return (np.abs(pairs[:, 0, :2] - target) < slack).all(1)
+def shared(scene):
+    """A candidate's scene as the one scene every pair is tested in."""
+    return scene[0][:1], scene[1]
 
 
-def test_paths_pass_their_tests_and_repeat():
+def test_candidates_take_surviving_paths_that_pass_their_own_tests():
     orders, inc = ("LR", "", "R"), incoming().repeat(22, 1, 1)[:64].double()
     pad = pad_at(64, (0.25, 0.35), (0.06, 0.06))
     reach = [lambda p: p[:, :, 0].mean(1) > 0.05, None, lambda p: p[:, :, 0].mean(1) > 0.10]
-    draw = lambda **kw: draw_step_paths(orders, inc, 0, reach, [pad, None, pad],
-                                        FOOT_HALF, **kw)
-    draws, info = draw()
+    pool = plan_stances(inc[:1], orders, reach, [shared(pad), None, shared(pad)], FOOT_HALF, 0).paths
+    draws, info = draw_step_paths(orders, inc, reach, [pad, None, pad], FOOT_HALF, pool)
     assert draws[1] is None and draws[0].shape == (64, 2, 3) and draws[2].shape == (64, 1, 3)
-    assert draws[0].dtype == torch.float32 and info["own"] == 64 and info["reached"] and info["rounds"] >= 1
+    assert draws[0].dtype == torch.float32 and info == {"paths": len(pool), "own": 64} and len(pool) >= 64
     assert (draws[0][:, 0, 1] > 0).all() and (draws[0][:, 1, 1] < 0).all()  # a right swing is the mirror image
     assert legal64(orders, inc, draws) and in_trained_range(draws)
     ends = end_pairs(orders, inc, draws)
     assert reach[0](ends[0]).all() and reach[2](ends[2]).all()
     assert feet_clear(landings(orders, inc, draws), pad[0], pad[1], FOOT_HALF).all()
-    again, _ = draw(deadline=monotonic() + 3600.0)  # a deadline far ahead changes nothing
+    again, _ = draw_step_paths(orders, inc, reach, [pad, None, pad], FOOT_HALF, pool, deadline=monotonic() + 3600.0)
     assert all(torch.equal(a, b) for a, b in zip(draws, again) if a is not None)
-    assert draws[0][:, 0, 0].std() > 0.05  # spread over the range, not one path
-    assert len({tuple(row) for row in draws[0][:, 0].tolist()}) == 64  # every particle its own draw
+    whole = torch.cat([d.reshape(64, -1) for d in draws if d is not None], 1)
+    assert len({tuple(row) for row in whole.tolist()}) == 64  # the pool has a whole path for each candidate
 
 
-def test_rounds_stop_at_the_first_dry_round_and_share_paths():
+def test_a_small_pool_is_shared_by_turns():
     inc = incoming()[:1].repeat(16, 1, 1).double()
-    calls, target = [], inc[0, 1, :2].numpy() + [0.22, 0.35]  # a spot ahead of the planted right sole
-    def one_spot_once(pairs):  # passes only landings near the spot, and only in its first call
-        calls.append(len(pairs))
-        return lands_near(pairs, target) & (len(calls) == 1)
-    draws, info = draw_step_paths(("L",), inc, 0, [one_spot_once], [None], FOOT_HALF)
-    assert info["rounds"] == 2 and 0 < info["own"] < 16 and info["reached"]
-    assert lands_near(end_pairs(("L",), inc, draws)[0], target).all()  # the rest took a kept path
-    assert len({tuple(row) for row in draws[0][:, 0].tolist()}) == info["own"]
+    pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]], [[0.18, 0.28, 0.2618]]], dtype=torch.float64)
+    draws, info = draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, pool)
+    assert info == {"paths": 3, "own": 16}
+    assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(16) % 3, 0], atol=1e-6)
 
 
-def test_a_shared_path_passes_the_receivers_own_tests():
+def test_a_candidate_skips_a_path_that_fails_its_own_scene():
     inc = incoming()[:1].repeat(16, 1, 1).double()
-    far, near = inc[0, 1, :2].numpy() + [0.22, 0.35], inc[0, 1, :2].numpy() + [0.0, 0.35]  # two spots to land on
+    pool = torch.tensor([[[0.24, 0.20, 0.0]], [[0.12, 0.20, 0.0]]], dtype=torch.float64)  # the far landing, then the near
     scene = pad_at(16, (5.0, 5.0), (0.03, 0.03))
-    scene[0][8:, 0, :2, 3] = torch.from_numpy(far)  # particles 8-15 have a pad at the far spot
-    calls = []
-    def two_spots_but_round_two(pairs):  # passes the two spots, except in its second call: round 2 is dry
-        calls.append(len(pairs))
-        return (lands_near(pairs, far) | lands_near(pairs, near)) & (len(calls) != 2)
-    draws, info = draw_step_paths(("L",), inc, 1, [two_spots_but_round_two], [scene],
-                                  FOOT_HALF)
-    assert info["rounds"] == 2 and 0 < info["own"] < 16
-    feet = landings(("L",), inc, draws)
-    assert (feet[:8, 0, 0] > 0.15).any()  # some kept path lands on the far spot, which fails particles 8-15
-    assert feet_clear(feet, *scene, FOOT_HALF).all()  # so no particle of 8-15 was given it
+    scene[0][8:, 0, :2, 3] = torch.tensor([0.30, 0.10], dtype=torch.float64)  # under the far landing, for candidates 8-15
+    draws, info = draw_step_paths(("L",), inc, [None], [scene], FOOT_HALF, pool)
+    assert info == {"paths": 2, "own": 16}
+    assert torch.allclose(draws[0][8:, 0, 0].double(), torch.full((8,), 0.12, dtype=torch.float64), atol=1e-6)
+    assert sorted({round(float(x), 2) for x in draws[0][:8, 0, 0]}) == [0.12, 0.24]  # the others keep their turn
+    assert feet_clear(landings(("L",), inc, draws), *scene, FOOT_HALF).all()
 
 
-def test_a_later_gaps_incoming_pair_is_feet_tested():
+def test_a_candidate_with_no_passing_path_takes_the_one_at_its_turn():
+    inc = incoming()[:1].repeat(4, 1, 1).double()
+    pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]]], dtype=torch.float64)
+    draws, info = draw_step_paths(("L",), inc, [lambda p: np.zeros(len(p), bool)], [None], FOOT_HALF, pool)
+    assert info == {"paths": 2, "own": 0}
+    assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(4) % 2, 0], atol=1e-6)
+
+
+def test_an_empty_pool_raises_and_a_passed_deadline_stops_the_draw():
+    inc = incoming()[:1].repeat(4, 1, 1).double()
+    with pytest.raises(NoStartingPath):
+        draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, torch.zeros(0, 1, 3, dtype=torch.float64))
+    one = torch.tensor([[[0.12, 0.20, 0.0]]], dtype=torch.float64)
+    with pytest.raises(TimeoutError):
+        draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, one, deadline=monotonic() - 1.0)
+
+
+def test_a_later_gaps_incoming_pair_is_feet_tested_for_each_candidate():
     orders, inc = ("L", "", "R"), incoming()[:1].repeat(32, 1, 1).double()
     pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where gap 0's left sole often lands; in gap 2's scene only
-    draws, _ = draw_step_paths(orders, inc, 0, [None] * 3, [None, None, pad],
-                               FOOT_HALF)
-    assert feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()
-
-
-def test_a_plan_where_nothing_reaches_starts_on_legal_clear_paths():
-    orders, inc = ("RL",), incoming()[:1].repeat(32, 1, 1).double()
-    draws, info = draw_step_paths(orders, inc, 0,
-                                  [lambda p: np.zeros(len(p), bool)], [PAD32], FOOT_HALF)
-    assert not info["reached"] and legal64(orders, inc, draws)
-    assert feet_clear(landings(orders, inc, draws), *PAD32, FOOT_HALF).all()
-
-
-def test_no_clear_path_raises():
-    with pytest.raises(NoStartingPath):  # a 3 x 3 m pad, 1 cm tall, under every landing
-        draw_step_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), 0,
-                        [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF)
-
-
-def test_the_draw_stops_at_the_deadline():
-    with pytest.raises(TimeoutError):  # a 3 x 3 m pad, 1 cm tall, under every landing
-        draw_step_paths(("L",), incoming()[:1].repeat(4, 1, 1).double(), 0,
-                        [None], [pad_at(4, (0.0, 0.0), (1.5, 1.5))], FOOT_HALF, deadline=monotonic() - 1.0)
-    one_spot = lambda p: (np.abs(p[:, 0, :2] - p[:, 1, :2] - [0.22, 0.35]) < 0.03).all(1)  # round 1 keeps some
-    with pytest.raises(TimeoutError):
-        draw_step_paths(("L",), incoming()[:1].repeat(16, 1, 1).double(), 0,
-                        [one_spot], [None], FOOT_HALF, deadline=monotonic() - 1.0)
+    pool = plan_stances(inc[:1], orders, [None] * 3, [None] * 3, FOOT_HALF, 0).paths
+    draws, info = draw_step_paths(orders, inc, [None] * 3, [None, None, pad], FOOT_HALF, pool)
+    assert info["own"] == 32 and feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()
 
 
 def test_the_start_pair_is_not_feet_tested():
     under_start = pad_at(8, (0.0, 0.0), (0.15, 0.16))  # under both starting soles, clear of the far landings
-    draws, info = draw_step_paths(("L",), incoming()[:1].repeat(8, 1, 1).double(), 0,
-                                  [None], [under_start], FOOT_HALF)  # would raise if the start pair were tested
     inc = incoming()[:1].repeat(8, 1, 1).double()
-    assert info["reached"] and feet_clear(landings(("L",), inc, draws), *under_start, FOOT_HALF).all()
+    pool = plan_stances(inc[:1], ("L",), [None], [shared(under_start)], FOOT_HALF, 0).paths
+    draws, info = draw_step_paths(("L",), inc, [None], [under_start], FOOT_HALF, pool)
+    assert len(pool) > 0 and info["own"] == 8
+    assert feet_clear(landings(("L",), inc, draws), *under_start, FOOT_HALF).all()

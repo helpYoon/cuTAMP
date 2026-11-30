@@ -89,7 +89,7 @@ def test_starting_values(stepped_call):
     proposal = stepped_call["proposal"]
     assert len(proposal.targets) == len(proposal.reach) == len(proposal.orders)
     assert proposal.landing_options is not None
-    assert plan.stats["draw"]["reached"] and plan.stats["draw"]["seconds"] > 0
+    assert plan.stats["draw"]["paths"] > 0 and plan.stats["draw"]["own"] > 0 and plan.stats["draw"]["seconds"] > 0
     after, _ = as_commanded(plan.orders, plan.incoming, [u, None])
     assert all((v == 0).all() for v in command_rows(plan.orders, plan.incoming, [u, None], after).values())
     (land,) = plan.landing_confs

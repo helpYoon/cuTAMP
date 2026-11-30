@@ -179,10 +179,12 @@ def _keep_finite(value, new):
 class PlanOptimization:
     """A plan inside the Adam loop; a plan without steps has no commands and stands on its start.
 
-    A particle's commands, ``[n, s, 3]`` per gap with steps, are Adam variables that start on a path over the task
-    planner's foot orders, drawn uniformly over the controller's trained range, that reaches each target and keeps the
-    feet off objects (:func:`cutamp.sampling.steps.draw_step_paths`); when no drawn path reaches, the particles start
-    on legal, feet-clear paths that do not reach. A particle's pick, place and retract postures are Adam variables
+    A particle's commands, ``[n, s, 3]`` per gap with steps, are Adam variables that start on a surviving path of the
+    plan's stance sets, the legal landings the plan search found, rebuilt by the sampler from the standing soles
+    (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the first path from its turn that passes its own
+    test from its own feet: legal, reaching each target and keeping the feet off objects
+    (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which reaches from the
+    standing soles. A particle's pick, place and retract postures are Adam variables
     that start from the posture the robot stands in on the stance the first refresh gives, projected onto its hand
     target, and are held on their hand target and stance: each evaluation puts them back first (:meth:`rollout`; in
     the loop, :meth:`put_back` and then the recorded step on :attr:`rollout_fn`), their slope along that hold reaches

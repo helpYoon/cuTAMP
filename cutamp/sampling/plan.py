@@ -1,7 +1,7 @@
 """Sampling: a plan skeleton in, starting values out. For each of the plan's candidates: a grasp for every pick (the
 next of that pick's pool in score order), a placement for every place (drawn on its surface), and the commands of
-every step (drawn uniformly over the controller's trained range). The whole-body postures are not sampled: the optimization solves
-them from these values."""
+every step (a path of the legal landings the plan search found, rebuilt here). The whole-body postures are not
+sampled: the optimization solves them from these values."""
 
 from dataclasses import dataclass
 from time import monotonic
@@ -10,7 +10,8 @@ import torch
 
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
-from cutamp.sampling.steps import draw_step_paths, foot_scene
+from cutamp.sampling.steps import StanceSet, draw_step_paths, foot_scene, plan_stances
+from cutamp.stepping.stance import planar
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
@@ -25,7 +26,8 @@ class SampledPlan:
     each hand holds before it (arm -> (name, grasp)).
     ``pools``: each pick's grasps and their scores,
     by grasp name (:func:`cutamp.sampling.grasps.pick_pools`). ``draw``: the step-command draw's report
-    (:func:`cutamp.sampling.steps.draw_step_paths`), ``None`` for a plan without steps."""
+    (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths, the candidates whose path passes their own
+    test) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps."""
 
     values: dict
     objects: list
@@ -41,9 +43,11 @@ def sample_plan(proposal, world, n, *, settle, deadline=None):
     ``settle(values, objects, held)`` returns the feet ``[n, 2, 3]`` the first step starts from: where the
     controller's hold leaves them, which is the optimization's to compute.
 
-    From the first group with steps on (before it the feet are fixed), a group whose target the reach map answered
-    for tests reach: a stance passes when the map reaches the target from it. Each group with steps keeps its feet
-    clear of its own scene."""
+    The step commands come from the plan search's own sets, rebuilt (:func:`reaching_set`): each candidate takes a
+    surviving path that passes its own test, from its own feet. In that test, from the first group with steps on
+    (before it the feet are fixed), a group whose target the reach map answered for tests reach: a stance passes
+    when the map reaches the target from it. Each group with steps keeps its feet clear of its own scene, which
+    holds the objects the candidate has placed."""
     groups = action_groups(proposal.skeleton)
     orders, names = foot_orders(proposal.orders), command_names(groups)
     pools = pick_pools(world, proposal.skeleton)
@@ -60,12 +64,30 @@ def sample_plan(proposal, world, n, *, settle, deadline=None):
             scenes.append(foot_scene(world, objects[j], held_before[j], n) if order else None)
         foot_half = torch.tensor(foot_half_extents(world.model), dtype=torch.float64)
         drawing = monotonic()
-        commands, draw = draw_step_paths(orders, incoming, reach, scenes, foot_half, deadline=deadline)
+        pool = reaching_set(proposal, world, foot_half).paths
+        commands, draw = draw_step_paths(orders, incoming, reach, scenes, foot_half, pool, deadline=deadline)
         draw["seconds"] = monotonic() - drawing
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
     return SampledPlan(values, objects, held_before, pools, draw)
+
+
+def reaching_set(proposal, world, foot_half) -> StanceSet:
+    """The stance set the plan search ended on for ``proposal``, rebuilt (:func:`cutamp.sampling.steps.plan_stances`)
+    as the search built it: from the standing soles, by the plan's ``seed``, each gap's steps in the search's scene
+    for that gap (the statics and the movables not picked in the groups before it, at the world's poses) with the
+    foot box ``foot_half``, and each pick or place keeping the pairs
+    :meth:`cutamp.task_planning.landing_options.LandingOptions.allowed` passes for its target."""
+    groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
+    options, keep, shared, picked = proposal.landing_options, [], [], []
+    for (_, op), target in zip(groups, proposal.targets):
+        pick = op.operator.metadata.action_type == "pick"
+        keep.append(lambda pairs, t=target, pick=pick: options.allowed(pairs, t, pick)[0])
+        shared.append(foot_scene(world, {}, {}, 1, skip=tuple(picked)))
+        if pick:
+            picked.append(op.arg("obj"))
+    return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed)
 
 
 def sample_grasps_and_placements(groups, world, pools, n):

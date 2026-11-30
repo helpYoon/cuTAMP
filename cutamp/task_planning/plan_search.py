@@ -17,10 +17,11 @@ class RankedPlan:
     the foot order (``none``, ``L``, ``R``, ``LR`` or ``RL``) before each pick and place, the ``targets`` (one
     ``TargetRegion`` per pick and place), and per pick and place whether the hand-reach map answered for it
     (``reach``: True where the map reaches the target, False where it had no answer). ``landing_options`` is the
-    reach map the search used, for the sampler's own reach test of the step commands it draws
+    reach map the search used, with which the sampler rebuilds the search's sets of stances
+    (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's own feet
     (:func:`cutamp.sampling.steps.draw_step_paths`). ``arm_approach_m`` is the search's arm tie-break. ``pairs`` is,
     per pick and place, how many stances of the search's set it kept, for the run's record; ``seed`` is the run's
-    seed, which the sets were drawn by."""
+    seed, which the sets were drawn by, in the search and again in the sampler."""
 
     skeleton: PlanSkeleton
     orders: tuple[str, ...]
