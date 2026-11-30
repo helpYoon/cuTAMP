@@ -264,5 +264,17 @@ def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypa
 def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
     task = make()
     plan = next(astar(task))
-    assert plan.after == (False, plan.approach, -1)  # it ends on one stance, the standing pair
+    assert plan.after == (False, plan.approach, -2)  # its pick and its place each keep the standing pair
     assert task.initial_node.after == (False, 0.0, -inf)
+
+
+def test_the_margin_counts_every_pick_and_place_not_only_the_last(monkeypatch):
+    wide = torch.tensor([(0.24, 0.20, 0.0), (0.24, 0.30, 0.0)], dtype=torch.float64)
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (wide, torch.zeros(2, dtype=torch.float64)))
+    # The block is one step away and the table one more. Both foot orders end on two stances at the place; stepping
+    # left first, only one of the two landings reaches the block.
+    task = make(block=(0.42, -0.03, 0.55), table=(0.66, 0.0, 0.55), dims=(0.1, 0.14, 0.1))
+    first, second = islice(astar(task), 2)
+    assert first.foot_orders() == ("R", "L") and first.reach_counts() == (2, 2)
+    assert second.foot_orders() == ("L", "R") and second.reach_counts() == (1, 2)
+    assert first.g == second.g and first.approach == second.approach

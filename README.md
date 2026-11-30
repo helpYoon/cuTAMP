@@ -177,8 +177,8 @@ graph LR
    the object. A pick or place that keeps no pair is not offered, so a plan the
    map cannot reach is refused. Among plans with equally many steps, those with
    a map answer for every target come first, then the one whose picking hands
-   rest nearer their objects, then the one with the most surviving landing
-   paths (the size of the set it ends on).
+   rest nearer their objects, then the one with the largest reach margin (the
+   stances its picks and places keep, added up).
 2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
    plan's particles, with or without steps. When the plan steps, the sampler
    rebuilds the search's sets from the standing soles and the plan's seed
