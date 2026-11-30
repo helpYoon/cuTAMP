@@ -1,5 +1,5 @@
-"""What the plan search (``cutamp.task_planning.plan_search``) asks about a stance: the step menu, the hand-reach
-map's distance to a pick or place target (the reach miss), and whether a sole stands on a pick object.
+"""What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach
+map reaches a pick or place target, and whether a sole stands on a pick object.
 
 World geometry uses meters and radians, with left/right sole poses in that order.
 """
@@ -15,12 +15,10 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 from cutamp.task_planning.reachability import (
-    COMMANDS,
     ReachMap,
     _box_gaps_rows,
     _rectangle_separation,
     _rot,
-    canonical_stance,
     stance_frame,
 )
 from cutamp.utils.common import file_version
@@ -116,8 +114,6 @@ class _HandIndex:
 
     def __init__(self, layers, voxel_size):
         self.voxel = voxel_size
-        # Distinct sole pairs can put the same target at exactly the same hand-map coordinates.
-        self.nearest = lru_cache(maxsize=2048)(self.nearest)
         self._scaled = lru_cache()(self._scaled)
         self.layers = [layer for layer in layers if len(layer["ijk"])]
         if not self.layers:
@@ -127,24 +123,8 @@ class _HandIndex:
         unique = np.unique(cells, axis=0)
         self.tree = cKDTree((unique + 0.5) * self.voxel)
 
-    def nearest(self, center, half, yaw):
-        if self.tree is None:
-            return None
-        half_cell = self.voxel / 2
-        _, seed = self.tree.query(center)
-        (upper,) = _box_gaps_rows(self.tree.data[seed : seed + 1] - center, half, half_cell, np.full(1, yaw))
-        # Triangular inequality about the two centers. Cells outside this ball
-        # cannot improve on the initially found cell-to-box distance.
-        gap = upper
-        if upper > 1e-12:
-            radius = np.linalg.norm(half) + np.sqrt(3) * half_cell + upper + 1e-12
-            ids = self.tree.query_ball_point(center, radius, return_sorted=True)
-            gaps = _box_gaps_rows(self.tree.data[ids] - center, half, half_cell, np.full(len(ids), yaw))
-            gap = float(gaps.min())
-        return 0.0 if gap <= 1e-12 else gap
-
     def within(self, centers, half, yaws):
-        """Per row, whether some cell touches the box (gap <= 1e-12): ``nearest``'s answer without its minimum."""
+        """Per row, whether some cell touches or overlaps the box (gap <= 1e-12)."""
         half_cell, limit = self.voxel / 2, 1e-12
 
         def passes(rows, cells):
@@ -170,7 +150,7 @@ class _HandIndex:
 
 
 class LandingOptions:
-    """One immutable map and menu shared by all queries in a planning run."""
+    """One immutable hand-reach map, with the sole footprint, shared by all queries in a planning run."""
 
     def __init__(self, atlas):
         meta = atlas.metadata
@@ -182,19 +162,6 @@ class LandingOptions:
         self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
         if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
             raise ValueError("invalid sole footprint")
-        template = _tuples(COMMANDS)
-        #: The step menu per swing foot: the commands as given for the left, mirrored (x, -y, -yaw) for the right.
-        self.commands = {"L": template, "R": tuple((x, -y, -yaw) for x, y, yaw in template)}
-
-    def reach_miss(self, target, feet):
-        """Metres between ``target`` and the hand-reach map of its arm, carried to the stance ``feet``: 0 when the map
-        reaches it, ``None`` when the map has no answer (unknown bounds, or no map for that arm)."""
-        if target.center is None or target.size is None:
-            return None
-        center, half = np.asarray(target.center), tuple(np.asarray(target.size) / 2)
-        _, frame = canonical_stance(feet)
-        local = (*((center[:2] - frame[:2]) @ _rot(-frame[2])), center[2])
-        return self.hands[target.arm].nearest(local, half, target.yaw - frame[2])
 
     def blocked_feet(self, soles, target):
         """Soles known to overlap a solid pick object within the physical sole height band."""
@@ -240,7 +207,8 @@ class LandingOptions:
         return mask, answered
 
     def reaches(self, soles, target):
-        """Per [n, 2, 3] sole pair, whether :meth:`reach_miss` is 0: the hand map reaches the target (gap <= 1e-12).
+        """Per [n, 2, 3] sole pair, whether the hand map reaches the target: some mapped cell, carried to the pair's
+        stance frame, touches or overlaps the target's box (gap <= 1e-12).
 
         The target needs a centre, a size and a non-empty map for its arm.
         """

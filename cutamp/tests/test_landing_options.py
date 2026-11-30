@@ -1,35 +1,12 @@
-"""What the plan search asks about a stance: the hand-reach map's reach miss and a sole on a pick object."""
-
+"""What the plan search asks about a stance: whether the hand-reach map reaches a target, a sole on a pick object."""
 
 import numpy as np
 import pytest
 
-from cutamp.task_planning.reachability import ReachMap, _rot, apply_command, canonical_stance
-from cutamp.task_planning.landing_options import (LandingOptions, TargetRegion, _tuples,
-                                                  load_landing_options)
+from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
+from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
-FWD = (0.12, 0.20, 0.0)
-
-
-def test_stances_with_identical_frames_reuse_the_same_hand_map_query(monkeypatch):
-    from cutamp.task_planning import landing_options
-
-    calls = []
-    box_gaps = landing_options._box_gaps_rows
-    def measured(*args):
-        calls.append(1)
-        return box_gaps(*args)
-    monkeypatch.setattr(landing_options, "_box_gaps_rows", measured)
-    search = LandingOptions(atlas())
-    region = target(0.005)
-    home = search.reach_miss(region, HOME)
-    initial_count = len(calls)
-    widened = ((0.0, 0.12, 0.0), (0.0, -0.12, 0.0))
-    assert search.reach_miss(region, widened) == home == 0
-    assert len(calls) == initial_count > 0
-    search.reach_miss(target(0.065), widened)
-    assert len(calls) > initial_count
 
 
 def atlas(points=((0.005, 0.005, 0.505),), arm="left"):
@@ -53,14 +30,11 @@ def target(x, **kwargs):
     return TargetRegion("left", (x, 0.005, 0.505), (0.004, 0.004, 0.004), **kwargs)
 
 
-def test_the_reach_miss_moves_with_the_stance_and_has_no_answer_without_a_map_or_bounds():
+def test_reach_moves_with_the_stance():
     search = LandingOptions(atlas())  # the left hand reaches one cell at (0.005, 0.005, 0.505)
-    assert search.reach_miss(target(0.005), HOME) == 0
-    assert search.reach_miss(target(0.065), HOME) == pytest.approx(0.053)  # box edge 0.063, cell edge 0.010
-    stepped = _tuples(apply_command(HOME, "L", FWD))  # the stance frame moves 0.06 m forward
-    assert search.reach_miss(target(0.065), stepped) == 0
-    assert search.reach_miss(TargetRegion("left", None, None), HOME) is None
-    assert search.reach_miss(TargetRegion("right", (0.0, 0.0, 0.5), (0.01, 0.01, 0.01)), HOME) is None  # no right map
+    stepped = ((0.12, 0.10, 0.0), (0.0, -0.10, 0.0))  # the stance frame is 0.06 m further forward
+    assert search.reaches(np.array([HOME, stepped]), target(0.005)).tolist() == [True, False]
+    assert search.reaches(np.array([HOME, stepped]), target(0.065)).tolist() == [False, True]
 
 
 def test_only_objects_that_intersect_the_sole_height_band_block_a_landing():
@@ -93,21 +67,8 @@ def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
         query = TargetRegion("left", (x, 0.005, 0.505), (0.004, 0.006, 0.01), yaw=0.73)
         xy = R @ np.array(query.center[:2]) + [0.43, 0.2]
         moved = TargetRegion("left", (*xy, 0.505), query.size, yaw=0.73 + a)
-        assert search.reach_miss(moved, feet) == pytest.approx(search.reach_miss(query, HOME), abs=1e-12)
-    assert search.reach_miss(target(0.08), HOME) > 0
-
-
-def test_saved_low_pick_matches_geometric_counts():
-    search, _ = load_landing_options()
-    pick = TargetRegion("left", (0.48, 0.18, 0.025), (0.05, 0.05, 0.05), solid_pick=True)
-    def landings(stances, side):  # every legal landing of the menu's commands for that swing foot
-        return [d for feet in stances for c in search.commands[side] if (d := apply_command(feet, side, c)) is not None]
-
-    # By foot order (none, L, R, LR, RL) from the home stance: the landings off the object and in reach.
-    left, right = landings([search.home], "L"), landings([search.home], "R")
-    reaching = [sum(not search.blocked_feet(feet, pick) and search.reach_miss(pick, feet) == 0 for feet in stances)
-                for stances in ([search.home], left, right, landings(left, "R"), landings(right, "L"))]
-    assert reaching == [0, 4, 4, 20, 20]
+        assert search.reaches(np.array([feet]), moved).tolist() == search.reaches(np.array([HOME]), query).tolist()
+    assert not search.reaches(np.array([HOME]), target(0.08))[0]
 
 
 def test_scene_pick_and_place_geometry_use_each_pose_once():
@@ -175,6 +136,24 @@ def random_pairs(n, seed):
     return np.stack((left, right), axis=1)
 
 
+def nearest(index, center, half, yaw):
+    """The hand index's gap to a box, by a nearest-cell seed and a bounded search: the reference for ``reaches``."""
+    if index.tree is None:
+        return None
+    half_cell = index.voxel / 2
+    _, seed = index.tree.query(center)
+    (upper,) = _box_gaps_rows(index.tree.data[seed : seed + 1] - center, half, half_cell, np.full(1, yaw))
+    # Triangular inequality about the two centers. Cells outside this ball
+    # cannot improve on the initially found cell-to-box distance.
+    gap = upper
+    if upper > 1e-12:
+        radius = np.linalg.norm(half) + np.sqrt(3) * half_cell + upper + 1e-12
+        ids = index.tree.query_ball_point(center, radius, return_sorted=True)
+        gaps = _box_gaps_rows(index.tree.data[ids] - center, half, half_cell, np.full(len(ids), yaw))
+        gap = float(gaps.min())
+    return 0.0 if gap <= 1e-12 else gap
+
+
 @pytest.mark.parametrize("target", [
     TargetRegion("left", (0.48, 0.18, 0.025), (0.05, 0.05, 0.05), solid_pick=True),   # a pick box
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
@@ -187,7 +166,7 @@ def test_reaches_matches_the_hand_index(target):
     for feet in soles:  # the task planner's own per-stance test, LandingOptions.reaches
         _, frame = canonical_stance(feet)
         local = (*((center[:2] - frame[:2]) @ _rot(-frame[2])), center[2])
-        gap = search.hands[target.arm].nearest(local, half, target.yaw - frame[2])
+        gap = nearest(search.hands[target.arm], local, half, target.yaw - frame[2])
         expected.append(gap <= 1e-12)
     got = search.reaches(soles, target)
     assert got.dtype == bool and got.shape == (2000,)

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, apply_command, canonical_stance, stance_key
+from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, canonical_stance, stance_key
 
 HOME = np.array([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
 
@@ -16,17 +16,13 @@ def placed(soles, dx, dy, yaw):
     return moved
 
 
-def test_step_geometry_and_frames():
-    destination = apply_command(HOME, "L", (0.33, 0.48, 0))
+def test_stance_frames():
+    destination = np.array([[0.33, 0.38, 0.0], [0.0, -0.1, 0.0]])  # the left sole 0.33 m ahead, 0.48 m to the left
     local, frame = canonical_stance(destination)
     np.testing.assert_allclose(frame, [0.165, 0.14, 0])
     assert stance_key(local) == stance_key(placed(destination, -2, 3, 3.9))
-    turned = apply_command(HOME, "L", (0, 0.28, np.deg2rad(50)))
-    turned = apply_command(turned, "R", (0, -0.28, np.deg2rad(20)))
-    np.testing.assert_allclose(np.rad2deg(turned[:, 2]), [50, 70])
+    turned = np.array([[0.0, 0.18, np.deg2rad(50)], [0.0, -0.1, np.deg2rad(70)]])
     assert np.rad2deg(canonical_stance(turned)[1][2]) == pytest.approx(60)
-    assert apply_command(HOME, "R", (0, 0.28, 0)) is None
-    assert apply_command(HOME, "L", (0, 0.20, 0)) is None  # travel below the trained minimum
 
 
 def layer(posture, points):

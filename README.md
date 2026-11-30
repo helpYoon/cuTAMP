@@ -434,7 +434,7 @@ provenance.
   `astar.py` (a generic A* that keeps yielding goals),
   `step_task.py` (the search's task: steps as actions, reach as the
   precondition of a pick or place),
-  `landing_options.py` (the step menu, the hand-reach map's reach miss) and
+  `landing_options.py` (the hand-reach map's answers for a set of stances) and
   `grounding.py` (the actions whose preconditions hold in a state), over the
   structs in `tamp_structs.py` and `base_structs.py`.
 

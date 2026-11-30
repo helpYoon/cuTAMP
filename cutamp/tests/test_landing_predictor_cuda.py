@@ -2,6 +2,7 @@ import os
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -129,11 +130,11 @@ def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
 
     search, _ = load_landing_options()
     target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
-    from cutamp.task_planning.reachability import apply_command
     from types import SimpleNamespace
 
     command = (0.24, 0.21, 0.0)  # a left step that brings the floor pick into reach
-    assert search.reach_miss(target, apply_command(search.home, "L", command)) == 0
+    stance = np.array([[search.home[1][0] + 0.24, search.home[1][1] + 0.21, 0.0], search.home[1]])
+    assert search.reaches(stance[None], target)[0]
     edge = SimpleNamespace(order="L", commands=(command,))
     dynamics = torch.zeros(1, 38, device=predictor.device)
     dynamics[:, 0] = (1.0 - 0.75) / 0.45

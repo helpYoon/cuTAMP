@@ -1,31 +1,16 @@
-"""Sparse T1 hand reach map, the step command menu and the geometry the landing options use. Meters and radians."""
+"""Sparse T1 hand reach map and the stance geometry the landing options use. Meters and radians."""
 
 from __future__ import annotations
 
 import json
-import math
 import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from cutamp.stepping.stance import STEP_SOLE_GAP, STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE
-from cutamp.stepping.step_set import RHO
-
 #: The home-stance hand reach map the landing options load (``python -m cutamp.scripts.t1_reachability build``).
 REACH_MAP = Path(__file__).parents[1] / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
 
-# Mirror y and yaw for a right swing. A relative command's terminal foot shape is
-# reusable wherever the support sole lies, which keeps the offline map finite.
-COMMANDS = (
-    (0.0, 0.21, 0.0),
-    (0.12, 0.21, 0.0),
-    (0.24, 0.21, 0.0),
-    (0.32, 0.21, 0.0),
-    (-0.12, 0.21, 0.0),
-    (0.0, 0.30, 0.0),
-    (0.18, 0.28, math.radians(15)),
-)
 _CORNER_SIGNS = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
 
 
@@ -76,31 +61,6 @@ def _rectangle_separation(offset, first_half, second_half, yaw):
     axes = np.vstack((np.eye(2), _rot(yaw)))
     extent = np.abs(axes) @ first_half + np.abs(axes @ _rot(-yaw)) @ second_half
     return np.max(np.abs(axes @ offset) - extent)
-
-
-def apply_command(soles, side, command):
-    """Apply one support-relative endpoint satisfying bfm_wm's landing envelope, or return None."""
-    if side not in ("L", "R"):
-        raise ValueError("side must be L or R")
-    old = _soles_array(soles)
-    idx = 0 if side == "L" else 1
-    x, y, yaw = command
-    sign = 1 if idx == 0 else -1
-    if not (-STEP_X_MAX <= x <= STEP_X_MAX and STEP_Y_RANGE[0] <= sign * y <= STEP_Y_RANGE[1]
-            and STEP_YAW_RANGE[0] <= sign * yaw <= STEP_YAW_RANGE[1]):
-        return None
-    # bfm_wm/src/landing.py::_separated, in the planted sole's frame.
-    half = np.array([0.112434, 0.05])
-    if _rectangle_separation([x, y], half, half, yaw) < STEP_SOLE_GAP:
-        return None
-    support = old[1 - idx]
-    dest = np.r_[support[:2] + np.array([x, y]) @ _rot(support[2]), _wrap(support[2] + yaw)]
-    travel = np.linalg.norm(dest[:2] - old[idx, :2]) + RHO * abs(_wrap(dest[2] - old[idx, 2]))  # step_bound.travel
-    if not STEP_TRAVEL[0] <= travel <= STEP_TRAVEL[1]:
-        return None
-    pair = old.copy()
-    pair[idx] = dest
-    return pair
 
 
 class ReachMap:
