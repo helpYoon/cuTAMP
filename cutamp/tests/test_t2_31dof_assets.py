@@ -304,7 +304,7 @@ def test_robot_file_lists():
     kin = cfg["robot_cfg"]["kinematics"]
     spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
     assert kin["base_link"] == "world"
-    assert kin["tool_frames"] == build.TOOL_FRAMES == ["left_base_link", "right_base_link", "left_sole_link",
+    assert kin["tool_frames"] == build.TOOL_FRAMES == ["left_grasp_link", "right_grasp_link", "left_sole_link",
                                                        "right_sole_link", "stance"]
     assert kin["lock_joints"] == build.LOCK_JOINTS and len(build.LOCK_JOINTS) == 14
     assert kin["extra_collision_spheres"] == {"attached_object_left": 6, "attached_object_right": 6}
@@ -315,7 +315,8 @@ def test_robot_file_lists():
     bodies = [n for n in kin["collision_link_names"] if n not in build.MASS_ONLY]
     assert bodies[-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last of the sphere-holding links
     extra = kin["extra_links"]
-    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *held, "stance"]
+    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *build.GRASP_FRAMES, *held,
+                           "stance"]
     assert all(link["link_mass"] == 0.0 for link in extra.values())
     base = [extra[f"base_link_{n}"] for n, _ in build.BASE]
     assert [link["joint_name"] for link in base] == build.BASE_JOINTS
@@ -326,6 +327,19 @@ def test_robot_file_lists():
     for side, frame in zip(build.SIDES, build.SOLE_FRAMES):
         assert extra[frame]["parent_link_name"] == f"{side}_ankle_roll_link" and extra[frame]["joint_type"] == "FIXED"
         assert extra[frame]["fixed_transform"] == [0.042485, 0.0, -0.032506, 1.0, 0.0, 0.0, 0.0]
+    root = build.build_urdf()
+    for side, frame, obj in zip(build.SIDES, build.GRASP_FRAMES, held):   # the palm, its grasp frame, what it holds
+        assert extra[frame]["parent_link_name"] == f"{side}_base_link" and extra[frame]["joint_type"] == "FIXED"
+        x, y, z, w, *v = extra[frame]["fixed_transform"]
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = Rotation.from_quat([*v, w]).as_matrix(), [x, y, z]
+        np.testing.assert_allclose(pose, build.grasp_frame(root, side), atol=1e-12)
+        assert extra[obj]["parent_link_name"] == frame and extra[obj]["joint_type"] == "FIXED"
+        assert extra[obj]["fixed_transform"] == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    block = cfg["cutamp"]
+    assert block["tool_frames"] == {"left": "left_grasp_link", "right": "right_grasp_link"}
+    assert block["finger_joints"] == {s: [f"{s}_{j}_joint" for j in build.FINGER_JOINTS] for s in build.SIDES}
+    assert block["fingers_open"] == list(build.OPEN_CLAMP) and block["fingers_closed"] == list(build.CLOSED_CLAMP)
     assert extra["stance"]["parent_link_name"] == "world"
     assert extra["stance"]["fixed_transform"] == [*cfg["cutamp"]["home_mid_sole"], 1.0, 0.0, 0.0, 0.0]
     cspace = kin["cspace"]
@@ -334,6 +348,93 @@ def test_robot_file_lists():
     assert cfg["cutamp"]["sole_box"] == [0.21582, 0.081772] and abs(cfg["cutamp"]["sole_y"] - 0.099997) < 1e-6
     assert kin["collision_link_names"].index("attached_object_left") == kin["collision_link_names"].index(
         "right_pinky_distal_link") + 1                                                            # after the hands
+
+
+def test_finger_locks_are_the_open_clamp():
+    build = _build_module()
+    assert build.OPEN_CLAMP == (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
+    assert build.CLOSED_CLAMP == (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
+    lock = _robot_yaml()["robot_cfg"]["kinematics"]["lock_joints"]
+    assert lock == build.LOCK_JOINTS and len(lock) == 14 and lock["aa_head_yaw_joint"] == lock["head_pitch_joint"] == 0.0
+    for side in build.SIDES:
+        assert [lock[f"{side}_{j}_joint"] for j in build.FINGER_JOINTS] == list(build.OPEN_CLAMP)
+
+
+def test_grasp_frame_is_the_clamps():
+    build = _build_module()
+    root = build.build_urdf()
+    pads = build.pad_points(root, "left", build.OPEN_CLAMP)
+    thumb, fingers = pads[0], pads[1:].mean(0)
+    assert abs(np.linalg.norm(fingers - thumb) - 0.0807) < 1e-4                    # thumb pad to finger pads, 80.7 mm
+    closed = build.pad_points(root, "left", build.CLOSED_CLAMP)
+    assert np.linalg.norm(closed[1:].mean(0) - closed[0]) < 0.006  # the pads meet (4.3 mm between origins)
+    tool = build.grasp_frame(root, "left")
+    approach, closing = tool[:3, 0], tool[:3, 1]
+    np.testing.assert_allclose(closing, (fingers - thumb) / np.linalg.norm(fingers - thumb), atol=1e-12)
+    assert abs(np.degrees(np.arccos(approach[0])) - 30.8) < 0.1                    # tilt from the palm's +x
+    assert abs(approach @ closing) < 1e-12 and abs(np.cross(closing, [1.0, 0, 0]) @ approach) < 1e-12
+    np.testing.assert_allclose(tool[:3, 2], np.cross(approach, closing), atol=1e-12)
+    np.testing.assert_allclose(tool[:3, 3], (thumb + fingers) / 2 - build.GRASP_ORIGIN_DEPTH * approach, atol=1e-12)
+    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+    for side in build.SIDES:                                                       # the test's own yourdfpy FK agrees
+        drive = dict(zip((f"{side}_{j}_joint" for j in build.FINGER_JOINTS), build.OPEN_CLAMP))
+        u.update_cfg({j: drive.get(j, 0.0) for j in u.actuated_joint_names})       # yourdfpy applies the mimic tags
+        want = [u.get_transform(f"{side}_{f}_touch_link", f"{side}_base_link")[:3, 3] for f in build.FINGERS]
+        np.testing.assert_allclose(build.pad_points(root, side, build.OPEN_CLAMP), want, atol=1e-9)
+
+
+def test_right_grasp_frame_is_the_lefts_mirror():
+    build = _build_module()
+    root = build.build_urdf()
+    left, right = build.grasp_frame(root, "left"), build.grasp_frame(root, "right")
+    assert abs(np.linalg.det(right[:3, :3]) - 1.0) < 1e-12                         # a rotation, not a reflection
+    M = build.mirror_correction(root)["right_base_link"] @ np.diag([1.0, -1.0, 1.0])
+    np.testing.assert_allclose(right[:3, 0], M @ left[:3, 0], atol=1e-12)          # approach: out of the right palm
+    np.testing.assert_allclose(right[:3, 1], -(M @ left[:3, 1]), atol=1e-12)       # closing: the one axis reversed
+    np.testing.assert_allclose(right[:3, 2], M @ left[:3, 2], atol=1e-12)
+    np.testing.assert_allclose(right[:3, 3], M @ left[:3, 3], atol=1e-12)
+    assert right[0, 0] > 0.8
+    in_tool = {}                                                                   # each hand's pads in its tool frame
+    for side in build.SIDES:
+        tool = build.grasp_frame(root, side)
+        in_tool[side] = (build.pad_points(root, side, build.OPEN_CLAMP) - tool[:3, 3]) @ tool[:3, :3]
+    # the right hand's own pads sit where the left's do, the closing axis turned back (Booster's hands differ by ~1 mm)
+    assert np.abs(in_tool["right"] * [1.0, -1.0, 1.0] - in_tool["left"]).max() < 0.002
+
+
+@needs_meshes
+def test_grasp_origin_is_where_the_approach_leaves_the_palm():
+    """GRASP_ORIGIN_DEPTH is pinned in the generator, which reads no meshes: measured again here on the palm's."""
+    build, tools = _build_module(), _tools_module()
+    root = build.build_urdf()
+    pads = build.pad_points(root, "left", build.OPEN_CLAMP)
+    middle = (pads[0] + pads[1:].mean(0)) / 2                                      # the middle of the open gap
+    approach = build.grasp_frame(root, "left")[:3, 0]
+    hits, _, _ = tools.link_mesh("left_base_link").ray.intersects_location([middle], [-approach])
+    assert len(hits)
+    assert abs(np.linalg.norm(hits - middle, axis=1).min() - build.GRASP_ORIGIN_DEPTH) < 5e-5
+
+
+@needs_cuda
+def test_tool_frames_are_the_grasp_frames():
+    from curobo.types import JointState
+    build, block = _build_module(), _robot_yaml()["cutamp"]
+    root, home = build.build_urdf(), dict(zip(block["joint_order"], block["home"]))
+    kin = _kin(tool_frames=[*build.GRASP_FRAMES, "left_base_link", "right_base_link"])
+    poses = kin.compute_kinematics(JointState.from_position(_q(kin, home).view(1, 1, -1))).tool_poses
+    position = poses.position[0, 0].double().cpu().numpy()
+    quaternion = poses.quaternion[0, 0].double().cpu().numpy()
+    frames = list(kin.tool_frames)
+
+    def pose(frame):
+        i, out = frames.index(frame), np.eye(4)
+        out[:3, :3], out[:3, 3] = Rotation.from_quat(quaternion[i][WXYZ_TO_XYZW]).as_matrix(), position[i]
+        return out
+
+    for side, frame in zip(build.SIDES, build.GRASP_FRAMES):
+        np.testing.assert_allclose(pose(frame), pose(f"{side}_base_link") @ build.grasp_frame(root, side), atol=1e-5)
+    planner = _kin()
+    assert _self_collision(planner, _q(planner, home)) == 0.0                     # home clears itself, the clamp locked
 
 
 def test_gap_counts_a_neighbour_only_when_it_covers_at_every_angle():
@@ -993,7 +1094,8 @@ def test_fixture_is_bfm_wms_t2_xml():
 def test_fk_matches_mujoco():
     fx = _fixture()
     bodies = [str(b) for b in fx["body_names"]]
-    kin = _kin(tool_frames=bodies)
+    build = _build_module()
+    kin = _kin(lock_joints=dict.fromkeys(build.LOCK_JOINTS, 0.0), tool_frames=bodies)  # bfm_wm's hand, welded flat open
     assert list(kin.tool_frames) == bodies
     poses = kin.compute_kinematics(_joint_state(kin, fx)).tool_poses
     position = poses.position[:, 0].double().cpu().numpy()
@@ -1007,7 +1109,8 @@ def test_fk_matches_mujoco():
 @needs_cuda
 def test_masses_and_com_match_mujoco():
     fx = _fixture()
-    kin = _kin()
+    build = _build_module()
+    kin = _kin(lock_joints=dict.fromkeys(build.LOCK_JOINTS, 0.0))  # bfm_wm's hand, welded flat open
     kp = kin.kinematics_config
     mass = {name: float(kp.link_masses_com[i, 3]) for name, i in kp.link_name_to_idx_map.items()}
     welded = _welded(fx)

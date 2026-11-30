@@ -8,9 +8,11 @@ Writes into ``--out`` (default: this folder), byte for byte the same each run, o
   left link's spheres mirrored onto its right link.
 - ``t2_31dof.yml``: the cuRobo robot config, with paths relative to its folder: six base joints that float the trunk,
   limited by the legs' reach (``base_limits``); bfm_wm's soft joint limits; Booster's speed and torque limits, as the
-  URDF has them; a sole frame under each foot and a stance frame between them; Booster's prepare pose as home, both
-  soles flat on z = 0; and a ``cutamp:`` block (joint order, home, sole box, sole spacing, home mid-sole, and why each
-  link pair is skipped in self-collision) that cuRobo never reads.
+  URDF has them; the head locked at 0 and each hand in the open clamp (``OPEN_CLAMP``); a grasp frame on each palm,
+  the tool frame cuTAMP approaches and closes along (``grasp_frame``); a sole frame under each foot and a stance frame
+  between them; Booster's prepare pose as home, both soles flat on z = 0; and a ``cutamp:`` block (joint order, home,
+  sole box, sole spacing, home mid-sole, the tool frames, the finger joints and their open and closed shapes, and why
+  each link pair is skipped in self-collision) that cuRobo never reads.
 
 Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes a few seconds,
 nearly all of them the legs' reach.
@@ -25,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 from scipy.optimize import minimize
+from scipy.spatial.transform import Rotation
 
 HERE = Path(__file__).resolve().parent
 VENDOR_URDF = HERE / "urdf" / "T2_31dof_Revo2Hand.urdf"
@@ -48,19 +51,39 @@ FOOT = "ankle_roll_link"
 # them (T1's generator), and the ankles stay at the end.
 LINKS = [*MIDLINE, *(f"{s}_{n}" for s in SIDES for n in (*ARM, *HAND)), *(f"{s}_{n}" for s in SIDES for n in LEG),
          *(f"{s}_{FOOT}" for s in SIDES)]
-HELD = [f"attached_object_{s}" for s in SIDES]  # each fixed to its palm, {side}_base_link
+HELD = [f"attached_object_{s}" for s in SIDES]  # each fixed to its hand's grasp link (GRASP_FRAMES)
 # Links with mass that hold no spheres: the logo on the trunk and each fingertip's touch pad, 21 g in all. cuRobo keeps
 # only tool frames, collision links and the parents of extra links, and drops every other link with its mass, so
 # these are collision links too, listed last, each with no spheres.
 MASS_ONLY = ["logo", *(f"{s}_{f}_touch_link" for s in SIDES for f in ("thumb", "index", "middle", "ring", "pinky"))]
 HELD_OBJECT_SPHERES = 6  # each held-object link's sphere slots, as on T1
 
-# The head, and each finger's driving joints at bfm_wm's welded-open hand; the URDF's mimic tags move the rest.
+# The Revo2 hand grasps as a whole-hand clamp, the thumb turned in against all four fingers. FINGERS name its touch
+# pads ({side}_{finger}_touch_link), FINGER_JOINTS its six driving joints ({side}_{name}_joint); the URDF's mimic tags
+# move the rest. The two shapes, in FINGER_JOINTS' order, are the design's (2026-11-29-t2-planner-wiring-design.md,
+# "The hand"): open, planned with, the thumb turned fully in (its metacarpal joint's upper limit, 1.57) and straight
+# and the four fingers curled 0.35 rad, 80.7 mm from the thumb pad to the finger pads; closed, shown and executed,
+# where the pads meet (4.3 mm between the thumb pad and the finger pads' middle).
+FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+FINGER_JOINTS = ("thumb_metacarpal", "thumb_proximal", "index_proximal", "middle_proximal", "ring_proximal",
+                 "pinky_proximal")
+OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
+CLOSED_CLAMP = (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
+# The head at 0, each hand locked in the open clamp, for the whole plan.
 LOCK_JOINTS = {
     "aa_head_yaw_joint": 0.0, "head_pitch_joint": 0.0,
-    **{f"{s}_{j}_joint": 0.0 for s in SIDES for j in ("thumb_metacarpal", "thumb_proximal", "index_proximal",
-                                                      "middle_proximal", "ring_proximal", "pinky_proximal")},
+    **{f"{s}_{j}_joint": v for s in SIDES for j, v in zip(FINGER_JOINTS, OPEN_CLAMP)},
 }
+# GraspGenX's gripper frame G (+Z the approach, +X the closing direction) in the tool frame, as T1's sweep volume places
+# it in T1's gripper base (cutamp/robots/assets/t1_description/graspgenx/sweep_volume.json, base_from_G): the approach
+# on the tool's +x, the closing direction on its +y, as cuTAMP approaches and closes.
+BASE_FROM_G = [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
+# Metres from the middle of the open clamp's gap back along the approach to where that line leaves the palm's inner
+# face: the nearest hit of that ray on the palm's mesh (left_base_link.STL, booster_assets 12a9751), measured once and
+# rounded to 0.1 mm, so the generator reads no meshes; test_grasp_origin_is_where_the_approach_leaves_the_palm measures
+# it again.
+GRASP_ORIGIN_DEPTH = 0.0624
+GRASP_FRAMES = ("left_grasp_link", "right_grasp_link")  # each fixed to its palm, {side}_base_link
 
 # The floating base: six massless single-axis joints from world to the trunk, x, y, z, then YXZ Euler: pitch about the
 # world's y, roll, then yaw about the trunk's z. T1's chain, names and order (cuTAMP's floor-force code assumes it).
@@ -69,13 +92,16 @@ BASE_JOINTS = [f"base_j_{n}" for n, _ in BASE]
 WAIST_JOINTS = ("waist_pitch_joint", "waist_roll_joint", "waist_yaw_joint")
 ARM_JOINTS = ("shoulder_pitch", "shoulder_roll", "elbow_pitch", "elbow_yaw", "wrist_pitch", "wrist_yaw", "wrist_roll")
 LEG_JOINTS = ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")  # f"{side}_{name}_joint"
-# The cspace's joints in cuRobo's own order for TOOL_FRAMES and the collision links below: the base, each arm (its
-# palm is a tool frame), then the joints the collision links first need, in their order: the waist, each leg down to
-# its ankle pitch, and the two ankle rolls (the feet come last in LINKS). The head and fingers are locked and not
-# among them. cuRobo adds position_limit_clip after putting the cspace in this order and never reorders the clip
-# itself, so the file must list it so already; test_joint_order_is_curobos holds the list to what cuRobo builds.
-JOINT_ORDER = [*BASE_JOINTS, *(f"{s}_{n}_joint" for s in SIDES for n in ARM_JOINTS), *WAIST_JOINTS,
-               *(f"{s}_{n}_joint" for s in SIDES for n in LEG_JOINTS[:-1]),
+# The cspace's joints in cuRobo's own order for TOOL_FRAMES and the collision links below. cuRobo walks the chain to
+# the first tool frame, then each other link's chain in turn, but adds an extra link without walking its chain
+# (cuRobo v0.9.0, curobo/_src/robot/loader/kinematics_loader.py, _build_chain). So: the base and the left arm (to
+# the left grasp frame), then the joints the collision links first need, in their order: the waist, the right arm
+# (the right grasp frame is an extra link), each leg down to its ankle pitch, and the two ankle rolls (the feet come
+# last in LINKS). The head and fingers are locked and not among them. cuRobo adds position_limit_clip after putting the
+# cspace in this order and never reorders the clip itself, so the file must list it so already;
+# test_joint_order_is_curobos holds the list to what cuRobo builds.
+JOINT_ORDER = [*BASE_JOINTS, *(f"left_{n}_joint" for n in ARM_JOINTS), *WAIST_JOINTS,
+               *(f"right_{n}_joint" for n in ARM_JOINTS), *(f"{s}_{n}_joint" for s in SIDES for n in LEG_JOINTS[:-1]),
                *(f"{s}_{LEG_JOINTS[-1]}_joint" for s in SIDES)]
 
 # Home: Booster's "prepare" pose, which its deploy code stands the T2 in before a policy starts (booster_deploy
@@ -96,7 +122,7 @@ HOME_POSE = {
 SOLE_OFFSET = (0.042485, 0.0, -0.032506)
 SOLE_BOX = (0.21582, 0.081772)
 SOLE_FRAMES = ("left_sole_link", "right_sole_link")
-TOOL_FRAMES = ["left_base_link", "right_base_link", *SOLE_FRAMES, "stance"]  # the palms, the soles, the stance: T1's five
+TOOL_FRAMES = [*GRASP_FRAMES, *SOLE_FRAMES, "stance"]  # the grasp frames, the soles, the stance: T1's five
 
 SOFT_LIMIT_FACTOR = 0.9  # bfm_wm 19f7588 robot/t2.py line 149, soft_joint_pos_limit_factor: the planner's joint ranges
 # The base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach (base_limits),
@@ -125,12 +151,13 @@ ROBOT_HEADER = HEADER + (
     "# reordering the cspace and never reorders the clip itself. Speed and torque limits are the URDF's (Booster's\n"
     "# motor table); cuRobo applies velocity_scale twice, so read velocity limits from cuRobo, not from this file.\n"
     "# max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings, carried over from\n"
-    "# T1: not robot limits, and not checked on the T2. Every link that can hold spheres is a collision link, with or\n"
-    "# without spheres, so its joints stay in cuRobo's chain; so is every other link with mass, because cuRobo drops\n"
-    "# the mass of a link it does not keep. cutamp.skip_reasons says why each pair of self_collision_ignore is skipped:\n"
-    "# joint (a link and the nearest sphere-holding link above it), hand (two links of one hand), held (a held object\n"
-    "# and the hand holding it), or the hand-kept reason from t2_spheres_source.yml. cuRobo never reads the cutamp:\n"
-    "# block.\n")
+    "# T1: not robot limits, and not checked on the T2. The fingers are locked in the open clamp; each hand's tool\n"
+    "# frame is its grasp link, fixed to the palm, and the held-object link is fixed to that. Every link that can hold\n"
+    "# spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain; so is every other\n"
+    "# link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says why each pair\n"
+    "# of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it), hand (two\n"
+    "# links of one hand), held (a held object and the hand holding it), or the hand-kept reason from\n"
+    "# t2_spheres_source.yml. cuRobo never reads the cutamp: block.\n")
 
 
 def _floats(text: str) -> list:
@@ -335,6 +362,54 @@ def mirror_correction(root: ET.Element) -> dict:
     return fix
 
 
+def pad_points(root: ET.Element, side: str, shape: tuple) -> np.ndarray:
+    """``[5, 3]``: the origins of ``side``'s touch pads, ``{side}_{finger}_touch_link`` for FINGERS, in its palm's
+    frame, ``{side}_base_link``, with the hand's six driving joints (FINGER_JOINTS) at ``shape`` and each coupled
+    joint following its driver by the URDF's mimic tag."""
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    angle = dict(zip((f"{side}_{name}_joint" for name in FINGER_JOINTS), shape))
+    for name, joint in joints.items():
+        mimic = joint.find("mimic")
+        if mimic is not None and mimic.get("joint") in angle:
+            driver = angle[mimic.get("joint")]
+            angle[name] = float(mimic.get("multiplier", 1.0)) * driver + float(mimic.get("offset", 0.0))
+    parents, palm, pads = _parents(root), f"{side}_base_link", []
+    for finger in FINGERS:
+        chain, link = [], f"{side}_{finger}_touch_link"
+        while link != palm:
+            link, joint = parents[link]
+            chain.insert(0, joint.get("name"))
+        q = np.array([[0.0 if joints[name].get("type") == "fixed" else angle[name] for name in chain]])
+        pads.append(_chain_pose(joints, tuple(chain), q)[0][0])
+    return np.array(pads)
+
+
+def grasp_frame(root: ET.Element, side: str) -> np.ndarray:
+    """``[4, 4]``: ``side``'s tool frame in its palm's frame, ``{side}_base_link``: GraspGenX's G for the open clamp,
+    placed by BASE_FROM_G, so the tool's +x approaches and its +y closes.
+
+    On the left, G's closing axis runs from the thumb pad to the middle of the four finger pads (pad_points at
+    OPEN_CLAMP); its approach is the palm's +x less its part along that, pointing out of the hand; its origin lies
+    on the approach line through the middle of the gap, GRASP_ORIGIN_DEPTH back, where that line leaves the palm.
+    The right's is the left's mirrored (mirror_correction), and a mirror image is not a rotation, so its closing axis
+    is reversed: the right tool's +y runs from the fingers to the thumb. GraspGenX's two jaws are alike along it."""
+    if side == "right":
+        flip = np.diag([1.0, -1.0, 1.0])
+        left, mirror = grasp_frame(root, "left"), mirror_correction(root)["right_base_link"] @ flip
+        right = np.eye(4)
+        right[:3, :3], right[:3, 3] = mirror @ left[:3, :3] @ flip, mirror @ left[:3, 3]
+        return right
+    pads = pad_points(root, side, OPEN_CLAMP)
+    thumb, fingers = pads[0], pads[1:].mean(axis=0)
+    closing = (fingers - thumb) / np.linalg.norm(fingers - thumb)
+    approach = np.array([1.0, 0.0, 0.0]) - closing[0] * closing
+    approach /= np.linalg.norm(approach)
+    g = np.eye(4)  # G in the palm's frame: +X closes, +Y = Z x X, +Z approaches
+    g[:3, :3] = np.column_stack([closing, np.cross(approach, closing), approach])
+    g[:3, 3] = (thumb + fingers) / 2 - GRASP_ORIGIN_DEPTH * approach
+    return g @ np.linalg.inv(np.array(BASE_FROM_G, dtype=float))
+
+
 def mirror_spheres(source: dict, root: ET.Element) -> dict:
     """``{link: [{"center": [x, y, z], "radius": r}]}`` for every link of LINKS, in that order, from the hand-kept
     ``source`` of midline and left links: each right link holds its left link's spheres under ``mirror_correction``.
@@ -384,7 +459,8 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
       ``[{"a": link, "b": link, "why": text}]``. Raises a ValueError when ``why`` is missing or a link holds no spheres.
     """
     parents = {child: parent for child, (parent, _) in _parents(root).items()}
-    parents.update({held: f"{side}_base_link" for held, side in zip(HELD, SIDES)})
+    parents.update({frame: f"{side}_base_link" for frame, side in zip(GRASP_FRAMES, SIDES)})
+    parents.update(zip(HELD, GRASP_FRAMES))
     holders = [link for link in LINKS if spheres.get(link)] + HELD
     skip = {}
 
@@ -433,9 +509,10 @@ def _stance() -> tuple:
     return pose, mid_sole, sole_y, limits
 
 
-def _extra_links(mid_sole: list, limits: dict) -> dict:
-    """The YAML's extra links, every one massless: the base chain, the sole frames, the held-object links and
-    stance."""
+def _extra_links(mid_sole: list, limits: dict, grasp: dict) -> dict:
+    """The YAML's extra links, every one massless: the base chain, the sole frames, the grasp frames (``grasp``:
+    ``{side: grasp_frame}``), the held-object links and stance. A held object is fixed to its grasp link at the
+    identity: the motion solver takes the tool frame's pose as the attach link's."""
     identity = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
     extra, parent = {}, "world"
     for i, (n, joint_type) in enumerate(BASE):
@@ -450,15 +527,20 @@ def _extra_links(mid_sole: list, limits: dict) -> dict:
     for side, sole in zip(SIDES, SOLE_FRAMES):
         extra[sole] = {"parent_link_name": f"{side}_{FOOT}", "link_name": sole, "joint_name": f"{sole}_joint",
                        "joint_type": "FIXED", "fixed_transform": [*SOLE_OFFSET, 1.0, 0.0, 0.0, 0.0], "link_mass": 0.0}
-    for held, side in zip(HELD, SIDES):
-        extra[held] = {"parent_link_name": f"{side}_base_link", "link_name": held, "joint_name": f"attach_joint_{side}",
+    for side, frame in zip(SIDES, GRASP_FRAMES):
+        x, y, z, w = Rotation.from_matrix(grasp[side][:3, :3]).as_quat()
+        extra[frame] = {"parent_link_name": f"{side}_base_link", "link_name": frame, "joint_name": f"{frame}_joint",
+                        "joint_type": "FIXED", "fixed_transform": [float(v) for v in (*grasp[side][:3, 3], w, x, y, z)],
+                        "link_mass": 0.0}
+    for held, side, frame in zip(HELD, SIDES, GRASP_FRAMES):
+        extra[held] = {"parent_link_name": frame, "link_name": held, "joint_name": f"attach_joint_{side}",
                        "joint_type": "FIXED", "fixed_transform": list(identity), "link_mass": 0.0}
     extra["stance"] = {"parent_link_name": "world", "link_name": "stance", "joint_name": "stance_joint",
                        "joint_type": "FIXED", "fixed_transform": [*mid_sole, 1.0, 0.0, 0.0, 0.0], "link_mass": 0.0}
     return extra
 
 
-def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict) -> dict:
+def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict, grasp: dict) -> dict:
     """The robot config's kinematics, except its cspace."""
     after_hands = LINKS.index(f"right_{HAND[-1]}") + 1
     collision_links = [*LINKS[:after_hands], *HELD, *LINKS[after_hands:], *MASS_ONLY]
@@ -473,7 +555,7 @@ def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict) -> dict
         "collision_spheres": SPHERES_YML,
         "collision_sphere_buffer": {},
         "extra_collision_spheres": dict.fromkeys(HELD, HELD_OBJECT_SPHERES),
-        "extra_links": _extra_links(mid_sole, limits),
+        "extra_links": _extra_links(mid_sole, limits, grasp),
         "lock_joints": dict(LOCK_JOINTS),
         "self_collision_buffer": {},
         "self_collision_ignore": {link: others for link, others in ignore.items() if others},
@@ -504,7 +586,7 @@ def main(argv=None) -> None:
     skip = skip_list(root, spheres, source.get("self_collision_extra_ignore") or [])
     pose, mid_sole, sole_y, limits = _stance()  # raises before anything is written
 
-    kinematics = _kinematics(spheres, skip, mid_sole, limits)
+    kinematics = _kinematics(spheres, skip, mid_sole, limits, {side: grasp_frame(root, side) for side in SIDES})
     half = {j.get("name"): (float(j.find("limit").get("upper")) - float(j.find("limit").get("lower"))) / 2
             for j in root.findall("joint") if j.get("name") in JOINT_ORDER}
     kinematics["cspace"] = {
@@ -521,7 +603,9 @@ def main(argv=None) -> None:
     config = {
         "robot_cfg": {"kinematics": kinematics},
         "cutamp": {"joint_order": list(JOINT_ORDER), "home": [pose[j] for j in JOINT_ORDER], "sole_box": list(SOLE_BOX),
-                   "sole_y": sole_y, "home_mid_sole": list(mid_sole),
+                   "sole_y": sole_y, "home_mid_sole": list(mid_sole), "tool_frames": dict(zip(SIDES, GRASP_FRAMES)),
+                   "finger_joints": {s: [f"{s}_{j}_joint" for j in FINGER_JOINTS] for s in SIDES},
+                   "fingers_open": list(OPEN_CLAMP), "fingers_closed": list(CLOSED_CLAMP),
                    "skip_reasons": {f"{a}|{b}": reason for (a, b), reason in skip.items()}},
     }
 
