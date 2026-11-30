@@ -447,7 +447,7 @@ cutamp:
   - - waist_yaw_joint
     - [0.0, 0.0, -0.0832]
     - [0.0, 0.0, 1.0]
-  hip_heights: [0.7214, 0.0914]
+  hip_heights: [0.7214, 0.2272]
   skip_reasons: {attached_object_left|left_base_link: joint, attached_object_left|left_index_distal_link: held, attached_object_left|left_index_proximal_link: held,
     attached_object_left|left_middle_distal_link: held, attached_object_left|left_middle_proximal_link: held, attached_object_left|left_pinky_distal_link: held,
     attached_object_left|left_pinky_proximal_link: held, attached_object_left|left_ring_distal_link: held, attached_object_left|left_ring_proximal_link: held,

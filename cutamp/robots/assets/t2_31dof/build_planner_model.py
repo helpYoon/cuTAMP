@@ -159,8 +159,12 @@ ROLL_MARGIN = 0.1  # rad
 # T1's scan for its deepest hip height (cutamp/tests/test_functional_stability.py,
 # test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles).
 SQUAT_STARTS = 13
+# The trunk's forward pitch in the deepest squat, rad: T1's deep-squat hinge (cutamp/utils/reachability_fk.py,
+# POSTURES["deep_squat_hinge"].trunk_pitch), at which T1's rule for HIP_HEIGHT_DEEPEST plants its squat
+# (cutamp/tests/test_functional_stability.py). With the waist at home the pelvis takes the same pitch.
+SQUAT_TRUNK_PITCH = 0.6
 # A search's end counts only where its rule holds to this, radians and metres: far inside the 1e-6 to which the
-# assets test holds the soles on their home poses, and far above SLSQP's residue at its ends here (2e-13 at most).
+# assets test holds the soles on their home poses, and far above SLSQP's residue at its feasible ends here (2e-16).
 SQUAT_TOLERANCE = 1e-9
 # cuRobo's trajectory pacing, T1's values carried over (t1_29dof/build_planner_model.py says how they came about):
 # trajopt times each segment against them. They are not robot limits, and they are not checked on the T2: nothing
@@ -423,16 +427,16 @@ def _sole_in_pelvis(joints: dict, side: str, q: np.ndarray) -> tuple[np.ndarray,
 
 def deepest_squat(root: ET.Element, pose: dict) -> dict:
     """The leg joints, both sides, of the lowest the hip point (``hip_point``) gets with both soles flat on their home
-    poses, the knees at their upper soft limit and every other leg joint inside its soft range: T1's rule for its
-    deepest hip height (cutamp/robots/t1.py, HIP_HEIGHT_DEEPEST), with the pelvis held level and unturned (T1's
-    squat pitches its trunk forward 0.6 rad instead). ``pose`` is home by joint name (``home()``).
+    poses, the knees at their upper soft limit, the trunk pitched SQUAT_TRUNK_PITCH forward with the waist at home and
+    every other leg joint inside its soft range: T1's rule for its deepest hip height (cutamp/robots/t1.py,
+    HIP_HEIGHT_DEEPEST). ``pose`` is home by joint name (``home()``).
 
     SLSQP lowers the hip point over the left sole by the left leg's other five joints, from home with the knee at its
     upper soft limit and the ankle pitch at each of SQUAT_STARTS values evenly across its soft range (T1's scan),
-    holding the pelvis level and unturned over the sole and the left hip pitch joint at its home sideways offset from
-    it. The right leg takes the left's mirror image, so it stands on its home pose too. The lowest end that keeps the
-    rule (to SQUAT_TOLERANCE) wins. Raises a ValueError when no end keeps it, or when the mirrored right sole misses
-    its home pose."""
+    holding the pelvis pitched SQUAT_TRUNK_PITCH forward over the sole, unrolled and unturned, and the left hip pitch
+    joint at its home sideways offset from it. The right leg takes the left's mirror image, so it stands on its home
+    pose too. The lowest end that keeps the rule (to SQUAT_TOLERANCE) wins. Raises a ValueError when no end keeps it,
+    or when the mirrored right sole misses its home pose."""
     joints = {j.get("name"): j for j in root.findall("joint")}
     leg = [f"left_{name}_joint" for name in LEG_JOINTS]
     lower, upper = np.array([soft_limits(joints[name]) for name in leg]).T
@@ -442,14 +446,15 @@ def deepest_squat(root: ET.Element, pose: dict) -> dict:
     at_home = np.array([pose[name] for name in leg])
     sole, turn = _sole_in_pelvis(joints, "left", at_home)
     sideways = (turn.T @ (hip_joint - sole))[1]
+    lean = _rotations([0.0, 1.0, 0.0], np.array([SQUAT_TRUNK_PITCH]))[0]  # the pelvis's rotation over the sole
 
     def height(x):
         sole, turn = _sole_in_pelvis(joints, "left", np.insert(x, knee, upper[knee]))
         return (turn.T @ (hip - sole))[2]
 
-    def rule(x):  # zero when the pelvis is level and unturned over the sole and the hip joint at home's sideways offset
+    def rule(x):  # zero when the pelvis is turned by lean over the sole and the hip joint at home's sideways offset
         sole, turn = _sole_in_pelvis(joints, "left", np.insert(x, knee, upper[knee]))
-        return np.r_[Rotation.from_matrix(turn).as_rotvec(), (turn.T @ (hip_joint - sole))[1] - sideways]
+        return np.r_[Rotation.from_matrix(lean @ turn).as_rotvec(), (turn.T @ (hip_joint - sole))[1] - sideways]
 
     ends = []
     for value in np.linspace(lower[ankle], upper[ankle], SQUAT_STARTS):

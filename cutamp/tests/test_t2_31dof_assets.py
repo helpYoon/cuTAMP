@@ -984,16 +984,21 @@ def test_sole_base_reach_is_written_as_t1s():
 # The hip point's height over the soles, metres, at home and in the deepest flat-footed squat: the robot file's
 # cutamp.hip_heights as the generator wrote it on 2026-11-30, checked below by yourdfpy and by a search of the test's
 # own. Home is the URDF's offsets: the trunk at 0.9746 m leaning back 0.05 rad, the pelvis 0.2566 m below it. The
-# squat is the legs folded to the knees' limit, the hips 9.1 cm over the soles and 0.32 m behind the sole centre.
-HIP_HEIGHTS = (0.7214, 0.0914)
+# squat has the trunk 0.6 rad forward, the knees at their limit and the hip pitch at its own, the hips 0.25 m behind
+# the sole centre and 0.13 m below the knees.
+HIP_HEIGHTS = (0.7214, 0.2272)
 
 
 def test_hip_point_and_heights():
     """The hip point is midway between the two hip pitch joints, in the pelvis (waist_yaw_link) they hang from, at the
     end of the waist's three joints. Its height over the soles, by yourdfpy's FK and not the generator's: at home, and
-    in the deepest squat (deepest_squat: T1's rule, both soles flat on their home poses, the knees at their upper soft
-    limit and every leg joint inside its soft range, with the pelvis held level and unturned)."""
+    in the deepest squat (deepest_squat, T1's rule: both soles flat on their home poses, the knees at their upper soft
+    limit, every leg joint inside its soft range, the trunk and so the pelvis pitched forward by T1's deep-squat
+    hinge, unrolled and unturned)."""
+    from cutamp.utils.reachability_fk import POSTURES
     build = _build_module()
+    assert build.SQUAT_TRUNK_PITCH == POSTURES["deep_squat_hinge"].trunk_pitch  # the generator holds T1's literal
+    hinge = _ry(build.SQUAT_TRUNK_PITCH)
     root = build.build_urdf()
     block = _robot_yaml()["cutamp"]
     assert block["hip_point"] == build.hip_point(root) == [0.0, 0.0, -0.090904]
@@ -1027,12 +1032,13 @@ def test_hip_point_and_heights():
     pelvis, soles = in_trunk({**home, **squat})
     world = sole_home["left"] @ np.linalg.inv(soles["left"])  # the left sole on its home pose
     np.testing.assert_allclose(world @ soles["right"], sole_home["right"], atol=1e-6)
-    np.testing.assert_allclose((world @ pelvis)[:3, :3], np.eye(3), atol=1e-6)  # level and unturned
+    np.testing.assert_allclose(world[:3, :3], hinge, atol=1e-6)  # the trunk 0.6 rad forward, unrolled and unturned
+    np.testing.assert_allclose((world @ pelvis)[:3, :3], hinge, atol=1e-6)  # the waist at home: the pelvis too
     assert abs((world @ pelvis @ hip)[2] - block["hip_heights"][1]) < 5e-5
 
     # No start of T1's 13 ends lower: from home with the knee at its upper soft limit and the ankle pitch at each of 13
     # values across its soft range, trust-constr (not the generator's SLSQP) lowers the hip point under the same rule,
-    # the pelvis held level and unturned by its pitch, roll and yaw over the sole (YXZ, the base's own order).
+    # the pelvis held at the hinge by its pitch, roll and yaw over the sole (YXZ, the base's own order).
     leg = tuple(f"left_{n}_joint" for n in build.LEG_JOINTS)
     lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
     knee, ankle = leg.index("left_knee_pitch_joint"), leg.index("left_ankle_pitch_joint")
@@ -1049,7 +1055,8 @@ def test_hip_point_and_heights():
 
     def rule(x):
         point, rot = in_sole(x, hip_joint)
-        return np.r_[Rotation.from_matrix(rot.T).as_euler("YXZ"), point[1] - sideways]
+        return np.r_[Rotation.from_matrix(rot.T).as_euler("YXZ") - [build.SQUAT_TRUNK_PITCH, 0.0, 0.0],
+                     point[1] - sideways]
 
     free = [k for k in range(len(leg)) if k != knee]
     ends = []
@@ -1059,7 +1066,7 @@ def test_hip_point_and_heights():
         end = minimize(lambda x: in_sole(x, hip[:3])[0][2], start[free], method="trust-constr",
                        bounds=list(zip(lower[free], upper[free])), constraints=[NonlinearConstraint(rule, 0.0, 0.0)],
                        options={"xtol": 1e-12, "gtol": 1e-12, "maxiter": 2000})
-        if np.abs(in_sole(end.x, hip_joint)[1] - np.eye(3)).max() < 1e-9 and np.abs(rule(end.x)).max() < 1e-9:
+        if np.abs(in_sole(end.x, hip_joint)[1].T - hinge).max() < 1e-9 and np.abs(rule(end.x)).max() < 1e-9:
             ends.append(end.fun)
     assert ends and min(ends) > block["hip_heights"][1] - 5e-5, ends
 
