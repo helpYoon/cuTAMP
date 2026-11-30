@@ -397,16 +397,18 @@ def test_right_grasp_frame_is_the_lefts_mirror():
     assert abs(np.linalg.det(right[:3, :3]) - 1.0) < 1e-12                         # a rotation, not a reflection
     M = build.mirror_correction(root)["right_base_link"] @ np.diag([1.0, -1.0, 1.0])
     np.testing.assert_allclose(right[:3, 0], M @ left[:3, 0], atol=1e-12)          # approach: out of the right palm
-    np.testing.assert_allclose(right[:3, 1], -(M @ left[:3, 1]), atol=1e-12)       # closing: the one axis reversed
-    np.testing.assert_allclose(right[:3, 2], M @ left[:3, 2], atol=1e-12)
+    np.testing.assert_allclose(right[:3, 1], M @ left[:3, 1], atol=1e-12)          # closing: thumb to fingers
+    np.testing.assert_allclose(right[:3, 2], -(M @ left[:3, 2]), atol=1e-12)       # across: the one axis reversed
     np.testing.assert_allclose(right[:3, 3], M @ left[:3, 3], atol=1e-12)
     assert right[0, 0] > 0.8
     in_tool = {}                                                                   # each hand's pads in its tool frame
     for side in build.SIDES:
         tool = build.grasp_frame(root, side)
         in_tool[side] = (build.pad_points(root, side, build.OPEN_CLAMP) - tool[:3, 3]) @ tool[:3, :3]
-    # the right hand's own pads sit where the left's do, the closing axis turned back (Booster's hands differ by ~1 mm)
-    assert np.abs(in_tool["right"] * [1.0, -1.0, 1.0] - in_tool["left"]).max() < 0.002
+    thumb, fingers = in_tool["right"][0], in_tool["right"][1:].mean(0)
+    assert (fingers - thumb)[1] / np.linalg.norm(fingers - thumb) > 0.999         # +y closes on the right hand too
+    # the right hand's own pads sit where the left's do, the across axis turned back (Booster's hands differ by ~1 mm)
+    assert np.abs(in_tool["right"] * [1.0, 1.0, -1.0] - in_tool["left"]).max() < 0.002
 
 
 @needs_meshes

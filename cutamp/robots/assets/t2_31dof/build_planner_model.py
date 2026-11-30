@@ -84,7 +84,10 @@ BASE_FROM_G = [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
 # it again.
 GRASP_ORIGIN_DEPTH = 0.0624
 # Each a massless link of the planner URDF, fixed to its palm ({side}_base_link) at grasp_frame by {side}_grasp_joint:
-# a URDF link, not a cuRobo extra link, so that cuRobo walks the arm to it (JOINT_ORDER).
+# a URDF link, not a cuRobo extra link, so that cuRobo walks the arm to it (JOINT_ORDER). The right's is the left's
+# mirrored with the axis across the fingers (the tool's +z) reversed, so +x approaches and +y closes from the thumb on
+# both hands: the left hand's open box is 0.47 mm off-centre across the fingers and 2.02 mm along the closing axis, so
+# its one description fits the right hand to about 0.9 mm this way, and to about 4 mm with the closing axis reversed.
 GRASP_FRAMES = ("left_grasp_link", "right_grasp_link")
 
 # The floating base: six massless single-axis joints from world to the trunk, x, y, z, then YXZ Euler: pitch about the
@@ -408,13 +411,18 @@ def grasp_frame(root: ET.Element, side: str) -> np.ndarray:
     On the left, G's closing axis runs from the thumb pad to the middle of the four finger pads (pad_points at
     OPEN_CLAMP); its approach is the palm's +x less its part along that, pointing out of the hand; its origin lies
     on the approach line through the middle of the gap, GRASP_ORIGIN_DEPTH back, where that line leaves the palm.
-    The right's is the left's mirrored (mirror_correction), and a mirror image is not a rotation, so its closing axis
-    is reversed: the right tool's +y runs from the fingers to the thumb. GraspGenX's two jaws are alike along it."""
+    The right's is the left's mirrored (mirror_correction), and a mirror image is not a rotation, so one axis is
+    reversed: the tool's +z, across the four fingers. On both hands the tool's +x approaches out of the palm and its
+    +y closes from the thumb pad toward the middle of the finger pads. The across axis is the one reversed because
+    the left hand's open box (sweep_volume.json, which GraspGenX is given for both hands) is 0.47 mm off-centre across
+    the fingers and 2.02 mm along the closing axis: reversed across, the right hand's own pads fill that box to about
+    0.9 mm; reversed along the closing axis, to about 4 mm."""
     if side == "right":
         flip = np.diag([1.0, -1.0, 1.0])
         left, mirror = grasp_frame(root, "left"), mirror_correction(root)["right_base_link"] @ flip
         right = np.eye(4)
-        right[:3, :3], right[:3, 3] = mirror @ left[:3, :3] @ flip, mirror @ left[:3, 3]
+        right[:3, :3] = mirror @ left[:3, :3] @ np.diag([1.0, 1.0, -1.0])  # columns M a, M c, -M (a x c)
+        right[:3, 3] = mirror @ left[:3, 3]
         return right
     pads = pad_points(root, side, OPEN_CLAMP)
     thumb, fingers = pads[0], pads[1:].mean(axis=0)
