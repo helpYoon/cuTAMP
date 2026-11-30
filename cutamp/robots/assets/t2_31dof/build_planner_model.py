@@ -12,8 +12,8 @@ Writes into ``--out`` (default: this folder), byte for byte the same each run, o
   soles flat on z = 0; and a ``cutamp:`` block (joint order, home, sole box, sole spacing, home mid-sole, and why each
   link pair is skipped in self-collision) that cuRobo never reads.
 
-Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes about 11 s, nearly
-all of it the legs' reach.
+Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes a few seconds,
+nearly all of them the legs' reach.
 """
 
 import argparse
@@ -100,12 +100,13 @@ TOOL_FRAMES = ["left_base_link", "right_base_link", *SOLE_FRAMES, "stance"]  # t
 
 SOFT_LIMIT_FACTOR = 0.9  # bfm_wm 19f7588 robot/t2.py line 149, soft_joint_pos_limit_factor: the planner's joint ranges
 # The base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach (base_limits),
-# never a bound of their own. leg_reach samples the trunk's pose over each leg, trunk to sole, the waist's three
-# joints included: LEG_GRID values per joint span its soft range, ends included (5 over nine joints is 1,953,125
-# poses a leg, about 2 s and 0.7 GB; T1's 7 would be 40 million); the REFINE_STARTS best samples of each x, y and z
-# extreme start a bounded L-BFGS-B. x, y and z then get BASE_MARGIN on each side, rounded out to the mm. Roll stops
-# ROLL_MARGIN short of the singularity at |roll| = pi/2, the trunk on its side. T1's rule and values but the grid.
-LEG_GRID = 5
+# never a bound of their own. leg_reach draws REACH_SAMPLES poses of each leg, trunk to sole, the waist's three joints
+# included, uniformly inside the soft limits (seed 0); the REFINE_STARTS best of each x, y and z extreme start a
+# bounded L-BFGS-B. x, y and z then get BASE_MARGIN on each side, rounded out to the mm. Roll stops ROLL_MARGIN short
+# of the singularity at |roll| = pi/2, the trunk on its side. T1's rule and margins; the sampling is not T1's, which
+# starts from the best points of a grid of 7 values per joint: on the T2's nine joints the best grid points sit
+# together on the joints' bounds, and the search from them stopped 4.6 mm short of the sideways extreme.
+REACH_SAMPLES = 100_000
 REFINE_STARTS = 8
 BASE_MARGIN = 0.01  # m
 ROLL_MARGIN = 0.1  # rad
@@ -259,11 +260,11 @@ def soft_limits(joint: ET.Element) -> tuple[float, float]:
 def leg_reach(root: ET.Element, home: dict, side: str) -> dict:
     """``{coordinate: (min, max)}``: the extremes of the trunk's base coordinates (x, y, z and YXZ's pitch, roll and
     yaw) over the ``side`` leg's soft limits, with its sole on its home pose. x, y and z are refined; the angles are
-    the grid's."""
+    the drawn poses'."""
     joints = {j.get("name"): j for j in root.findall("joint")}
     leg = leg_chain(side)
     lower, upper = np.array([soft_limits(joints[name]) for name in leg]).T
-    grid = np.stack(np.meshgrid(*np.linspace(lower, upper, LEG_GRID, axis=1), indexing="ij"), -1).reshape(-1, len(leg))
+    drawn = np.random.default_rng(0).uniform(lower, upper, size=(REACH_SAMPLES, len(leg)))
     trunk, _ = _trunk_on_sole(joints, leg, np.array([[home[name] for name in leg]]))
     # The sole's home position in the world. It stands flat and along x there (home()), so the sole frame is the
     # world's but for this shift, and the trunk's rotation in it is the base's.
@@ -273,12 +274,12 @@ def leg_reach(root: ET.Element, home: dict, side: str) -> dict:
         p, r = _trunk_on_sole(joints, leg, np.atleast_2d(q))
         return p + sole, r
 
-    pos, rot = reach(grid)
+    pos, rot = reach(drawn)
     extremes = {}
     for k, n in enumerate("xyz"):
         ends = []
         for sign in (-1.0, 1.0):
-            starts = grid[np.argsort(-sign * pos[:, k])[:REFINE_STARTS]]
+            starts = drawn[np.argsort(-sign * pos[:, k])[:REFINE_STARTS]]
             best = min(minimize(lambda q: -sign * reach(q)[0][0, k], start, method="L-BFGS-B",
                                 bounds=list(zip(lower, upper))).fun for start in starts)
             ends.append(-sign * float(best))
@@ -416,7 +417,7 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
 def _stance() -> tuple:
     """``home()``'s three values and ``base_limits`` of the two legs' reach, checked: a ValueError names a joint whose
     home lies outside its soft range, or a base coordinate outside its limits. Worked out once a process: the reach
-    takes about 11 s, and none of it depends on the spheres (the sphere editor's save runs ``main`` each time)."""
+    takes a few seconds, and none of it depends on the spheres (the sphere editor's save runs ``main`` each time)."""
     root = build_urdf()
     pose, mid_sole, sole_y = home(root)
     joints = {j.get("name"): j for j in root.findall("joint")}

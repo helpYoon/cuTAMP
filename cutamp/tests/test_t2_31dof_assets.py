@@ -19,6 +19,7 @@ import pytest
 import trimesh
 import yaml
 import yourdfpy
+from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
 from cutamp.tests.conftest import needs_cuda
@@ -753,38 +754,54 @@ def test_base_limits_are_the_legs_reach():
     for n in "xyz":  # the overlap of the two legs, 10 mm wider, rounded out to the millimetre
         lo, hi = max(r[n][0] for r in reach), min(r[n][1] for r in reach)
         assert box[n] == (math.floor((lo - 0.01) * 1000) / 1000, math.ceil((hi + 0.01) * 1000) / 1000)
-    assert {n: box[n] for n in "xyz"} == {"x": (-0.776, 0.689), "y": (-0.429, 0.429), "z": (-0.268, 1.031)}
+    assert {n: box[n] for n in "xyz"} == {"x": (-0.776, 0.689), "y": (-0.434, 0.434), "z": (-0.268, 1.031)}
     extra = _robot_yaml()["robot_cfg"]["kinematics"]["extra_links"]
     assert {n: tuple(extra[f"base_link_{n}"]["joint_limits"]) for n in box} == box  # the robot file holds them
 
-    # The refined extremes are at least as far as 100,000 random poses of each leg reach.
-    joints = {j.get("name"): j for j in root.findall("joint")}
-    base_at_home = np.array([home[j] for j in build.BASE_JOINTS[:3]])
-    rng = np.random.default_rng(0)
-    for side, one in zip(build.SIDES, reach):
-        leg = build.leg_chain(side)
-        lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
-        at_home, _ = build._trunk_on_sole(joints, leg, np.array([[home[name] for name in leg]]))
-        trunk, _ = build._trunk_on_sole(joints, leg, rng.uniform(lower, upper, size=(100_000, len(leg))))
-        trunk = trunk + (base_at_home - at_home[0])  # the sole on its home pose, where it is flat and along x
-        for k, n in enumerate("xyz"):
-            assert one[n][0] <= trunk[:, k].min() + 1e-9 and one[n][1] >= trunk[:, k].max() - 1e-9, (side, n)
-
-    # Planted soles: the knees and ankle pitches bent alike, the waist anywhere, keep both soles on their home poses,
-    # so every trunk pose they reach lies inside the box. (The hips stay out: the T2's hip pitch axis is canted 15
-    # degrees, so bending both alike turns the feet against each other.) yourdfpy's FK, not the generator's.
+    # yourdfpy's FK, not the generator's: the trunk's pose in a sole's frame, and each sole's home pose in the world.
     u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
     sole = np.eye(4)
     sole[:3, 3] = build.SOLE_OFFSET
 
-    def trunk_on_sole(q):
+    def trunk_on_sole(q, side="left"):
         u.update_cfg({j: q.get(j, 0.0) for j in u.actuated_joint_names})
-        return np.linalg.inv(u.get_transform("left_ankle_roll_link", "trunk") @ sole)
+        return np.linalg.inv(u.get_transform(f"{side}_ankle_roll_link", "trunk") @ sole)
 
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    base_at_home = np.array([home[j] for j in build.BASE_JOINTS[:3]])
     base_home = np.eye(4)
     base_home[:3, :3], base_home[:3, 3] = _ry(home["base_j_pitch"]), base_at_home
-    left_sole_home = base_home @ np.linalg.inv(trunk_on_sole(home))
-    np.testing.assert_allclose(left_sole_home[:3, :3], np.eye(3), atol=1e-9)
+    sole_home = {side: base_home @ np.linalg.inv(trunk_on_sole(home, side)) for side in build.SIDES}
+    rng = np.random.default_rng(1)
+    for side, one in zip(build.SIDES, reach):
+        np.testing.assert_allclose(sole_home[side][:3, :3], np.eye(3), atol=1e-9)  # flat and straight at home
+        leg = build.leg_chain(side)
+        lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
+        at_home, _ = build._trunk_on_sole(joints, leg, np.array([[home[name] for name in leg]]))
+        shift = base_at_home - at_home[0]  # the sole on its home pose
+        q = rng.uniform(lower, upper, size=(100_000, len(leg)))
+        trunk, turn = build._trunk_on_sole(joints, leg, q)
+
+        # The generator places the trunk where yourdfpy does, with the sole on its home pose.
+        for i in range(40):
+            want = sole_home[side] @ trunk_on_sole(dict(zip(leg, q[i])), side)
+            np.testing.assert_allclose(trunk[i] + shift, want[:3, 3], atol=1e-9)
+            np.testing.assert_allclose(turn[i], want[:3, :3], atol=1e-9)
+
+        # Its extremes hold against a search of the test's own: bounded L-BFGS-B from the 8 best of these 100,000
+        # poses finds nothing further out. (Random poses alone stop 2 to 26 mm short, so they could not show a
+        # missed extreme; a search from the best points of a grid missed the sideways one by 4.6 mm.)
+        for k, n in enumerate("xyz"):
+            for sign, end in ((-1.0, one[n][0]), (1.0, one[n][1])):
+                starts = q[np.argsort(-sign * trunk[:, k])[:8]]
+                found = max(-minimize(lambda x: -sign * build._trunk_on_sole(joints, leg, x[None])[0][0, k], start,
+                                      method="L-BFGS-B", bounds=list(zip(lower, upper))).fun for start in starts)
+                assert sign * end >= found + sign * shift[k] - 1e-6, (side, n, sign, end, sign * found + shift[k])
+
+    # Planted soles: the knees and ankle pitches bent alike, the waist anywhere, keep both soles on their home poses,
+    # so every trunk pose they reach lies inside the box. (The hips stay out: the T2's hip pitch axis is canted 15
+    # degrees, so bending both alike turns the feet against each other.)
+    left_sole_home = sole_home["left"]
     moved = ("left_knee_pitch_joint", "left_ankle_pitch_joint", *build.WAIST_JOINTS)
     ranges = [build.soft_limits(joints[name]) for name in moved]
     samples = np.concatenate([np.stack(np.meshgrid(*[np.linspace(lo, hi, 5) for lo, hi in ranges]), -1).reshape(-1, 5),
@@ -898,6 +915,7 @@ def test_home_stands_flat_on_the_floor():
     q = torch.tensor(block["home"], device=kin.device_cfg.device, dtype=torch.float32)
     lo, hi = kin.get_joint_limits().position
     assert bool(((q >= lo) & (q <= hi)).all())
+    assert _self_collision(kin, q) == 0.0  # home, the cspace's default, clears itself
     poses = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).tool_poses
     frames = list(kin.tool_frames)
     position = poses.position[0, 0].double().cpu().numpy()
@@ -1013,8 +1031,10 @@ def test_inertias_match_mujoco():
     the other twelve, and the test holds the disagreement as it stood on 2026-11-29 so that a change either way shows:
     each hand base (wrist roll link plus palm, 0.394 kg) has its mass centre 46 mm from where the URDF's two links
     put it, and each fingertip (distal link plus touch pad, 11 or 12 g) 1.6 to 5.3 mm. The masses agree. The URDF's
-    composition follows its own joint origins, which the FK test confirms against MuJoCo's; the MJCF gives each welded
-    body one inertial with no parts, so which file is right cannot be told from the files."""
+    composition follows its own joint origins, which the FK test confirms against MuJoCo's. For the hand bases the
+    meshes settle which file is right: the MJCF's mass centre lies outside the body
+    (test_the_hand_base_mass_centre_is_inside_its_meshes_by_the_urdf_only), so the planner's side is the sound one
+    and the simulator's is not. The fingertips are not settled."""
     fx = _fixture()
     kp = _kin().kinematics_config
     u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
@@ -1043,3 +1063,29 @@ def test_inertias_match_mujoco():
         else:
             assert apart < 1e-6, body
             assert np.abs(whole - fx["body_inertia"][k]).max() < 1e-6, body
+
+
+@needs_meshes
+def test_the_hand_base_mass_centre_is_inside_its_meshes_by_the_urdf_only():
+    """Booster's URDF and MJCF place the hand base's mass 46 mm apart (test_inertias_match_mujoco). The body is the
+    wrist roll link and the palm, and both meshes lie within 25 mm of the wrist roll frame's z = 0 plane, so its mass
+    centre must too. The URDF's two links put it 3 mm from that plane. The MJCF, which bfm_wm's t2.xml copies, puts it
+    38 mm away: outside the body, which no mass distribution inside those meshes can give."""
+    tools, fx = _tools_module(), _fixture()
+    root = ET.parse(T2 / "t2_planner.urdf").getroot()
+    bodies = [str(b) for b in fx["body_names"]]
+
+    def inertial(link):
+        element = root.find(f"link[@name='{link}']/inertial")
+        return float(element.find("mass").get("value")), np.array([float(v) for v in element.find("origin").get("xyz").split()])
+
+    for side in ("left", "right"):
+        body, palm = f"{side}_wrist_roll_link", f"{side}_base_link"
+        pose = tools._relative_pose(body, palm)  # the palm's frame in the wrist roll link's
+        z = np.concatenate([tools.link_mesh(body).vertices[:, 2],
+                            (tools.link_mesh(palm).vertices @ pose[:3, :3].T + pose[:3, 3])[:, 2]])
+        assert -0.026 < z.min() and z.max() < 0.026, (side, z.min(), z.max())
+        (m1, c1), (m2, c2) = inertial(body), inertial(palm)
+        by_urdf = (m1 * c1 + m2 * (pose[:3, :3] @ c2 + pose[:3, 3])) / (m1 + m2)
+        by_mjcf = fx["body_ipos"][bodies.index(body)]
+        assert abs(by_urdf[2]) < 0.005 and abs(by_mjcf[2]) > 0.035, (side, by_urdf, by_mjcf)

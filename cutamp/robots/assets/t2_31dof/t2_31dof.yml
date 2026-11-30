@@ -55,7 +55,7 @@ robot_cfg:
         joint_name: base_j_y
         joint_type: Y_PRISM
         fixed_transform: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-        joint_limits: [-0.429, 0.429]
+        joint_limits: [-0.434, 0.434]
         joint_velocity_limits: [-2.0, 2.0]
         link_mass: 0.0
       base_link_z:
