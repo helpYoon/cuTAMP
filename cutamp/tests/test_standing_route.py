@@ -1,6 +1,7 @@
 """A robot that cannot step plans standing: the search offers no step and asks no reach map, and the run loads no
 stepping model."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -10,11 +11,15 @@ import torch
 import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import t1_domain
+from cutamp.motion import step_preview
+from cutamp.motion.step_preview import PredictedSteppedMotion, check_arm_motion
 from cutamp.optimization.loop.plan_optimization import optimize_plan, start_optimization
 from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, PlanRow, final_rows
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots import load_model
 from cutamp.scripts.utils import default_constraint_to_mult
+from cutamp.stepping.stance import planar
+from cutamp.stepping.step_validation import StepStateAdapter
 from cutamp.task_planning import landing_options
 from cutamp.task_planning.astar import astar
 from cutamp.task_planning.plan_search import RankedPlan
@@ -32,6 +37,7 @@ from cutamp.tests.conftest import (
 )
 from cutamp.tests.t2_scene import _boom, no_step_world
 from cutamp.tests.test_step_task import follow, offered
+from cutamp.utils.timer import TorchTimer
 
 harness = test_search_loop.harness  # taken by assignment, as t2_scene's fixtures are (an imported fixture trips F811)
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
@@ -170,13 +176,13 @@ def _standing_proposal(world, gaps=None):
     return RankedPlan(skeleton, tuple(gaps.get(j, "none") for j in range(len(BLOCKS_T1_ACTIONS))), 0.0)
 
 
-def _candidates(world, predictor, seed=0):
-    """(particles, result): blocks_t1's standing plan (BLOCKS_T1_ACTIONS, 64 particles) through start_optimization,
-    the Adam loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
+def _candidates(world, predictor, seed=0, proposal=None):
+    """(particles, result): ``proposal`` (None: blocks_t1's standing plan, BLOCKS_T1_ACTIONS) on 64 particles through
+    start_optimization, the Adam loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
     config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
     reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
     torch.manual_seed(seed)
-    plan = start_optimization(_standing_proposal(world), world, config, predictor, PlanInputs(), checker,
+    plan = start_optimization(proposal or _standing_proposal(world), world, config, predictor, PlanInputs(), checker,
                               reducer=reducer)
     run_optimizer(plan, config)
     result = final_rows(plan, plan.particles, reducer, checker)
@@ -238,3 +244,81 @@ def test_a_model_that_cannot_step_refuses_a_stepped_skeleton(real_world):
                            predictor=None, timer=None, visualizer=None, deadline=None)
     assert result.status == "unresolved" and result.rows == []
     assert result.reason == f"the {world.model.name} model cannot step"
+
+
+def _pick_skeleton(world):
+    """The task plan that picks block3 with the left hand and ends holding it, with no steps (:func:`skeleton_through`)."""
+    holding = next(f for f in t1_domain.all_t1_fluents if f.name == "LeftHolding")
+    return skeleton_through(world.initial_state, frozenset([holding.ground("block3")]), ("LeftPick", "block3"))
+
+
+def _motion(world, skeleton, row, adapter):
+    """A copy of ``row`` through the arm-motion check on ``world`` (:func:`check_arm_motion` on ``skeleton``), its
+    ``motion_inputs`` handing it ``adapter`` and the row's saved refresh. The copy holds the motion plan (None: refused,
+    and ``metrics["reason"]`` says why), the check's metrics and the evidence the check left."""
+    copied = dataclasses.replace(row, particle=dict(row.particle), metrics=dict(row.metrics), motion_plan=None,
+                                 evidence=None, motion_inputs=(adapter, row.motion_inputs[1]))
+    check_arm_motion([copied], skeleton, world, TAMPConfiguration(enable_visualizer=False), default_checker(),
+                     timer=TorchTimer(), deadline=None)
+    return copied
+
+
+def _worst_position(a, b):
+    """The largest joint-position difference between the motion plans ``a`` and ``b``, segment by segment
+    (:func:`_worst`); infinite where their segment or frame counts differ."""
+    if len(a) != len(b):
+        return math.inf
+    return max((_worst(x["plan"].position, y["plan"].position) for x, y in zip(a, b)), default=0.0)
+
+
+@needs_cuda
+@needs_graspgenx
+def test_the_no_step_route_stands_on_the_planners_sole_frames(real_world):
+    """A robot that cannot step has no stepping model, so the motion check has no adapter and stands the robot on its
+    own sole frames at its start. On the T1 they lie within the stepping model's 0.05 mm of its soles."""
+    motion = PredictedSteppedMotion(_pick_skeleton(real_world), {}, {}, None, no_step_world(real_world), None)
+    assert motion.adapter is None
+    assert torch.equal(motion.stance, planar(real_world.stance_soles))
+    adapter = StepStateAdapter(landing_predictor())
+    model_feet = adapter.predictor.model.feet(adapter.physical(real_world.q_init[None]))[0][0]
+    assert (motion.stance[:, :2] - model_feet[:, :2]).norm(dim=-1).max() < 5e-5     # the stepping model's sole: 0.05 mm
+
+
+@needs_cuda
+@needs_graspgenx
+def test_no_step_motion_equals_todays_on_the_same_feet(real_world, monkeypatch):
+    """Proven on the T1: handed the same feet, the planner's own sole frames, the motion check of a T1 marked as unable
+    to step (``no_step_world``) gives today's route's motion for today's best row (``PlanRow.order``) of the left-hand
+    pick of block3, seed 0, to the larger of 1e-5 and what today's route shows against itself. The same feet because
+    today's route reads them from the stepping model, whose soles sit up to 0.05 mm from the planner's."""
+    feet = planar(real_world.stance_soles)
+    init = step_preview.PredictedSteppedMotion.__init__
+
+    def on_the_same_feet(self, *args, **kwargs):          # both routes are handed the planner's own sole frames
+        init(self, *args, **kwargs)
+        self.stance = feet.clone()
+
+    monkeypatch.setattr(step_preview.PredictedSteppedMotion, "__init__", on_the_same_feet)
+    skeleton = _pick_skeleton(real_world)
+    _, result = _candidates(real_world, landing_predictor(), proposal=RankedPlan(skeleton, ("none",), 0.0))
+    row = min(result.rows, key=lambda r: r.order)
+    assert row.motion_inputs[0] is not None and row.motion_inputs[1] == {}  # today's route; no steps, nothing saved
+    today, again = _motion(real_world, skeleton, row, row.motion_inputs[0]), _motion(real_world, skeleton, row,
+                                                                                      row.motion_inputs[0])
+    standing = _motion(no_step_world(real_world), skeleton, row, None)
+    checked = (today, again, standing)
+    assert all(c.motion_plan for c in checked), [c.metrics.get("reason") for c in checked]
+
+    def tags(plan):
+        return [(e["op_idx"], e["phase"], e["gripper"], e["motion_source"], e["plan"].position.shape[-2]) for e in plan]
+
+    assert tags(standing.motion_plan) == tags(today.motion_plan)
+    noise = _worst_position(again.motion_plan, today.motion_plan)  # today's route against itself
+    assert _worst_position(standing.motion_plan, today.motion_plan) <= max(1e-5, noise)
+    # The standing motion predicts no landing and leaves no stepping model's evidence.
+    landing = {"max_predicted_landing_xy_m", "max_predicted_landing_yaw_deg"}
+    assert standing.metrics["motion_validation"] == "planned" and not landing & set(standing.metrics)
+    assert today.metrics["motion_validation"] == "model_predicted" and landing <= set(today.metrics)
+    assert standing.metrics["independent_motion"] == "untested"
+    assert standing.metrics["connected_motion_gaps"] == today.metrics["connected_motion_gaps"]
+    assert standing.evidence is None and today.evidence is not None
