@@ -6,6 +6,7 @@ import ast
 import copy
 import hashlib
 import importlib.util
+import json
 import math
 import os
 import shutil
@@ -19,7 +20,7 @@ import pytest
 import trimesh
 import yaml
 import yourdfpy
-from scipy.optimize import minimize
+from scipy.optimize import NonlinearConstraint, minimize
 from scipy.spatial.transform import Rotation
 
 from cutamp.stepping.stance import UNIT_M
@@ -307,7 +308,7 @@ def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
     run = subprocess.run([sys.executable, "-B", "-c", code, str(T2 / "build_planner_model.py"), str(tmp_path)],
                          capture_output=True, text=True, env=env)
     assert run.returncode == 0, run.stderr
-    for name in ("t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml"):
+    for name in ("t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml", "sole_base_reach.json"):
         data = (tmp_path / name).read_bytes()
         assert data == (T2 / name).read_bytes(), name
         assert str(tmp_path).encode() not in data and b"/home/" not in data, name
@@ -858,6 +859,8 @@ def test_sole_numbers_are_boosters_foot_box():
         half, at = [float(v) for v in geom.get("size").split()], [float(v) for v in geom.get("pos").split()]
         np.testing.assert_allclose(build.SOLE_OFFSET, [at[0], at[1], at[2] - half[2]], atol=1e-9)
         np.testing.assert_allclose(build.SOLE_BOX, [2 * half[0], 2 * half[1]], atol=1e-9)
+        np.testing.assert_allclose(build.FOOT_BOX, [2 * half[0], 2 * half[1], 2 * half[2]], atol=1e-9)
+    assert build.SOLE_BOX == build.FOOT_BOX[:2]  # the sole is the foot box's bottom face
     assert build.SOLE_FRAMES == ("left_sole_link", "right_sole_link")
 
 
@@ -950,6 +953,115 @@ def test_base_limits_are_the_legs_reach():
         pitch, roll, yaw = Rotation.from_matrix(trunk[:3, :3]).as_euler("YXZ")
         base = dict(zip("xyz", trunk[:3, 3]), pitch=pitch, roll=roll, yaw=yaw)
         assert all(box[n][0] <= v <= box[n][1] for n, v in base.items()), (q, base)
+
+
+def test_sole_base_reach_is_written_as_t1s():
+    """sole_base_reach.json holds each leg's x and y reach (leg_reach) about its own home sole centre, rebuilt here by
+    T1's lines (t1_29dof/build_planner_model.py, main) from the robot file's home mid-sole and sole spacing."""
+    build = _build_module()
+    root = build.build_urdf()
+    home, _, _ = build.home(root)
+    reach = [build.leg_reach(root, home, side) for side in build.SIDES]
+    cfg = _robot_yaml()
+    mid_sole, sole_y = cfg["cutamp"]["home_mid_sole"], cfg["cutamp"]["sole_y"]
+    sole_base_xy = []
+    for limits, lateral_offset in zip(reach, (sole_y, -sole_y)):
+        sole_xy = np.array([mid_sole[0], mid_sole[1] + lateral_offset])
+        sole_base_xy.append((np.array([limits["x"], limits["y"]]) - sole_xy[:, None]).round(9).tolist())
+    written = json.loads((T2 / "sole_base_reach.json").read_text())
+    assert written == {"sole_base_xy": sole_base_xy, "base_margin": 0.01}
+    # Each leg's box, moved back to its home sole, widened by the margin and rounded out to the mm: their overlap is
+    # the robot file's base x and y limits (base_limits).
+    extra = cfg["robot_cfg"]["kinematics"]["extra_links"]
+    for k, n in enumerate("xy"):
+        boxes = [(math.floor((box[k][0] + sole[k] - 0.01) * 1000) / 1000,
+                  math.ceil((box[k][1] + sole[k] + 0.01) * 1000) / 1000)
+                 for box, sole in zip(written["sole_base_xy"], ([mid_sole[0], sole_y], [mid_sole[0], -sole_y]))]
+        overlap = (max(lo for lo, _ in boxes), min(hi for _, hi in boxes))
+        assert overlap == tuple(extra[f"base_link_{n}"]["joint_limits"]), n
+
+
+# The hip point's height over the soles, metres, at home and in the deepest flat-footed squat: the robot file's
+# cutamp.hip_heights as the generator wrote it on 2026-11-30, checked below by yourdfpy and by a search of the test's
+# own. Home is the URDF's offsets: the trunk at 0.9746 m leaning back 0.05 rad, the pelvis 0.2566 m below it. The
+# squat is the legs folded to the knees' limit, the hips 9.1 cm over the soles and 0.32 m behind the sole centre.
+HIP_HEIGHTS = (0.7214, 0.0914)
+
+
+def test_hip_point_and_heights():
+    """The hip point is midway between the two hip pitch joints, in the pelvis (waist_yaw_link) they hang from, at the
+    end of the waist's three joints. Its height over the soles, by yourdfpy's FK and not the generator's: at home, and
+    in the deepest squat (deepest_squat: T1's rule, both soles flat on their home poses, the knees at their upper soft
+    limit and every leg joint inside its soft range, with the pelvis held level and unturned)."""
+    build = _build_module()
+    root = build.build_urdf()
+    block = _robot_yaml()["cutamp"]
+    assert block["hip_point"] == build.hip_point(root) == [0.0, 0.0, -0.090904]
+    assert block["hip_chain"] == build.hip_chain(root)
+    assert [joint[0] for joint in block["hip_chain"]] == list(build.WAIST_JOINTS)
+    assert tuple(block["hip_heights"]) == HIP_HEIGHTS
+    home = dict(zip(block["joint_order"], block["home"]))
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
+    hip, sole = np.array([*block["hip_point"], 1.0]), np.eye(4)
+    sole[:3, 3] = build.SOLE_OFFSET
+
+    def in_trunk(q: dict):
+        """The pelvis's pose and each sole's, in the trunk's frame, at ``q``."""
+        u.update_cfg({j: q.get(j, 0.0) for j in u.actuated_joint_names})
+        return u.get_transform(build.HIP_LINK, "trunk"), {s: u.get_transform(f"{s}_ankle_roll_link", "trunk") @ sole
+                                                           for s in build.SIDES}
+
+    world = np.eye(4)
+    world[:3, :3], world[:3, 3] = _ry(home["base_j_pitch"]), [home[f"base_j_{n}"] for n in "xyz"]
+    pelvis, soles = in_trunk(home)
+    sole_home = {side: world @ soles[side] for side in build.SIDES}
+    assert abs((world @ pelvis @ hip)[2] - block["hip_heights"][0]) < 5e-5
+
+    squat = build.deepest_squat(root, home)
+    assert sorted(squat) == sorted(f"{s}_{n}_joint" for s in build.SIDES for n in build.LEG_JOINTS)
+    for name, angle in squat.items():
+        lower, upper = build.soft_limits(joints[name])
+        assert lower <= angle <= upper, name
+        assert angle == upper or "knee" not in name, name
+    pelvis, soles = in_trunk({**home, **squat})
+    world = sole_home["left"] @ np.linalg.inv(soles["left"])  # the left sole on its home pose
+    np.testing.assert_allclose(world @ soles["right"], sole_home["right"], atol=1e-6)
+    np.testing.assert_allclose((world @ pelvis)[:3, :3], np.eye(3), atol=1e-6)  # level and unturned
+    assert abs((world @ pelvis @ hip)[2] - block["hip_heights"][1]) < 5e-5
+
+    # No start of T1's 13 ends lower: from home with the knee at its upper soft limit and the ankle pitch at each of 13
+    # values across its soft range, trust-constr (not the generator's SLSQP) lowers the hip point under the same rule,
+    # the pelvis held level and unturned by its pitch, roll and yaw over the sole (YXZ, the base's own order).
+    leg = tuple(f"left_{n}_joint" for n in build.LEG_JOINTS)
+    lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
+    knee, ankle = leg.index("left_knee_pitch_joint"), leg.index("left_ankle_pitch_joint")
+    hip_joint = np.array([float(v) for v in joints[leg[0]].find("origin").get("xyz").split()])
+
+    def in_sole(x, point):
+        """``point`` of the pelvis in the left sole's frame, and the sole's rotation in the pelvis, at the left leg's
+        joints ``x`` with the knee left out (at its upper soft limit) or in."""
+        q = np.insert(x, knee, upper[knee]) if len(x) < len(leg) else x
+        pos, rot = build._chain_pose(joints, leg, q[None])
+        return rot[0].T @ (point - pos[0] - rot[0] @ build.SOLE_OFFSET), rot[0]
+
+    sideways = in_sole(np.array([home[name] for name in leg]), hip_joint)[0][1]
+
+    def rule(x):
+        point, rot = in_sole(x, hip_joint)
+        return np.r_[Rotation.from_matrix(rot.T).as_euler("YXZ"), point[1] - sideways]
+
+    free = [k for k in range(len(leg)) if k != knee]
+    ends = []
+    for value in np.linspace(lower[ankle], upper[ankle], 13):
+        start = np.array([home[name] for name in leg])
+        start[ankle] = value
+        end = minimize(lambda x: in_sole(x, hip[:3])[0][2], start[free], method="trust-constr",
+                       bounds=list(zip(lower[free], upper[free])), constraints=[NonlinearConstraint(rule, 0.0, 0.0)],
+                       options={"xtol": 1e-12, "gtol": 1e-12, "maxiter": 2000})
+        if np.abs(in_sole(end.x, hip_joint)[1] - np.eye(3)).max() < 1e-9 and np.abs(rule(end.x)).max() < 1e-9:
+            ends.append(end.fun)
+    assert ends and min(ends) > block["hip_heights"][1] - 5e-5, ends
 
 
 def test_urdf_speed_and_torque_are_the_motor_table():

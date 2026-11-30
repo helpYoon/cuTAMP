@@ -12,7 +12,10 @@
 # why each pair of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it),
 # hand (two links of one hand), held (a held object and the hand holding it), or the hand-kept reason from
 # t2_spheres_source.yml. cutamp.pad_sweeps holds each hand's five touch pad origins, thumb first, in its tool
-# frame, at even steps from the open clamp to the closed. cuRobo never reads the cutamp: block.
+# frame, at even steps from the open clamp to the closed. cutamp.hip_point is midway between the hip pitch
+# joints, in the pelvis (waist_yaw_link), which cutamp.hip_chain (the waist's joints: name, origin, axis)
+# carries from the trunk; cutamp.hip_heights is its height over the soles at home and in the deepest
+# flat-footed squat, to 0.1 mm. cuRobo never reads the cutamp: block.
 robot_cfg:
   kinematics:
     asset_root_path: ''
@@ -279,10 +282,19 @@ cutamp:
     right_knee_pitch_joint, right_ankle_pitch_joint, left_ankle_roll_joint, right_ankle_roll_joint]
   home: [-0.03703199508986619, 0.0, 0.9746456652720863, -0.05, 0.0, 0.0, 0.2, -1.3, 0.0, -0.5, 0.0, 0.0, 0.0, 0.2, 1.3, 0.0,
     0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0]
+  sole_frames: [left_sole_link, right_sole_link]
   sole_box: [0.21582, 0.081772]
+  foot_box: [0.21582, 0.081772, 0.075232]
   sole_y: 0.09999697286266276
   home_mid_sole: [0.042485, 0.0, 0.0]
   tool_frames: {left: left_grasp_link, right: right_grasp_link}
+  hand_links:
+    left: [left_wrist_roll_link, left_base_link, left_thumb_metacarpal_link, left_thumb_proximal_link, left_thumb_distal_link,
+      left_index_proximal_link, left_index_distal_link, left_middle_proximal_link, left_middle_distal_link, left_ring_proximal_link,
+      left_ring_distal_link, left_pinky_proximal_link, left_pinky_distal_link]
+    right: [right_wrist_roll_link, right_base_link, right_thumb_metacarpal_link, right_thumb_proximal_link, right_thumb_distal_link,
+      right_index_proximal_link, right_index_distal_link, right_middle_proximal_link, right_middle_distal_link, right_ring_proximal_link,
+      right_ring_distal_link, right_pinky_proximal_link, right_pinky_distal_link]
   finger_joints:
     left: [left_thumb_metacarpal_joint, left_thumb_proximal_joint, left_index_proximal_joint, left_middle_proximal_joint,
       left_ring_proximal_joint, left_pinky_proximal_joint]
@@ -423,6 +435,19 @@ cutamp:
       - [0.044918, 0.015987, 0.028842]
       - [0.043026, 0.014404, 0.029107]
       - [0.04106, 0.012987, 0.029388]
+  head_joints: [aa_head_yaw_joint, head_pitch_joint]
+  hip_point: [0.0, 0.0, -0.090904]
+  hip_chain:
+  - - waist_pitch_joint
+    - [0.0583, 0.0, -0.0745]
+    - [0.0, 1.0, 0.0]
+  - - waist_roll_joint
+    - [0.0027, 0.0, -0.008]
+    - [1.0, 0.0, 0.0]
+  - - waist_yaw_joint
+    - [0.0, 0.0, -0.0832]
+    - [0.0, 0.0, 1.0]
+  hip_heights: [0.7214, 0.0914]
   skip_reasons: {attached_object_left|left_base_link: joint, attached_object_left|left_index_distal_link: held, attached_object_left|left_index_proximal_link: held,
     attached_object_left|left_middle_distal_link: held, attached_object_left|left_middle_proximal_link: held, attached_object_left|left_pinky_distal_link: held,
     attached_object_left|left_pinky_proximal_link: held, attached_object_left|left_ring_distal_link: held, attached_object_left|left_ring_proximal_link: held,

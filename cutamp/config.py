@@ -13,6 +13,9 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
+# The robots cuTAMP plans on, by the name cutamp.robots.load_model takes.
+ROBOTS = ("t1", "t2")
+
 
 @dataclass(frozen=True)
 class TAMPConfiguration:

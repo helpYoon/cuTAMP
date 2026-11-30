@@ -1,8 +1,8 @@
 """Robot containers and loaders for cuTAMP (cuRobo single-MotionPlanner).
 
 Every robot plans on one model type, :class:`~cutamp.robots.model.RobotModel`; the T1's is its real-leg planning
-model (``REAL_LEGS``). The ``RobotContainer`` holds the model, its kinematics + per-tool-frame gripper spheres / tool
-transforms.
+model (``REAL_LEGS``), the T2's ``load_t2()``'s, and ``load_model`` gives either by name. The ``RobotContainer``
+holds the model, its kinematics + per-tool-frame gripper spheres / tool transforms.
 """
 
 from dataclasses import dataclass
@@ -12,6 +12,8 @@ import torch
 
 from curobo.kinematics import Kinematics
 from curobo.types import DeviceCfg
+
+from cutamp.config import ROBOTS
 
 from .model import RobotModel, tool_from_ee, tool_link_spheres
 from .t1 import (
@@ -29,6 +31,17 @@ from .t1 import get_t1_kinematics as get_kinematics
 from .t1 import get_t1_motion_planner as get_motion_planner
 from .t1 import load_t1_rerun as load_rerun
 from .t1 import t1_curobo_cfg as curobo_cfg
+from .t2 import T2_31DOF_DIR, load_t2
+
+
+def load_model(name: str) -> RobotModel:
+    """The planning model of the robot ``name``, one of ``cutamp.config.ROBOTS``: the T1's ``REAL_LEGS``, or the T2's
+    (``load_t2``, read from its files only when first asked for)."""
+    if name == "t1":
+        return REAL_LEGS
+    if name == "t2":
+        return load_t2()
+    raise ValueError(f"no robot {name!r}: the robots are {ROBOTS}")
 
 
 @dataclass(frozen=True)

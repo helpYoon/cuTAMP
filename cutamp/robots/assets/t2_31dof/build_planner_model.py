@@ -11,9 +11,12 @@ Writes into ``--out`` (default: this folder), byte for byte the same each run, o
   URDF has them; the head locked at 0 and each hand in the open clamp (``OPEN_CLAMP``); each hand's grasp link as
   its tool frame, which cuTAMP approaches and closes along; a sole frame under each foot and a stance frame
   between them; Booster's prepare pose as home, both soles flat on z = 0; and a ``cutamp:`` block (joint order, home,
-  sole box, sole spacing, home mid-sole, the tool frames, the finger joints and their open and closed shapes, each
-  touch pad's sweep as the hand closes (``pad_sweeps``), and why each link pair is skipped in self-collision) that
-  cuRobo never reads.
+  the sole frames, sole box, foot box, sole spacing, home mid-sole, the tool frames, each hand's links, the finger
+  joints and their open and closed shapes, each touch pad's sweep as the hand closes (``pad_sweeps``), the head's
+  joints, the hip point, the waist's joints down to it, its height over the soles at home and in the deepest squat
+  (``hip_heights``), and why each link pair is skipped in self-collision) that cuRobo never reads.
+- ``sole_base_reach.json``: each leg's x and y reach (``leg_reach``) about its own home sole centre, as T1's
+  generator writes T1's.
 
 Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes a few seconds,
 nearly all of them the legs' reach.
@@ -21,6 +24,7 @@ nearly all of them the legs' reach.
 
 import argparse
 import functools
+import json
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -34,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 VENDOR_URDF = HERE / "urdf" / "T2_31dof_Revo2Hand.urdf"
 SOURCE = HERE / "t2_spheres_source.yml"
 PLANNER_URDF, SPHERES_YML, ROBOT_YML = "t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml"
+REACH_JSON = "sole_base_reach.json"
 
 SIDES = ("left", "right")
 # bfm_wm utils/build_t2_mjcf.py: the base T2_31dof.xml's ankle pitch range, which bfm_wm trains and retargets with, in
@@ -70,9 +75,10 @@ FINGER_JOINTS = ("thumb_metacarpal", "thumb_proximal", "index_proximal", "middle
                  "pinky_proximal")
 OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
 CLOSED_CLAMP = (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
+HEAD_JOINTS = ("aa_head_yaw_joint", "head_pitch_joint")  # its yaw, then its pitch
 # The head at 0, each hand locked in the open clamp, for the whole plan.
 LOCK_JOINTS = {
-    "aa_head_yaw_joint": 0.0, "head_pitch_joint": 0.0,
+    **dict.fromkeys(HEAD_JOINTS, 0.0),
     **{f"{s}_{j}_joint": v for s in SIDES for j, v in zip(FINGER_JOINTS, OPEN_CLAMP)},
 }
 # GraspGenX's gripper frame G (+Z the approach, +X the closing direction) in the tool frame, as T1's sweep volume places
@@ -100,7 +106,8 @@ PAD_SWEEP_SAMPLES = 13
 # world's y, roll, then yaw about the trunk's z. T1's chain, names and order (cuTAMP's floor-force code assumes it).
 BASE = (("x", "X_PRISM"), ("y", "Y_PRISM"), ("z", "Z_PRISM"), ("pitch", "Y_ROT"), ("roll", "X_ROT"), ("yaw", "Z_ROT"))
 BASE_JOINTS = [f"base_j_{n}" for n, _ in BASE]
-WAIST_JOINTS = ("waist_pitch_joint", "waist_roll_joint", "waist_yaw_joint")
+WAIST_JOINTS = ("waist_pitch_joint", "waist_roll_joint", "waist_yaw_joint")  # the trunk's down to the pelvis
+HIP_LINK = "waist_yaw_link"  # the pelvis: the waist's last link, which both hip pitch joints hang from
 ARM_JOINTS = ("shoulder_pitch", "shoulder_roll", "elbow_pitch", "elbow_yaw", "wrist_pitch", "wrist_yaw", "wrist_roll")
 LEG_JOINTS = ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")  # f"{side}_{name}_joint"
 # The cspace's joints in cuRobo's own order for TOOL_FRAMES and the collision links below: the base, each arm (to its
@@ -126,12 +133,13 @@ HOME_POSE = {
     "right_knee_pitch_joint": 0.23, "right_ankle_pitch_joint": -0.18,
 }
 
-# The sole: the bottom face of Booster's foot box (booster_assets 12a9751,
-# robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.xml, geom left_ankle_collision: size 0.10791 0.040886 0.037616 at
-# pos 0.042485 0 0.005110 in the ankle roll link; the right one is the same). SOLE_OFFSET is its centre in that link,
-# SOLE_BOX its length and width, metres.
+# Booster's foot box (booster_assets 12a9751, robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.xml, geom
+# left_ankle_collision: size 0.10791 0.040886 0.037616 at pos 0.042485 0 0.005110 in the ankle roll link; the right one
+# is the same): FOOT_BOX is twice those half sizes, metres. The sole is its bottom face: SOLE_OFFSET is that face's
+# centre in the link, SOLE_BOX its length and width.
+FOOT_BOX = (0.21582, 0.081772, 0.075232)
 SOLE_OFFSET = (0.042485, 0.0, -0.032506)
-SOLE_BOX = (0.21582, 0.081772)
+SOLE_BOX = FOOT_BOX[:2]
 SOLE_FRAMES = ("left_sole_link", "right_sole_link")
 TOOL_FRAMES = [*GRASP_FRAMES, *SOLE_FRAMES, "stance"]  # the grasp frames, the soles, the stance: T1's five
 
@@ -147,6 +155,13 @@ REACH_SAMPLES = 100_000
 REFINE_STARTS = 8
 BASE_MARGIN = 0.01  # m
 ROLL_MARGIN = 0.1  # rad
+# The deepest squat (deepest_squat) starts from home at this many ankle pitch values, evenly across its soft range:
+# T1's scan for its deepest hip height (cutamp/tests/test_functional_stability.py,
+# test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles).
+SQUAT_STARTS = 13
+# A search's end counts only where its rule holds to this, radians and metres: far inside the 1e-6 to which the
+# assets test holds the soles on their home poses, and far above SLSQP's residue at its ends here (2e-13 at most).
+SQUAT_TOLERANCE = 1e-9
 # cuRobo's trajectory pacing, T1's values carried over (t1_29dof/build_planner_model.py says how they came about):
 # trajopt times each segment against them. They are not robot limits, and they are not checked on the T2: nothing
 # plans on it yet.
@@ -169,7 +184,10 @@ ROBOT_HEADER = HEADER + (
     "# why each pair of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it),\n"
     "# hand (two links of one hand), held (a held object and the hand holding it), or the hand-kept reason from\n"
     "# t2_spheres_source.yml. cutamp.pad_sweeps holds each hand's five touch pad origins, thumb first, in its tool\n"
-    "# frame, at even steps from the open clamp to the closed. cuRobo never reads the cutamp: block.\n")
+    "# frame, at even steps from the open clamp to the closed. cutamp.hip_point is midway between the hip pitch\n"
+    "# joints, in the pelvis (waist_yaw_link), which cutamp.hip_chain (the waist's joints: name, origin, axis)\n"
+    "# carries from the trunk; cutamp.hip_heights is its height over the soles at home and in the deepest\n"
+    "# flat-footed squat, to 0.1 mm. cuRobo never reads the cutamp: block.\n")
 
 
 def _floats(text: str) -> list:
@@ -363,6 +381,122 @@ def base_limits(reach: list) -> dict:
     return limits
 
 
+def hip_point(root: ET.Element) -> list:
+    """The hip point: the midpoint of the two hip pitch joints' origins, in HIP_LINK. Raises a ValueError when a hip
+    pitch joint hangs from another link."""
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    origins = []
+    for side in SIDES:
+        joint = joints[f"{side}_hip_pitch_joint"]
+        if joint.find("parent").get("link") != HIP_LINK:
+            raise ValueError(f"{side}_hip_pitch_joint hangs from {joint.find('parent').get('link')}, not {HIP_LINK}")
+        origins.append(np.array(_floats(joint.find("origin").get("xyz"))))
+    return [float(v) + 0.0 for v in (origins[0] + origins[1]) / 2]
+
+
+def hip_chain(root: ET.Element) -> list:
+    """``[[name, origin xyz, axis]]``: the waist's joints (WAIST_JOINTS) from the trunk to HIP_LINK, each turning about
+    its axis at its origin's offset. Raises a ValueError when one's origin is rotated, which that form cannot hold, or
+    when they do not run from the trunk to HIP_LINK."""
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    chain, link = [], "trunk"
+    for name in WAIST_JOINTS:
+        joint, origin = joints[name], joints[name].find("origin")
+        if joint.find("parent").get("link") != link:
+            raise ValueError(f"{name} hangs from {joint.find('parent').get('link')}, not {link}")
+        rpy = _floats(origin.get("rpy", "0 0 0"))
+        if any(rpy):
+            raise ValueError(f"{name}: its origin is rotated (rpy {rpy}); the hip chain holds offsets only")
+        chain.append([name, _floats(origin.get("xyz")), _floats(joint.find("axis").get("xyz"))])
+        link = joint.find("child").get("link")
+    if link != HIP_LINK:
+        raise ValueError(f"the waist's joints end at {link}, not {HIP_LINK}")
+    return chain
+
+
+def _sole_in_pelvis(joints: dict, side: str, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The position ``[3]`` and rotation ``[3, 3]`` of ``side``'s sole in the pelvis (HIP_LINK), at that leg's six
+    joints ``q`` (LEG_JOINTS' order)."""
+    pos, rot = _chain_pose(joints, tuple(f"{side}_{name}_joint" for name in LEG_JOINTS), np.atleast_2d(q))
+    return pos[0] + rot[0] @ np.array(SOLE_OFFSET), rot[0]
+
+
+def deepest_squat(root: ET.Element, pose: dict) -> dict:
+    """The leg joints, both sides, of the lowest the hip point (``hip_point``) gets with both soles flat on their home
+    poses, the knees at their upper soft limit and every other leg joint inside its soft range: T1's rule for its
+    deepest hip height (cutamp/robots/t1.py, HIP_HEIGHT_DEEPEST), with the pelvis held level and unturned (T1's
+    squat pitches its trunk forward 0.6 rad instead). ``pose`` is home by joint name (``home()``).
+
+    SLSQP lowers the hip point over the left sole by the left leg's other five joints, from home with the knee at its
+    upper soft limit and the ankle pitch at each of SQUAT_STARTS values evenly across its soft range (T1's scan),
+    holding the pelvis level and unturned over the sole and the left hip pitch joint at its home sideways offset from
+    it. The right leg takes the left's mirror image, so it stands on its home pose too. The lowest end that keeps the
+    rule (to SQUAT_TOLERANCE) wins. Raises a ValueError when no end keeps it, or when the mirrored right sole misses
+    its home pose."""
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    leg = [f"left_{name}_joint" for name in LEG_JOINTS]
+    lower, upper = np.array([soft_limits(joints[name]) for name in leg]).T
+    knee, ankle = LEG_JOINTS.index("knee_pitch"), LEG_JOINTS.index("ankle_pitch")
+    free = [k for k in range(len(leg)) if k != knee]
+    hip, hip_joint = np.array(hip_point(root)), np.array(_floats(joints[leg[0]].find("origin").get("xyz")))
+    at_home = np.array([pose[name] for name in leg])
+    sole, turn = _sole_in_pelvis(joints, "left", at_home)
+    sideways = (turn.T @ (hip_joint - sole))[1]
+
+    def height(x):
+        sole, turn = _sole_in_pelvis(joints, "left", np.insert(x, knee, upper[knee]))
+        return (turn.T @ (hip - sole))[2]
+
+    def rule(x):  # zero when the pelvis is level and unturned over the sole and the hip joint at home's sideways offset
+        sole, turn = _sole_in_pelvis(joints, "left", np.insert(x, knee, upper[knee]))
+        return np.r_[Rotation.from_matrix(turn).as_rotvec(), (turn.T @ (hip_joint - sole))[1] - sideways]
+
+    ends = []
+    for value in np.linspace(lower[ankle], upper[ankle], SQUAT_STARTS):
+        start = at_home.copy()
+        start[ankle] = value
+        # ftol far below the 0.1 mm the heights are rounded to; every start ends in under 20 iterations
+        end = minimize(height, start[free], method="SLSQP", bounds=list(zip(lower[free], upper[free])),
+                       constraints=[{"type": "eq", "fun": rule}], options={"ftol": 1e-12, "maxiter": 500})
+        inside = np.all((lower[free] <= end.x) & (end.x <= upper[free]))
+        if end.success and inside and np.abs(rule(end.x)).max() < SQUAT_TOLERANCE:
+            ends.append((float(end.fun), np.insert(end.x, knee, upper[knee])))
+    if not ends:
+        raise ValueError(f"no start of the deepest squat's {SQUAT_STARTS} keeps both soles flat on their home poses "
+                         f"with the knees at their upper soft limit")
+    left = min(ends, key=lambda end: end[0])[1]
+
+    def axis(name):
+        return np.array(_floats(joints[name].find("axis").get("xyz")))
+
+    # The mirror y -> -y keeps a turn about y and reverses one about x or z: the right joint's angle is the left's
+    # times minus its axis dotted with the left's axis mirrored.
+    right = np.array([-angle * axis(f"right_{name}_joint") @ (axis(f"left_{name}_joint") * [1.0, -1.0, 1.0])
+                      for name, angle in zip(LEG_JOINTS, left)])
+    # The right sole in the left sole's frame, through the pelvis: where it is at home.
+    gap = []
+    for q_left, q_right in ((at_home, np.array([pose[f"right_{name}_joint"] for name in LEG_JOINTS])), (left, right)):
+        sole_l, turn_l = _sole_in_pelvis(joints, "left", q_left)
+        sole_r, turn_r = _sole_in_pelvis(joints, "right", q_right)
+        gap.append(np.r_[turn_l.T @ (sole_r - sole_l), Rotation.from_matrix(turn_l.T @ turn_r).as_rotvec()])
+    if np.abs(gap[1] - gap[0]).max() > SQUAT_TOLERANCE:
+        raise ValueError(f"the deepest squat's mirrored right sole misses its home pose by {gap[1] - gap[0]}")
+    return {**{name: float(v) + 0.0 for name, v in zip(leg, left)},
+            **{f"right_{name}_joint": float(v) + 0.0 for name, v in zip(LEG_JOINTS, right)}}
+
+
+def hip_heights(root: ET.Element, pose: dict) -> tuple[float, float]:
+    """The hip point's height over the soles, metres, at home (``pose``) and in ``deepest_squat``, each rounded to
+    0.1 mm as T1's two constants are."""
+    joints = {j.get("name"): j for j in root.findall("joint")}
+    hip = np.array(hip_point(root))
+    heights = []
+    for q in (pose, {**pose, **deepest_squat(root, pose)}):
+        sole, turn = _sole_in_pelvis(joints, "left", np.array([q[f"left_{name}_joint"] for name in LEG_JOINTS]))
+        heights.append(round(float((turn.T @ (hip - sole))[2]), 4))
+    return tuple(heights)
+
+
 def mirror_correction(root: ET.Element) -> dict:
     """``{right link: C}``, ``C`` ``[3, 3]``: a point ``(x, y, z)`` of a left link's frame belongs at
     ``C @ (x, -y, z)`` in its right link's frame.
@@ -531,9 +665,10 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
 
 @functools.lru_cache(maxsize=None)
 def _stance() -> tuple:
-    """``home()``'s three values and ``base_limits`` of the two legs' reach, checked: a ValueError names a joint whose
-    home lies outside its soft range, or a base coordinate outside its limits. Worked out once a process: the reach
-    takes a few seconds, and none of it depends on the spheres (the sphere editor's save runs ``main`` each time)."""
+    """``home()``'s three values, the two legs' reach (``leg_reach``) and ``base_limits`` of it, checked, and
+    ``hip_heights``: a ValueError names a joint whose home lies outside its soft range, or a base coordinate outside
+    its limits. Worked out once a process: the reach takes a few seconds, and none of it depends on the spheres (the
+    sphere editor's save runs ``main`` each time)."""
     root = build_urdf()
     pose, mid_sole, sole_y = home(root)
     joints = {j.get("name"): j for j in root.findall("joint")}
@@ -542,11 +677,12 @@ def _stance() -> tuple:
             lower, upper = soft_limits(joints[name])
             if not lower <= value <= upper:
                 raise ValueError(f"{name}: its home, {value}, is outside its soft range [{lower:.4f}, {upper:.4f}]")
-    limits = base_limits([leg_reach(root, pose, side) for side in SIDES])
+    reach = [leg_reach(root, pose, side) for side in SIDES]
+    limits = base_limits(reach)
     for n, (lower, upper) in limits.items():
         if not lower <= pose[f"base_j_{n}"] <= upper:
             raise ValueError(f"base_j_{n}: its home, {pose[f'base_j_{n}']}, is outside the legs' reach [{lower}, {upper}]")
-    return pose, mid_sole, sole_y, limits
+    return pose, mid_sole, sole_y, reach, limits, hip_heights(root, pose)
 
 
 def _extra_links(mid_sole: list, limits: dict) -> dict:
@@ -619,7 +755,7 @@ def main(argv=None) -> None:
     source = yaml.safe_load(args.source.read_text()) or {}
     spheres = mirror_spheres(source.get("collision_spheres") or {}, root)
     skip = skip_list(root, spheres, source.get("self_collision_extra_ignore") or [])
-    pose, mid_sole, sole_y, limits = _stance()  # raises before anything is written
+    pose, mid_sole, sole_y, reach, limits, heights = _stance()  # raises before anything is written
 
     kinematics = _kinematics(spheres, skip, mid_sole, limits)
     half = {j.get("name"): (float(j.find("limit").get("upper")) - float(j.find("limit").get("lower"))) / 2
@@ -637,18 +773,30 @@ def main(argv=None) -> None:
     }
     config = {
         "robot_cfg": {"kinematics": kinematics},
-        "cutamp": {"joint_order": list(JOINT_ORDER), "home": [pose[j] for j in JOINT_ORDER], "sole_box": list(SOLE_BOX),
+        "cutamp": {"joint_order": list(JOINT_ORDER), "home": [pose[j] for j in JOINT_ORDER],
+                   "sole_frames": list(SOLE_FRAMES), "sole_box": list(SOLE_BOX), "foot_box": list(FOOT_BOX),
                    "sole_y": sole_y, "home_mid_sole": list(mid_sole), "tool_frames": dict(zip(SIDES, GRASP_FRAMES)),
+                   "hand_links": {s: [f"{s}_{n}" for n in HAND] for s in SIDES},
                    "finger_joints": {s: [f"{s}_{j}_joint" for j in FINGER_JOINTS] for s in SIDES},
                    "fingers_open": list(OPEN_CLAMP), "fingers_closed": list(CLOSED_CLAMP),
                    "pad_sweeps": {s: (np.round(pad_sweeps(root, s), 6) + 0.0).tolist() for s in SIDES},
+                   "head_joints": list(HEAD_JOINTS), "hip_point": hip_point(root), "hip_chain": hip_chain(root),
+                   "hip_heights": list(heights),
                    "skip_reasons": {f"{a}|{b}": reason for (a, b), reason in skip.items()}},
     }
+    # Each leg's x and y reach about its own home sole centre, written as T1's generator writes T1's
+    # (t1_29dof/build_planner_model.py, main), so that it moves with a sole to a new stance.
+    sole_base_xy = []
+    for one, lateral_offset in zip(reach, (sole_y, -sole_y)):
+        sole_xy = np.array([mid_sole[0], mid_sole[1] + lateral_offset])
+        sole_base_xy.append((np.array([one["x"], one["y"]]) - sole_xy[:, None]).round(9).tolist())
 
     ET.indent(root, space="  ")
     (out / PLANNER_URDF).write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n")
     (out / SPHERES_YML).write_text(HEADER + _dump({"collision_spheres": {**spheres, **{n: [] for n in MASS_ONLY}}}))
     (out / ROBOT_YML).write_text(ROBOT_HEADER + _dump(config))
+    reach_file = {"sole_base_xy": sole_base_xy, "base_margin": BASE_MARGIN}
+    (out / REACH_JSON).write_text(json.dumps(reach_file, indent=2) + "\n")
 
 
 if __name__ == "__main__":

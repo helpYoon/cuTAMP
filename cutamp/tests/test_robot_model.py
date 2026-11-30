@@ -1,8 +1,12 @@
 """The one model type both robots plan on (``cutamp.robots.model.RobotModel``), and each robot's facts in it."""
 
+import numpy as np
+import pytest
 import torch
 from curobo.config_io import load_yaml
 from curobo.types import DeviceCfg
+
+from cutamp.tests.test_t2_31dof_assets import BOOSTER, T2, _build_module, _robot_yaml
 
 CPU = DeviceCfg(device=torch.device("cpu"))
 
@@ -40,3 +44,35 @@ def test_t1s_tool_data_is_what_it_was():
         assert own.shape == (12, 4)
         assert torch.equal(tool_link_spheres(t1.REAL_LEGS, arm, CPU), own)
         assert torch.equal(t1.get_t1_gripper_spheres(arm, CPU), own)
+
+
+def test_t2_model_is_the_generators_block():
+    from cutamp.config import ROBOTS
+    from cutamp.robots import load_model, t1
+    m, block = load_model("t2"), _robot_yaml()["cutamp"]
+    assert ROBOTS == ("t1", "t2") and load_model("t1") is t1.REAL_LEGS
+    assert (m.robot, m.name, m.can_step) == ("t2", "t2_31dof", False) and load_model("t2") is m
+    assert (m.cfg_path, m.asset_root) == (T2 / "t2_31dof.yml", T2)
+    assert m.joint_names == tuple(block["joint_order"]) and len(m.home) == 35 and m.home == tuple(block["home"])
+    assert (m.base, m.left_arm, m.right_arm, m.body, m.legs) == (
+        slice(0, 6), slice(6, 13), slice(13, 20), slice(20, 35), slice(23, 35))
+    assert m.tool_frames == {"left": "left_grasp_link", "right": "right_grasp_link"}
+    assert m.fingers_open == (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
+    assert m.fingers_closed == (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
+    assert m.finger_joints == {s: tuple(block["finger_joints"][s]) for s in ("left", "right")}
+    assert m.home_lean == pytest.approx((-0.05, 0.0), abs=1e-12) and m.envelope.joint_ranges == {}
+    assert m.support.link == "stance"
+    assert m.sole_frames == tuple(block["sole_frames"]) == ("left_sole_link", "right_sole_link")
+    assert m.sole_box == (0.21582, 0.081772) and m.foot_box == (0.21582, 0.081772, 0.075232)
+    assert m.head_joints == ("aa_head_yaw_joint", "head_pitch_joint")
+    assert m.hand_links == m.hand_sphere_links and len(m.hand_links["right"]) == 13
+    assert m.hand_links["left"][:2] == ("left_wrist_roll_link", "left_base_link")
+    assert np.shape(m.pad_sweeps["right"]) == (5, _build_module().PAD_SWEEP_SAMPLES, 3)
+    assert np.array_equal(m.pad_sweeps["left"], block["pad_sweeps"]["left"])
+    assert m.hip_point == (0.0, 0.0, -0.090904) and [j[0] for j in m.hip_chain] == list(_build_module().WAIST_JOINTS)
+    assert m.hip_chain == tuple((name, tuple(xyz), tuple(axis)) for name, xyz, axis in block["hip_chain"])
+    assert m.hip_heights == tuple(block["hip_heights"])
+    assert m.sweep_volume == {s: T2 / f"sweep_volume_{s}.json" for s in ("left", "right")}  # one per hand
+    assert m.mesh_root == BOOSTER / "robots" / "T2" / "T2_31dof_Revo2Hand"
+    with pytest.raises(ValueError, match=r"'t3'.*\('t1', 't2'\)"):
+        load_model("t3")
