@@ -3,6 +3,7 @@
 import itertools
 
 import pytest
+import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
@@ -49,6 +50,7 @@ def first_plans(scene, count, tmp_path, monkeypatch):
 
     monkeypatch.setattr(search_module, "plan_search", record)
     cfg = TAMPConfiguration(enable_visualizer=False, experiment_root=str(tmp_path), max_loop_dur=None)
+    torch.manual_seed(1)  # the search draws its steps' landings by the run's seed; FIRST was recorded with seed 1
     with pytest.raises(_Recorded):
         alg.run_cutamp(load_env(resolve_env_path(scene)), cfg, CostReducer(default_constraint_to_mult),
                        ConstraintChecker(default_constraint_to_tol), experiment_id=f"search-{scene}")
