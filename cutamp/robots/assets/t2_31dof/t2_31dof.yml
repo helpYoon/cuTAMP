@@ -6,11 +6,11 @@
 # motor table); cuRobo applies velocity_scale twice, so read velocity limits from cuRobo, not from this file.
 # max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings, carried over from
 # T1: not robot limits, and not checked on the T2. The fingers are locked in the open clamp; each hand's tool
-# frame is its grasp link, fixed to the palm, and the held-object link is fixed to that. Every link that can hold
-# spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain; so is every other
-# link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says why each pair
-# of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it), hand (two
-# links of one hand), held (a held object and the hand holding it), or the hand-kept reason from
+# frame is its grasp link (in the URDF, fixed to the palm), and the held-object link is fixed to that. Every link
+# that can hold spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain; so is
+# every other link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says
+# why each pair of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it),
+# hand (two links of one hand), held (a held object and the hand holding it), or the hand-kept reason from
 # t2_spheres_source.yml. cuRobo never reads the cutamp: block.
 robot_cfg:
   kinematics:
@@ -109,22 +109,6 @@ robot_cfg:
         joint_name: right_sole_link_joint
         joint_type: FIXED
         fixed_transform: [0.042485, 0.0, -0.032506, 1.0, 0.0, 0.0, 0.0]
-        link_mass: 0.0
-      left_grasp_link:
-        parent_link_name: left_base_link
-        link_name: left_grasp_link
-        joint_name: left_grasp_link_joint
-        joint_type: FIXED
-        fixed_transform: [0.007779682852860376, -0.011732217233931561, 0.04900309953039132, 0.7393251385945492, 0.6189188059391327,
-          -0.17024158437647727, 0.2033608960592364]
-        link_mass: 0.0
-      right_grasp_link:
-        parent_link_name: right_base_link
-        link_name: right_grasp_link
-        joint_name: right_grasp_link_joint
-        joint_type: FIXED
-        fixed_transform: [0.007779682852860375, 0.011732217233931558, 0.049003099530391316, 0.7393251385945493, -0.6189188059391326,
-          -0.17024158437647727, -0.2033608960592364]
         link_mass: 0.0
       attached_object_left:
         parent_link_name: left_grasp_link
@@ -265,12 +249,12 @@ robot_cfg:
     cspace:
       joint_names: [base_j_x, base_j_y, base_j_z, base_j_pitch, base_j_roll, base_j_yaw, left_shoulder_pitch_joint, left_shoulder_roll_joint,
         left_elbow_pitch_joint, left_elbow_yaw_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, left_wrist_roll_joint,
-        waist_pitch_joint, waist_roll_joint, waist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint, right_elbow_pitch_joint,
-        right_elbow_yaw_joint, right_wrist_pitch_joint, right_wrist_yaw_joint, right_wrist_roll_joint, left_hip_pitch_joint,
+        right_shoulder_pitch_joint, right_shoulder_roll_joint, right_elbow_pitch_joint, right_elbow_yaw_joint, right_wrist_pitch_joint,
+        right_wrist_yaw_joint, right_wrist_roll_joint, waist_pitch_joint, waist_roll_joint, waist_yaw_joint, left_hip_pitch_joint,
         left_hip_roll_joint, left_hip_yaw_joint, left_knee_pitch_joint, left_ankle_pitch_joint, right_hip_pitch_joint, right_hip_roll_joint,
         right_hip_yaw_joint, right_knee_pitch_joint, right_ankle_pitch_joint, left_ankle_roll_joint, right_ankle_roll_joint]
       default_joint_position: [-0.03703199508986619, 0.0, 0.9746456652720863, -0.05, 0.0, 0.0, 0.2, -1.3, 0.0, -0.5, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 1.3, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0, 0.0, 0.23, -0.18,
+        0.0, 0.0, 0.2, 1.3, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0, 0.0, 0.23, -0.18,
         0.0, 0.0]
       cspace_distance_weight: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
         1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
@@ -279,21 +263,21 @@ robot_cfg:
       velocity_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
         1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
       position_limit_clip: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23649211364999978, 0.15184364490000002, 0.20594885169999988, 0.10515608744999994,
-        0.20594885169999988, 0.0713839664, 0.11431906604999997, 0.06544984695, 0.035779249700000015, 0.2408554368, 0.23649211364999978,
-        0.15184364490000002, 0.20594885169999988, 0.10515608744999994, 0.20594885169999988, 0.0713839664, 0.11431906604999997,
-        0.25830872929999993, 0.10559241975, 0.27576202179999987, 0.12915436464999996, 0.04886921904999997, 0.25830872929999993,
+        0.20594885169999988, 0.0713839664, 0.11431906604999997, 0.23649211364999978, 0.15184364490000002, 0.20594885169999988,
+        0.10515608744999994, 0.20594885169999988, 0.0713839664, 0.11431906604999997, 0.06544984695, 0.035779249700000015,
+        0.2408554368, 0.25830872929999993, 0.10559241975, 0.27576202179999987, 0.12915436464999996, 0.04886921904999997, 0.25830872929999993,
         0.10559241975, 0.27576202179999987, 0.12915436464999996, 0.04886921904999997, 0.03141592649999997, 0.03141592649999997]
       max_acceleration: 15.0
       max_jerk: 100.0
 cutamp:
   joint_order: [base_j_x, base_j_y, base_j_z, base_j_pitch, base_j_roll, base_j_yaw, left_shoulder_pitch_joint, left_shoulder_roll_joint,
-    left_elbow_pitch_joint, left_elbow_yaw_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, left_wrist_roll_joint, waist_pitch_joint,
-    waist_roll_joint, waist_yaw_joint, right_shoulder_pitch_joint, right_shoulder_roll_joint, right_elbow_pitch_joint, right_elbow_yaw_joint,
-    right_wrist_pitch_joint, right_wrist_yaw_joint, right_wrist_roll_joint, left_hip_pitch_joint, left_hip_roll_joint, left_hip_yaw_joint,
-    left_knee_pitch_joint, left_ankle_pitch_joint, right_hip_pitch_joint, right_hip_roll_joint, right_hip_yaw_joint, right_knee_pitch_joint,
-    right_ankle_pitch_joint, left_ankle_roll_joint, right_ankle_roll_joint]
-  home: [-0.03703199508986619, 0.0, 0.9746456652720863, -0.05, 0.0, 0.0, 0.2, -1.3, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-    0.2, 1.3, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0]
+    left_elbow_pitch_joint, left_elbow_yaw_joint, left_wrist_pitch_joint, left_wrist_yaw_joint, left_wrist_roll_joint, right_shoulder_pitch_joint,
+    right_shoulder_roll_joint, right_elbow_pitch_joint, right_elbow_yaw_joint, right_wrist_pitch_joint, right_wrist_yaw_joint,
+    right_wrist_roll_joint, waist_pitch_joint, waist_roll_joint, waist_yaw_joint, left_hip_pitch_joint, left_hip_roll_joint,
+    left_hip_yaw_joint, left_knee_pitch_joint, left_ankle_pitch_joint, right_hip_pitch_joint, right_hip_roll_joint, right_hip_yaw_joint,
+    right_knee_pitch_joint, right_ankle_pitch_joint, left_ankle_roll_joint, right_ankle_roll_joint]
+  home: [-0.03703199508986619, 0.0, 0.9746456652720863, -0.05, 0.0, 0.0, 0.2, -1.3, 0.0, -0.5, 0.0, 0.0, 0.0, 0.2, 1.3, 0.0,
+    0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0, 0.0, 0.23, -0.18, 0.0, 0.0]
   sole_box: [0.21582, 0.081772]
   sole_y: 0.09999697286266276
   home_mid_sole: [0.042485, 0.0, 0.0]

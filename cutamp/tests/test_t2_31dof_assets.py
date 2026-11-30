@@ -190,6 +190,20 @@ def test_planner_urdf_is_the_vendor_file_with_bfm_wm_ankles():
     assert joint.find("origin").attrib == {"xyz": "0 0 0", "rpy": "0 0 0"}
     planner.remove(world)
     planner.remove(joint)
+    root = build.build_urdf()
+    for side, frame in zip(build.SIDES, build.GRASP_FRAMES):   # each grasp frame: a massless link fixed to its palm
+        (link,) = [e for e in planner.findall("link") if e.get("name") == frame]
+        (fixed,) = [e for e in planner.findall("joint") if e.get("name") == f"{side}_grasp_joint"]
+        assert (link.attrib, len(link)) == ({"name": frame}, 0)  # no inertial, visual or collision
+        assert fixed.get("type") == "fixed" and fixed.find("child").get("link") == frame
+        assert fixed.find("parent").get("link") == f"{side}_base_link"
+        origin = fixed.find("origin")
+        pose = np.eye(4)
+        pose[:3, :3] = Rotation.from_euler("xyz", [float(v) for v in origin.get("rpy").split()]).as_matrix()
+        pose[:3, 3] = [float(v) for v in origin.get("xyz").split()]
+        np.testing.assert_allclose(pose, build.grasp_frame(root, side), atol=1e-12)
+        planner.remove(link)
+        planner.remove(fixed)
     for side in build.SIDES:
         limit = planner.find(f"joint[@name='{side}_ankle_pitch_joint']/limit")
         assert (float(limit.get("lower")), float(limit.get("upper"))) == (-0.645771823, 0.331612558)
@@ -315,8 +329,7 @@ def test_robot_file_lists():
     bodies = [n for n in kin["collision_link_names"] if n not in build.MASS_ONLY]
     assert bodies[-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last of the sphere-holding links
     extra = kin["extra_links"]
-    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *build.GRASP_FRAMES, *held,
-                           "stance"]
+    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *held, "stance"]
     assert all(link["link_mass"] == 0.0 for link in extra.values())
     base = [extra[f"base_link_{n}"] for n, _ in build.BASE]
     assert [link["joint_name"] for link in base] == build.BASE_JOINTS
@@ -327,13 +340,7 @@ def test_robot_file_lists():
     for side, frame in zip(build.SIDES, build.SOLE_FRAMES):
         assert extra[frame]["parent_link_name"] == f"{side}_ankle_roll_link" and extra[frame]["joint_type"] == "FIXED"
         assert extra[frame]["fixed_transform"] == [0.042485, 0.0, -0.032506, 1.0, 0.0, 0.0, 0.0]
-    root = build.build_urdf()
-    for side, frame, obj in zip(build.SIDES, build.GRASP_FRAMES, held):   # the palm, its grasp frame, what it holds
-        assert extra[frame]["parent_link_name"] == f"{side}_base_link" and extra[frame]["joint_type"] == "FIXED"
-        x, y, z, w, *v = extra[frame]["fixed_transform"]
-        pose = np.eye(4)
-        pose[:3, :3], pose[:3, 3] = Rotation.from_quat([*v, w]).as_matrix(), [x, y, z]
-        np.testing.assert_allclose(pose, build.grasp_frame(root, side), atol=1e-12)
+    for frame, obj in zip(build.GRASP_FRAMES, held):   # each held object rides its grasp frame (a URDF link)
         assert extra[obj]["parent_link_name"] == frame and extra[obj]["joint_type"] == "FIXED"
         assert extra[obj]["fixed_transform"] == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
     block = cfg["cutamp"]
@@ -962,6 +969,9 @@ def test_joint_order_is_curobos():
     assert names == build.JOINT_ORDER == cfg["robot_cfg"]["kinematics"]["cspace"]["joint_names"]
     assert names == cfg["cutamp"]["joint_order"] and names[:6] == build.BASE_JOINTS and len(names) == 35
     assert sorted(names[6:]) == sorted(j for j in _body_joints() if j not in build.LOCK_JOINTS)
+    # T1's layout: the two arms together (6-20), then the waist and legs as one block (20-35)
+    assert names[6:20] == [f"{s}_{n}_joint" for s in build.SIDES for n in build.ARM_JOINTS]
+    assert names[20:23] == list(build.WAIST_JOINTS)
 
 
 @needs_cuda

@@ -1974,4 +1974,16 @@
     <parent link="trunk" />
     <child link="waist_booster_stereo_rgb_link" />
   </joint>
+  <link name="left_grasp_link" />
+  <joint name="left_grasp_joint" type="fixed">
+    <origin xyz="0.007779682852860376 -0.011732217233931561 0.04900309953039132" rpy="1.3657628723678994 -0.5275934973303187 0.1043164148833885" />
+    <parent link="left_base_link" />
+    <child link="left_grasp_link" />
+  </joint>
+  <link name="right_grasp_link" />
+  <joint name="right_grasp_joint" type="fixed">
+    <origin xyz="0.007779682852860375 0.011732217233931558 0.049003099530391316" rpy="-1.365762872367899 -0.5275934973303187 -0.1043164148833885" />
+    <parent link="right_base_link" />
+    <child link="right_grasp_link" />
+  </joint>
 </robot>
