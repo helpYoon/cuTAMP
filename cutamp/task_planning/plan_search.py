@@ -43,10 +43,11 @@ class RankedPlan:
 
 
 def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
-    """Ranked plans, best first, from the feet ``incoming``, over ``operators`` and the step operators, with
-    ``options`` (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's
-    ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the foot orders already
-    yielded with it."""
+    """Ranked plans, best first (fewest steps, then a map answer for every target, then the nearer picking
+    hands, then the most surviving landing paths), from the feet ``incoming``, over ``operators`` and the step
+    operators, with ``options`` (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances
+    drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the
+    foot orders already yielded with it."""
     task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()

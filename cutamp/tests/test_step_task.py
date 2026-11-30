@@ -1,7 +1,7 @@
 """The plan search's task: steps as actions, reach as the precondition of a pick or a place."""
 
 from itertools import islice
-from math import cos, dist, sin
+from math import cos, dist, inf, sin
 from types import SimpleNamespace
 
 import pytest
@@ -246,3 +246,23 @@ def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):
     assert seen == []  # the first gap's steps start from the standing feet
     follow(task, held, "RightStep", "LeftMoveHolding")  # expanding the step builds its set
     assert seen == [1]  # the one pair coming into the second gap
+
+
+def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypatch):
+    wide = torch.tensor([(0.24, 0.20, 0.0), (0.24, 0.30, 0.0)], dtype=torch.float64)  # the second lands 0.10 m out
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (wide, torch.zeros(2, dtype=torch.float64)))
+    first, second = islice(astar(make(block=(0.42, -0.03, 0.55))), 2)
+    # A right step puts the stance frame at y 0 or -0.05, both in reach; a left step at y 0 or +0.05, one in reach.
+    assert first.foot_orders() == ("R", "none") and first.reach_counts() == (2, 2)
+    assert second.foot_orders() == ("L", "none") and second.reach_counts() == (1, 1)
+    assert first.g == second.g and first.approach == second.approach  # they tie on everything before the margin
+    arms = [{op.operator.metadata.arm for op in node.extract_solution() if op.operator.metadata.is_actionable}
+            for node in (first, second)]
+    assert arms == [{"right"}, {"right"}]
+
+
+def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
+    task = make()
+    plan = next(astar(task))
+    assert plan.after == (False, plan.approach, -1)  # it ends on one stance, the standing pair
+    assert task.initial_node.after == (False, 0.0, -inf)

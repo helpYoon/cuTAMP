@@ -13,7 +13,7 @@ FIRST = {
     "cylinder_t1": ("none", "none"),
     "shelf_t1": ("none", "none"),
     "two_steps_floor_transfer": ("LR", "L"),
-    "two_steps_right_transfer": ("LR", "L"),
+    "two_steps_right_transfer": ("RL", "R"),
 }
 
 
