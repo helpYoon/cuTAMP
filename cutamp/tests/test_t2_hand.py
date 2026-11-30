@@ -3,6 +3,7 @@ hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, wri
 whose grasps are kept only where closing brings the thumb's pad and a finger's onto the object (``pads_touch``)."""
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -10,14 +11,28 @@ import pytest
 import torch
 import trimesh
 import yaml
+from curobo.scene import Cuboid
 
 import cutamp
+import cutamp.sampling.grasps as g
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
+from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
 from cutamp.tests.test_t2_31dof_assets import T2, _build_module, _module, _robot_yaml, _tools_module, needs_meshes
+from cutamp.utils.common import grasp_7dof_to_mat4x4
+from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 T1_SWEEP = Path(cutamp.__file__).parent / "robots/assets/t1_description/graspgenx/sweep_volume.json"
 SIDES = ("left", "right")
+DEVICE = torch.device("cuda", 0)
+MAX_GRASPS = 128  # the planner's default particle count (TAMPConfiguration.num_particles): one grasp per particle
+# GraspGenX's grasps for a 50 mm block (_block) at MAX_GRASPS, each hand sampled with its own description, as
+# measured: how many GraspGenX gives, how many of those drop_grasps keeps (the hand's spheres clear of the block and
+# above its bottom face), and how many of those pads_touch keeps (the thumb's pad and a finger's close onto it).
+BLOCK_GRASPS = {
+    "left": {"given": 128, "spheres": 21, "thumb": 18},
+    "right": {"given": 128, "spheres": 21, "thumb": 17},
+}
 # Each hand's open box as measured (write_sweep_volume.py), metres: extents and offset in its own G. The probes:
 # X from the thumb pad's face to the index pad's, the nearest finger; Y across the outer edges of the pinky and index
 # pads; Z from the pinky pad's low edge to the middle pad's high one. In mm, left: X -37.21 to 33.17, Y -33.16 to
@@ -28,7 +43,7 @@ OPEN_BOX = {
 }
 
 
-def _sweep(side: str) -> dict:
+def _sweep(side: str = "left") -> dict:
     return json.loads((T2 / f"sweep_volume_{side}.json").read_text())
 
 
@@ -186,3 +201,56 @@ def test_thumb_and_index_hold():
     mirrored = between * [1.0, 1.0, -1.0]   # the right tool frame is the left's mirror, its across-fingers axis reversed
     assert _reaching(right, mirrored, 0.03) == [True, True, True, False, False]
     assert _touch("right", *_grasp_with_block_at(mirrored, 0.03)) == [True]
+
+
+# ---- GraspGenX's grasps for the clamp ------------------------------------------------------------------------------
+
+
+def _block() -> Cuboid:
+    """A 50 mm cube at the unit pose: blocks_t1's block shape."""
+    return Cuboid(name="block", pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dims=[0.05, 0.05, 0.05])
+
+
+@needs_cuda
+@needs_graspgenx
+def test_graspgenx_gives_t2_grasps_for_a_50mm_block(monkeypatch):
+    sets = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep())
+    grasps, scores = sets["block"]
+    assert grasps.shape == (MAX_GRASPS, 7) and ((grasps[:, 3:].norm(dim=-1) - 1).abs() <= 1e-6).all()
+    assert ((scores >= 0) & (scores <= 1)).all()
+    monkeypatch.setattr(g, "_SETS", {})
+    assert_bitwise(g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep())["block"],
+                   sets["block"], "the T2's grasps, made again", raw=True)
+
+
+@needs_cuda
+@needs_graspgenx
+def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):          # Review Focus 5
+    monkeypatch.setattr(g, "_SETS", {})  # every set below is made in this test, whatever ran before
+    t1 = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS)["block"]       # today's call: T1's gripper
+    server, loads = sys.modules["graspgenx.grasp_server"], []
+    load = server.load_grasp_gen_model
+    monkeypatch.setattr(server, "load_grasp_gen_model", lambda cfg: loads.append(1) or load(cfg))
+    left = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep("left"))["block"]
+    right = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep("right"))["block"]
+    assert g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS)["block"] is t1 and loads == []
+    assert not torch.equal(left.grasps, t1.grasps) and not torch.equal(right.grasps, left.grasps)
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.parametrize("side", SIDES)
+def test_some_t2_grasps_survive_the_drops_and_the_thumb_rule(side):
+    """On the CPU, as ``TAMPWorld.grasp_candidates`` drops grasps: the hand's spheres, the block's 50 surface spheres
+    and its bottom face; then the thumb rule with the hand's own pad sweeps."""
+    block = _block()
+    mesh = block.get_trimesh_mesh()  # the unit pose: the object frame
+    grasps = g.grasp_sets([block], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep(side))["block"].grasps.cpu()
+    obj_from_G = grasp_7dof_to_mat4x4(grasps)
+    spheres = sample_greedy_surface_spheres(block, n_spheres=50, sphere_radius=0.005).cpu()  # TAMPWorld's
+    keep = g.drop_grasps(obj_from_G, hand_spheres_cpu(side), spheres, float(mesh.bounds[0, 2]))
+    held = _touch(side, obj_from_G[keep], mesh)
+    counts = {"given": len(grasps), "spheres": int(keep.sum()), "thumb": sum(held)}
+    print(f"\n{side} hand, 50 mm block: {counts}")
+    assert counts == BLOCK_GRASPS[side]
+    assert counts["thumb"] > 0
