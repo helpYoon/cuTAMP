@@ -1,5 +1,6 @@
 """The T2's Revo2 hand as cuTAMP grasps with it: a whole-hand clamp, described to GraspGenX by two boxes in each
-hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, written by ``write_sweep_volume.py``)."""
+hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, written by ``write_sweep_volume.py``),
+whose grasps are kept only where closing brings the thumb's pad and a finger's onto the object (``pads_touch``)."""
 
 import json
 from pathlib import Path
@@ -7,9 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import trimesh
 import yaml
 
 import cutamp
+from cutamp.sampling.grasps import pads_touch
+from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.test_t2_31dof_assets import T2, _build_module, _module, _robot_yaml, _tools_module, needs_meshes
 
 T1_SWEEP = Path(cutamp.__file__).parent / "robots/assets/t1_description/graspgenx/sweep_volume.json"
@@ -109,3 +113,76 @@ def test_open_clamp_spheres_leave_the_box_free(side):
     assert len(spheres) == 26
     depth = _depth_in_box(in_g, sv["extents_open"], sv["offset_open"])
     assert depth.max() <= tools.PAD_LIMIT, depth.max()
+
+
+# ---- The thumb must touch ------------------------------------------------------------------------------------------
+
+
+def _pad_sweeps(side: str) -> np.ndarray:
+    """``[5, S, 3]``: ``side``'s pad sweeps as the robot file stores them (``cutamp.pad_sweeps``), in its tool frame."""
+    return np.array(_robot_yaml()["cutamp"]["pad_sweeps"][side])
+
+
+def _touch(side: str, obj_from_G: torch.Tensor, mesh: trimesh.Trimesh) -> list:
+    """``pads_touch`` with ``side``'s stored sweeps and its G_from_tool (the inverse of its ``base_from_G``)."""
+    g_from_tool = torch.from_numpy(np.linalg.inv(np.array(_sweep(side)["base_from_G"], dtype=float)))
+    return pads_touch(obj_from_G, torch.from_numpy(_pad_sweeps(side)), mesh, g_from_tool).tolist()
+
+
+def _grasp_with_block_at(point, size):
+    """``(obj_from_G [1, 4, 4], mesh)``: a cube of side ``size`` whose centre is at ``point`` of the left tool frame,
+    its faces square to that frame's axes; the mesh is the cube at the unit pose, centred on the object frame. G sits
+    alike in both hands' tool frames (``base_from_G``), so the same grasp puts the cube at ``point`` of the right's."""
+    tool_from_obj = np.eye(4)
+    tool_from_obj[:3, 3] = point
+    obj_from_G = np.linalg.inv(tool_from_obj) @ np.array(_sweep("left")["base_from_G"], dtype=float)
+    return torch.from_numpy(obj_from_G)[None], trimesh.creation.box(extents=(size,) * 3)
+
+
+def _reaching(sweeps: np.ndarray, point, size: float) -> list:
+    """The premise, in plain numpy: for each pad (thumb, index, middle, ring, little), whether some sample of its sweep
+    (``sweeps`` ``[5, S, 3]``, tool frame) lies within UNIT_M of the surface of the cube of side ``size`` centred at
+    ``point``, square to the tool frame."""
+    points = sweeps.reshape(-1, 3)
+    distance = np.abs(_depth_in_box(np.column_stack([points, np.zeros(len(points))]), [size] * 3, point))
+    return (distance.reshape(sweeps.shape[:2]) <= UNIT_M).any(axis=1).tolist()
+
+
+def test_a_clamp_around_the_block_is_kept():
+    sweeps = _pad_sweeps("left")
+    gap_middle = (sweeps[0, 0] + sweeps[1:, 0].mean(0)) / 2      # the middle of the open clamp's gap
+    assert _reaching(sweeps, gap_middle, 0.05) == [True] * 5
+    assert _touch("left", *_grasp_with_block_at(gap_middle, 0.05)) == [True]
+
+
+def test_ring_and_little_fingers_alone_do_not_hold():              # Review Focus 3
+    sweeps = _pad_sweeps("left")
+    # between the ring and little pads where their sweeps start, at the open clamp: those two pads start inside the
+    # cube and close out through its face; the thumb's sweep keeps 17 mm from it and the middle's 8.8 mm, more than
+    # UNIT_M
+    between = sweeps[3:, 0].mean(0)
+    assert _reaching(sweeps, between, 0.03) == [False, False, False, True, True]
+    assert _touch("left", *_grasp_with_block_at(between, 0.03)) == [False]
+
+
+def test_the_thumb_alone_does_not_hold():
+    sweeps = _pad_sweeps("left")
+    on_thumb = sweeps[0, len(sweeps[0]) // 2]                   # the thumb's pad halfway through its sweep
+    far = on_thumb + [0.3, 0.0, 0.0]                            # 0.3 m further along the approach
+    assert _reaching(sweeps, on_thumb, 0.02) == [True, False, False, False, False]
+    assert _reaching(sweeps, far, 0.02) == [False] * 5
+    (on, mesh), (away, _) = _grasp_with_block_at(on_thumb, 0.02), _grasp_with_block_at(far, 0.02)
+    assert _touch("left", torch.cat([on, away]), mesh) == [False, False]
+
+
+def test_thumb_and_index_hold():
+    left, right = _pad_sweeps("left"), _pad_sweeps("right")
+    between = (left[0, 0] + left[1, 0]) / 2                     # between the thumb and index pads, the clamp open
+    # the middle finger's pad, which lies between those two across the hand, reaches the cube too; the ring and little
+    # pads stay clear of it
+    assert _reaching(left, between, 0.03) == [True, True, True, False, False]
+    (grasp, mesh), (away, _) = _grasp_with_block_at(between, 0.03), _grasp_with_block_at(between + [0.3, 0, 0], 0.03)
+    assert _touch("left", torch.cat([grasp, away]), mesh) == [True, False]   # each grasp judged on its own
+    mirrored = between * [1.0, 1.0, -1.0]   # the right tool frame is the left's mirror, its across-fingers axis reversed
+    assert _reaching(right, mirrored, 0.03) == [True, True, True, False, False]
+    assert _touch("right", *_grasp_with_block_at(mirrored, 0.03)) == [True]

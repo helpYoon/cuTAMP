@@ -22,6 +22,7 @@ import yourdfpy
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 
+from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.conftest import needs_cuda
 
 T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
@@ -426,6 +427,28 @@ def test_grasp_origin_is_where_the_approach_leaves_the_palm():
     hits, _, _ = tools.link_mesh("left_base_link").ray.intersects_location([middle], [-approach])
     assert len(hits)
     assert abs(np.linalg.norm(hits - middle, axis=1).min() - build.GRASP_ORIGIN_DEPTH) < 5e-5
+
+
+def test_pad_sweeps_run_from_the_open_clamp_to_the_closed():
+    build, fewer = _build_module(), _build_module()
+    fewer.PAD_SWEEP_SAMPLES -= 1
+    root = build.build_urdf()
+
+    def widest_step(sweeps):
+        return np.linalg.norm(np.diff(sweeps, axis=1), axis=-1).max()
+
+    for side in build.SIDES:
+        sweeps = np.array(_robot_yaml()["cutamp"]["pad_sweeps"][side])
+        assert sweeps.shape == (5, build.PAD_SWEEP_SAMPLES, 3)
+        np.testing.assert_allclose(sweeps, build.pad_sweeps(root, side), atol=1e-6)
+        tool = build.grasp_frame(root, side)
+        # each sample: the pads' origins in the tool frame at an even step of the clamp, the first at OPEN_CLAMP and
+        # the last at CLOSED_CLAMP (np.linspace puts both ends exactly)
+        for k, shape in enumerate(np.linspace(build.OPEN_CLAMP, build.CLOSED_CLAMP, build.PAD_SWEEP_SAMPLES)):
+            want = (build.pad_points(root, side, tuple(shape)) - tool[:3, 3]) @ tool[:3, :3]
+            np.testing.assert_allclose(sweeps[:, k], want, atol=1e-6)
+        assert widest_step(sweeps) <= UNIT_M                              # no gap wider than the tolerance
+        assert widest_step(fewer.pad_sweeps(root, side)) > UNIT_M         # with the fewest samples that keep to it
 
 
 @needs_cuda

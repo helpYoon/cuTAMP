@@ -11,8 +11,9 @@ Writes into ``--out`` (default: this folder), byte for byte the same each run, o
   URDF has them; the head locked at 0 and each hand in the open clamp (``OPEN_CLAMP``); each hand's grasp link as
   its tool frame, which cuTAMP approaches and closes along; a sole frame under each foot and a stance frame
   between them; Booster's prepare pose as home, both soles flat on z = 0; and a ``cutamp:`` block (joint order, home,
-  sole box, sole spacing, home mid-sole, the tool frames, the finger joints and their open and closed shapes, and why
-  each link pair is skipped in self-collision) that cuRobo never reads.
+  sole box, sole spacing, home mid-sole, the tool frames, the finger joints and their open and closed shapes, each
+  touch pad's sweep as the hand closes (``pad_sweeps``), and why each link pair is skipped in self-collision) that
+  cuRobo never reads.
 
 Run with cuTAMP's python: ``python build_planner_model.py [--out DIR] [--source FILE]``. It takes a few seconds,
 nearly all of them the legs' reach.
@@ -89,6 +90,11 @@ GRASP_ORIGIN_DEPTH = 0.0624
 # from the thumb toward the fingers along +y. Each hand has its own GraspGenX description (write_sweep_volume.py): the
 # left hand's does not fit the right hand in both boxes, being off by up to 6 mm across the fingers half-open.
 GRASP_FRAMES = ("left_grasp_link", "right_grasp_link")
+# The shapes each pad's sweep is sampled at, evenly from OPEN_CLAMP to CLOSED_CLAMP (pad_sweeps): the fewest that keep
+# consecutive pad positions at most UNIT_M (cutamp.stepping.stance, 5 mm, the planner's position tolerance) apart, on
+# both hands, so a pad that closes through an object's surface has a sample within it. At 13 the widest step is the
+# thumb pad's, 4.85 mm; at 12 it is 5.29 mm. test_pad_sweeps_run_from_the_open_clamp_to_the_closed holds the rule.
+PAD_SWEEP_SAMPLES = 13
 
 # The floating base: six massless single-axis joints from world to the trunk, x, y, z, then YXZ Euler: pitch about the
 # world's y, roll, then yaw about the trunk's z. T1's chain, names and order (cuTAMP's floor-force code assumes it).
@@ -162,7 +168,8 @@ ROBOT_HEADER = HEADER + (
     "# every other link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says\n"
     "# why each pair of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it),\n"
     "# hand (two links of one hand), held (a held object and the hand holding it), or the hand-kept reason from\n"
-    "# t2_spheres_source.yml. cuRobo never reads the cutamp: block.\n")
+    "# t2_spheres_source.yml. cutamp.pad_sweeps holds each hand's five touch pad origins, thumb first, in its tool\n"
+    "# frame, at even steps from the open clamp to the closed. cuRobo never reads the cutamp: block.\n")
 
 
 def _floats(text: str) -> list:
@@ -434,6 +441,16 @@ def grasp_frame(root: ET.Element, side: str) -> np.ndarray:
     return g @ np.linalg.inv(np.array(BASE_FROM_G, dtype=float))
 
 
+def pad_sweeps(root: ET.Element, side: str) -> np.ndarray:
+    """``[5, PAD_SWEEP_SAMPLES, 3]``: each of ``side``'s touch pad origins (FINGERS' order, thumb first) as the hand
+    closes, in its tool frame (``grasp_frame``), at PAD_SWEEP_SAMPLES shapes evenly from OPEN_CLAMP to CLOSED_CLAMP,
+    each driving joint linearly, from that hand's own joints (``pad_points``)."""
+    tool = grasp_frame(root, side)
+    shapes = np.linspace(OPEN_CLAMP, CLOSED_CLAMP, PAD_SWEEP_SAMPLES)
+    pads = np.stack([pad_points(root, side, tuple(shape)) for shape in shapes], axis=1)  # [5, S, 3], the palm's frame
+    return (pads - tool[:3, 3]) @ tool[:3, :3]
+
+
 def mirror_spheres(source: dict, root: ET.Element) -> dict:
     """``{link: [{"center": [x, y, z], "radius": r}]}`` for every link of LINKS, in that order, from the hand-kept
     ``source`` of midline and left links: each right link holds its left link's spheres under ``mirror_correction``.
@@ -624,6 +641,7 @@ def main(argv=None) -> None:
                    "sole_y": sole_y, "home_mid_sole": list(mid_sole), "tool_frames": dict(zip(SIDES, GRASP_FRAMES)),
                    "finger_joints": {s: [f"{s}_{j}_joint" for j in FINGER_JOINTS] for s in SIDES},
                    "fingers_open": list(OPEN_CLAMP), "fingers_closed": list(CLOSED_CLAMP),
+                   "pad_sweeps": {s: (np.round(pad_sweeps(root, s), 6) + 0.0).tolist() for s in SIDES},
                    "skip_reasons": {f"{a}|{b}": reason for (a, b), reason in skip.items()}},
     }
 

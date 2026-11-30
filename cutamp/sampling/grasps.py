@@ -30,6 +30,7 @@ from curobo.types import DeviceCfg
 
 from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_volume
+from cutamp.stepping.stance import UNIT_M
 from cutamp.utils.common import mat4x4_to_grasp_7dof, strict_fp32, transform_spheres
 
 if TYPE_CHECKING:
@@ -58,6 +59,32 @@ def drop_grasps(
     below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
     touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0
     return ~(below | touching)
+
+
+def pads_touch(
+    obj_from_G: torch.Tensor, pad_sweeps: torch.Tensor, mesh: trimesh.Trimesh, G_from_tool: torch.Tensor,
+    tol: float = UNIT_M,
+) -> torch.Tensor:
+    """``[K]`` bool on ``obj_from_G``'s device, True where closing the hand at the grasp ``obj_from_G`` ``[K, 4, 4]``
+    (G in the object frame) brings the thumb's pad and at least one finger's pad onto the object: some sample of the
+    thumb's sweep, and some sample of one finger's, placed at the grasp (``obj_from_G @ G_from_tool``), lies within
+    ``tol`` of ``mesh``'s surface. A whole-hand clamp holds an object only against its thumb: one caught under the
+    ring and little fingers alone has nothing behind it, and GraspGenX, told only the clamp's boxes, cannot know that.
+
+    ``pad_sweeps`` ``[5, S, 3]``: each touch pad's origin, thumb first, at S shapes from the open clamp to the closed,
+    in the tool frame (the robot file's ``cutamp.pad_sweeps``). ``G_from_tool`` ``[4, 4]``: the tool frame in G.
+    ``mesh``: the object's at the unit pose, so in the object frame. ``tol``: the position tolerance the planner holds
+    a hand pose to; the sweeps' samples lie no further apart than it, so a pad that closes through the surface has a
+    sample within it.
+    """
+    if not len(obj_from_G):  # trimesh's closest_point refuses an empty query
+        return torch.zeros(0, dtype=torch.bool, device=obj_from_G.device)
+    obj_from_tool = obj_from_G.detach().double().cpu().numpy() @ G_from_tool.detach().double().cpu().numpy()
+    sweeps = pad_sweeps.detach().double().cpu().numpy()
+    points = np.einsum("kij,psj->kpsi", obj_from_tool[:, :3, :3], sweeps) + obj_from_tool[:, None, None, :3, 3]
+    _, distance, _ = trimesh.proximity.closest_point(mesh, points.reshape(-1, 3))
+    on = (distance.reshape(points.shape[:3]) <= tol).any(-1)  # [K, 5]: which pads close onto the object
+    return torch.from_numpy(on[:, 0] & on[:, 1:].any(-1)).to(obj_from_G.device)
 
 
 # ---- GraspGenX's grasps, made in-process for the objects a skeleton picks -----------------------------------------
