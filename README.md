@@ -1,6 +1,8 @@
 # cuTAMP with Booster T1
 
-cuTAMP plans on one model, the real-legs T1: bfm_wm's T1 on its home stance.
+cuTAMP plans on two robots, chosen with `--robot`: the real-legs T1 (`t1`, the
+default), bfm_wm's T1 on its home stance, and the Booster T2 (`t2`), which
+plans standing only ([Booster T2](#booster-t2-standing-only)).
 The simplified 21-DOF model and the paper's ablation reproduce from branch
 `ablation-baseline` (cuTAMP f29516b with fork f4e4ff2), and the G1-era code
 from tag `paper-g1-comfix`. Both need the cuRobo fork helpYoon/curobo (with
@@ -253,8 +255,12 @@ shared `TAMPWorld`.
 ## T1 Single-Planner Architecture (cuRobo v0.9.0)
 
 cuTAMP plans for the T1 humanoid through a **single MotionPlanner** on one
-planning model, `REAL_LEGS` (`T1Model` in `robots/t1.py`): bfm_wm's T1
+planning model, `REAL_LEGS` (a `RobotModel`, the type in `robots/model.py`,
+built in `robots/t1.py`): bfm_wm's T1
 (`assets/t1_29dof/`) on a six-joint floating base, built from `t1_29dof.yml`.
+The T2 plans through the same code on its own `RobotModel` (`robots/t2.py`):
+35 joints, the same six base joints, two 7-joint arms, a 3-joint waist and
+12 leg joints.
 Its cspace, in cuRobo's order (`t1_29dof.yml`'s `joint_order`), is:
 
 ```
@@ -324,6 +330,18 @@ provenance.
   `route_a_start.yml`, route A's envelope: the joint ranges the planner
   enforces (the Waist's, and the ankle pitches' up to home, so no plan pitches
   a shin back past the home stance).
+- **[`assets/t2_31dof/`](cutamp/robots/assets/t2_31dof/)** — the T2's
+  planning model: a pinned copy of Booster's T2 with Revo2 hands
+  (`urdf/T2_31dof_Revo2Hand.urdf` and the licence; `PROVENANCE.yml` gives
+  each file's source and sha1, and those of the meshes left in
+  booster_assets). `build_planner_model.py` derives from it, byte for byte
+  each run, `t2_planner.urdf` (the vendor URDF with bfm_wm's ankle pitch
+  range, a `world` link and a grasp link fixed to each palm, the T2's tool
+  frames), `t2_31dof.yml` (the cuRobo robot config, with the `cutamp:` block
+  `robots/t2.py` reads), `t2_31dof_spheres.yml` and `sole_base_reach.json`
+  (each leg's reach about its home sole). `write_sweep_volume.py` writes `sweep_volume_left.json` and
+  `sweep_volume_right.json`, each hand as GraspGenX takes it (two boxes in its
+  gripper frame and a fingertip depth), from that hand's touch pad meshes.
 
 - [`__init__.py`](cutamp/robots/__init__.py) — `RobotContainer` and its
   factory `load_t1_container(model)`. The container's tool frames are the two
@@ -332,6 +350,16 @@ provenance.
 
 - [`envelope.py`](cutamp/robots/envelope.py) — `Envelope` and
   `load_envelope`, the envelope a policy is trained on.
+
+- [`model.py`](cutamp/robots/model.py) — `RobotModel`, the planning model
+  type both robots plan on, and what is read from a model alone: a conf's
+  trunk pose and hip height (`trunk_pose_from_q`, `hip_height`), each hand's
+  tool transform (`tool_from_ee`) and its tool link's spheres
+  (`tool_link_spheres`).
+
+- [`t2.py`](cutamp/robots/t2.py) — `load_t2()`, the T2's `RobotModel`, read
+  from the `cutamp:` block of `t2_31dof.yml`: it cannot step (`can_step`
+  False) and no envelope cuts its limits.
 
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
   - `T1Model`, the planning model as data, and its one instance `REAL_LEGS`:
@@ -458,9 +486,9 @@ provenance.
   `LeftPick`, `LeftPlace`, `LeftRetractHolding`, `LeftRetractFree` and their
   `Right…` twins.
 
-- [`config.py`](cutamp/config.py) — `TAMPConfiguration` (only T1 supported).
-  Notable defaults: `num_particles` 128; the IK projection every
-  `reik_interval=5` steps; `cuda_graphs=True`;
+- [`config.py`](cutamp/config.py) — `TAMPConfiguration`; its `robot` is one of
+  `ROBOTS`, `t1` (the default) or `t2`. Notable defaults: `num_particles`
+  128; the IK projection every `reik_interval=5` steps; `cuda_graphs=True`;
   `early_stop_patience=50`; `motion_plan_max_retries=10`.
 
 - [`algorithm.py`](cutamp/algorithm.py) — `setup_cutamp` + `run_cutamp`
@@ -562,7 +590,8 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
 ### 📁 [`cutamp/scripts/`](cutamp/scripts/)
 
 - [`run_cutamp.py`](cutamp/scripts/run_cutamp.py) — main entry point
-  (installed as `cutamp-demo`), T1 only. `--env` picks the scene, a shipped
+  (installed as `cutamp-demo`). `--robot` picks the robot, `t1` (the default)
+  or `t2`; `--env` picks the scene, a shipped
   name (`blocks_t1`, the default, `shelf_t1`, `cylinder_t1`, `cup_t1`,
   `two_steps_floor_transfer`, `two_steps_right_transfer`) or an
   env file's path; `--surface_height` raises its movables and surfaces onto a
@@ -635,7 +664,8 @@ strict order once returned a posture folded 117° backward because it was
 successful skeleton. If optimization or motion planning fails, the plan search
 supplies the next skeleton; when it runs out, the planner reports failure. Use
 `--max_duration` to bound this search.
-A connected prediction carries the status `model_predicted_motion`.
+A connected prediction carries the status `model_predicted_motion`; on the T2,
+which cannot step, a connected motion carries `standing_motion`.
 
 The `two_steps_floor_transfer` demo starts the learned-step planner from a
 synthetic standing start: the landing model's home pose with a settled controller
@@ -681,6 +711,34 @@ mean something only for plans that take no step.
 the CoM nearer the support's centre (weighted by `--com_center_weight`),
 less forward lean and less joint effort; the hand and the feet are held by the
 IK projection every `reik_interval` steps, not costed.
+
+### Booster T2 (standing only)
+
+`--robot t2` plans on the Booster T2 with Revo2 hands:
+
+```bash
+uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks_t1 --surface_height 0.75
+```
+
+The T2 plans standing only: it has no step set, no reach map and no trained
+stepping model, so the plan search offers no steps and the motion check
+stands the robot on its own sole frames. A target out of its standing reach
+has no plan, and a run that finds no motion says the T2 plans standing only.
+Planning reads none of Booster's meshes. The viewer reads them from a
+booster_assets checkout at `$BOOSTER_ASSETS`, else `~/booster_assets`, and
+without them shows the robot's frames, with one warning;
+`write_sweep_volume.py` reads them too.
+
+A T2 run's `overall_metrics.json` has `step_search.map` null and, on every
+attempt, `map_reaches` all false and `missing_reach_evidence` true, by
+design: the T2 has no reach map. A T2 run that finds a plan has the status
+`standing_motion` (`model_feasible` with `--no-motion_plan`). A run on
+either robot records `robot` in its `config.yml`; its metrics'
+`grasp_candidates` give, per object and hand it drew grasps for, the grasps
+GraspGenX gave, those the hand's spheres kept and those kept in the end (on
+the T2, only grasps whose closing brings the thumb's pad and a finger's pad
+onto the object); and its saved plan's `hand_shapes` give each hand's driven
+finger joints and their open and closed values.
 
 ### Remote visualization with Rerun
 
