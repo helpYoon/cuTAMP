@@ -10,12 +10,8 @@ the hand where the arm cannot reach facing forward: the T2 picked a block in fro
 degrees, and choosing grasps this way kept every posture's trunk turn under 15 degrees on three seeds (the what-if,
 docs/superpowers/specs/assets/2026-11-29-t2-planner-wiring/tune/weighted_ik_whatif.py, ``GRASPS=human``).
 
-Which picks are costed is :func:`costed_picks`'s. A pick made from the standing stance is costed once per world
-(:func:`choose_grasps`). A pick after steps is costed per candidate (:func:`keyed_choice`), on the stance its
-candidate's turn path ends on (:func:`cutamp.sampling.steps.path_stances`), from the posture the robot stands in there
-(:func:`~cutamp.optimization.objective.posture_cost.standing_posture`): the candidates that share a stance share one
-costing, and the costings not made yet are solved in one batch. A re-pick keeps the score order (:func:`costed_picks`
-gives the reason).
+Only a pick made from the standing stance is costed, once per world (:func:`choose_grasps`); every other pick keeps
+the score order. :func:`standing_picks` says which picks are costed and why the others are not.
 
 The cut is lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp. Only when the
 plan search has run out of plans and none gave a motion does the planner try its plans once more with ``lift_cut``
@@ -39,7 +35,7 @@ import torch
 
 from cutamp.optimization.ik.projection import settled_posture
 from cutamp.optimization.objective.balance import hand_poses
-from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
+from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.stepping.stance import planar
 from cutamp.utils.common import curobo_pose_error, grasp_7dof_to_mat4x4
 
@@ -55,8 +51,7 @@ class GraspCosts(NamedTuple):
 
 def cost_grasps(world, obj_pose, arm, grasps, q0, stance, tol) -> GraspCosts:
     """The :class:`GraspCosts` of ``arm``'s ``grasps`` ``[K, 7]`` (G in the object frame) of an object at ``obj_pose``
-    ``[4, 4]``, from the posture ``q0`` ``[dof]`` on ``stance`` ``[2, 3]`` (the soles' x, y, yaw). Each of the three
-    may instead hold one per grasp (``[K, 4, 4]``, ``[K, dof]``, ``[K, 2, 3]``), which batches several costings.
+    ``[4, 4]``, from the posture ``q0`` ``[dof]`` on ``stance`` ``[2, 3]`` (the soles' x, y, yaw).
 
     Each grasp's hand target is the object's pose times the grasp and the hand's tool frame in G, as
     :func:`~cutamp.utils.plan_structure.walk_targets` makes a pick's target. Its posture is the one the planner settles
@@ -105,49 +100,34 @@ def deal(costs: GraspCosts, scores: torch.Tensor, cut: float, lifted: bool = Fal
     return order, record
 
 
-def costed_picks(groups) -> list[tuple[int, bool]]:
-    """``[(j, stepped)]``: the picks of ``groups`` (``action_groups``) the grasp choice costs, by index, each with
-    whether a step comes before it (``stepped``: the robot stands where the candidate's steps take it). These are the
-    picks of an object at its world pose: those whose object no place before them has moved.
+def standing_picks(groups) -> list[int]:
+    """The indices into ``groups`` (``action_groups``) of the picks the grasp choice costs: those made from the
+    standing stance with the object where the world puts it (no step precedes them, and no place before them has moved
+    their object). Every other pick keeps the GraspGenX score order:
 
-    A re-pick (a pick of an object a place before it moved) is not costed and keeps the score order. No plan makes
-    one: the planner's one domain, for both robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick
-    deletes (``cutamp/domain/t1_domain.py``, ``_arm_operators``' pick, lines 147 and 149). A domain that allows a
-    re-pick needs its costing here, at the pose each candidate's placement gave the object."""
-    picks, placed, stepped = [], set(), False
+    - A pick after steps: held by the user's ruling of 2026-11-30 ("Hold it"). Its costing was built once (add1f56:
+      each candidate's pick costed on the stance its turn path ends on); on the T1 under its current fit it showed no
+      posture benefit, added about 2 s per stepped pick, and left the floor transfer's motion a ZMP margin of 0.4 mm
+      (49 mm before this branch). It comes back when the T1 has a usable fit or the T2 can step.
+    - A re-pick (a pick of an object a place before it moved): no plan makes one. The planner's one domain, for both
+      robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (``cutamp/domain/t1_domain.py``,
+      ``_arm_operators``' pick, lines 147 and 149)."""
+    picks, placed = [], set()
     for j, (steps, op) in enumerate(groups):
-        stepped = stepped or bool(steps)
+        if steps:  # from here on the robot stands where the candidate's steps take it
+            break
         if op.operator.metadata.action_type == "place":
             placed.add(op.arg("obj"))
         elif op.arg("obj") not in placed:
-            picks.append((j, stepped))
+            picks.append(j)
     return picks
-
-
-def standing_picks(groups) -> list[int]:
-    """The indices into ``groups`` of the costed picks (:func:`costed_picks`) made from the standing stance: those no
-    step precedes."""
-    return [j for j, stepped in costed_picks(groups) if not stepped]
-
-
-def _raw(x) -> bytes:
-    """The bytes of a tensor or numpy array, for a cache key."""
-    return (x.detach().cpu().numpy() if isinstance(x, torch.Tensor) else x).tobytes()
 
 
 def cost_key(obj, arm, stance, tol) -> tuple:
     """The key in ``world._grasp_costs`` of ``arm``'s grasps of ``obj`` on ``stance`` ``[2, 3]``: the object's name,
     the arm, the stance's bytes and the tolerances ``reached`` is judged by (``tol.pos``, ``tol.rot``). The object's
     name stands for its world pose, which is fixed per world, as the grasps are (``TAMPWorld.grasp_candidates``)."""
-    return obj, arm, _raw(stance), tol.pos, tol.rot
-
-
-def cost_keys(obj, arm, stances, tol) -> tuple[list, torch.Tensor]:
-    """``(keys, of)`` for ``n`` candidates on ``stances`` ``[n, 2, 3]``: their distinct :func:`cost_key`\\ s in the
-    order they first appear, and ``of`` ``[n]`` (long, CPU), each candidate's index into ``keys``."""
-    stances, index = stances.detach().cpu().numpy(), {}
-    of = [index.setdefault(cost_key(obj, arm, stance, tol), len(index)) for stance in stances]
-    return list(index), torch.tensor(of, dtype=torch.long)
+    return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot
 
 
 def standing_costs(world, obj, arm, grasps, tol) -> GraspCosts:
@@ -186,64 +166,3 @@ def choose_grasps(groups, world, pools, tol, *, lift_cut=False) -> tuple[dict, d
         records[f"{obj}:{arm}"] = {"given": given, "gate": gate, "hand_checks": hand_checks, **record,
                                    "seconds": monotonic() - began}
     return orders, records
-
-
-def keyed_costs(world, arm, grasps, keys, obj_pose, q0, stances, tol) -> list[GraspCosts]:
-    """The :class:`GraspCosts` of each of ``keys`` (:func:`cost_key`): key ``k``'s ``arm``'s ``grasps`` ``[K, 7]`` of
-    the object at ``obj_pose`` ``[4, 4]``, from ``q0[k]`` ``[dof]`` on ``stances[k]`` ``[2, 3]``. Those not in
-    ``world._grasp_costs`` are solved in one :func:`cost_grasps` of K rows per key and kept there, on the CPU."""
-    new = [k for k, key in enumerate(keys) if key not in world._grasp_costs]
-    if new:
-        g, rows = len(grasps), torch.tensor(new, device=q0.device)
-        costs = cost_grasps(world, obj_pose.expand(len(new) * g, 4, 4).contiguous(), arm, grasps.repeat(len(new), 1),
-                            q0[rows].repeat_interleave(g, 0), stances[rows].repeat_interleave(g, 0), tol)
-        cost, reached = costs.cost.view(len(new), g).cpu(), costs.reached.view(len(new), g).cpu()
-        for r, k in enumerate(new):
-            world._grasp_costs[keys[k]] = GraspCosts(cost[r], reached[r])
-    return [world._grasp_costs[key] for key in keys]
-
-
-def deal_by_key(costs: list[GraspCosts], of: torch.Tensor, scores: torch.Tensor, cut: float,
-                lifted: bool = False) -> tuple[torch.Tensor, dict]:
-    """``(choice, record)``: the pool index ``choice`` ``[n]`` each candidate takes, its key's order (:func:`deal` on
-    ``costs[of[i]]``, ``lifted`` per key as there) at its rank among the candidates of that key, so the candidates
-    that share a key take its grasps in turn.
-
-    ``record`` sums the keys' records: ``keys`` and the keys none reached (``unreached``); ``reached``, ``under_cut``,
-    and the keys with ``cut_exceeded`` and with ``cut_lifted``, as counts; and ``dealt``, the reached grasps dealt. A
-    key none reached deals every grasp by score and has none for the lifted try, so it adds to neither ``reached`` nor
-    ``dealt``: ``reached > dealt`` holds exactly when some key left a reached grasp out, as a single :func:`deal`'s
-    record says it (the planner holds such a plan for the lifted try, ``cutamp.algorithm``)."""
-    dealt = [deal(c, scores.to(c.cost.device), cut, lifted) for c in costs]
-    rank = torch.nn.functional.one_hot(of, len(costs)).cumsum(0).gather(1, of[:, None]).squeeze(1) - 1
-    choice = torch.stack([dealt[k][0][r % len(dealt[k][0])].cpu() for k, r in zip(of.tolist(), rank.tolist())])
-    records = [r for _, r in dealt]
-    record = {"keys": len(costs), "unreached": sum(not r["reached"] for r in records)}
-    for name in ("reached", "under_cut", "cut_exceeded"):
-        record[name] = sum(int(r[name]) for r in records)
-    record["dealt"] = sum(r["dealt"] for r in records if r["reached"])
-    record["cut_lifted"] = sum(int(r["cut_lifted"]) for r in records)
-    return choice, record
-
-
-def keyed_choice(world, obj, arm, pool, stances, tol, *, lift_cut=False):
-    """``(choice, record)`` for a pick of ``obj`` by ``arm`` after steps (:func:`costed_picks`), its ``n`` candidates
-    on ``stances`` ``[n, 2, 3]``: the pool index ``choice`` ``[n]`` each candidate of ``pool`` (``GraspSet``) takes, on
-    the pool's device, by :func:`deal_by_key` under the world's cut (``lift_cut``: the planner's try with the cut
-    lifted).
-
-    Each candidate's grasps are costed (:func:`keyed_costs`, by :func:`cost_keys`) with the object at its world pose,
-    from the posture the robot stands in on the candidate's stance (:func:`standing_posture`). ``record``: the grasps
-    ``given``, ``gate`` and ``hand_checks``, as :func:`choose_grasps` gives them; :func:`deal_by_key`'s record; and the
-    ``seconds`` of the costing and the deal."""
-    began = monotonic()
-    keys, of = cost_keys(obj, arm, stances, tol)
-    index = of.tolist()
-    rows = stances[torch.tensor([index.index(k) for k in range(len(keys))])]  # each key's first candidate's stance
-    like = world.stance_soles
-    costs = keyed_costs(world, arm, pool.grasps, keys, world.get_object_pose(obj),
-                        standing_posture(world.model, rows).to(world.q_init), rows.to(like.device, like.dtype), tol)
-    choice, record = deal_by_key(costs, of, pool.scores, world.model.require_cut(), lifted=lift_cut)
-    given, gate, _, hand_checks = world.grasp_counts[(obj, arm)]
-    return choice.to(pool.grasps.device), {"given": given, "gate": gate, "hand_checks": hand_checks, **record,
-                                           "seconds": monotonic() - began}

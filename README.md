@@ -195,11 +195,14 @@ graph LR
    "The human posture cost" below): the pick posture each grasp needs is
    solved with the planner's own IK, and the grasps the hand reaches whose
    cost is at most the robot's cut are dealt to the candidates cheapest first
-   (`sampling/grasp_choice.py`); a pick that follows steps is costed on the
-   stance each candidate's first-choice step path ends on. Where no reached
-   grasp is under the cut, the cheapest reached grasp alone is dealt; where
-   none is reached, score order. A re-pick is not costed (no plan can make
-   one: the domain forbids it). Each place row draws its placement
+   (`sampling/grasp_choice.py`). Where no reached grasp is under the cut, the
+   cheapest reached grasp alone is dealt; where none is reached, score order.
+   Only picks made from the standing stance are costed: a pick that follows
+   steps keeps score order (held by the user's ruling of 2026-11-30; its
+   costing, built once in commit add1f56, showed no posture benefit on the T1
+   under its current fit and comes back when the T1 has a usable fit or the T2
+   can step), and a re-pick is not costed (no plan can make one: the domain
+   forbids it). Each place row draws its placement
    (`place_4dof_sampler`), its yaw turned so the held grasp approaches from the
    robot's side, and each pick, place and retract posture starts from the
    posture the robot stands in on its stance, which the balance-first IK
@@ -346,8 +349,8 @@ reformatted weights file keeps its record), so re-measuring a robot never makes
 its step set stale. Where the record is missing or was measured on other
 weights the model still loads, without a cut, and the grasp choice refuses to
 use the cut, naming the repairs (`RobotModel.require_cut`, `read_posture_cut`).
-A weight that is not positive and finite is refused when the model loads. `cutamp/scripts/fit_posture_weights.py` measures a
-robot's reach postures against the human curve (`human_reach_curve.json`) and
+A weight that is not positive and finite is refused when the model loads.
+`cutamp/scripts/fit_posture_weights.py` measures a robot's reach postures against the human curve (`human_reach_curve.json`) and
 fits the weights by Nelder-Mead on bins 0 to 7 (`--keep-weights` only
 measures).
 
@@ -553,8 +556,9 @@ provenance.
 
 - [`sampling/grasp_choice.py`](cutamp/sampling/grasp_choice.py) — the grasp choice:
   costs a pick's grasps by the human posture cost and deals them, the cut
-  strict and lifted last (`cost_grasps`, `deal`, `choose_grasps`,
-  `keyed_choice`); `optimization/objective/posture_cost.py` holds the cost.
+  strict and lifted last (`cost_grasps`, `deal`, `choose_grasps`; which picks
+  are costed, `standing_picks`); `optimization/objective/posture_cost.py` holds
+  the cost.
 - [`sampling/placements.py`](cutamp/sampling/placements.py) — the placement and yaw samplers
   (`place_4dof_sampler`, `sample_yaw`); grasps come from GraspGenX
   (`grasps.py`).
@@ -839,8 +843,7 @@ spheres also kept and those kept in the end (on the T2, only grasps whose
 closing brings the thumb's pad and a finger's pad onto the object);
 `grasp_choice` gives, per costed pick (`"object:arm"`), `given`, `gate`,
 `hand_checks` (the kept count), `reached`, `under_cut`, `cut_exceeded`,
-`dealt`, `cut_lifted` and `seconds` (for a pick after steps, counts summed over
-its stances, with `keys` and `unreached`); `human_cost` is the returned
+`dealt`, `cut_lifted` and `seconds`; `human_cost` is the returned
 candidate's largest posture cost over its picks and places and `human_costs`
 the cost of each; `motion_plan_skipped_identical` counts the candidates not
 tried again; and its saved plan's `hand_shapes` give each hand's driven

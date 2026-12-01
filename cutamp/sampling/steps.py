@@ -163,22 +163,6 @@ def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Ten
     return stances
 
 
-def path_stances(paths: Tensor, orders, soles: Tensor) -> list[Tensor]:
-    """The pair ``[m, 2, 3]`` each left-swing path of ``paths`` ``[m, s, 3]`` stands on at the end of each gap of
-    ``orders``, replayed from the standing soles ``soles`` ``[2, 3]`` (x, y, yaw) by :func:`_legal_step`, the draw's
-    own step; a gap before the first step ends on the standing soles. Float64 on the CPU. The paths are a stance set's,
-    each legal from the standing soles, so legality is not tested again. The grasp choice costs a pick after steps on
-    these pairs (:mod:`cutamp.sampling.grasp_choice`)."""
-    pair = soles.detach().to("cpu", torch.float64).expand(len(paths), 2, 3)
-    paths, ends, i = paths.detach().to("cpu", torch.float64), [], 0
-    for order in orders:
-        for foot in order:
-            pair = _legal_step(pair, "LR".index(foot), paths[:, i])[1]
-            i += 1
-        ends.append(pair)
-    return ends
-
-
 def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_half: Tensor, pool: Tensor,
                     deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
     """Each candidate's starting step commands, a path of ``pool`` ``[k, s, 3]``: the surviving left-swing paths of
@@ -190,10 +174,8 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
     there. A candidate that passes none takes the path at its turn.
 
     Returns ``(commands, info)``: per gap, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
-    (``None`` for a gap without steps), and ``{"paths": k, "own": the candidates whose path passes their own test,
-    "turn_kept": the candidates whose path is the one at their turn}``: those that pass their turn's path, and those
-    that pass none. An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises
-    ``TimeoutError``."""
+    (``None`` for a gap without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
+    An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises ``TimeoutError``."""
     if not len(pool):
         raise NoStartingPath("the plan's stance sets kept no path")
     check_deadline(deadline, "the step-command draw reached the planner deadline")
@@ -231,14 +213,13 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
     turn = torch.arange(n) % m
     path = use[turn]
     own = passes(torch.arange(n), path)  # each candidate's own turn first
-    lacking, moved = (~own).nonzero().squeeze(1), 0
+    lacking = (~own).nonzero().squeeze(1)
     if len(lacking) and m > 1:  # then the rest of the pool, for those it failed: each from its turn on
         queue = (turn[lacking, None] + torch.arange(1, m)) % m  # [L, m - 1] paths in use, search order
         hit = passes(lacking.repeat_interleave(m - 1), use[queue.reshape(-1)]).view(len(lacking), m - 1)
         found = hit.any(1)
         path[lacking[found]] = use[queue[found].gather(1, hit[found].int().argmax(1, keepdim=True)).squeeze(1)]
         own[lacking[found]] = True
-        moved = int(found.sum())
 
     out, i = [], 0
     for order in orders:
@@ -251,4 +232,4 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
                 u[:, k] *= _MIRROR
         out.append(u.to(incoming.device, torch.float32))
         i += len(order)
-    return out, {"paths": len(pool), "own": int(own.sum()), "turn_kept": n - moved}
+    return out, {"paths": len(pool), "own": int(own.sum())}

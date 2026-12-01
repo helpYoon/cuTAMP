@@ -171,29 +171,10 @@ def test_deal_lifted_with_nothing_left_out_is_the_first_pass():
     assert (order.tolist(), record) == (lambda o, r: (o.tolist(), r))(*deal(costs, scores, T2_CUT))
 
 
-# ---- Picks after steps: costed per stance, on each candidate's turn path ------------------------------------------
+# ---- The standing cost cache's key ------------------------------------------------------------------------------
 
 #: Standing soles (x, y, yaw) for the CPU tests: 0.2 m apart, facing x.
 SOLES = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]], dtype=torch.float64)
-
-
-def test_path_stances_without_steps_are_the_standing_soles():
-    from cutamp.sampling.steps import path_stances
-
-    ends = path_stances(torch.empty(3, 0, 3, dtype=torch.float64), ("", ""), SOLES)
-    assert len(ends) == 2 and all(torch.equal(end, SOLES.expand(3, 2, 3)) for end in ends)
-
-
-def test_path_stances_follow_the_legal_step():
-    # One left step 0.25 m forward in the second of three gaps: the first gap ends on the standing soles, the second
-    # and third on the pair the draw's own step lands.
-    from cutamp.sampling.steps import _legal_step, path_stances
-
-    cmd = torch.tensor([[0.25, 0.0, 0.0]], dtype=torch.float64)
-    ends = path_stances(cmd[None], ("", "L", ""), SOLES)
-    landed = _legal_step(SOLES[None], 0, cmd)[1][0]
-    assert torch.equal(ends[0][0], SOLES) and torch.equal(ends[1][0], landed) and torch.equal(ends[2][0], landed)
-    assert not torch.equal(landed, SOLES)
 
 
 def test_the_cost_key_holds_the_tolerances():
@@ -205,54 +186,7 @@ def test_the_cost_key_holds_the_tolerances():
     assert cost_key("obj", "left", SOLES, tol) != cost_key("obj", "left", SOLES, tol._replace(rot=tol.rot / 2))
 
 
-def test_keyed_deal_takes_each_keys_order_at_the_candidates_rank():
-    # Three keys: all reached under the cut (order 1, 2, 0), none reached (score order 1, 0, 2), and none under the
-    # cut (the cheapest reached, 1, alone). Each candidate takes its key's order at its rank among that key's
-    # candidates. The record sums the keys; its ``dealt`` counts the reached grasps dealt, so the key none reached
-    # (whose three grasps are dealt by score) does not hide the grasp the third key left out: reached > dealt holds.
-    from cutamp.sampling.grasp_choice import deal_by_key
-
-    costs = [_costs([3.0, 1.0, 2.0], [True, True, True]), _costs([1.0, 2.0, 3.0], [False, False, False]),
-             _costs([40.0, 30.0, 1.0], [True, True, False])]
-    of, scores = torch.tensor([0, 1, 0, 2, 0, 2]), torch.tensor([0.8, 0.9, 0.75])
-    choice, record = deal_by_key(costs, of, scores, T2_CUT)
-    assert choice.tolist() == [1, 1, 2, 1, 0, 1]
-    assert record == {"keys": 3, "unreached": 1, "reached": 5, "under_cut": 3, "cut_exceeded": 1, "dealt": 4,
-                      "cut_lifted": 0}
-    assert record["reached"] > record["dealt"]  # the planner holds this plan for the lifted try
-    # Lifted, each key as deal(lifted=True) deals it: the first key has nothing left out, the third its grasp 0.
-    choice, record = deal_by_key(costs, of, scores, T2_CUT, lifted=True)
-    assert choice.tolist() == [1, 1, 2, 0, 0, 0] and record["cut_lifted"] == 1
-
-
-def test_the_batched_costings_rows_are_pinned_to_their_stance_and_grasp(monkeypatch):
-    # keyed_costs solves the keys not yet costed in one cost_grasps call: each grasp against each key's start posture
-    # and stance, then reads the rows back by key. The stand-in's cost of a row is built from that row's own start
-    # posture (hundreds), stance (tens) and grasp (units), so a row read back under the wrong key or grasp is caught.
-    # Key "b" is already costed: only "a" and "c" are solved, and "b" is served from the world as it was.
-    from cutamp.sampling import grasp_choice
-    from cutamp.sampling.grasp_choice import GraspCosts, keyed_costs
-
-    def stand_in(world, obj_pose, arm, grasps, q0, stance, tol):
-        assert obj_pose.shape == (len(grasps), 4, 4) and len(q0) == len(stance) == len(grasps)
-        cost = 100 * q0[:, 0] + 10 * stance[:, 0, 0] + grasps[:, 0]
-        return GraspCosts(cost.to(torch.float64), cost > 0)
-
-    monkeypatch.setattr(grasp_choice, "cost_grasps", stand_in)
-    kept = _costs([-1.0, -1.0, -1.0, -1.0], [False] * 4)
-    world = SimpleNamespace(_grasp_costs={"b": kept})
-    grasps = torch.tensor([[float(j + 1), 0, 0, 0, 0, 0, 1] for j in range(4)])
-    q0 = torch.tensor([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]])
-    stances = torch.zeros(3, 2, 3)
-    stances[:, 0, 0] = torch.tensor([4.0, 5.0, 6.0])
-    costs = keyed_costs(world, "left", grasps, ["a", "b", "c"], torch.eye(4), q0, stances, _tol())
-    assert costs[0].cost.tolist() == [141.0, 142.0, 143.0, 144.0] and costs[0].reached.all()
-    assert costs[1] is kept
-    assert costs[2].cost.tolist() == [361.0, 362.0, 363.0, 364.0] and costs[2].reached.all()
-    assert world._grasp_costs["a"] is costs[0] and world._grasp_costs["c"] is costs[2]
-
-
-_HELD ={"block:left": {"reached": 3, "dealt": 1}}
+_HELD = {"block:left": {"reached": 3, "dealt": 1}}
 """A grasp choice record with reached grasps the first pass did not deal: what makes a plan with no row held."""
 
 _NOT_HELD = [{"adam": {"grasp_choice": {"block:left": {"reached": 3, "dealt": 3},
@@ -439,85 +373,6 @@ def test_no_plan_is_lifted_when_one_was_accepted(tmp_path, monkeypatch):
     assert motion is not None and n > 0
     assert metrics["step_attempts"] and not any(a["cut_lifted"] for a in metrics["step_attempts"])
     assert not metrics["grasp_choice"]["block3:left"]["cut_lifted"]
-
-
-@needs_cuda
-@needs_graspgenx
-def test_t1_stepped_pick_is_costed_on_its_turn_paths_stance(tmp_path, monkeypatch):
-    # two_steps_floor_transfer's first plan (the left hand picks the part after a left and a right step) at 16
-    # candidates and the scene's demo seed: what the planner hands the stepped route (captured as test_plan_
-    # optimization's stepped_call captures it), then its starting values as start_optimization makes them. The pick
-    # after the steps is costed on each candidate's turn path's stance: path i % m of the search's own set, replayed
-    # from the standing soles. Each candidate holds its stance's order at its rank among the candidates of that
-    # stance: where a grasp is reached, one under the cut, or the cheapest reached where none is under it
-    # (cut_exceeded); where none is, the score order (deal's rule). The draw records the seconds of the grasp choice.
-    # The grasps are made at the planner's default particle count (128), as the demo run makes them: at 16, one grasp
-    # of the part passes the hand checks, and a choice of one grasp would hold whatever the deal did.
-    import cutamp.algorithm as alg
-    from cutamp.config import TAMPConfiguration
-    from cutamp.optimization.loop import plan_optimization
-    from cutamp.optimization.loop.plan_result import PlanResult
-    from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer, IKTol
-    from cutamp.problem.utils import load_env, resolve_env_path
-    from cutamp.sampling.grasp_choice import cost_keys, deal
-    from cutamp.sampling.plan import reaching_set
-    from cutamp.sampling.steps import path_stances
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.stepping.stance import planar
-    from cutamp.stepping.step_validation import foot_half_extents
-    from cutamp.tests.conftest import first_schedules
-    from cutamp.utils.plan_structure import action_groups, foot_orders
-
-    got, sampled, sample = {}, [], plan_optimization.sample_plan
-
-    def capture(proposal, world, config, reducer, checker, **kw):
-        got.update(proposal=proposal, world=world, config=config, reducer=reducer, checker=checker, **kw)
-        return PlanResult([], None, "unresolved", "captured")
-
-    def spy(proposal, world, n, **kw):
-        sampled.append(sample(proposal, world, n, **kw))
-        return sampled[-1]
-
-    make = alg.grasp_sets
-    monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
-    monkeypatch.setattr(alg, "_refine_step_schedule", capture)
-    monkeypatch.setattr(plan_optimization, "sample_plan", spy)
-    first_schedules(monkeypatch, 1)
-    env = load_env(resolve_env_path("two_steps_floor_transfer"))
-    cfg = TAMPConfiguration(enable_visualizer=False, curobo_plan=False, experiment_root=str(tmp_path), num_particles=16)
-    torch.manual_seed(env.demo_seed)
-    alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult.copy()),
-                   ConstraintChecker(default_constraint_to_tol.copy()), experiment_id="t1-stepped-choice")
-    proposal, world = got["proposal"], got["world"]
-    torch.manual_seed(0)
-    plan_optimization.start_optimization(proposal, world, got["config"], got["predictor"], got["inputs"],
-                                         got["checker"], reducer=got["reducer"])
-    (plan,) = sampled
-    groups, n = action_groups(proposal.skeleton), 16
-    (j, op), = [(j, op) for j, (_, op) in enumerate(groups) if op.operator.metadata.action_type == "pick"]
-    assert proposal.orders[0] == "LR" and groups[j][0]  # the pick comes after the steps
-    obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
-    record, cut = plan.grasp_choice[f"{obj}:{arm}"], world.model.posture_cut
-    stance_set = reaching_set(proposal, world, torch.tensor(foot_half_extents(world.model), dtype=torch.float64))
-    paths = stance_set.paths[:n]
-    ends = path_stances(paths, foot_orders(proposal.orders), planar(world.stance_soles))
-    assert torch.equal(ends[-1], stance_set.pairs[:n])  # the replay ends on the set's own pairs
-    stances = ends[j][torch.arange(n) % len(paths)]
-    keys, of = cost_keys(obj, arm, stances, IKTol.from_checker(got["checker"]))
-    scores, dealt = plan.pools[grasp].scores.cpu(), plan.values[grasp + "_idx"].cpu()
-    print(f"{obj}:{arm} {record}; draw {plan.draw}")
-    assert record["keys"] == len(keys) and plan.draw["grasp_choice_seconds"] >= record["seconds"] > 0
-    assert 0 <= plan.draw["turn_kept"] <= n and record["hand_checks"] == len(scores) > 1
-    for k, key in enumerate(keys):
-        costs = world._grasp_costs[key]  # made by sample_plan on this candidate's turn stance (a KeyError if not)
-        order, by_key = deal(costs, scores, cut)
-        took = dealt[of == k]
-        print(f"key {k}: candidates {len(took)}, took {took.tolist()}, {by_key}, "
-              f"cost {[round(c, 2) for c in costs.cost.tolist()]}, reached {costs.reached.int().tolist()}")
-        assert torch.equal(took, order[torch.arange(len(took)) % len(order)])  # its key's order, at its rank
-        if by_key["reached"]:
-            assert costs.reached[took].all() and ((costs.cost[took] <= cut).all() or by_key["cut_exceeded"])
-    assert record["unreached"] < record["keys"]  # some stance reaches a grasp: the check above is not empty
 
 
 def _fresh(world):
