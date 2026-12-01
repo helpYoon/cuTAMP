@@ -222,12 +222,12 @@ class TAMPWorld:
         return self._hand_spheres[arm]
 
     def grasp_candidates(self, obj_name: str, arm: str) -> GraspSet:
-        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those scoring at least ``GRASP_GATE``, of
-        which ``grasps.drop_grasps`` keeps with
-        ``hand_spheres(arm)``, the object's spheres and its bottom face, in the arm's tool transform; then, where the
-        model has pad sweeps (``model.pad_sweeps``), those whose closing brings the thumb's pad and a finger's onto
-        the object (``grasps.pads_touch``). Made at first use and kept, with its counts (``grasp_counts``).
-        Same-shaped objects get equal sets."""
+        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those that score at least ``GRASP_GATE``
+        and that ``grasps.drop_grasps`` keeps (no sphere of ``hand_spheres(arm)`` in the arm's tool transform below
+        the object's bottom face or touching the object's spheres); then, where the model has pad sweeps
+        (``model.pad_sweeps``), those whose closing brings the thumb's pad and a finger's onto the object
+        (``grasps.pads_touch``). Made at first use and kept, with its counts (``grasp_counts``). Same-shaped objects
+        get equal sets."""
         key = (obj_name, arm)
         if key not in self._grasp_candidates:
             grasps = self.grasps[self.grasp_key(obj_name, arm)]

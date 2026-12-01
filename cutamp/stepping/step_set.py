@@ -10,7 +10,8 @@ cuRobo, the IK's joint weights from ``human_posture.json``. :func:`step_set_fing
 Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). The planner's own IK, the
 balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) with no hand target, solves a
 stance: both soles on their targets, the centre of mass inside the planner's functional stability region (at the
-posture's hip height), out of collision with itself and the floor. A cell is in a set only when a configuration found
+posture's hip height), out of collision with itself and the floor, and, last (level 5), every free joint pulled toward
+the standing posture by the human posture cost's weights, so the weights decide which joints take up a stance. A cell is in a set only when a configuration found
 passes :func:`_check`, which recomputes every condition from forward kinematics (an existence proof): the soles within
 ``TOL_POS`` and ``TOL_ROT``, the limits, the CoM in the functional region, and, by the planner's collision measure
 (:func:`~cutamp.optimization.ik.projection.collision_penetration`), no overlap of the robot with itself or the floor.

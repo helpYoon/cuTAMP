@@ -306,7 +306,8 @@ def _null_space_step(ja, jac, rows, target, extra=None):
     """``[B, dof]`` float64: damped least squares of ``rows`` ``[B, m, dof]`` toward ``target`` ``[B, m]`` in the null
     space of level 1's rows ``ja`` ``[B, k, dof]``, of the hand rows ``jac`` ``[B, 6, dof]`` and, given, of
     ``extra`` ``[B, e, dof]``, a level's between the hand and this one (:func:`_null_space_off`), every Jacobian on
-    this level's columns: the step of GN's preference levels 3 and 4 (:func:`_side_lean_row`, :func:`_centring_step`).
+    this level's columns: the step of GN's preference levels 3 and 4 (:func:`_side_lean_row`, :func:`_centring_step`);
+    level 5, the least human posture cost, takes its own closed form (:func:`_posture_step`).
     The damping grows with the target's residual, as level 2's does.
 
     The level's own solve is on its Schur complement too, ``rows N rows^T``: its rows then move by

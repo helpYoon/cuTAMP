@@ -20,6 +20,16 @@ gives the reason).
 The cut is lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp. Only when the
 plan search has run out of plans and none gave a motion does the planner try its plans once more with ``lift_cut``
 (``cutamp.algorithm``), and a pick then deals the reached grasps the cut left out (:func:`deal`, ``lifted``).
+
+Research it rests on (the design, docs/superpowers/specs/2026-11-30-human-posture-cost-design.md): Zhang, Kuo and
+Chaffin 1998 (J Biomech 31:1035) and Zhang and Chaffin 2000 (Ergonomics 43:1314), weighted least squares reproducing
+seated reaches with one weight per body segment; Zou et al. 2011 (Digital Human Modeling symposium), a weighted joint
+displacement from a neutral posture, weights from human standing reaches; Kaminski, Bock and Gentile 1995 (Exp Brain
+Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the arm first and lean before the arm's limit;
+Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people reach. Only Sha and Thomas was read in full;
+the other five were read as abstracts only. The human data is this project's own measurement on BONES-SEED
+(docs/research_notes/human-reach-bones-seed/report.md). No published weights for arm against trunk were found: the
+weights are this project's own fit (cutamp/scripts/fit_posture_weights.py).
 """
 
 from time import monotonic
