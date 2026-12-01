@@ -286,10 +286,27 @@ def _check_curobo_sources() -> None:
                 "cutamp/_curobo_internals.py against this version and update _PINNED_SOURCES.")
 
 
+def _keep_tuned_kernels() -> None:
+    """Make a process use the Triton configs an earlier one tuned for cuRobo's compiled functions instead of tuning
+    them again.
+
+    cuRobo compiles with coordinate-descent tuning (``get_torch_compile_options``), and inductor saves each kernel's
+    tuned config. On a hit in inductor's graph cache, torch 2.9.1 reloads each kernel as a static autotuner whose
+    recheck of those configs (``CachingAutotuner.recheck_autotune_cache``) keeps a saved config only for a kernel
+    with more than one candidate, so cuRobo's single-candidate kernels were tuned again in every process: 11 on the
+    T2's first motion-stage solve, 2.3 s. With static launching off, inductor loads each kernel from its source,
+    where the saved config is read (``check_autotune_cache``). Tuning times its candidates, so its pick can change
+    from process to process (3 of those 11 kernels did between two runs); a process now keeps the last pick."""
+    import torch._inductor.config
+
+    torch._inductor.config.use_static_cuda_launcher = False
+
+
 def install_curobo_patches() -> None:
-    """Check the cuRobo sources, then apply the warp-stream, parser and kernel-cache patches (``import cutamp`` runs it
-    once)."""
+    """Check the cuRobo sources, then apply the warp-stream, parser and kernel-cache patches and keep the tuned
+    kernels (``import cutamp`` runs it once)."""
     _check_curobo_sources()
     _patch_warp_streams()
     _patch_mass_floor()
     _patch_kernel_disk_cache()
+    _keep_tuned_kernels()
