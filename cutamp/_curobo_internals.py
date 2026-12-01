@@ -17,7 +17,8 @@ upgrade audit catches them):
 * CUDA graphs are not re-captured: cuRobo's graph reset is an opt-in runtime switch, off by default
   (``curobo.runtime.cuda_graph_reset``; with it off a reset raises "CUDA graph reset is not available."), so
   a solver whose call structure changes after its first solve must run
-  without them; the motion planner sees one fixed call shape and uses them.
+  without them; the motion planner sees one fixed call shape and uses them. The one exception is
+  ``reset_planner``'s, which drops one graph of the same shape so that it is captured again.
   cuRobo captures in CUDA's global mode, where another thread's allocations
   and syncs fail mid-capture, so captures run only on the main thread, after
   GraspGenX's background load has ended (``grasps.wait_for_sampler_load``).
@@ -50,8 +51,14 @@ _PINNED_SOURCES = {
     # solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
     # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as
     # link-local (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and
-    # compiles to a cubin (_patch_kernel_disk_cache).
+    # compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executor reset, the
+    # optimizer's carried iteration state and the planner's seed reset (reset_planner).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
+    "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
+    "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
+    "curobo._src.optim.components.gradient_opt_core:GradientOptCore.reset_cuda_graph": "40d20cdb0418",
+    "curobo._src.optim.components.gradient_opt_core:GradientOptCore._optimize_impl": "1634e63a7e35",
+    "curobo._src.motion.motion_planner:MotionPlanner.reset_seed": "f32bf99454e3",
     "curobo._src.transition.robot_state_transition:RobotStateTransition.compute_augmented_state": "b850477475b9",
     "curobo._src.util.warp:get_warp_device_stream": "ba0736c58155",
     "curobo._src.robot.kinematics.kinematics:Kinematics._forward": "c77db1c18ed6",
@@ -107,6 +114,24 @@ def add_extra_cost(planner, name: str, cost) -> None:
             return cc
 
         manager.compute_costs = with_extra
+
+
+def reset_planner(planner) -> None:
+    """Make the used MotionPlanner ``planner`` plan what a fresh one would: cuRobo's own seed reset (the IK's and
+    trajopt's seeds, the RRT's tree and samples), and each trajopt optimizer's graph of its iterations dropped, so the
+    next solve captures it again.
+
+    That capture's three warm-up runs move the optimizer's best tracker, L-BFGS history and line search before the
+    first real iteration, so a fresh planner's first solve is not a warm one's (0.02-0.04 rad apart on blocks_t1
+    reaches). cuRobo guards its initial-state graph against this (``GradientOptCore.reinitialize``), not this one. The
+    executor is reset directly, with the iteration state ``GradientOptCore.reset_cuda_graph`` drops with it: that
+    method would re-capture every graph, and the runtime switch it sits behind is off. Every other graph, and the
+    planner's other state, leaves a plan as a fresh planner's (test_approach_segments' reuse tests)."""
+    planner.reset_seed()
+    for optimizer in planner.trajopt_solver.optimizer.optimizers:
+        core = optimizer._core
+        core._continuation_state = core._iteration_state = None
+        core._executors["_opt_iters"].reset()
 
 
 def set_external_wrench_fn(transition, fn: Callable) -> None:

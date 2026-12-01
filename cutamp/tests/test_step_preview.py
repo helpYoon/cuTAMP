@@ -131,6 +131,7 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     preview.stance = object()
     preview.world = SimpleNamespace(model=SimpleNamespace(sole_frames=("left", "right")), device_cfg=cpu)
     preview.physical_cfg = preview._fallback = None
+    preview.planners = {}
     preview.sole_tracking_scale = 3.0
     source = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
     target = torch.zeros_like(source)

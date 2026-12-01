@@ -207,3 +207,143 @@ def test_the_fallback_holds_the_soles_before_a_step_as_after_one(real_world):
     assert before and len(before) == len(after)
     for old, new in zip(before, after):
         assert old.keys() == new.keys() and all(torch.equal(old[name], new[name]) for name in old), (old, new)
+
+
+def _preview(world, planners):
+    """A stepped motion attempt on ``world``'s start with its own collision kinematics (``get_planner``), sharing the
+    fallback cache ``planners`` as check_arm_motion's tries do."""
+    from types import SimpleNamespace
+
+    from cutamp.motion.step_preview import PredictedSteppedMotion
+    from cutamp.tests.conftest import landing_predictor
+    motion = PredictedSteppedMotion([], {}, {}, SimpleNamespace(predictor=landing_predictor()), world, None,
+                                    planners=planners)
+    motion.get_planner()
+    return motion
+
+
+def _reach_goals(world, plan):
+    """``(obj, arm, start, goals)``: the first pick's block and arm, home, and two plan_cspace calls toward two of its
+    accepted confs, one by trajopt alone and one seeded by the RRT, one attempt each."""
+    from curobo.types import JointState
+    from cutamp.tests.test_real_legs_gn import _first_pick
+    skeleton, _ = plan
+    obj = next(op for op in skeleton if op.operator.metadata.action_type == "pick").values[0]
+    arm, _, q = _first_pick(world, plan)
+    home = torch.tensor(world.model.home, device=world.device)
+    start = JointState.from_position(home[None], joint_names=list(world.model.joint_names))
+    return obj, arm, start, [(q[0], dict(max_attempts=1)), (q[1], dict(max_attempts=1, enable_graph_attempt=0))]
+
+
+def _plans(planner, obj, start, goals):
+    """What ``planner`` plans for each goal in turn from ``start``, ``obj`` out of its scene as for a pick
+    (_plan_arm_to_conf): plan_cspace's success, its optimized trajectory and its interpolated plan, copied."""
+    from curobo.types import JointState
+    from cutamp.motion.motion_solver import _disabled_world_obstacle
+    out = []
+    with _disabled_world_obstacle(planner, obj), torch.enable_grad():
+        for q, kwargs in goals:
+            r = planner.plan_cspace(JointState.from_position(q.reshape(1, -1), joint_names=list(start.joint_names)),
+                                    start, **kwargs)
+            out.append([None if x is None else x.clone() for x in
+                        (r.success, r.solution, getattr(r.interpolated_trajectory, "position", None))])
+    return out
+
+
+def _assert_same_plans(got, expected):
+    for i, (a, b) in enumerate(zip(got, expected, strict=True)):
+        for x, y in zip(a, b, strict=True):
+            assert (x is None) == (y is None), f"solve {i}"
+            if x is not None:
+                torch.testing.assert_close(x, y, rtol=0, atol=0, msg=lambda m: f"solve {i}: {m}")
+
+
+def _scene(world):
+    return {o.name: world.get_object_pose(o) for o in world.movables}
+
+
+@needs_cuda
+@pytest.mark.slow
+def test_a_reused_fallback_plans_what_a_fresh_one_plans(real_world, real_plan):
+    # check_arm_motion's tries share one fallback on the start stance: a later try gets the planner an earlier one
+    # used, reset. It then plans what a fresh planner plans, by trajopt alone and seeded by the RRT. Reused without
+    # the reset, its first solve skips the warm-up of the first CUDA-graph capture of trajopt's iterations (three
+    # runs that move the optimizer's state) and the RRT goes on from its last samples.
+    obj, _, start, goals = _reach_goals(real_world, real_plan)
+    planners = {}
+    used = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    _plans(used, obj, start, goals)  # the first try
+    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    assert again is used
+    got = _plans(again, obj, start, goals)
+    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
+    assert fresh is not used
+    _assert_same_plans(got, _plans(fresh, obj, start, goals))
+
+
+@needs_cuda
+def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(real_world, real_plan):
+    # The first try holds the block it picks; the second holds nothing and has that block where the hand is at home.
+    # The reused planner collides with the block where it now is, and its hand carries no block.
+    from curobo.types import JointState
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.tests.test_real_legs_gn import _first_pick
+
+    obj, arm, start, _ = _reach_goals(real_world, real_plan)
+    _, _, q = _first_pick(real_world, real_plan)
+    home = start.position
+    planners = {}
+    first = _preview(real_world, planners)
+    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
+                      frame=real_world.tool_frame_for_arm(arm))
+    used = first.fallback_planner(_scene(real_world), {arm: (obj, None)})
+    kp = used.attachment_manager.kinematics_params
+    slots = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])
+    feasible = used.graph_planner.resources.check_samples_feasibility
+    assert bool((kp.link_spheres[0, slots, 3] > 0).any())  # the hand carries the block
+
+    second = _preview(real_world, planners)
+    scene = _scene(real_world)
+    scene[obj] = scene[obj].clone()
+    scene[obj][..., :3, 3] = hand_poses(real_world, home, arm)[0, :3, 3]
+    again = second.fallback_planner(scene, {})
+    assert again is used
+    torch.testing.assert_close(kp.link_spheres, second.attachment_manager.kinematics_params.link_spheres,
+                               rtol=0, atol=0)
+    assert not bool((kp.link_spheres[0, slots, 3] > 0).any())
+    assert not bool(feasible(home))
+    second.fallback_planner(_scene(real_world), {})  # the block back where it started: home is free again
+    assert bool(feasible(home))
+
+
+@needs_cuda
+def test_a_failed_try_leaves_nothing_in_the_reused_fallback(real_world, real_plan):
+    # The first try holds a block, moves another, puts the balance cost on another stance, plans inside a line motion
+    # with an obstacle out of the scene, and fails there. The next try's plans equal a fresh planner's.
+    from curobo.types import JointState
+    from cutamp.motion import motion_solver as ms
+    from cutamp.tests.test_real_legs_gn import _first_pick
+
+    obj, arm, start, goals = _reach_goals(real_world, real_plan)
+    _, _, q = _first_pick(real_world, real_plan)
+    planners = {}
+    first = _preview(real_world, planners)
+    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
+                      frame=real_world.tool_frame_for_arm(arm))
+    scene = _scene(real_world)
+    other = next(name for name in scene if name != obj)
+    scene[other] = scene[other].clone()
+    scene[other][..., 0, 3] += 0.3
+    used = first.fallback_planner(scene, {arm: (obj, None)})
+    used.set_support_stance(first.stance + torch.tensor([0.05, 0.0, 0.0], device=real_world.device))
+    with pytest.raises(RuntimeError, match="the gate rejects"):
+        with ms._line_motion(used, arm, None, frame=real_world.tool_frame_for_arm(arm)):
+            _plans(used, obj, start, goals)
+            raise RuntimeError("the gate rejects the first try")
+
+    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    assert again is used
+    got = _plans(again, obj, start, goals)
+    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
+    _assert_same_plans(got, _plans(fresh, obj, start, goals))

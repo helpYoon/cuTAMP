@@ -10,6 +10,7 @@ from curobo._src.geom.collision.collision_scene import SceneCollision, SceneColl
 from curobo.kinematics import Kinematics
 from curobo.types import JointState, Pose, ToolPoseCriteria
 
+from cutamp._curobo_internals import reset_planner
 from cutamp.motion import motion_solver as ms
 from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, get_t1_kinematics, t1_curobo_cfg
 from cutamp.utils.common import check_deadline
@@ -77,7 +78,7 @@ class PredictedSteppedMotion:
 
     direct_dt = MOTION_INTERPOLATION_DT
 
-    def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
+    def __init__(self, skeleton, particle, inputs, adapter, world, deadline, planners=None):
         stepping = world.model.can_step
         self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model) if stepping else None
         self.world = copy(world)
@@ -101,6 +102,8 @@ class PredictedSteppedMotion:
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None
+        # The run's fallback on the stance it starts on, which its tries share: {"start": planner} (fallback_planner).
+        self.planners = {} if planners is None else planners
         # The plan's first stance gets the soles' hold of a stance a step reaches: it starts holding nothing.
         self.sole_tracking_scale = sole_tracking_scale({})
         if stepping:
@@ -166,9 +169,20 @@ class PredictedSteppedMotion:
 
     def fallback_planner(self, object_poses, held):
         """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path,
-        holding the soles at ``sole_tracking_scale`` on every stance, the first included."""
+        holding the soles at ``sole_tracking_scale`` on every stance, the first included. On the stance the plan
+        starts on (no ``physical_cfg``) the planner is the run's (``planners``): built by the first try that needs it,
+        and reset by each later one (``reset_planner``, the balance cost back on this stance), so it plans what a
+        fresh one would. A stance a step reaches gets its own."""
         if self._fallback is None:
-            self._fallback = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
+            shared = self.planners.get("start") if self.physical_cfg is None else None
+            if shared is None:
+                shared = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
+                if self.physical_cfg is None:
+                    self.planners["start"] = shared
+            else:
+                reset_planner(shared)
+                shared.set_support_stance(self.stance)
+            self._fallback = shared
             self._fallback.update_tool_pose_criteria({
                 f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=self.sole_tracking_scale,
                                                                    device_cfg=self.world.device_cfg)
@@ -303,14 +317,15 @@ class PredictedSteppedMotion:
 
 
 @torch.no_grad()
-def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline):
+def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline, planners=None):
     """Return and label a model-only preview after actual handoff, geometry and supported motion checks. A robot that
     cannot step (``world.model.can_step`` False; ``adapter`` None) plans standing: its motion is labelled ``planned``,
-    predicts no landing, so it has no ``max_predicted_landing_*`` metrics, and leaves ``row.evidence`` None."""
+    predicts no landing, so it has no ``max_predicted_landing_*`` metrics, and leaves ``row.evidence`` None.
+    ``planners`` is the run's fallback cache, which its tries share (``PredictedSteppedMotion.fallback_planner``)."""
     from cutamp.optimization.loop.plan_result import _evidence
 
     bindings = dict(row.particle)
-    motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline)
+    motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
         plan, metrics = ms.solve_curobo(
             skeleton, bindings, motion.world, timer, motion.get_planner, step_motion=motion, ik_tol=ik_tol
@@ -428,12 +443,13 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
     ``motion_plan_attempts``, ``motion_plan_failures`` and ``motion_plan_skipped_identical``. The planner plays the
     winner's motion after the search, so none is shown here."""
     ik_tol = IKTol.from_checker(checker)
+    planners = {}  # the cuRobo fallback on the start stance, built once and reset for each try
 
     def attempt(row):
         adapter, saved = row.motion_inputs
         traces = {gap: _take(trace, 0, world.q_init.device) for gap, trace in saved.items()}
         return plan_predicted_step_motion(skeleton, row, traces, adapter, world, timer=timer, ik_tol=ik_tol,
-                                          deadline=deadline)
+                                          deadline=deadline, planners=planners)
 
     with prediction_precision():  # the precision the motion stage ran at before the loop took stepped plans
         return _validate_motion_rows(rows, config, attempt, deadline=deadline)
