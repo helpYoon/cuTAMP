@@ -1,7 +1,7 @@
 """Connect the searched foot commands to supported pick/place trajectories in the learned model."""
 
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from time import monotonic
 
 import torch
@@ -357,16 +357,44 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     }
 
 
+def _same(a, b) -> bool:
+    """``a`` and ``b`` exactly equal, no tolerance, through dicts, tuples, lists and dataclasses (as
+    :func:`cutamp.optimization.loop.step_refresh._each` walks a saved refresh): tensors by dtype, shape, device and
+    ``torch.equal``, any other value by ``is`` or ``==``."""
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        return (torch.is_tensor(a) and torch.is_tensor(b) and a.dtype == b.dtype and a.shape == b.shape
+                and a.device == b.device and torch.equal(a, b))
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (tuple, list)):
+        return type(a) is type(b) and len(a) == len(b) and all(map(_same, a, b))
+    if is_dataclass(a) and not isinstance(a, type):
+        return type(a) is type(b) and all(_same(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+    return a is b or a == b
+
+
 def _validate_motion_rows(rows, config, attempt, *, deadline):
-    """The arm-motion check on ``rows`` in the order of their score (``row.order``), up to
-    ``config.motion_plan_max_retries`` of them, until one passes or the deadline; one retry budget for the plan."""
-    diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": []}
+    """The arm-motion check on ``rows`` in ``row.order``, up to ``config.motion_plan_max_retries`` tries, until one
+    passes or the deadline; one retry budget for the plan. A row is built into its motion from its posture values
+    (``row.particle``) and its ``row.motion_inputs`` (the adapter and its saved refresh) alone; a row whose values
+    there are all exactly equal (:func:`_same`) to those of a row whose motion failed in this call is skipped: not
+    tried and not counted against the limit, so the tries go to distinct candidates (the user's ruling, 2026-11-30;
+    cuRobo's motion planning is not always repeatable, so a repeat try could occasionally have planned).
+    ``motion_plan_skipped_identical`` counts the rows skipped; ``motion_plan_rank`` is the winner's place in the
+    order, the skipped rows counted."""
+    diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": [], "motion_plan_skipped_identical": 0}
     if not rows or (deadline is not None and monotonic() >= deadline):
         return diagnostics
-    candidates = sorted(rows, key=lambda row: row.order)[:config.motion_plan_max_retries]
-    for rank, row in enumerate(candidates):
+    failed = []  # the failed rows' own values, not copies, held for this call only
+    for rank, row in enumerate(sorted(rows, key=lambda row: row.order)):
+        if diagnostics["motion_plan_attempts"] >= config.motion_plan_max_retries:
+            break
         if deadline is not None and monotonic() >= deadline:
             break
+        inputs = (row.particle, row.motion_inputs)
+        if any(_same(inputs, seen) for seen in failed):
+            diagnostics["motion_plan_skipped_identical"] += 1
+            continue
         row.motion_plan, info = attempt(row)
         row.metrics.update(info)
         diagnostics["motion_plan_attempts"] += 1
@@ -374,6 +402,7 @@ def _validate_motion_rows(rows, config, attempt, *, deadline):
             row.metrics["motion_plan_rank"] = rank
             break
         diagnostics["motion_plan_failures"].append(info.get("reason", info["motion_validation"]))
+        failed.append(inputs)
     return diagnostics
 
 
@@ -382,8 +411,8 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
     motion from its own postures and the steps the controller is predicted to take
     (:func:`plan_predicted_step_motion`, on the row's ``motion_inputs``; ``(None, {})`` on a robot that cannot step,
     which plans standing on its own sole frames) and keeps it as ``row.motion_plan``. Returns
-    ``motion_plan_attempts`` and ``motion_plan_failures``. The planner plays the winner's motion after the search,
-    so none is shown here."""
+    ``motion_plan_attempts``, ``motion_plan_failures`` and ``motion_plan_skipped_identical``. The planner plays the
+    winner's motion after the search, so none is shown here."""
     ik_tol = IKTol.from_checker(checker)
 
     def attempt(row):

@@ -251,8 +251,10 @@ def test_valid_rows_go_to_arm_motion_by_score_then_rank_then_effort():
     # Row 0 is centred but folded (rank 0, score 40); rows 1 to 3 share a lower score.
     from cutamp.motion.step_preview import _validate_motion_rows
     from cutamp.optimization.loop.plan_result import PlanRow
-    rows = [PlanRow(i, {}, 0.0, {"score": score, "rank": rank, "joint_effort": effort,
-                                "com_center_distances_m": [0.004]})
+    # Each row its own posture, so none is skipped as identical to a failed one.
+    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {"score": score, "rank": rank,
+                                                                   "joint_effort": effort,
+                                                                   "com_center_distances_m": [0.004]})
             for i, (score, rank, effort) in enumerate([(40.0, 0.0, 0.1), (23.0, 3.0, 0.3), (23.0, 4.0, 0.2),
                                                        (23.0, 3.0, 0.2)])]
     tried = []
@@ -262,6 +264,53 @@ def test_valid_rows_go_to_arm_motion_by_score_then_rank_then_effort():
     config = SimpleNamespace(com_center_weight=1.0, motion_plan_max_retries=3)
     _validate_motion_rows(rows, config, attempt, deadline=None)
     assert tried == [3, 1, 2] and rows[1].order == (23.0, 3.0, 0.3)
+
+
+def _motion_rows(values):
+    """``PlanRow``s whose motion order is their index, row ``i``'s motion inputs built afresh from ``values[i]`` (a
+    posture value and a saved-refresh value): rows built from equal values hold equal tensors, never the same ones."""
+    from cutamp.optimization.loop.plan_result import PlanRow
+    from cutamp.stepping.landing_predictor import LandingState
+
+    def saved(s):
+        return {0: (LandingState((torch.tensor([s, 1.0]),), torch.tensor([s]), "nominal"), torch.tensor([[s]]), None)}
+    return [PlanRow(i, {"left_q0": torch.zeros(2), "left_q1": torch.tensor([q, 2.0])}, 0.0,
+                    {"score": float(i), "rank": 0.0, "joint_effort": 0.0}, motion_inputs=(None, saved(s)))
+            for i, (q, s) in enumerate(values)]
+
+
+def _try_motion(rows, limit, plans=()):
+    """The rows ``_validate_motion_rows`` tries, at ``limit`` tries, the motion of the rows in ``plans`` planning and
+    every other failing, and its diagnostics."""
+    from cutamp.motion.step_preview import _validate_motion_rows
+    tried = []
+
+    def attempt(row):
+        tried.append(row.index)
+        if row.index in plans:
+            return ["a path"], {"motion_validation": "planned"}
+        return None, {"motion_validation": "rejected", "reason": "connection failed"}
+    report = _validate_motion_rows(rows, SimpleNamespace(motion_plan_max_retries=limit), attempt, deadline=None)
+    return tried, report
+
+
+def test_a_row_identical_to_a_failed_one_is_not_tried_again():
+    # Rows 0 to 2 are identical; row 3 differs only in its saved refresh, row 4 only in its posture.
+    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 3 + [(0.0, 1.0), (1.0, 0.0)]), 3)
+    assert tried == [0, 3, 4]
+    assert report["motion_plan_skipped_identical"] == 2 and report["motion_plan_attempts"] == 3
+
+
+def test_distinct_rows_are_all_tried():
+    tried, report = _try_motion(_motion_rows([(float(i), 0.0) for i in range(5)]), 3)
+    assert tried == [0, 1, 2]
+    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 3
+
+
+def test_a_row_identical_to_an_untried_row_is_tried():
+    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 2), 3, plans={0})
+    assert tried == [0]
+    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 1
 
 
 from cutamp.optimization.loop.plan_optimization import optimize_plan

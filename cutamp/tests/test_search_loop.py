@@ -453,7 +453,8 @@ def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limi
     from cutamp.motion import step_preview as step_loop
 
     # By score: row 5 first, then row 2, then rows 1 and 0.
-    rows = [PlanRow(i, {}, 0.0, {"score": score, "rank": 0.0, "joint_effort": 0.0})
+    # Each row its own posture, so none is skipped as identical to a failed one.
+    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {"score": score, "rank": 0.0, "joint_effort": 0.0})
             for i, score in [(0, 4.0), (1, 3.0), (2, 1.0), (5, 0.1)]]
     calls = []
     monkeypatch.setattr(step_loop, "monotonic", lambda: 1.0 if expire and calls else 0.0)
