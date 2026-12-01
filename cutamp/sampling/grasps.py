@@ -110,8 +110,9 @@ _README_FOLDERS = {
 
 
 class GraspSet(NamedTuple):
-    """One object shape's GraspGenX grasps, every one kept with no threshold: a pick's particles take them in score
-    order (``sampling.plan.sample_grasps_and_placements``)."""
+    """One object shape's GraspGenX grasps, every one kept with no threshold: a pick's particles take its usable ones
+    in the order the grasp choice deals them (``sampling.grasp_choice``), or else in score order
+    (``sampling.plan.sample_grasps_and_placements``)."""
 
     grasps: torch.Tensor
     """``[K, 7]`` float32 on the device: GraspGenX's gripper frame G in the object frame, ``[x, y, z, qw, qx, qy, qz]``

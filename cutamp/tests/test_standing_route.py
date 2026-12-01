@@ -176,14 +176,15 @@ def _standing_proposal(world, gaps=None):
     return RankedPlan(skeleton, tuple(gaps.get(j, "none") for j in range(len(BLOCKS_T1_ACTIONS))), 0.0)
 
 
-def _candidates(world, predictor, seed=0, proposal=None):
+def _candidates(world, predictor, seed=0, proposal=None, lift_cut=False):
     """(particles, result): ``proposal`` (None: blocks_t1's standing plan, BLOCKS_T1_ACTIONS) on 64 particles through
-    start_optimization, the Adam loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
+    start_optimization (``lift_cut``: the planner's lifted try, :func:`cutamp.sampling.grasp_choice.deal`), the Adam
+    loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
     config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
     reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
     torch.manual_seed(seed)
     plan = start_optimization(proposal or _standing_proposal(world), world, config, predictor, PlanInputs(), checker,
-                              reducer=reducer)
+                              reducer=reducer, lift_cut=lift_cut)
     run_optimizer(plan, config)
     result = final_rows(plan, plan.particles, reducer, checker)
     return {key: value.detach().clone() for key, value in plan.particles.items()}, result
@@ -291,7 +292,12 @@ def test_no_step_motion_equals_todays_on_the_same_feet(real_world, monkeypatch):
     """Proven on the T1: handed the same feet, the planner's own sole frames, the motion check of a T1 marked as unable
     to step (``no_step_world``) gives today's route's motion for today's best row (``PlanRow.order``) of the left-hand
     pick of block3, seed 0, to the larger of 1e-5 and what today's route shows against itself. The same feet because
-    today's route reads them from the stepping model, whose soles sit up to 0.05 mm from the planner's."""
+    today's route reads them from the stepping model, whose soles sit up to 0.05 mm from the planner's.
+
+    The candidates are the planner's lifted try (``lift_cut``): this pick plans only through it. With the cut, its one
+    grasp under the T1's cut (grasp 3, 13.53 under 13.75) has no approach motion on any row; lifted, the candidates
+    take the reached grasps the cut left out (14.14, 14.76, 15.94, 20.42), so the row compared holds a grasp over the
+    cut."""
     feet = planar(real_world.stance_soles)
     init = step_preview.PredictedSteppedMotion.__init__
 
@@ -301,7 +307,8 @@ def test_no_step_motion_equals_todays_on_the_same_feet(real_world, monkeypatch):
 
     monkeypatch.setattr(step_preview.PredictedSteppedMotion, "__init__", on_the_same_feet)
     skeleton = _pick_skeleton(real_world)
-    _, result = _candidates(real_world, landing_predictor(), proposal=RankedPlan(skeleton, ("none",), 0.0))
+    _, result = _candidates(real_world, landing_predictor(), proposal=RankedPlan(skeleton, ("none",), 0.0),
+                            lift_cut=True)
     row = min(result.rows, key=lambda r: r.order)
     assert row.motion_inputs[0] is not None and row.motion_inputs[1] == {}  # today's route; no steps, nothing saved
     today, again = _motion(real_world, skeleton, row, row.motion_inputs[0]), _motion(real_world, skeleton, row,

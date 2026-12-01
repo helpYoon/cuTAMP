@@ -12,6 +12,7 @@ import torch
 from cutamp.optimization.ik import held
 from cutamp.optimization.objective.balance import physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
+from cutamp.optimization.objective.judging import IKTol
 from cutamp.optimization.ik.projection import GN_ITERS, gn_project_staged
 from cutamp.stepping.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
 from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
@@ -669,20 +670,23 @@ class PlanOptimization:
         return cost
 
 
-def start_optimization(proposal, world, config, predictor, inputs, checker, *, reducer, deadline=None):
+def start_optimization(proposal, world, config, predictor, inputs, checker, *, reducer, deadline=None, lift_cut=False):
     """A skeleton through its three stages up to the Adam loop: the plan's structure (:class:`PlanOptimization`), its
     sampled starting values (:func:`cutamp.sampling.plan.sample_plan`: grasps, placements, step commands), and the
-    starting pass on them (:meth:`PlanOptimization.start`). Returns the plan, ready for the loop."""
+    starting pass on them (:meth:`PlanOptimization.start`). The grasp choice's records go to
+    ``plan.stats["grasp_choice"]``; ``lift_cut``: the planner's try with the cut lifted. Returns the plan, ready for
+    the loop."""
     plan = PlanOptimization(proposal, world, config, predictor, inputs, checker, reducer=reducer)
     with torch.no_grad(), prediction_precision():
         sampled = sample_plan(proposal, world, config.num_particles, settle=partial(plan.settle, deadline=deadline),
-                              deadline=deadline)
+                              tol=IKTol.from_checker(checker), deadline=deadline, lift_cut=lift_cut)
+        plan.stats["grasp_choice"] = sampled.grasp_choice
         plan.start(sampled, deadline=deadline)
     return plan
 
 
 def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, inputs, predictor, timer,
-                        visualizer, deadline) -> PlanResult:
+                        visualizer, deadline, lift_cut=False) -> PlanResult:
     """A plan through the Adam loop, with or without steps: its starting values, the loop with its
     refreshes, and the rows its last refresh passes, each with what the arm-motion check needs
     (``PlanRow.motion_inputs``; :func:`cutamp.motion.step_preview.check_arm_motion`). Without steps the feet stay where the
@@ -692,12 +696,13 @@ def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, 
 
     ``diagnostics["adam"]`` holds the Adam steps run, their rate over the optimizer's call, the step the loop stopped
     early at (None: it did not) and the plan's ``stats``. A deadline that passes before the loop, or during it with no
-    row passing, answers ``budget_exhausted``."""
+    row passing, answers ``budget_exhausted``. ``lift_cut``: the planner's try with the cut lifted
+    (:func:`start_optimization`)."""
     if predictor is None and world.model.can_step:
         return PlanResult([], None, "unavailable", "missing trained landing predictor")
     try:
         plan = start_optimization(proposal, world, config, predictor, inputs, constraint_checker,
-                          reducer=cost_reducer, deadline=deadline)
+                          reducer=cost_reducer, deadline=deadline, lift_cut=lift_cut)
     except TimeoutError as e:
         return PlanResult([], None, "budget_exhausted", str(e))
     except NoStartingPath as e:

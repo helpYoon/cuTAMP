@@ -182,13 +182,15 @@ def _load_predictor(config):
     return predictor
 
 
-def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, predictor, timer, visualizer, deadline):
-    """A proposed plan through the optimization and, with ``curobo_plan``, the arm-motion check on its valid rows."""
+def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, predictor, timer, visualizer, deadline,
+                          lift_cut=False):
+    """A proposed plan through the optimization and, with ``curobo_plan``, the arm-motion check on its valid rows.
+    ``lift_cut``: the try with the cut lifted (:func:`cutamp.sampling.grasp_choice.deal`)."""
     from cutamp.optimization.loop.plan_optimization import optimize_plan
     from cutamp.motion.step_preview import check_arm_motion
 
     result = optimize_plan(proposal, world, config, reducer, checker, inputs=inputs, predictor=predictor, timer=timer,
-                           visualizer=visualizer, deadline=deadline)
+                           visualizer=visualizer, deadline=deadline, lift_cut=lift_cut)
     if config.curobo_plan and result.rows:
         result.diagnostics.update(
             check_arm_motion(result.rows, proposal.skeleton, world, config, checker, timer=timer, deadline=deadline))
@@ -302,12 +304,25 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
             gc.collect()
             gc.freeze()
 
-    candidates = proposals()
+    # The cut is lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp. A plan tried
+    # with the cut that gave no accepted row, where a costed pick reached grasps the cut left out, is held; only when
+    # the search has run out with no plan accepted and the deadline not passed is each held plan tried once more, in
+    # the order held, with the cut lifted (sampling.grasp_choice.deal). It is not a second search.
+    held = []
+
+    def tries():
+        for proposal in proposals():
+            yield proposal, False
+        if incumbent is None and (deadline is None or monotonic() < deadline):
+            for proposal in held:
+                yield proposal, True
+
+    candidates = tries()
     while True:
         if deadline is not None and monotonic() >= deadline:
             break
         rank_start = monotonic()
-        proposal = next(candidates, None)
+        proposal, lift_cut = next(candidates, (None, False))
         if proposal is None:
             break
         if deadline is not None and monotonic() >= deadline:
@@ -324,6 +339,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         attempt["reach_pairs"] = list(proposal.pairs)  # per pick and place: the stances of the search's set it kept
         attempt["missing_reach_evidence"] = not all(proposal.reach)
         attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
+        attempt["cut_lifted"] = lift_cut
         metrics["step_attempts"].append(attempt)
         # On a robot that can step, every plan, with or without steps, runs the stepped route, which needs the landing
         # model. A robot that cannot step has none: its predictor stays None.
@@ -354,6 +370,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
                 timer=timer,
                 visualizer=visualizer,
                 deadline=deadline,
+                lift_cut=lift_cut,
             )
         attempt.update(
             status=result.status,
@@ -372,6 +389,9 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         ]
         attempt["accepted_rows"] = len(accepted)
         if not accepted:
+            choice = result.diagnostics.get("adam", {}).get("grasp_choice", {})
+            if not lift_cut and any(r["reached"] > r["dealt"] for r in choice.values()):
+                held.append(proposal)
             if result.rows:
                 # Keep evidence for a feasible model prediction whose subsequent motion was unavailable.
                 best_model = min(result.rows, key=lambda row: row.order)  # picked as the accepted rows are, below
@@ -405,6 +425,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
                 best_soft_cost=row.soft_cost,
                 num_satisfying_final=len(accepted),
                 gap_schedule=list(proposal.orders),
+                # Each costed pick's grasp choice (sampling.grasp_choice.choose_grasps), from the plan's stats.
+                grasp_choice=result.diagnostics.get("adam", {}).get("grasp_choice", {}),
                 total_steps=proposal.step_count,
                 final_plan_skeleton=attempt["skeleton"],
                 selected_particle=selected,

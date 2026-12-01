@@ -134,6 +134,9 @@ class TAMPWorld:
         # Each (object, arm)'s grasp candidates and their counts, made at first use (grasp_candidates).
         self._grasp_candidates: Dict[Tuple[str, str], GraspSet] = {}
         self._grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int, int]] = {}
+        # Each standing pick's grasp costs, by (object, arm, the stance's bytes), made at first use
+        # (sampling.grasp_choice.standing_costs).
+        self._grasp_costs: dict = {}
 
     # ---- Container delegates ------------------------------------------------
 
