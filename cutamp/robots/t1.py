@@ -319,9 +319,10 @@ def _trajopt_optimizer_dict() -> dict:
 
 def _trajopt_metrics_dict() -> dict:
     """cuRobo's metrics YAML for trajopt's success test, without its torque bound. With timeopt off, trajopt judges a
-    segment at the fastest pace its speed, acceleration and jerk caps allow, so a torque bound there drops segments
-    that fit slower: at h 0.2 (2026-11-09), every segment dropped on torque fit at half speed. The balance gate slows
-    each segment until every effort holds (``motion_solver._retime``); trajopt's cost still penalizes torque."""
+    segment at the fastest pace its speed, acceleration and jerk caps allow, so a torque bound there dropped segments
+    that fit slower: at h 0.2 (2026-11-09), every segment dropped on torque fit at half speed, when the balance gate
+    still slowed segments. The gate now checks every effort at the segment's own timing (on 2026-12-01 no segment of
+    the T1's four scenes or the T2's five at seed 0 failed it there); trajopt's cost still penalizes torque."""
     from curobo.config_io import join_path, resolve_config
     from curobo.content import get_task_configs_path
 
@@ -346,16 +347,16 @@ def get_t1_motion_planner(
     - runs cuRobo's RNEA in trajopt (``load_dynamics``), whose cspace cost penalizes every joint's torque past the
       URDF's effort, with the floor's push on the planted soles (``install_floor_wrench``, hooked before any plan or
       warm-up: cuRobo's CUDA graphs keep the hook they were captured with). Its success test bounds no torque
-      (``_trajopt_metrics_dict``): the balance gate slows each segment until every effort holds. cuRobo's energy term
-      keeps its default weight;
+      (``_trajopt_metrics_dict``): the balance gate checks every effort. cuRobo's energy term keeps its default
+      weight;
     - holds every frame's CoM and ZMP to the functional stability region in trajopt's success test, on its own frames
       and on the interpolated ones (``ZmpOverAchievedStanceCost.violation``), so an unbalanced trajectory is not a
       success and ``plan_cspace`` goes on to its next attempt;
     - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, stage 2's verified
       weight; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``), tracks the hands at the
       terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
-    - turns cuRobo's timeopt off (its RNEA has no floor push; the balance gate paces each segment) and gives
-      trajopt's first solve ``TRAJOPT_INITIAL_ITERS``;
+    - turns cuRobo's timeopt off (its RNEA has no floor push; trajopt's own timing is kept) and gives trajopt's first
+      solve ``TRAJOPT_INITIAL_ITERS``;
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
@@ -386,7 +387,7 @@ def get_t1_motion_planner(
         trajopt_metrics_rollout=_trajopt_metrics_dict(),
         # cuRobo's timeopt retimes each plan to its torque limits on its own RNEA, without the floor's push
         # (motion_trajectory_timeopt.py), so the soles' load never reaches the legs and the floor-push check rejects
-        # its timing; the balance gate paces each segment instead.
+        # its timing; trajopt's own timing is kept, and the balance gate checks it.
         enable_timeopt=False,
         # cuRobo's GPU bidirectional RRT seeds the graph-seeded attempts (create's default is its PRM). On the 8
         # check cases (2026-11-09) its paths led to a plan on 2 of 2 tries, the PRM's on 1 of 3; trajopt refines

@@ -313,7 +313,6 @@ def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.loop.plan_result import final_rows
     from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
     from cutamp.scripts.utils import default_constraint_to_mult
     from cutamp.stepping.stance import planar
     from cutamp.tests.conftest import clone_particles, default_checker, zero_step_plan
@@ -339,5 +338,5 @@ def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     path = JointState(position=frames, velocity=torch.zeros_like(frames), acceleration=torch.zeros_like(frames),
                       joint_names=names)
     with pytest.raises(RuntimeError) as rejected:
-        ms._supported_segment_gate(w, path, MOTION_INTERPOLATION_DT, planar(w.stance_soles))
+        ms._supported_segment_gate(w, path, planar(w.stance_soles))
     assert rejected.value.check == "soles"

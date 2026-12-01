@@ -75,7 +75,7 @@ def test_constructing_world_preserves_ik_robot_config():
 
 def _raw_plan_input():
     """A two-segment plan as solve_curobo returns one, every value distinct: each JointState a batch of one, in the
-    real legs' joint order reversed plus the head's two locked joints. The balance gate slowed the second segment."""
+    real legs' joint order reversed plus the head's two locked joints."""
     from curobo.types import JointState
     from cutamp.robots.t1 import REAL_LEGS
     names = list(REAL_LEGS.joint_names)[::-1] + ["AAHead_yaw", "Head_pitch"]
@@ -87,13 +87,12 @@ def _raw_plan_input():
     return [{"dt": 0.025, "arm": "left", "op_idx": 1, "phase": "insert", "gripper": "close", "plan": frames(4, 0.0),
              "held_objs": {}, "head": torch.zeros(4, 2)},
             {"dt": 0.025, "arm": None, "op_idx": 2, "phase": "retract", "gripper": None, "plan": frames(6, 1e4),
-             "held_objs": {}, "planner_timing": {"plan": frames(3, 2e4), "held_objs": {}}, "head": torch.ones(6, 2)}]
+             "held_objs": {}, "head": torch.ones(6, 2)}]
 
 
 def test_raw_motion_plan_in_model_order():
     # A real-leg plan is saved raw (decision 9): float32 [T, 33] in the model's joint order, whatever order cuRobo's
-    # JointStates carry, each segment with its op, phase and gripper event, and a slowed segment keeps its motion
-    # planner's timing.
+    # JointStates carry, each segment with its op, phase and gripper event.
     from cutamp.robots.t1 import REAL_LEGS
     from cutamp.utils.plan_processor import raw_motion_plan
     plan = _raw_plan_input()
@@ -103,19 +102,14 @@ def test_raw_motion_plan_in_model_order():
     assert len(raw["segments"]) == len(plan)
     tags = ("arm", "dt", "op_idx", "phase", "gripper")
     for seg, entry in zip(raw["segments"], plan):
-        assert set(seg) == {*tags, "position", "velocity", "acceleration", "planner_timing", "head"}
+        assert set(seg) == {*tags, "position", "velocity", "acceleration", "head"}
         assert [seg[key] for key in tags] == [entry[key] for key in tags]
         np.testing.assert_array_equal(seg["head"], entry["head"].numpy())
-        pairs = [(seg, entry["plan"])]
-        if "planner_timing" in entry:
-            pairs.append((seg["planner_timing"], entry["planner_timing"]["plan"]))
-        else:
-            assert seg["planner_timing"] is None
-        for out, js in pairs:
-            cols = [js.joint_names.index(n) for n in names]
-            for key in ("position", "velocity", "acceleration"):
-                assert out[key].dtype == np.float32
-                np.testing.assert_array_equal(out[key], getattr(js, key)[0][:, cols].numpy())
+        js = entry["plan"]
+        cols = [js.joint_names.index(n) for n in names]
+        for key in ("position", "velocity", "acceleration"):
+            assert seg[key].dtype == np.float32
+            np.testing.assert_array_equal(seg[key], getattr(js, key)[0][:, cols].numpy())
 
 
 def _poses(translation, mat3x3) -> np.ndarray:

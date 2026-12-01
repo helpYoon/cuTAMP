@@ -25,7 +25,7 @@ upgrade audit catches them):
 * cspace.velocity_scale is applied twice (open PR NVlabs/curobo#729), so build_planner_model.py writes the square
   root of each cap's scale, and the planner reads joint limits back from cuRobo.
 * timeopt (on by default) bounds torque on its own RNEA, without the floor's push, so get_t1_motion_planner turns it
-  off and the balance gate paces each segment.
+  off and keeps trajopt's own timing.
 """
 
 import functools

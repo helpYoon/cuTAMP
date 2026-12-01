@@ -22,10 +22,11 @@ def _ramp(world, moves, T, start=None):
     starting at home or at its ``start`` value ({joint: position}): a JointState in ``world.model.joint_names``
     order."""
     from curobo.types import JointState
-    from cutamp.tests.test_balance_gate import _min_jerk
     names = list(world.model.joint_names)
     n = int(round(T / DT)) + 1
-    _, p, v, a = (torch.as_tensor(x, dtype=torch.float32, device=world.device) for x in _min_jerk(T, n))
+    u = torch.linspace(0.0, T, n, dtype=torch.float64, device=world.device) / T
+    p, v, a = (x.float() for x in (10 * u**3 - 15 * u**4 + 6 * u**5, (30 * u**2 - 60 * u**3 + 30 * u**4) / T,
+                                   (60 * u - 180 * u**2 + 120 * u**3) / T**2))
     pos = torch.tensor(world.model.home, device=world.device).repeat(n, 1)
     for name, value in (start or {}).items():
         pos[:, names.index(name)] = value
@@ -124,9 +125,9 @@ def test_planner_hooks_every_trajopt_transition(real_world, planner):
 def test_trajopt_success_test_leaves_torque_to_the_gate(planner):
     # With timeopt off, trajopt times each segment at the fastest pace its speed, acceleration and jerk caps allow.
     # A success test bounding torque there dropped segments that fit slower: at h 0.2 (2026-11-09), every segment
-    # dropped on torque fit at half speed. The gate slows a segment until every effort holds (_retime), so
-    # the success test (the metrics rollouts: trajopt's horizon and the interpolated re-check) bounds every
-    # joint's position, speed, acceleration and jerk but no torque, and trajopt's cost still penalizes torque.
+    # dropped on torque fit at half speed. The success test (the metrics rollouts: trajopt's horizon and the
+    # interpolated re-check) bounds every joint's position, speed, acceleration and jerk but no torque, the gate checks
+    # every effort, and trajopt's cost still penalizes torque.
     ts = planner.trajopt_solver
     tests = [ts.metrics_rollout, ts.additional_metrics_rollouts["interpolated_rollout"]]
     for r in tests:
@@ -204,37 +205,62 @@ def _actuated(world) -> list:
     return [j for j in range(len(world.model.joint_names)) if j not in base]
 
 
-def _on_the_stance(world, moves, T, eps=0.01):
-    """The rest-to-rest min-jerk move ``moves`` ({joint: delta} from home) over T s every DT s, the base re-solved at
+def _there_and_back(world, moves, T, eps=0.01):
+    """``moves`` ({joint: delta} from home) out and back over T s every DT s, as sin^2(pi t / T), the base re-solved at
     every frame so that both soles stay on the stance (test_real_legs_init._stand_on_the_stance, which puts the
-    left sole there: the legs must move alike for the right one to follow), its velocity and acceleration by central
-    differences over eps s."""
+    left sole there: the legs must move alike for the right one to follow), every velocity and acceleration by
+    central differences over eps s (the ends' from the ends held)."""
     from curobo.types import JointState
     from cutamp.tests.test_real_legs_init import _stand_on_the_stance
     names = list(world.model.joint_names)
     home = torch.tensor(world.model.home, device=world.device, dtype=torch.float64)
     lower, upper = world.kinematics.get_joint_limits().position
 
-    def ramp(t):
-        u = (t / T).clamp(0.0, 1.0)
-        p, v, a = (10 * u**3 - 15 * u**4 + 6 * u**5, (30 * u**2 - 60 * u**3 + 30 * u**4) / T,
-                   (60 * u - 180 * u**2 + 120 * u**3) / T**2)
+    def at(t):
         q = home.repeat(len(t), 1)
-        vel, acc = torch.zeros_like(q), torch.zeros_like(q)
         for name, delta in moves.items():
-            j = names.index(name)
-            q[:, j] += delta * p
-            vel[:, j], acc[:, j] = delta * v, delta * a
-        return q, vel, acc
+            q[:, names.index(name)] += delta * torch.sin(math.pi * (t / T).clamp(0.0, 1.0)).square()
+        return q
 
     n = int(round(T / DT)) + 1
     t = torch.linspace(0.0, T, n, dtype=torch.float64, device=world.device)
-    q, v, a = ramp(t)
-    stood = _stand_on_the_stance(world, torch.cat([ramp(t - eps)[0], q, ramp(t + eps)[0]]).float(), lower, upper)
+    stood = _stand_on_the_stance(world, torch.cat([at(t - eps), at(t), at(t + eps)]).float(), lower, upper)
     before, q, after = stood.double().split(n)
-    b = world.model.base
-    v[:, b], a[:, b] = (after - before)[:, b] / (2 * eps), (after - 2 * q + before)[:, b] / eps**2
-    return JointState(position=q.float(), velocity=v.float(), acceleration=a.float(), joint_names=names)
+    return JointState(position=q.float(), velocity=((after - before) / (2 * eps)).float(),
+                      acceleration=((after - 2 * q + before) / eps**2).float(), joint_names=names)
+
+
+def _hips_bowed(world, angle):
+    """Home with both hips bowed forward by ``angle`` rad, the base re-solved onto the stance."""
+    from cutamp.tests.test_real_legs_init import _stand_on_the_stance
+    names, q = list(world.model.joint_names), torch.tensor(world.model.home, device=world.device)
+    for side in ("Left", "Right"):
+        q[names.index(f"{side}_Hip_Pitch")] -= angle
+    return _stand_on_the_stance(world, q[None], *world.kinematics.get_joint_limits().position)[0]
+
+
+class _Retract:
+    """A right-hand retract to the particle's ``q_end``, as solve_curobo reads a ground op."""
+    operator = SimpleNamespace(metadata=SimpleNamespace(arm="right", action_type="retract", is_motion=False))
+    values, name = ("q_end",), "Retract(right)"
+
+    def __str__(self):
+        return self.name
+
+
+def _retract(world, planner, start, conf, monkeypatch):
+    """solve_curobo's ``(plans, metrics)`` for one right-hand retract from ``start`` (at rest) to ``conf``, standing on
+    the world's stance, the planner its own fallback. Collisions are stubbed out (none): the scene is not under test."""
+    from cutamp.motion import motion_solver as ms
+    from cutamp.stepping.stance import planar
+    from cutamp.utils.timer import TorchTimer
+
+    monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
+        torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
+    motion = SimpleNamespace(inputs={}, stance=planar(world.stance_soles), direct_dt=DT,
+                             check_supported_start=lambda: None, fallback_planner=lambda poses, held: planner)
+    return ms.solve_curobo([_Retract()], {"left_q0": start, "q_end": conf}, world, TorchTimer(), lambda: planner,
+                           ik_tol=None, step_motion=motion)
 
 
 @functools.lru_cache(maxsize=1)
@@ -346,11 +372,76 @@ def test_real_legs_zmp_matches_multibody_reference(real_world):
         np.testing.assert_allclose(zmp[k].cpu().numpy(), ref_zmp, atol=3e-4, err_msg=f"frame {k}")
 
 
+@needs_cuda
+def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
+    # The hips bow 0.25 rad and back in 1.5 s, the soles on the stance. Every frame's mass centre stays inside the
+    # functional stability region at its hip height, and the ZMP stays more than 2 cm inside the soles' hull, inside
+    # the gate's old region (the hull moved in by 2 cm), but leaves the functional region (by 1.59 cm, measured
+    # 2026-12-01). The gate rejects it on the ZMP.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.objective.balance import (
+        _fk_state, com_zmp_in_support, functional_margins, physical_support_margin,
+    )
+    from cutamp.stepping.stance import planar
+    world, stance = real_world, planar(real_world.stance_soles)
+    path = _there_and_back(world, {"Left_Hip_Pitch": -0.25, "Right_Hip_Pitch": -0.25}, 1.5)
+    frames = ms._model_frames(world, path)
+    com, zmp = functional_margins(world, frames, stance)
+    assert float(com.min()) >= 0 and float(zmp.min()) < 0
+    to_world = (_fk_state(world, world.q_init).tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
+                .get_matrix().reshape(4, 4))
+    xy = com_zmp_in_support(world, frames)[1] @ to_world[:2, :2].T + to_world[:2, 3]
+    assert float(physical_support_margin(xy, stance.to(xy).expand(len(xy), 2, 3), world.model.sole_box).min()) > 0.02
+    with pytest.raises(RuntimeError) as rejected:
+        ms._supported_segment_gate(world, path, stance)
+    assert rejected.value.check == "zmp"
+
+
+@needs_cuda
+def test_a_direct_path_outside_the_functional_region_goes_to_curobo(real_world, planner, monkeypatch):
+    # A retract from home to the hips bowed 0.4 rad, at rest, the soles on the stance: there the mass centre is 3.58 cm
+    # inside the gate's old region and 1.09 cm outside the functional one (measured 2026-12-01). The direct path fails
+    # the gate, so the motion stage asks cuRobo, as it does for a colliding one. cuRobo is stubbed: its success test
+    # would fail every attempt at this conf.
+    from cutamp.motion import motion_solver as ms
+    asked = []
+
+    def curobo(planner, conf, last_js, *, disable_obstacle, ground_op):
+        asked.append(ground_op)
+        raise RuntimeError("cuRobo stubbed")
+
+    monkeypatch.setattr(ms, "_plan_arm_to_conf", curobo)
+    with pytest.raises(RuntimeError, match="cuRobo stubbed"):
+        _retract(real_world, planner, _hips_bowed(real_world, 0.0), _hips_bowed(real_world, 0.4), monkeypatch)
+    assert asked == ["Retract(right) retract"]
+
+
+@needs_cuda
+def test_an_idle_arm_swap_that_breaks_balance_keeps_curobos_arm(real_world, planner, monkeypatch):
+    # cuRobo's path for a right-hand retract (stubbed): the hips bow 0.35 rad and back in 6 s while the idle left arm
+    # swings 0.75 rad back and returns, a counterweight. The motion stage swaps an idle arm's detour for its direct
+    # return, which here leaves the mass centre 0.55 cm and the ZMP 0.74 cm outside the functional region (inside the
+    # gate's old one), where cuRobo's own path keeps them 0.62 and 0.42 cm inside (measured 2026-12-01). So cuRobo's
+    # own arm motion is kept. The direct path is made to fail the gate: its soles lifted 5 cm.
+    from cutamp.motion import motion_solver as ms
+    names = list(real_world.model.joint_names)
+    curobos = _there_and_back(real_world, {"Left_Hip_Pitch": -0.35, "Right_Hip_Pitch": -0.35,
+                                           "Left_Shoulder_Pitch": 0.75}, 6.0)
+    lifted = curobos.clone()
+    lifted.position[:, names.index("base_j_z")] += 0.05
+    monkeypatch.setattr(ms, "_direct_supported_path", lambda *args: lifted)
+    monkeypatch.setattr(ms, "_plan_arm_to_conf",
+                        lambda *args, **kwargs: SimpleNamespace(get_interpolated_plan=lambda: curobos))
+    (entry,), _ = _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
+    assert entry["motion_source"] == "curobo"
+    torch.testing.assert_close(entry["plan"].position, curobos.position, rtol=0, atol=0)
+
+
 def test_gate_names_torque_in_every_torque_form():
     # Only the gate fails a segment on torque (trajopt's success test leaves it to the gate), and a failed
-    # candidate's message names torque in its torque raise (_check_torques). Its velocity and ZMP raises don't. The
-    # last assert pins which of the three messages name torque.
-    from cutamp.motion.motion_solver import RETIME_MAX, _check_torques, _check_velocity
+    # candidate's message names torque in its torque raise (_check_torques). Its velocity raise doesn't. The last
+    # assert pins which of the two messages names torque.
+    from cutamp.motion.motion_solver import _check_torques, _check_velocity
 
     n = len(REAL_LEGS.joint_names)
 
@@ -367,16 +458,15 @@ def test_gate_names_torque_in_every_torque_form():
         return SimpleNamespace(model=REAL_LEGS, segment_torques=Torques(tau))
 
     rest = torch.zeros(3, n)
-    js = SimpleNamespace(position=rest, velocity=rest + 2 * RETIME_MAX, acceleration=rest,
+    js = SimpleNamespace(position=rest, velocity=rest + 8.0, acceleration=rest,
                          joint_names=list(REAL_LEGS.joint_names))  # 8x the speed limit
     raised = []
     for check, args in ((_check_torques, (world(2.0), None)), (_check_velocity, (world(0.5), js))):
         with pytest.raises(RuntimeError) as e:
             check(*args)
         raised.append(str(e.value))
-    messages = [*raised, f"trajectory ZMP stays outside the support region at the {RETIME_MAX}x slowdown cap"]
-    assert "velocity passes" in messages[1]
-    assert [("torque" in m) for m in messages] == [True, False, False]
+    assert "velocity passes" in raised[1]
+    assert [("torque" in m) for m in raised] == [True, False]
 
 
 def test_torque_check_fails_a_nan_torque():

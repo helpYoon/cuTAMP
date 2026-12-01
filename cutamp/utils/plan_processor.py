@@ -35,10 +35,6 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 "position": [T, n],                  # float32, in joint_names order
                 "velocity": [T, n],
                 "acceleration": [T, n],
-                # A segment the balance gate retimed (slowed down: it sets the pace, never faster than the planner):
-                # the same segment at the motion planner's own timing, as the same three arrays ([T', n] at the
-                # same dt); else None.
-                "planner_timing": {"position", "velocity", "acceleration"} | None,
                 # Step entries carry their source, the frozen policy and world model.
                 # A swing record also carries its foot, command, landing errors and hold ticks.
             }],
@@ -67,10 +63,8 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
 
     segments = []
     for entry in curobo_plan:
-        fast = entry.get("planner_timing")
         segments.append({"arm": entry["arm"], "dt": float(entry["dt"]), "op_idx": entry["op_idx"],
-                         "phase": entry["phase"], "gripper": entry["gripper"], **frames(entry["plan"]),
-                         "planner_timing": None if fast is None else frames(fast["plan"])})
+                         "phase": entry["phase"], "gripper": entry["gripper"], **frames(entry["plan"])})
         if "motion_source" in entry:
             segments[-1]["motion_source"] = entry["motion_source"]
         segments[-1]["head"] = entry["head"].detach().cpu().numpy().copy()

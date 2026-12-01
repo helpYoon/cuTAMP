@@ -11,7 +11,7 @@
 
 """Motion-plan solver for cuTAMP under cuRobo's single MotionPlanner.
 
-Supported T1 motions connect full-body endpoint configurations. The balance gate checks and paces each segment:
+Supported T1 motions connect full-body endpoint configurations. The balance gate checks each segment:
   - Arm ops after steps first try a direct, planted motion between the approved configurations.
     On obstructed paths, cuRobo can route around the obstacle with both arms in collision checking.
   - Pick and place: three segments along the grasp's axis. An approach, everything enabled, to the
@@ -44,7 +44,7 @@ from curobo.scene import Mesh, Obstacle
 from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
-from cutamp.optimization.objective.balance import hand_poses, soles_planted
+from cutamp.optimization.objective.balance import functional_margins, hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
@@ -67,7 +67,7 @@ _log = logging.getLogger(__name__)
 def _cspace_plan_succeeded(result) -> bool:
     """True iff ``plan_cspace`` returned a plan cuRobo calls converged and feasible over the optimized and the
     interpolated trajectory (timeopt off, as get_t1_motion_planner sets it). Feasible leaves torque out: the balance
-    gate slows the segment until every effort holds. Trust it: ``cspace_error`` is never set, and the last waypoint is
+    gate checks every effort. Trust it: ``cspace_error`` is never set, and the last waypoint is
     pinned to the goal, so neither shows a mid-path violation."""
     return result is not None and bool(result.success.any())
 
@@ -443,7 +443,7 @@ def _motion_collisions(planner, world, self_collision, q, dt):
 
 
 def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
-    """Check the limits and collisions again on the emitted, possibly retimed path."""
+    """Check the limits and collisions again on the emitted path."""
     q = _full_positions(world, plan)
     bounds = planner.kinematics.get_joint_limits().position
     if not ((q >= bounds[0] - 1e-6) & (q <= bounds[1] + 1e-6)).all():
@@ -514,9 +514,9 @@ def solve_curobo(
     def segment(ground_op, idx, arm, conf, phase, *, disable=None, gripper=None, line=False, direction=None):
         # One segment of ground_op (index idx) from last_js to conf (_plan_arm_to_conf, disabling the obstacle
         # `disable`), through the real robot's balance check (_supported_segment_gate): the soles on the stance, every
-        # frame's CoM and ZMP inside the achieved support region, and the segment's pace from its speeds and torques; a
-        # RuntimeError fails the candidate. A retimed segment also keeps its motion planner's timing, with the held objects along it. The entry
-        # names its op, its phase ("approach", "insert", "lift", "back_out" or "retract") and the gripper event at its
+        # frame's CoM and ZMP inside the functional stability region, every torque and speed within its limit. A direct
+        # path that fails a check goes to cuRobo; cuRobo's path failing one fails the candidate. The entry names its
+        # op, its phase ("approach", "insert", "lift", "back_out" or "retract") and the gripper event at its
         # end ("close" after a pick's insert, "open" after a place's, else None). A straight segment (`line`) plans
         # under _line_motion, along the goal palm's +x or the world `direction`, and FK of its frames checks the palm's
         # line (check_line) from where it starts to the conf's palm. A failure names the op and the phase.
@@ -529,17 +529,17 @@ def solve_curobo(
         def checked(path):
             from cutamp.stepping.step_validation import boundary_errors, compatible_boundary
 
-            accepted, stats, fast = _supported_segment_gate(world, path, dt, stance)
-            start = _model_frames(world, accepted)
+            stats = _supported_segment_gate(world, path, stance)
+            start = _model_frames(world, path)
             if not compatible_boundary(boundary_errors(start.position[0], start.velocity[0],
                         last_js.position.reshape(-1), last_js.velocity.reshape(-1))).all():
                 raise _gate_error("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
-            _check_supported_path_geometry(planner, world, self_collision, accepted, dt)
-            _check_path_rates(planner, accepted)
+            _check_supported_path_geometry(planner, world, self_collision, path, dt)
+            _check_path_rates(planner, path)
             if line:
-                palm = hand_poses(world, _full_positions(world, accepted), arm)[:, :3, 3]
+                palm = hand_poses(world, _full_positions(world, path), arm)[:, :3, 3]
                 check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm)[0, :3, 3])
-            return accepted, stats, fast
+            return path, stats
 
         try:
             solved = None
@@ -571,14 +571,16 @@ def solve_curobo(
                             robot, scene = _motion_collisions(planner, world, self_collision, q, dt)
                             return (robot | scene).any()
 
-                        path, source = _select_idle_arm_route(path, world.model.joint_names[idle], dt, collides)
+                        swapped, swap = _select_idle_arm_route(path, world.model.joint_names[idle], dt, collides)
+                        # cuRobo's own arm motion stays where the swap leaves the functional stability region.
+                        com, zmp = functional_margins(world, _model_frames(world, swapped), stance)
+                        if bool(com.min() >= 0) and bool(zmp.min() >= 0):
+                            path, source = swapped, swap
                     solved = checked(path)
-            plan, stats, fast = solved
+            plan, stats = solved
             entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
                      "motion_source": source}
             gate_stats.append(stats)
-            if fast is not None:
-                entry["planner_timing"] = {"plan": fast, "held_objs": _held_obj_poses(world, planner, held, fast)}
             entry.update(plan=plan, held_objs=_held_obj_poses(world, planner, held, plan))
             accum_plans.append(entry)
         except RuntimeError as e:
@@ -671,9 +673,6 @@ def solve_curobo(
         entry["motion_source"] for entry in accum_plans if "motion_source" in entry
     ))
     if gate_stats:
-        metrics["retime_max"] = max(g["retime"] for g in gate_stats)
-        metrics["retime_min"] = min(g["retime"] for g in gate_stats)
-        metrics["retime_binding"] = dict(collections.Counter(g["binding"] for g in gate_stats))
         metrics["traj_com_min_margin"] = min(g["com_min_margin"] for g in gate_stats)
         metrics["traj_zmp_min_margin"] = min(g["zmp_min_margin"] for g in gate_stats)
     return accum_plans, metrics
@@ -722,44 +721,11 @@ def _full_positions(world: TAMPWorld, plan_js) -> torch.Tensor:
     return js.reorder(list(world.kinematics.joint_names)).position
 
 
-# The slowest the balance gate will make a segment: 4x longer, 16x lower accelerations.
-RETIME_MAX = 4.0
 def _gate_error(check: str, message: str) -> RuntimeError:
     """Trajectory rejection with its cause in ``check``: soles, com, zmp, torque or velocity of a joint, or self_collision."""
     error = RuntimeError(message)
     error.check = check
     return error
-
-
-def _retime(plan_js: JointState, s: float, dt: float) -> JointState:
-    """``plan_js`` retimed uniformly by about ``s`` (above 1 slower, below 1 faster), resampled every ``dt`` s.
-
-    A C2 cubic spline through the frames, with the native end velocities as boundary conditions,
-    is sampled at ``N' = ceil(s (N - 1)) + 1`` frames, so the time scale is ``s_eff = (N' - 1) / (N - 1)
-    >= s`` and the last frame is the original's. Velocities scale by ``1 / s_eff``, accelerations by
-    ``1 / s_eff**2``, jerks by ``1 / s_eff**3``."""
-    from scipy.interpolate import CubicSpline
-
-    pos = plan_js.position
-    lead, dof = pos.shape[:-2], pos.shape[-1]
-    q = pos.reshape(-1, dof).double().cpu().numpy()
-    n = q.shape[0]
-    n_new = math.ceil(s * (n - 1)) + 1
-    s_eff = (n_new - 1) / (n - 1)
-    if plan_js.velocity is not None:
-        v = plan_js.velocity.reshape(-1, dof).double().cpu().numpy()
-        bc = ((1, v[0]), (1, v[-1]))
-    else:
-        bc = "clamped"
-    spline = CubicSpline(dt * torch.arange(n).double().numpy(), q, axis=0, bc_type=bc)
-    t = (dt / s_eff * torch.arange(n_new).double()).clamp(max=dt * (n - 1)).numpy()
-
-    def sample(k):
-        x = torch.as_tensor(spline(t, k) / s_eff**k, dtype=pos.dtype, device=pos.device)
-        return x.reshape(*lead, n_new, dof)
-
-    return JointState(position=sample(0), velocity=sample(1), acceleration=sample(2), jerk=sample(3),
-                      joint_names=plan_js.joint_names, dt=plan_js.dt)
 
 
 def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
@@ -773,7 +739,7 @@ def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
     excess = (tau - torques.effort).nan_to_num(nan=math.inf).amax(0)  # [dof]
     j = int(excess.argmax())
     raise _gate_error(f"torque {world.model.joint_names[j]}",
-                      f"retimed trajectory torque passes {world.model.joint_names[j]}'s "
+                      f"trajectory torque passes {world.model.joint_names[j]}'s "
                       f"{torques.effort[j].item():.1f} N m effort by {excess[j].item():.2f} N m")
 
 
@@ -797,62 +763,29 @@ def _check_velocity(world: TAMPWorld, js: JointState) -> None:
     k = int(peak.argmax())
     s_v, j = float(peak[k]), int(act[k])
     if not s_v <= 1.0:
-        raise _gate_error(f"velocity {names[j]}", f"retimed trajectory velocity passes {names[j]}'s "
+        raise _gate_error(f"velocity {names[j]}", f"trajectory velocity passes {names[j]}'s "
                           f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
 
 
-def _supported_segment_gate(world, plan, dt, stance):
-    """Check the actual achieved support hull, whole trajectory speeds and RNEA, including any retiming."""
+def _supported_segment_gate(world, plan, stance):
+    """Check a segment at its own timing: both soles on the stance at every frame, every frame's mass centre and ZMP
+    inside the functional stability region at its hip height (``balance.functional_margins``), every torque (with the
+    floor's push) within its effort and every speed within its limit. Returns its least CoM and ZMP margins (m), else
+    raises a ``_gate_error`` naming the check."""
     from cutamp.optimization.ik.projection import stance_sole_goals
-    from cutamp.optimization.objective.balance import (
-        _fk_state, com_zmp_in_support, margin_from_support_planes, support_region_planes,
-    )
+    from cutamp.optimization.objective.balance import _fk_state, functional_margins
     from cutamp.utils.common import curobo_pose_error
 
-    s = stance.reshape(2, 3)
-    normals, offsets = support_region_planes(s, world.model.sole_box, False)
-    xy_to_world = (
-        _fk_state(world, world.q_init)
-        .tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
-        .get_matrix()
-        .reshape(4, 4)
-    )
-    origin = xy_to_world[:2, 3]
-    goal = stance_sole_goals(s)
-
-    def verify(path):
-        model = _model_frames(world, path)
-        ks = _fk_state(world, model.position)
-        soles = sole_matrices(ks.tool_poses, world.model.sole_frames, -1)
-        if not soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all():
-            raise _gate_error("soles", "Supported motion leaves the achieved stance")
-        com, zmp = com_zmp_in_support(world, model)
-
-        def margin(xy):
-            return margin_from_support_planes(xy @ xy_to_world[:2, :2].T + origin, normals, offsets).amin()
-
-        cm, zm = margin(com), margin(zmp)
-        if not cm >= 0:
-            raise _gate_error("com", "Supported motion leaves the actual CoM support region")
-        if not zm >= 0:
-            raise _gate_error("zmp", "Supported motion leaves the actual ZMP support region")
-        _check_torques(world, path)
-        _check_velocity(world, model)
-        return float(cm), float(zm)
-
-    # The existing cuRobo solver keeps its own pose-tracked sols and dynamics; each
-    # tested timing is independently rechecked on the measured support hull.
-    for scale in (1.0, 1.25, 1.5, 2.0, 3.0, RETIME_MAX):
-        path = plan if scale == 1.0 else _retime(plan, scale, dt)
-        try:
-            cm, zm = verify(path)
-            return (
-                path,
-                {"com_min_margin": cm, "zmp_min_margin": zm, "binding": "achieved_stance", "retime": scale},
-                plan if scale != 1.0 else None,
-            )
-        except RuntimeError as exc:
-            reason = str(getattr(exc, "check", "")).split(" ")[0]
-            if reason not in ("zmp", "torque", "velocity") or scale == RETIME_MAX:
-                raise
-
+    frames = _model_frames(world, plan)
+    soles = sole_matrices(_fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
+    goal = stance_sole_goals(stance.reshape(2, 3))
+    if not soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all():
+        raise _gate_error("soles", "Supported motion leaves the achieved stance")
+    com, zmp = (float(m.min()) for m in functional_margins(world, frames, stance))
+    if not com >= 0:
+        raise _gate_error("com", "Supported motion's CoM leaves the functional stability region")
+    if not zmp >= 0:
+        raise _gate_error("zmp", "Supported motion's ZMP leaves the functional stability region")
+    _check_torques(world, plan)
+    _check_velocity(world, frames)
+    return {"com_min_margin": com, "zmp_min_margin": zmp}

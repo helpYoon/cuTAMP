@@ -204,11 +204,11 @@ def t2_planner(t2_world):
 def test_the_motion_planner_builds_and_plans_on_the_t2(t2_world, t2_planner):
     # The motion planner on the T2's model, standing on its home stance: its joints are the model's; from home, a
     # move of the left elbow pitch by 0.2 rad plans, and the balance gate passes the planned path on that stance (the
-    # soles on it, the CoM and the ZMP inside its support region, every torque and speed within its limit).
+    # soles on it, the CoM and the ZMP inside its functional stability region, every torque and speed within its
+    # limit).
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
     from cutamp.stepping.stance import planar
     w, m, planner = t2_world, t2_world.model, t2_planner
     names = list(m.joint_names)
@@ -219,7 +219,7 @@ def test_the_motion_planner_builds_and_plans_on_the_t2(t2_world, t2_planner):
     start = JointState.from_position(home[None], joint_names=names)
     result = ms._plan_arm_to_conf(planner, goal, start, disable_obstacle=None, ground_op="left elbow pitch")
     path = result.get_interpolated_plan()
-    _, stats, _ = ms._supported_segment_gate(w, path, MOTION_INTERPOLATION_DT, planar(w.stance_soles))  # or raises
+    stats = ms._supported_segment_gate(w, path, planar(w.stance_soles))  # or raises
     assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
 
 
@@ -279,11 +279,12 @@ def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
 def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkeypatch):
     # The T2's floor insert above, from rest: a leg joint on its limit at an endpoint. The direct path's leg closure
     # used to push the right hip roll 0.84 mrad and the left ankle pitch 2.1 mrad past their limits, so the motion
-    # stage's limit check rejected an otherwise clean path. Its path now passes, as the motion stage checks it: the
-    # balance gate (both soles on the stance within its tolerance, then the CoM, the ZMP, torques and speeds), then the
-    # joint limits at the gate's tolerance and the joint rates on the path the gate accepted. The collision checks are
-    # left out: this world's scene is the table's, not the floor's (the diagnosis found the path clear of both in its
-    # own scene).
+    # stage's limit check rejected an otherwise clean path. Its path now passes the motion stage's checks but balance:
+    # both soles on the stance within the gate's tolerance, every torque and speed, the joint limits at the gate's
+    # tolerance and the joint rates. The gate fails it on its mass centre, which starts 0.42 cm outside the functional
+    # stability region (measured 2026-12-01: the start conf is a planner's from before the motion held that region),
+    # so the motion stage would ask cuRobo. The collision checks are left out: this world's scene is the table's, not
+    # the floor's (the diagnosis found the path clear of both in its own scene).
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
@@ -298,9 +299,13 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     assert float(target[ankle]) in (float(lower[ankle]), float(upper[ankle]))
     path = ms._direct_supported_path(JointState.from_position(start[None], joint_names=names), target,
                                      w.kinematics_jac, m, dt)
-    accepted, _, _ = ms._supported_segment_gate(w, path, dt, planar(w.stance_soles))  # or raises
+    with pytest.raises(RuntimeError) as rejected:  # the soles' check comes first: they pass
+        ms._supported_segment_gate(w, path, planar(w.stance_soles))
+    assert rejected.value.check == "com"
+    ms._check_torques(w, path)  # or raises
+    ms._check_velocity(w, ms._model_frames(w, path))  # or raises
     monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
         torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
     planner = SimpleNamespace(kinematics=w.kinematics)
-    ms._check_supported_path_geometry(planner, w, None, accepted, dt)  # or raises
-    ms._check_path_rates(planner, accepted)  # or raises
+    ms._check_supported_path_geometry(planner, w, None, path, dt)  # or raises
+    ms._check_path_rates(planner, path)  # or raises
