@@ -79,6 +79,16 @@ def test_the_limits_are_the_papers_figure_interpolated_and_clamped():
     assert at(130) == at(100) and at(-20) == at(0)
 
 
+def test_a_non_finite_hip_height_reads_as_upright():
+    """A non-finite posture's NaN hip height indexed the table (a device-side assert on the GPU, which kills the
+    process); it reads as upright, and such a row still fails the hand and sole checks."""
+    from cutamp.optimization.objective.balance import functional_limits
+
+    hips = torch.tensor([float("nan"), float("inf"), float("-inf"), 100.0], dtype=torch.float64)
+    limits = functional_limits(hips)
+    assert limits.isfinite().all() and (limits == limits[-1]).all()
+
+
 @pytest.mark.parametrize("hip,forward,sideways,backward", [(100.0, 0.407, 0.678, 0.610), (0.0, 0.187, 0.4485, 0.595)])
 def test_the_region_at_the_home_stance_ends_at_the_limits_share_of_the_way_to_each_edge(hip, forward, sideways, backward):
     half_x, half_y, cx = SOLE_BOX[0] / 2, 0.10625 + SOLE_BOX[1] / 2, 0.0101

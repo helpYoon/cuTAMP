@@ -8,9 +8,15 @@ wrists were measured, not their hand's turn), from home on the home stance, and 
 people's were (:func:`measure`): chest turn, pelvis turn, forward bend, arm extension.
 
 The fit (:func:`fit`) moves one weight per group of ``human_posture.json`` (the arms' stays 1) until bins 0 to 7 match
-people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batched solve (:func:`tables`). The cut is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of
-a full stretch). A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step
-set's fingerprint hashes); every run writes its record, the cut, the misfit and the table, into
+people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batched solve (:func:`tables`). A robot
+with people's own postures at their reaches (``human_reach_postures.json``, :func:`reach_postures`: the T2's, from
+bfm_wm's retargeted BONES-SEED clips, ``build_reach_postures.py``) is fitted to those instead: each reach's full hand
+pose settled from standing in the ground scene (:func:`settle_reaches`), its base, waist and leg joints compared with
+the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). Ported
+from the what-if ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_fold/joint_fit2.py``. The cut is
+bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of a full stretch) for either.
+A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step set's fingerprint
+hashes); every run writes its record, the cut, the misfit and the table, into
 ``human_posture_fit.json`` beside it, with the sha1 of the weights it was measured on
 (:func:`~cutamp.robots.model.posture_sha1`, of the parsed weights, not the file's bytes;
 :func:`~cutamp.robots.model.read_posture_cut` refuses a record of other weights). ``--keep-weights`` measures the
@@ -63,6 +69,13 @@ ANGLE_SCALE, ARM_SCALE, MISS_SCALE = 10.0, 0.05, 0.01
 
 def posture_file(model: RobotModel) -> Path:
     return model.cfg_path.parent / "human_posture.json"
+
+
+def reach_postures(model: RobotModel):
+    """The robot's people's postures at their reaches (``human_reach_postures.json`` beside its weights, written by
+    ``cutamp/scripts/build_reach_postures.py``), or ``None`` where it has none (the T1: bfm_wm has no T1 reaches)."""
+    path = model.cfg_path.parent / "human_reach_postures.json"
+    return json.loads(path.read_text()) if path.exists() else None
 
 
 @lru_cache(maxsize=4)
@@ -146,15 +159,16 @@ def loss(rows, curve: dict) -> float:
     return total
 
 
-def reach_world(model: RobotModel):
+def reach_world(model: RobotModel, height: float = 0.2):
     """blocks_t1 with its table lowered to 0.2 m (``run_cutamp --surface_height 0.2``), out of the reaches' way, on
-    ``model``, at its home, with no grasps."""
+    ``model``, at its home, with no grasps; ``height`` 0 is blocks_t1 as it is, its blocks on the floor (the ground
+    scene the joint-data fit settles people's reaches in, as its what-if did)."""
     from curobo.types import DeviceCfg
 
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
 
-    env = raise_surface_height(load_env(resolve_env_path("blocks_t1")), 0.2)
+    env = raise_surface_height(load_env(resolve_env_path("blocks_t1")), height)
     dc = DeviceCfg()
     return TAMPWorld(env=env, device_cfg=dc, robot=load_container(model, dc),
                      q_init=torch.as_tensor(model.home, dtype=torch.float32, device=dc.device), grasps={})
@@ -259,12 +273,85 @@ def tables(world, model: RobotModel, weight_sets) -> list:
     return out
 
 
-def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float, seed: int = 0):
+# --- The joint-data misfit, for a robot with people's postures at their reaches (reach_postures: the T2's) ---
+#: A reach counts as reached within 5 mm and 0.05 rad of the hand's pose: the what-if's (joint_fit2.py), not derived.
+REACHED_M, REACHED_RAD = 0.005, 0.05
+
+
+def settle_reaches(world, model: RobotModel, weight_sets, people: dict) -> tuple:
+    """``(q, pos, rot)``, ``[sets * M, ...]``: for each of ``weight_sets`` (each ``{group: weight}``, as :func:`tables`
+    takes) and each of the M reaches of ``people`` (:func:`reach_postures`), the posture the IK settles for the
+    person's full hand pose from home on the home stance, as the planner settles a grasp, all in ONE batched solve; and
+    the hand's position (m) and rotation (rad) misses. ``world`` is the ground scene (:func:`reach_world` at 0)."""
+    from cutamp.optimization.ik.projection import settled_posture
+    from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.stepping.stance import planar
+    from cutamp.utils.common import curobo_pose_error
+
+    groups = json.loads(posture_file(model).read_text())["groups"]
+    qh = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float32, device=world.device)
+    w = torch.tensor([with_weights(model, groups, ws).posture_weights for ws in weight_sets], dtype=torch.float64,
+                     device=world.device).repeat_interleave(len(qh), 0)                     # [sets * M, dof]
+    q0 = world.q_init[None].repeat(len(w), 1)
+    target = hand_poses(world, qh, ARM).detach().repeat(len(weight_sets), 1, 1).to(q0)
+    q = settled_posture(world, q0, target, ARM, planar(world.stance_soles)[None].repeat(len(w), 1, 1), weights=w)
+    return (q, *curobo_pose_error(hand_poses(world, q, ARM), target))
+
+
+def joint_misfits(q, pos, people: dict, model: RobotModel) -> np.ndarray:
+    """``[sets]``: each weight set's misfit to ``people``'s postures (:func:`settle_reaches`' ``q`` and hand miss
+    ``pos``): over every joint but the arms' (the base's six, the waist's, the legs'), each one's difference from the
+    person's (the base yaw wrapped) over its standard deviation across the M people, squared and summed, plus (hand
+    miss / 1 cm) squared; the mean over the reaches. The arms are not compared: the retargeter's arm and the IK's may
+    differ by the arm's redundancy. A set with a non-finite posture scores infinity."""
+    from cutamp.optimization.objective.posture_cost import posture_offset
+
+    qh = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64, device=q.device)
+    joints = range(len(model.joint_names))
+    cols = [i for i in joints if i not in set(joints[model.left_arm]) | set(joints[model.right_arm])]
+    m = len(qh)
+    d = posture_offset(q, qh.repeat(len(q) // m, 1), model)[:, cols]
+    per = ((d / qh[:, cols].std(0)) ** 2).sum(-1) + (pos.double() / MISS_SCALE) ** 2
+    values = per.view(-1, m).mean(1)
+    finite = torch.isfinite(q).all(-1).view(-1, m).all(1) & torch.isfinite(values)
+    return torch.where(finite, values, torch.inf).cpu().numpy()
+
+
+def band_table(model: RobotModel, people: dict, q, pos, rot) -> list:
+    """Per hand-height band of ``people``: the people's and the robot's (``q`` ``[M, dof]``, one weight set) medians of
+    the base's drop below home (m), the trunk's pitch, the knees', the waist's pitch and the hips' pitch (deg; the knees
+    and hips the mean of left and right), and how many of the band's n reaches the hand reached (``pos``, ``rot``
+    within :data:`REACHED_M`, :data:`REACHED_RAD`)."""
+    at = {n: i for i, n in enumerate(model.joint_names)}
+    home_z = model.home[at["base_j_z"]]
+
+    def measured(x):
+        x = x.double().cpu()
+        deg = lambda *names: torch.rad2deg(x[:, [at[n] for n in names]].mean(1)).numpy()
+        return {"base_drop_m": (home_z - x[:, at["base_j_z"]]).numpy(), "trunk_pitch_deg": deg("base_j_pitch"),
+                "knee_deg": deg("left_knee_pitch_joint", "right_knee_pitch_joint"),
+                "waist_pitch_deg": deg("waist_pitch_joint"),
+                "hip_pitch_deg": deg("left_hip_pitch_joint", "right_hip_pitch_joint")}
+
+    theirs = measured(torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64))
+    ours = measured(q)
+    band = np.array([r["band"] for r in people["reaches"]])
+    reached = ((pos < REACHED_M) & (rot < REACHED_RAD)).cpu().numpy()
+    edges = people["band_edges_m"]
+    return [{"band": k, "hand_z_m": edges[k:k + 2],
+             **{key: {"people": float(np.median(theirs[key][band == k])),
+                      "robot": float(np.median(ours[key][band == k]))} for key in theirs},
+             "reached": int(reached[band == k].sum()), "n": int((band == k).sum())} for k in range(len(edges) - 1)]
+
+
+def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float, ftol: float = 0.0, seed: int = 0):
     """``(best, value, evals)``: the least point ``evaluate`` was given, by CMA-ES, the (mu/mu_w, lambda) evolution
     strategy with its default parameters (Hansen, "The CMA Evolution Strategy: A Tutorial", arXiv:1604.00772, its
     equations 38 to 47 and table 1). ``evaluate`` values a whole population ``[popsize, n]`` in one call and returns
     ``[popsize]``. The search starts at ``x0`` with step ``sigma`` and ends when the population's longest axis is
-    shorter than ``xtol`` or another generation would pass ``max_evals``."""
+    shorter than ``xtol``, when the generations' best values over the last ``10 + ceil(30 n / popsize)`` generations
+    lie within less than ``ftol`` of each other (the tutorial's TolHistFun stop, appendix B.3; 0, the default, turns
+    it off), or when another generation would pass ``max_evals``."""
     rng = np.random.default_rng(seed)
     n, mu = len(x0), popsize // 2
     w = math.log(mu + 0.5) - np.log(np.arange(1, mu + 1))
@@ -278,16 +365,18 @@ def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float
     chi = math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n))
     mean, cov, pc, ps = np.array(x0, dtype=np.float64), np.eye(n), np.zeros(n), np.zeros(n)
     best, value, evals, generation = mean.copy(), math.inf, 0, 0
+    history, span = [], 10 + math.ceil(30 * n / popsize)                # each generation's best value
     while evals + popsize <= max_evals:
         d2, b = np.linalg.eigh(cov)
         d = np.sqrt(np.maximum(d2, 1e-20))
-        if sigma * d.max() < xtol:
+        if sigma * d.max() < xtol or (len(history) >= span and np.ptp(history[-span:]) < ftol):  # an inf: never
             break
         y = (rng.standard_normal((popsize, n)) * d) @ b.T                # each row B D z, z ~ N(0, I)
         x = mean + sigma * y
         f = np.asarray(evaluate(x), dtype=np.float64)
         evals, generation = evals + popsize, generation + 1
         order = np.argsort(f)                                           # a nan sorts last
+        history.append(float(f[order[0]]))
         if f[order[0]] < value:
             best, value = x[order[0]].copy(), float(f[order[0]])
         chosen = y[order[:mu]]
@@ -310,24 +399,34 @@ POPULATION, MAX_EVALS = 64, 4096
 
 
 def fit(world, model: RobotModel, max_evals: int = MAX_EVALS, popsize: int = POPULATION) -> dict:
-    """``{group: weight}`` of ``human_posture.json``'s groups that best fit people (:func:`loss`): CMA-ES
-    (:func:`cma_es`) in log-weight from 0 (every weight 1) with step 1.5, each generation's ``popsize`` weight sets
-    valued in one batched solve (:func:`tables`), until the population is within 0.05 in log-weight or ``max_evals``
-    sets are spent. The start, the step and the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not
-    derived)."""
+    """``{group: weight}`` of ``human_posture.json``'s groups that best fit people: CMA-ES (:func:`cma_es`) in
+    log-weight from 0 (every weight 1) with step 1.5, each generation's ``popsize`` weight sets valued in one batched
+    solve, until the population is within 0.05 in log-weight or ``max_evals`` sets are spent. The start, the step and
+    the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not derived). For a robot with people's
+    postures at their reaches (:func:`reach_postures`, the T2), the misfit to them (:func:`settle_reaches`,
+    :func:`joint_misfits`; ``world`` the ground scene), and the search also ends when its generations' best misfits
+    over the last ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own
+    0.05 again, a choice); for one without (the T1), the nine-bin misfit (:func:`tables`, :func:`loss`; ``world``
+    :func:`reach_world`), as before."""
     names = list(json.loads(posture_file(model).read_text())["groups"])
+    people = reach_postures(model)
     generations = []
 
     def trial(x):
         t0 = time.perf_counter()
-        values = np.array([misfit for _, misfit in tables(world, model, [dict(zip(names, np.exp(v))) for v in x])])
+        sets = [dict(zip(names, np.exp(v))) for v in x]
+        if people is None:
+            values = np.array([misfit for _, misfit in tables(world, model, sets)])
+        else:
+            values = joint_misfits(*settle_reaches(world, model, sets, people)[:2], people, model)
         generations.append(float(np.nanmin(values)))
         print(f"generation {len(generations):3d}: best {generations[-1]:8.3f}, so far {min(generations):8.3f}, median "
               f"{float(np.nanmedian(values)):8.3f} ({time.perf_counter() - t0:.1f} s for {len(x)} weight sets)",
               flush=True)
         return values
 
-    best, value, evals = cma_es(trial, np.zeros(len(names)), sigma=1.5, popsize=popsize, max_evals=max_evals, xtol=0.05)
+    best, value, evals = cma_es(trial, np.zeros(len(names)), sigma=1.5, popsize=popsize, max_evals=max_evals, xtol=0.05,
+                                ftol=0.0 if people is None else 0.05)
     print(f"fit: loss {value:.3f} after {evals} weight sets in {len(generations)} generations", flush=True)
     return dict(zip(names, (float(v) for v in np.exp(best))))
 
@@ -357,11 +456,14 @@ def main():
     args = parser.parse_args()
 
     model, world = load(args.robot)
+    people = reach_postures(model)
+    ground = None if people is None else reach_world(model, 0.0)  # the joint-data misfit's scene
     path = posture_file(model)
     raw = path.read_bytes()
+    groups = json.loads(raw)["groups"]
     _geometry(model)  # the arm length's 4000 configurations, once, outside the timed table
     if not args.keep_weights:
-        model = with_weights(model, json.loads(raw)["groups"], fit(world, model))
+        model = with_weights(model, groups, fit(world if ground is None else ground, model))
     t0 = time.perf_counter()
     rows, misfit = table(world, model)
     seconds = time.perf_counter() - t0
@@ -369,16 +471,32 @@ def main():
     print_table(rows, curve, misfit, f"{args.robot}, {'its file' if args.keep_weights else 'fitted'} weights")
     print(f"one table: {seconds:.1f} s; arm length {_geometry(model)[0]:.6f} m; cut (bin {CUT_BIN}'s cost)"
           f" {rows[CUT_BIN]['cost']:.4f}")
+    named = dict(zip(model.joint_names, model.posture_weights))
+    weights = {g: named[spec["joints"][0]] for g, spec in groups.items()}
+    extra = {}
+    if people is not None:
+        q, pos, rot = settle_reaches(ground, model, [weights], people)
+        extra = {"posture_misfit": float(joint_misfits(q, pos, people, model)[0]),
+                 "bands": band_table(model, people, q, pos, rot)}
+        print(f"misfit to people's postures at their {len(q)} reaches: {extra['posture_misfit']:.3f}; per band, median"
+              f" people -> robot: base drop m | trunk pitch | knee | waist pitch | hip pitch | reached")
+        for b in extra["bands"]:
+            print(f"   {b['hand_z_m'][0]:.2f}-{b['hand_z_m'][1]:.2f} m: " + " | ".join(
+                f"{b[k]['people']:+.3f} -> {b[k]['robot']:+.3f}" if k == "base_drop_m" else
+                f"{b[k]['people']:+.0f} -> {b[k]['robot']:+.0f}"
+                for k in ("base_drop_m", "trunk_pitch_deg", "knee_deg", "waist_pitch_deg", "hip_pitch_deg"))
+                  + f" | {b['reached']}/{b['n']}")
 
     date = datetime.datetime.now().astimezone().date().isoformat()
     command = " ".join(["python -B cutamp/scripts/fit_posture_weights.py", *sys.argv[1:]])
     if not args.keep_weights:  # the weights file changes only with the weights (it is hashed into the step set's)
         data = json.loads(raw)
-        named = dict(zip(model.joint_names, model.posture_weights))
-        for spec in data["groups"].values():
-            spec["weight"] = named[spec["joints"][0]]
-        data["source"]["weights"] = ("fitted by cutamp/scripts/fit_posture_weights.py to bins 0 to 7 of "
-                                     "human_reach_curve.json; the fit's record is human_posture_fit.json")
+        for g, spec in data["groups"].items():
+            spec["weight"] = weights[g]
+        data["source"]["weights"] = ("fitted by cutamp/scripts/fit_posture_weights.py to "
+                                     + ("bins 0 to 7 of human_reach_curve.json" if people is None else
+                                        "people's postures at their reaches, human_reach_postures.json")
+                                     + "; the fit's record is human_posture_fit.json")
         data.update({"date": date, "command": command})
         raw = (json.dumps(data, indent=1) + "\n").encode()
         path.write_bytes(raw)
@@ -391,6 +509,7 @@ def main():
         "table": [{k: v for k, v in r.items() if k != "q"} for r in rows],
         "curve_sha1": hashlib.sha1(CURVE_PATH.read_bytes()).hexdigest(),
         "posture_sha1": posture_sha1(json.loads(raw)),  # the weights it was measured on (read_posture_cut)
+        **extra,  # for a robot with people's postures at their reaches: the misfit to them and the per-band table
         "date": date,
         "command": command,
     }

@@ -282,7 +282,7 @@ def test_a_replaced_models_weights_are_used(t2_world):
     from cutamp.optimization.objective.balance import hand_poses
 
     w, m = t2_world, t2_world.model
-    turn = json.loads((m.cfg_path.parent / "human_posture.json").read_text())["groups"]["trunk_turn"]["joints"]
+    turn = json.loads((m.cfg_path.parent / "human_posture.json").read_text())["groups"]["base_yaw"]["joints"]
     weights = tuple(x * 100 if name in turn else x for name, x in zip(m.joint_names, m.posture_weights))
     heavy = copy.copy(w)
     heavy.robot_container = dataclasses.replace(w.robot_container,

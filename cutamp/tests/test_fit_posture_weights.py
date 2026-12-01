@@ -5,6 +5,7 @@ the fit's record (``human_posture_fit.json``) only while the record was measured
 import gc
 import json
 import shutil
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -15,11 +16,15 @@ from cutamp.scripts.fit_posture_weights import (
     CURVE_PATH,
     FIT_BINS,
     arm_length,
+    band_table,
     cma_es,
+    joint_misfits,
     loss,
     planner_urdf,
     posture_file,
+    reach_postures,
     reach_world,
+    settle_reaches,
     table,
     tables,
     targets,
@@ -96,6 +101,61 @@ def record_file(m):
     return posture_file(m).with_name("human_posture_fit.json")
 
 
+def settled_reaches(m, weight_sets):
+    """``settle_reaches`` of the T2's people's reaches in the ground scene, its world freed after."""
+    world = reach_world(m, 0.0)
+    try:
+        return settle_reaches(world, m, weight_sets, reach_postures(m))
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+@needs_cuda
+def test_t2_stored_weights_reproduce_the_records_joint_data_misfit_and_bands():
+    # The record's misfit to people's postures and its per-band table, measured again on the stored weights: the
+    # misfit within 0.001 of itself, each median within half the unit the table prints (1 mm, 1 deg), reached exactly.
+    m = load_model("t2")
+    stored = json.loads(record_file(m).read_text())
+    groups = json.loads(posture_file(m).read_text())["groups"]
+    people = reach_postures(m)
+    q, pos, rot = settled_reaches(m, [{g: spec["weight"] for g, spec in groups.items()}])
+    assert joint_misfits(q, pos, people, m)[0] == pytest.approx(stored["posture_misfit"], rel=1e-3)
+    bands = band_table(m, people, q, pos, rot)
+    assert len(bands) == len(stored["bands"]) == 6
+    for band, was in zip(bands, stored["bands"]):
+        assert (band["reached"], band["n"]) == (was["reached"], was["n"])
+        for key, half in (("base_drop_m", 0.0005), ("trunk_pitch_deg", 0.5), ("knee_deg", 0.5),
+                          ("waist_pitch_deg", 0.5), ("hip_pitch_deg", 0.5)):
+            assert band[key]["people"] == pytest.approx(was[key]["people"], rel=0, abs=1e-9)
+            assert abs(band[key]["robot"] - was[key]["robot"]) <= half, (band["band"], key, band[key], was[key])
+
+
+@needs_cuda
+def test_one_batched_solve_gives_each_weight_set_its_own_joint_data_misfit():
+    # The stored weights and all-ones settled in one call, each row on its own set's weights: each set's misfit to
+    # people's postures is the one it gets alone.
+    m = load_model("t2")
+    people = reach_postures(m)
+    groups = json.loads(posture_file(m).read_text())["groups"]
+    sets = [{g: spec["weight"] for g, spec in groups.items()}, {g: 1.0 for g in groups}]
+    both = joint_misfits(*settled_reaches(m, sets)[:2], people, m)
+    alone = [joint_misfits(*settled_reaches(m, [w])[:2], people, m)[0] for w in sets]
+    assert len(both) == 2 and abs(alone[0] - alone[1]) > 1.0  # the two sets do settle differently
+    np.testing.assert_allclose(both, alone, rtol=1e-3)
+
+
+def test_a_non_finite_posture_scores_infinity():
+    m = load_model("t2")
+    people = reach_postures(m)
+    q = torch.tensor([r["q"] for r in people["reaches"]] * 2, dtype=torch.float64)
+    pos = torch.zeros(len(q), dtype=torch.float64)
+    assert joint_misfits(q, pos, people, m).tolist() == [0.0, 0.0]  # people's own postures, reached, miss nothing
+    q[50, 25] = float("nan")
+    assert joint_misfits(q, pos, people, m).tolist() == [0.0, float("inf")]
+
+
 @pytest.mark.parametrize("robot", ["t1", "t2"])
 def test_posture_cut_is_the_assets(robot):
     m = load_model(robot)
@@ -113,7 +173,7 @@ def test_a_cut_measured_on_other_weights_is_refused(tmp_path):
     path = tmp_path / posture_file(m).name
     assert read_posture_cut(path, "t2") == m.posture_cut
     data = json.loads(path.read_text())
-    data["groups"]["trunk_turn"]["weight"] *= 2
+    next(iter(data["groups"].values()))["weight"] *= 2
     path.write_text(json.dumps(data, indent=1) + "\n")
     with pytest.raises(ValueError, match="posture_sha1.*fit_posture_weights.py --robot t2"):
         read_posture_cut(path, "t2")
@@ -159,7 +219,7 @@ def spoil(folder, case):
         record.write_text("{")
         return "unreadable"
     data = json.loads(weights.read_text())
-    data["groups"]["trunk_turn"]["weight"] *= 2
+    next(iter(data["groups"].values()))["weight"] *= 2
     weights.write_text(json.dumps(data, indent=1) + "\n")
     return "posture_sha1"
 
@@ -232,6 +292,17 @@ def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_pat
         torch.cuda.empty_cache()
 
 
+def test_the_t2_has_peoples_postures_at_48_reaches_in_six_bands():
+    m = load_model("t2")
+    data = reach_postures(m)
+    assert data["joint_names"] == list(m.joint_names)
+    assert Counter(r["band"] for r in data["reaches"]) == {k: 8 for k in range(6)}
+    assert all(len(r["q"]) == len(m.joint_names) and np.isfinite(r["q"]).all() for r in data["reaches"])
+    edges = data["band_edges_m"]
+    assert len(edges) == 7 and edges[0] == 0.0 and np.all(np.diff(edges) > 0)
+    assert reach_postures(load_model("t1")) is None  # bfm_wm has no T1 reaches: the T1 fits the nine-bin curve
+
+
 def test_cma_es_finds_the_bottom_of_a_tilted_bowl():
     # A 6-dimensional bowl, 1000 times steeper along one tilted axis than the others, its bottom at (1, ..., 1) with
     # value 0: the population is valued in one call, as a batched solve values a population of weight sets.
@@ -247,6 +318,24 @@ def test_cma_es_finds_the_bottom_of_a_tilted_bowl():
     best, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=4000, xtol=1e-7)
     np.testing.assert_allclose(best, np.ones(6), rtol=0, atol=1e-5)
     assert value < 1e-9 and evals == sum(calls) <= 4000 and set(calls) == {16}
+
+
+def test_cma_es_stops_when_its_best_values_stop_improving():
+    # The same bowl, the step stop off (xtol 0): the search ends once the best values of its last 10 + ceil(30 * 6 /
+    # 16) = 22 generations lie within ftol, long before the budget, near the bottom.
+    rng = np.random.default_rng(1)
+    turn = np.linalg.qr(rng.standard_normal((6, 6)))[0]
+    steep = np.logspace(0, 3, 6)
+    bests = []
+
+    def bowl(population):
+        f = (((population - 1.0) @ turn) ** 2 * steep).sum(-1)
+        bests.append(f.min())
+        return f
+
+    _, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=10 ** 6, xtol=0.0, ftol=1e-3)
+    assert evals < 10 ** 5 and np.ptp(bests[-22:]) < 1e-3 <= np.ptp(bests[-23:-1])
+    assert value < 1e-3 and value == min(bests)
 
 
 @needs_cuda

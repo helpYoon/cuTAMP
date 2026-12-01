@@ -58,9 +58,9 @@ def test_t1_weights_are_its_fit():
 
 
 @pytest.mark.parametrize("edit, joint", [
-    (lambda g: g["legs"]["joints"].remove("left_knee_pitch_joint"), "left_knee_pitch_joint"),
-    (lambda g: g["waist_turn"]["joints"].append("left_hip_pitch_joint"), "left_hip_pitch_joint"),
-    (lambda g: g["waist_turn"]["joints"].append("no_such_joint"), "no_such_joint"),
+    (lambda g: g["knee"]["joints"].remove("left_knee_pitch_joint"), "left_knee_pitch_joint"),
+    (lambda g: g["waist_yaw"]["joints"].append("left_hip_pitch_joint"), "left_hip_pitch_joint"),
+    (lambda g: g["waist_yaw"]["joints"].append("no_such_joint"), "no_such_joint"),
 ])
 def test_a_joint_in_no_group_or_two_is_refused(tmp_path, edit, joint):
     m = load_model("t2")
@@ -73,7 +73,7 @@ def test_a_joint_in_no_group_or_two_is_refused(tmp_path, edit, joint):
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0, math.nan, math.inf])
-@pytest.mark.parametrize("group", ["waist_turn", "arm_weight"])
+@pytest.mark.parametrize("group", ["waist_yaw", "arm_weight"])
 def test_a_weight_not_positive_and_finite_is_refused(tmp_path, group, bad):
     # A weight of 0 leaves a joint free, a negative one rewards a move, one not finite gives NaN postures.
     m = load_model("t2")

@@ -297,8 +297,11 @@ def _functional_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
 def functional_limits(hip_percent: torch.Tensor) -> torch.Tensor:
     """``[..., 3]``: the functional stability limits forward, sideways and backward, each a share (0 to 1) of the way
     from the support's centre to its edge, at hip heights ``hip_percent`` ``[...]`` (0 the deepest squat, 100
-    upright; values outside are clamped). Linear between the table's heights, so it has a slope in the hip height."""
+    upright; values outside are clamped). Linear between the table's heights, so it has a slope in the hip height. A
+    non-finite hip height (from a non-finite posture) reads as upright: as a NaN index it was a device-side assert that
+    killed the process; such a row still fails the hand and sole checks."""
     table = _functional_table(hip_percent.device, hip_percent.dtype)
+    hip_percent = torch.nan_to_num(hip_percent, nan=100.0, posinf=100.0, neginf=100.0)
     x = (hip_percent / 10).clamp(0, 10)
     low = x.detach().floor().clamp(max=9).long()
     t = (x - low).unsqueeze(-1)
