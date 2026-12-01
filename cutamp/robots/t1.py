@@ -294,6 +294,13 @@ TRAJOPT_INITIAL_ITERS = 100
 v0.9.0 planned worst (timeopt off), 50 planned 4 of 5 and 100 all 5, with 16 candidates for 19 (2026-11-06)."""
 
 
+TRAJOPT_ZMP_WEIGHT = 5.0e5
+"""Weight of trajopt's ZMP cost (``ZmpOverAchievedStanceCost``), the CoM cost's own. A tuning choice, not a balance
+limit: of three weights tried on the T2 (shelf, cup and blocks at 0.75 m, seed 0; 2026-12-01 feasibility study,
+``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_zmp_cost/runs/table.txt``), at 5e4 cuRobo's own
+trajectories left the functional region on 7 of 16 segments (worst 5.3 cm), at 5e5 on none, and at 5e6 on none but
+with 6 of 16 calls needing 2 to 3 cuRobo attempts (3 of 19 at 5e5)."""
+
 MOTION_INTERPOLATION_DT = 0.025
 """Seconds per supported motion frame, shared by the direct path and cuRobo trajectory interpolation."""
 
@@ -349,7 +356,8 @@ def get_t1_motion_planner(
     The planner gets a soft cost penalizing trajectories whose mass-weighted
     COM projects outside the functional stability region of the stance ``initial_soles`` (``[2, 3]``, left then right
     sole as x, y, yaw; ``planner.set_support_stance`` moves it), each frame at its own hip height, on trajopt's FK
-    with the CoM on (``install_floor_wrench`` turns it on).
+    with the CoM on (``install_floor_wrench`` turns it on), and the same cost on the exact ZMP (RNEA's first pass,
+    ``ZmpOverAchievedStanceCost``, at ``TRAJOPT_ZMP_WEIGHT``).
 
     The joint limits are bfm_wm's soft limits cut by the envelope, with no further margin; trajopt bounds
     them at ``TRAJOPT_POSITION_BOUND_WEIGHT``.
@@ -401,7 +409,11 @@ def get_t1_motion_planner(
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
     from cutamp._curobo_internals import add_extra_cost
-    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+    from cutamp.optimization.objective.balance import (
+        ComOverAchievedStanceCost,
+        ComOverStanceCostCfg,
+        ZmpOverAchievedStanceCost,
+    )
 
     # A barrier on the trajectory's CoM: zero inside the stance's functional stability region less COM_INSIDE_MARGIN,
     # quadratic past it, at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real
@@ -413,6 +425,12 @@ def get_t1_motion_planner(
                                      initial_soles, model)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
+    # The same barrier on the exact ZMP, on the CoM cost's stance buffers, so set_support_stance moves both.
+    support = list(planner.trajopt_solver.tool_frames).index(model.support.link)
+    zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=rollout_device_cfg),
+                                    initial_soles, model, support)
+    zmp.sides = cost.sides
+    add_extra_cost(planner, "zmp_polygon", zmp)
     return planner
 
 

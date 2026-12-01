@@ -7,10 +7,10 @@ Three regions of the two soles where they stand (``soles``: left then right, (x,
   guard's region; the arm-motion check (the balance gate) and step validation read it;
 * the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
   centre to the human limit for the posture's hip height; the planner's balance constraint
-  (:func:`compute_com_polygon_penalties`), its IK projection, the reach map and trajopt's cost
-  (:class:`ComOverAchievedStanceCost`, each frame at its own hip height) read it. It lies inside the trajectory's
-  region, and trajopt's cost pushes the mass centre of a motion between two postures to stay inside the region the
-  postures themselves are held to.
+  (:func:`compute_com_polygon_penalties`), its IK projection, the reach map and trajopt's costs on the CoM and the
+  ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`, each frame at its own hip height) read
+  it. It lies inside the trajectory's region, and trajopt's costs push the mass centre and the ZMP of a motion between
+  two postures to stay inside the region the postures themselves are held to.
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
 inside the region, so an optimizer steers away from the edge instead of bouncing off it.
@@ -30,6 +30,7 @@ import torch
 
 from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
+from curobo._src.geom.transform import torch_quaternion_to_matrix
 
 from cutamp.stepping.stance import stance_heading
 
@@ -105,6 +106,52 @@ class ComOverAchievedStanceCost(BaseCost):
 
 
 ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
+
+ZMP_FZ_FLOOR = 1.0
+"""Newtons: the least floor force the ZMP cost divides by (:meth:`ZmpOverAchievedStanceCost.outside`). A numerical
+choice, not a balance limit: a standing robot's is its weight (hundreds of newtons), and below it the cost only has to
+read the frame as outside, which it does at any positive divisor."""
+
+
+class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
+    """cuRobo trajopt cost on the exact ZMP over the region :class:`ComOverAchievedStanceCost` holds the CoM to (the
+    stance's functional stability region, each frame at its own hip height), by the same barrier. The ZMP is
+    :func:`com_zmp_in_support`'s, the multibody one: the floor's wrench is RNEA's first-pass base wrench
+    (``state.free_joint_torque``, kept with its gradient by ``_curobo_internals.set_external_wrench_fn``), its moment
+    taken about the support frame (tool ``support_tool`` of trajopt's FK), and the ZMP is ``(-M_y, M_x) / F_z`` on that
+    frame's sole plane. A frame whose ``F_z`` is not positive has no ZMP (the soles would lift) and is outside."""
+
+    def __init__(self, cfg, initial_soles, model, support_tool: int):
+        super().__init__(cfg, initial_soles, model)
+        self.support = support_tool
+
+    def outside(self, state) -> torch.Tensor:
+        """``[B, H]``: how far each frame's ZMP lies past the region, in metres (negative inside). Per side ``n . p <=
+        b``, ``g = n . F_z (zmp - o) - (b - n . o) F_z`` (``o`` the support origin) is linear in the wrench, and the
+        largest ``g`` over ``F_z`` is the distance past the region when ``F_z`` is at least ``ZMP_FZ_FLOOR``. When
+        ``F_z <= 0`` some side's ``g`` is not negative (no point lies strictly outside every side of a bounded
+        region), so the frame reads as outside."""
+        from cutamp.motion.floor_wrench import base_wrench
+        from cutamp.robots.model import hip_height_percent
+
+        q = state.joint_state.position
+        force, moment, pelvis = base_wrench(q[..., self.model.base], state.free_joint_torque[..., self.model.base])
+        pose = state.cuda_robot_model_state.tool_poses
+        origin = pose.position[..., self.support, :]
+        rot = torch_quaternion_to_matrix(pose.quaternion[..., self.support, :])
+        f, m = ((rot.transpose(-1, -2) @ v.unsqueeze(-1)).squeeze(-1)
+                for v in (force, moment + torch.linalg.cross(pelvis - origin, force)))
+        fz = f[..., 2:]
+        p = (rot[..., :2, :2] @ torch.stack([-m[..., 1], m[..., 0]], -1).unsqueeze(-1)).squeeze(-1)  # F_z (zmp - o)
+        normals = self.sides[0]
+        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
+        finite = bounds.isfinite()
+        room = torch.where(finite, bounds - origin[..., :2] @ normals.T, 0.0)  # 0, not inf, keeps the slope finite
+        g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
+        return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
+
+    def forward(self, state):
+        return com_barrier(self.outside(state)).unsqueeze(-1) * self._weight
 
 
 def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:

@@ -8,8 +8,8 @@ v0.9.0 source they were written against, so an upgrade fails loudly instead of r
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
 ``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
-``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench), and ``SceneCollision``, ``SceneCollisionCfg`` and
-``CollisionBuffer`` (utils/collision).
+``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), and ``SceneCollision``,
+``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision).
 
 Documented public-API constraints (no helper needed; noted here so the next
 upgrade audit catches them):
@@ -45,14 +45,14 @@ CUROBO_COMMIT = "42498cf4e7d0d6fbd4ef9fbcec1243c00c888a83"
 
 _PINNED_SOURCES = {
     # sha1[:12] of the source at CUROBO_COMMIT of each cuRobo function a patch here wraps or whose behavior cuTAMP
-    # relies on: the parser's link parameters (_patch_mass_floor); the transition's augmented state
-    # (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on every
-    # call (install_floor_wrench flips it); RNEA's f_ext layout and reused torque buffer (set_external_wrench_fn); the
-    # solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
-    # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as
-    # link-local (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and
-    # compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executor reset, the
-    # optimizer's carried iteration state and the planner's seed reset (reset_planner).
+    # relies on: the parser's link parameters (_patch_mass_floor); the transition's augmented state and its Dynamics
+    # factory (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on
+    # every call (install_floor_wrench flips it); RNEA's f_ext layout and reused torque buffer (set_external_wrench_fn);
+    # the solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
+    # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as link-local
+    # (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and compiles to a
+    # cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executor reset, the optimizer's carried
+    # iteration state and the planner's seed reset (reset_planner).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -60,6 +60,7 @@ _PINNED_SOURCES = {
     "curobo._src.optim.components.gradient_opt_core:GradientOptCore._optimize_impl": "1634e63a7e35",
     "curobo._src.motion.motion_planner:MotionPlanner.reset_seed": "f32bf99454e3",
     "curobo._src.transition.robot_state_transition:RobotStateTransition.compute_augmented_state": "b850477475b9",
+    "curobo._src.transition.robot_state_transition:RobotStateTransition._create_dynamics": "35ecd3d908e1",
     "curobo._src.util.warp:get_warp_device_stream": "ba0736c58155",
     "curobo._src.robot.kinematics.kinematics:Kinematics._forward": "c77db1c18ed6",
     "curobo._src.curobolib.backends.cuda_core_backend.kinematics:launch_kinematics_link_wrench_backward": "21403a994f1a",
@@ -137,17 +138,23 @@ def reset_planner(planner) -> None:
 def set_external_wrench_fn(transition, fn: Callable) -> None:
     """Make one ``RobotStateTransition`` run RNEA twice, the second time with the links' external wrenches.
 
-    ``compute_augmented_state`` first runs as cuRobo wrote it (free RNEA, FK); then, under no_grad,
+    ``compute_augmented_state`` first runs as cuRobo wrote it (free RNEA on ``transition.robot_dynamics``, FK); then
     ``f_ext = fn(joint_state, kinematics_state, tau_free)`` ``[B, H, n_links, 6]`` (Dynamics' layout), and the torques
-    of ``compute_inverse_dynamics(joint_state, f_ext=f_ext)`` replace the free ones. Gradients flow through the second
-    pass with ``f_ext`` held fixed. cuRobo has the ``f_ext`` argument but no hook for it in the transition."""
+    of ``compute_inverse_dynamics(joint_state, f_ext=f_ext)`` on a second Dynamics replace the free ones, which the
+    state keeps as ``free_joint_torque`` (the floor's wrench: the ZMP cost reads it). Gradients flow through both
+    passes and ``f_ext``, so the torques' slope counts the floor's push and the ZMP's is exact. The second pass has its
+    own Dynamics because a Dynamics keeps one torque buffer and one forward cache, which a second call on it overwrites
+    before the first call's backward reads them; read that way the ZMP's slope was 5.8 times off (2026-12-01). It is
+    made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size) and grows its buffers on a
+    larger call, as the first does. cuRobo has the ``f_ext`` argument but no hook for it in the transition."""
     compute = type(transition).compute_augmented_state
+    second = transition._create_dynamics()
 
     def two_pass(state_seq, idxs_env=None):
         state = compute(transition, state_seq, idxs_env)
-        with torch.no_grad():  # Dynamics reuses its torque buffer, so fn runs before the second pass overwrites it
-            f_ext = fn(state.joint_state, state.cuda_robot_model_state, state.joint_torque.detach())
-        state.joint_torque = transition.robot_dynamics.compute_inverse_dynamics(state.joint_state, f_ext=f_ext)
+        state.free_joint_torque = state.joint_torque
+        f_ext = fn(state.joint_state, state.cuda_robot_model_state, state.joint_torque)
+        state.joint_torque = second.compute_inverse_dynamics(state.joint_state, f_ext=f_ext)
         return state
 
     transition.compute_augmented_state = two_pass
