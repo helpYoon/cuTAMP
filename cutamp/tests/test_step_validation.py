@@ -211,16 +211,17 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
     q = world.q_init
     s = q.new_tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=world.device_cfg)
-    cost = ComOverAchievedStanceCost(cfg, s, world.model.sole_box)
-    state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=q.new_zeros(1, 1, 4)))
-    before = (cost.normals.data_ptr(), cost.bounds.data_ptr())
+    cost = ComOverAchievedStanceCost(cfg, s, world.model)
+    state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=q.new_zeros(1, 1, 4)),
+                            joint_state=SimpleNamespace(position=q.reshape(1, 1, -1)))
+    before = [buffer.data_ptr() for buffer in cost.sides]
     assert float(cost.forward(state)) == 0
     shifted = s + q.new_tensor([0.30, 0.05, 0])
     cost.set_stance(shifted)
     assert float(cost.forward(state)) > 0.01
     state.cuda_robot_model_state.robot_com[0, 0, :2] = shifted[:, :2].mean(0)
     assert float(cost.forward(state)) == 0
-    assert (cost.normals.data_ptr(), cost.bounds.data_ptr()) == before
+    assert [buffer.data_ptr() for buffer in cost.sides] == before  # a captured cuRobo CUDA graph reads these
 
 
 @needs_cuda

@@ -1,13 +1,15 @@
 """Sampling: a plan skeleton in, starting values out. For each of the plan's candidates: a grasp for every pick (the
-next of that pick's pool in score order), a placement for every place (drawn on its surface), and the commands of
-every step (a path of the legal landings the plan search found, rebuilt here). The whole-body postures are not
-sampled: the optimization solves them from these values."""
+next of that pick's grasps in the order the grasp choice deals them, :mod:`cutamp.sampling.grasp_choice`), a
+placement for every place (drawn on its surface), and the commands of every step (a path of the legal landings the
+plan search found, rebuilt here). The whole-body postures are not sampled: the optimization solves them from these
+values."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 
 import torch
 
+from cutamp.sampling.grasp_choice import choose_grasps
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
 from cutamp.sampling.steps import StanceSet, draw_step_paths, foot_scene, plan_stances
@@ -27,18 +29,27 @@ class SampledPlan:
     ``pools``: each pick's grasps and their scores,
     by grasp name (:func:`cutamp.sampling.grasps.pick_pools`). ``draw``: the step-command draw's report
     (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths, the candidates whose path passes their own
-    test) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps."""
+    test) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps. ``grasp_choice``: by
+    ``"obj:arm"``, the record of each costed pick's grasp choice
+    (:func:`cutamp.sampling.grasp_choice.choose_grasps`)."""
 
     values: dict
     objects: list
     held_before: list
     pools: dict
     draw: dict | None = None
+    grasp_choice: dict = field(default_factory=dict)
 
 
-def sample_plan(proposal, world, n, *, settle, deadline=None):
+def sample_plan(proposal, world, n, *, settle, tol, deadline=None, lift_cut=False):
     """The :class:`SampledPlan` of ``n`` candidates for ``proposal``, the plan search's ``RankedPlan``: its skeleton,
     its foot orders and, per pick and place, its target and whether the reach map answered for it.
+
+    A pick made from the standing stance, its object at its world pose, takes its grasps in the order the grasp choice
+    deals them (:func:`cutamp.sampling.grasp_choice.choose_grasps`): each grasp's pick posture solved from
+    ``world.q_init`` on ``planar(world.stance_soles)``, reached within ``tol`` (``IKTol``), and costed by the human
+    posture cost under the robot's cut, once per world; ``lift_cut``: the planner's try with the cut lifted, in which
+    such a pick deals the reached grasps the cut left out. Every other pick takes its grasps in score order.
 
     ``settle(values, objects, held)`` returns the feet ``[n, 2, 3]`` the first step starts from: where the
     controller's hold leaves them, which is the optimization's to compute.
@@ -51,7 +62,8 @@ def sample_plan(proposal, world, n, *, settle, deadline=None):
     groups = action_groups(proposal.skeleton)
     orders, names = foot_orders(proposal.orders), command_names(groups)
     pools = pick_pools(world, proposal.skeleton)
-    values, objects, _, held_before = sample_grasps_and_placements(groups, world, pools, n)
+    grasp_orders, grasp_choice = choose_grasps(groups, world, pools, tol, lift_cut=lift_cut)
+    values, objects, _, held_before = sample_grasps_and_placements(groups, world, pools, n, grasp_orders)
     incoming = settle(values, objects[0], held_before[0])
     draw = None
     if any(orders):
@@ -70,7 +82,7 @@ def sample_plan(proposal, world, n, *, settle, deadline=None):
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
-    return SampledPlan(values, objects, held_before, pools, draw)
+    return SampledPlan(values, objects, held_before, pools, draw, grasp_choice)
 
 
 def reaching_set(proposal, world, foot_half) -> StanceSet:
@@ -90,10 +102,11 @@ def reaching_set(proposal, world, foot_half) -> StanceSet:
     return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed)
 
 
-def sample_grasps_and_placements(groups, world, pools, n):
+def sample_grasps_and_placements(groups, world, pools, n, orders=None):
     """``(values, objects, wrists, held_before)`` for ``n`` candidates: each pick takes the next of its pool's grasps
-    in score order (``<grasp>`` and its index ``<grasp>_idx``), each place draws its placement on its surface
-    (:func:`cutamp.sampling.placements.draw_placements`), and both arms start at the world's posture. The last
+    (``<grasp>`` and its index ``<grasp>_idx``), candidate ``i`` the ``i % len(order)``-th of its ``orders[grasp]``
+    (pool indices), or, for a pick without one, of the pool in score order; each place draws its placement on its
+    surface (:func:`cutamp.sampling.placements.draw_placements`), and both arms start at the world's posture. The last
     three are what those values imply (:func:`cutamp.utils.plan_structure.walk_targets`)."""
     like = world.q_init
     values = {k: like.expand(n, -1).clone() for k in ("left_q0", "right_q0")}
@@ -103,7 +116,10 @@ def sample_grasps_and_placements(groups, world, pools, n):
         grasp = op.arg("grasp")
         if op.operator.metadata.action_type == "pick":
             pool, scores = pools[grasp]
-            choice = scores.argsort(descending=True, stable=True)[turn % len(pool)]
+            order = (orders or {}).get(grasp)
+            if order is None:
+                order = scores.argsort(descending=True, stable=True)
+            choice = order[turn % len(order)]
             values[grasp], values[grasp + "_idx"] = pool[choice], choice
         return values[grasp]
 

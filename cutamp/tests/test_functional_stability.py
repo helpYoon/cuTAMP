@@ -134,3 +134,42 @@ def test_the_margin_has_finite_slopes_in_the_centre_of_mass_the_stance_and_the_h
     grads = torch.autograd.grad(margin, (point, soles, hip))
     assert all(torch.isfinite(g).all() for g in grads)
     assert grads[0][0].item() == pytest.approx(-1.0) and grads[2].item() > 0  # rising buys room toward the toes
+
+
+def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
+    """cuRobo's balance cost (``ComOverAchievedStanceCost``) is ``com_barrier`` on the functional stability region of
+    the stance, each frame at its own hip height: the rule the pick and place postures are held to. By hand from the
+    paper's table: soles side by side at y = +-0.1 give a hull 0.11245 by 0.15 m about the origin, so the region ends
+    0.610 x 0.11245 = 0.0685945 m behind it upright and 0.595 x 0.11245 = 0.06690775 m at the deepest squat, and
+    0.678 x 0.15 = 0.1017 m and 0.4485 x 0.15 = 0.067275 m to each side. The barrier starts 0.02 m inside."""
+    from types import SimpleNamespace
+
+    from curobo.types import DeviceCfg
+
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+
+    soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
+    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
+    cost = ComOverAchievedStanceCost(cfg, soles, REAL_LEGS)
+    upright = torch.tensor(REAL_LEGS.home, dtype=torch.float32)
+    deepest = upright.clone()
+    deepest[REAL_LEGS.joint_names.index("base_j_z")] -= hip_height(REAL_LEGS, upright) - HIP_HEIGHT_DEEPEST
+    com = torch.zeros(1, 4, 4)
+    com[0, :2, 0] = -0.06  # behind the centre: upright, then at the deepest squat
+    com[0, 2:, 1] = 0.07   # to the left: upright, then at the deepest squat
+    state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com),
+                            joint_state=SimpleNamespace(position=torch.stack([upright, deepest, upright, deepest])[None]))
+    expected = torch.tensor([(0.02 - 0.0085945) ** 2, (0.02 - 0.00690775) ** 2, 0.0, 0.002725**2 + 0.022725**2])
+    torch.testing.assert_close(cost.forward(state)[0, :, 0], expected, rtol=1e-3, atol=1e-8)
+    # The hip height carries a slope, as in the postures' constraint. Half way down (50 %: 0.521 x 0.15 = 0.07815 m
+    # to each side) the same point to the left is 8.15 mm inside, in the barrier's band, and rising widens the region
+    # sideways (0.4995 at 40 %, 0.5665 at 60 %), so the cost falls with the Trunk's height.
+    half = upright.clone()
+    half[REAL_LEGS.joint_names.index("base_j_z")] -= hip_height(REAL_LEGS, upright) - (HIP_HEIGHT_UPRIGHT + HIP_HEIGHT_DEEPEST) / 2
+    half = half[None, None].requires_grad_(True)
+    state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com[:, 3:]),
+                            joint_state=SimpleNamespace(position=half))
+    penalty = cost.forward(state).sum()
+    assert penalty.item() == pytest.approx((0.02 - 0.00815) ** 2, rel=2e-3)
+    slope = torch.autograd.grad(penalty, half)[0][0, 0, REAL_LEGS.joint_names.index("base_j_z")]
+    assert torch.isfinite(slope) and slope < 0

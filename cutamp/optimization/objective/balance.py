@@ -4,11 +4,13 @@ Three regions of the two soles where they stand (``soles``: left then right, (x,
 
 * the physical support region (:func:`physical_support_planes`): the soles' hull;
 * the trajectory's (:func:`support_region_planes`): the hull moved in by ``COM_SAFETY_MARGIN``, inside the load
-  guard's region, and for a keyframe ``COM_DYNAMIC_RESERVE`` further in; the arm-motion check, step validation and
-  trajopt's cost (:class:`ComOverAchievedStanceCost`) read it;
+  guard's region; the arm-motion check (the balance gate) and step validation read it;
 * the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
   centre to the human limit for the posture's hip height; the planner's balance constraint
-  (:func:`compute_com_polygon_penalties`), its IK projection and the reach map read it.
+  (:func:`compute_com_polygon_penalties`), its IK projection, the reach map and trajopt's cost
+  (:class:`ComOverAchievedStanceCost`, each frame at its own hip height) read it. It lies inside the trajectory's
+  region, and trajopt's cost pushes the mass centre of a motion between two postures to stay inside the region the
+  postures themselves are held to.
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
 inside the region, so an optimizer steers away from the edge instead of bouncing off it.
@@ -38,6 +40,8 @@ from cutamp.stepping.stance import stance_heading
 # into its end conf without the ZMP leaving. The reserve was set on the simplified model (branch ablation-baseline):
 # a conf on the support edge needed 4-7x slowdowns, and a 1 cm reserve left the optimizer no satisfying conf on 2 of
 # 4 blocks_t1 seeds.
+# ponytail: since trajopt's cost moved to the functional region, only tests read the keyframe's region
+# (support_region_planes(..., keyframe=True)); cut it and COM_DYNAMIC_RESERVE with those tests once that move is kept.
 COM_SAFETY_MARGIN = 0.02               # model, tracking and sole-edge error budget, meters
 COM_DYNAMIC_RESERVE = 0.005            # keyframe CoM room for an arrival's deceleration, meters
 COM_INSIDE_MARGIN = 0.02             # inside-edge soft-barrier band width, meters
@@ -70,24 +74,33 @@ def com_barrier(outside: torch.Tensor) -> torch.Tensor:
 
 
 class ComOverAchievedStanceCost(BaseCost):
-    """cuRobo trajopt cost on the CoM over the support region of the stance the robot stands on
-    (:func:`support_region_planes`, the keyframes'), by :func:`com_barrier`. Its device buffers can follow each
-    validated landing."""
+    """cuRobo trajopt cost on the CoM over the functional stability region (:func:`functional_region_planes`) of the
+    stance the robot stands on, each frame at its own hip height, by :func:`com_barrier`: the rule
+    :func:`compute_com_polygon_penalties` holds the planner's postures to, so a motion between two postures keeps its
+    CoM pushed inside the region they are held to. ``sides`` is the stance's part of that region
+    (:func:`functional_region_sides` of ``initial_soles``, ``[2, 3]`` on the rollout's device), in buffers that can
+    follow each validated landing; ``forward`` adds only the hip height's part. ``model`` gives the sole box and the hip
+    height of a frame's joints (``model.joint_names``' order)."""
 
-    def __init__(self, cfg, initial_soles, sole_box):
+    def __init__(self, cfg, initial_soles, model):
         super().__init__(cfg)
-        self.sole_box = sole_box
-        self.normals, self.bounds = support_region_planes(initial_soles, sole_box, keyframe=True)
+        self.model = model
+        self.sides = functional_region_sides(initial_soles, model.sole_box)
 
     def set_stance(self, soles):
-        normals, bounds = support_region_planes(soles.to(self.normals), self.sole_box, keyframe=True)
         # An already captured cuRobo CUDA graph reads these same tensor addresses.
-        self.normals.copy_(normals)
-        self.bounds.copy_(bounds)
+        for buffer, value in zip(self.sides, functional_region_sides(soles.to(self.sides[0]), self.model.sole_box)):
+            buffer.copy_(value)
 
     def forward(self, state):
+        from cutamp.robots.model import hip_height_percent
+
         xy = state.cuda_robot_model_state.robot_com[..., :2]
-        outside = (xy @ self.normals.T - self.bounds).amax(-1)
+        q = state.joint_state.position
+        if q.shape[-1] != len(self.model.joint_names):  # hip_height_percent reads q by the model's joint order
+            raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
+        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
+        outside = (xy @ self.sides[0].T - bounds).amax(-1)
         return com_barrier(outside).unsqueeze(-1) * self._weight
 
 
@@ -195,7 +208,7 @@ def compute_com_polygon_penalties(
     Used by the ``FunctionalStability`` constraint (via :meth:`CostFunction.com_polygon_constraint`), once per
     evaluation.
     """
-    from cutamp.robots.t1 import hip_height_percent
+    from cutamp.robots.model import hip_height_percent
 
     conf_names = [
         p for p in particles
@@ -301,6 +314,17 @@ def functional_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float],
     degrees of across it, backward within 30 degrees of behind, and linear in the angle between. A slot that is not a
     side of the hull keeps its ``+inf``. Differentiable in the soles and the hip height, with each side's direction
     held."""
+    sides = functional_region_sides(soles, sole_box)
+    return sides[0], functional_region_bounds(sides, hip_percent)
+
+
+def functional_region_sides(soles: torch.Tensor, sole_box: Tuple[float, float]):
+    """The stance's part of :func:`functional_region_planes`, everything the hip height does not change, for
+    ``soles`` ``[..., 2, 3]``: the hull's ``(normals [..., 64, 2], bounds [..., 64])``
+    (:func:`physical_support_planes`), each side's support value at the hull's centroid ``at_centre`` and its distance
+    from there ``reach`` (zero on an empty slot), and which limits its direction reads: ``front`` (within 60 degrees
+    of the heading), ``to_side`` and ``to_back`` (the blends toward the sideways and the backward limit), all
+    ``[..., 64]``. Trajopt's cost keeps these in buffers and adds :func:`functional_region_bounds` per frame."""
     normals, bounds = physical_support_planes(soles, sole_box)
     centre = physical_support_centroid(soles, sole_box)
     with torch.no_grad():  # which way a side faces: read, not differentiated (an empty slot's normal is zero)
@@ -308,15 +332,22 @@ def functional_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float],
         ahead = torch.stack((heading.cos(), heading.sin()), -1).unsqueeze(-2)
         across = torch.stack((-heading.sin(), heading.cos()), -1).unsqueeze(-2)
         degrees = torch.rad2deg(torch.atan2((normals * across).sum(-1).abs(), (normals * ahead).sum(-1)))  # 0 ahead
-    forward, sideways, backward = (limit.unsqueeze(-1) for limit in functional_limits(hip_percent).unbind(-1))
     to_side = ((degrees - 30) / 30).clamp(0, 1)
     to_back = ((degrees - 120) / 30).clamp(0, 1)
-    share = torch.where(degrees <= 60, forward + to_side * (sideways - forward), sideways + to_back * (backward - sideways))
     at_centre = (normals * centre.unsqueeze(-2)).sum(-1)
-    side = bounds.isfinite()
+    reach = torch.where(bounds.isfinite(), bounds, at_centre) - at_centre
+    return normals, bounds, at_centre, reach, degrees <= 60, to_side, to_back
+
+
+def functional_region_bounds(sides, hip_percent: torch.Tensor) -> torch.Tensor:
+    """``b [..., 64]``: the functional stability region's bounds at hip heights ``hip_percent`` ``[...]``, on the
+    planes of ``sides`` (:func:`functional_region_sides`; its leading shape and the hip heights' broadcast, so one
+    stance serves a whole trajectory's frames): each side its limit's share of the way from the centroid."""
+    _, bounds, at_centre, reach, front, to_side, to_back = sides
+    forward, sideways, backward = (limit.unsqueeze(-1) for limit in functional_limits(hip_percent).unbind(-1))
+    share = torch.where(front, forward + to_side * (sideways - forward), sideways + to_back * (backward - sideways))
     # An empty slot's +inf is put back after the product: inf times a share has no finite slope.
-    pulled = at_centre + share * (torch.where(side, bounds, at_centre) - at_centre)
-    return normals, torch.where(side, pulled, bounds)
+    return torch.where(bounds.isfinite(), at_centre + share * reach, bounds)
 
 
 def _perp_unit(d: torch.Tensor):

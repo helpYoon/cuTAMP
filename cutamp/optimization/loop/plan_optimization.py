@@ -7,13 +7,13 @@ from dataclasses import replace
 from functools import partial
 from time import monotonic
 
-import roma
 import torch
 
 from cutamp.optimization.ik import held
-from cutamp.optimization.objective.balance import hand_poses, physical_support_centroid
+from cutamp.optimization.objective.balance import physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
-from cutamp.optimization.ik.projection import GN_ITERS, gn_project_balanced
+from cutamp.optimization.objective.judging import IKTol
+from cutamp.optimization.ik.projection import GN_ITERS, gn_project_staged
 from cutamp.stepping.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
 from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
 from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
@@ -69,16 +69,6 @@ def targets_of_values(groups, world, pools, values, *, project=True, poses=None)
                                            world.get_aabb(op.arg("surface")))
 
     return walk_targets(groups, world, len(values["left_q0"]), grasp_of, placement_of, poses)
-
-
-def _between(start, target, fraction):
-    """``[N, 4, 4]``: the pose ``fraction`` of the way from ``start`` to ``target``, the position along the straight
-    line and the rotation about the one axis that takes ``start`` to ``target``."""
-    turn = roma.rotmat_to_rotvec(start[:, :3, :3].mT @ target[:, :3, :3])
-    pose = target.clone()
-    pose[:, :3, 3] = torch.lerp(start[:, :3, 3], target[:, :3, 3], fraction)
-    pose[:, :3, :3] = start[:, :3, :3] @ roma.rotvec_to_rotmat(turn * fraction)
-    return pose
 
 
 def landing_constraint_rows(predictor, incoming, order, u, pred):
@@ -195,22 +185,28 @@ class PlanOptimization:
     planner's IK projection on its new stance (:meth:`project`) and puts the pick, place and retract postures back on
     the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
     (``GN_START_ITERS``).
+
+    A robot whose model cannot step (``world.model.can_step`` False) has no stepping model: its plan has no steps, no
+    adapter and no dynamics context, and runs what a plan without steps runs.
     """
 
     def __init__(self, proposal, world, config, predictor, inputs, checker, *, reducer):
-        """The plan's structure, read from the skeleton. It holds no values until :meth:`start`."""
+        """The plan's structure, read from the skeleton. It holds no values until :meth:`start`. A skeleton with a step
+        on a robot that cannot step is refused (``ValueError``)."""
         self._began = monotonic()
         self.world, self.config, self.predictor, self.pools = world, config, predictor, None
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
         self.groups = action_groups(self.skeleton)
+        if not world.model.can_step and any(steps for steps, _ in self.groups):
+            raise ValueError(f"the {world.model.name} model cannot step")
         self.orders, self.command_names = foot_orders(proposal.orders), command_names(self.groups)
         self.landing_confs = frozenset(step.arg("q_land") for steps, _ in self.groups for step in steps)
         self.rollout_fn = RolloutFunction(self.arm_skeleton, world)
         # Per pick or place, the scene's objects where that conf has them, for its IK projection (:meth:`project`).
         self._objects_at = [movable_spheres_fn(world, self.arm_skeleton, self.arm_skeleton.index(op))
                             for _, op in self.groups]
-        self.adapter = StepStateAdapter(predictor)
+        self.adapter = StepStateAdapter(predictor) if world.model.can_step else None
         empty = [None] * len(self.groups)
         self.standin = StandIn(self.orders, list(empty), list(empty), list(empty))
         self.last, self.start_postures = {}, {}
@@ -243,15 +239,17 @@ class PlanOptimization:
     def settle(self, values, objects, held, *, deadline=None):
         """``[n, 2, 3]``: the feet the first step starts from, for the sampler's draw of the step commands. The first
         group's hold starts from the plan's fixed start, so it is run once, here, when the first group has steps;
-        without them the feet are where the robot stands."""
+        without them the feet are where the robot stands. A robot that cannot step has no dynamics context
+        (``_dynamics`` None)."""
         world, n, like = self.world, self.config.num_particles, self.world.q_init
-        d = nominal_landing_dynamics(like, n, self.config.step_lag)
-        observed = None
-        if self._inputs.initial_state is not None:
-            full = self._inputs.initial_state
-            ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
-            observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
-            d = observed.dynamics
+        d, observed = None, None
+        if world.model.can_step:
+            d = nominal_landing_dynamics(like, n, self.config.step_lag)
+            if self._inputs.initial_state is not None:
+                full = self._inputs.initial_state
+                ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
+                observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
+                d = observed.dynamics
         self._dynamics = d
         check_deadline(deadline, "T1 step refinement exceeded the planner deadline")
         self._first = None
@@ -308,7 +306,7 @@ class PlanOptimization:
             q[:, other] = particles[self._start_of[j]][:, other]
         else:
             q[:, other] = seed.new_tensor(world.model.home[other])
-        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q))
+        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model)
         q = q.clamp(lower, upper)
         _write(particles, name, q)
         if retract is not None:
@@ -519,11 +517,12 @@ class PlanOptimization:
         (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`, 2026-11-25), all in one call (the start's; a refresh hands over
         one gap at a time), each on its stand-in stance and hand target, with the scene's objects where that pick or
         place has them: balance and feet, then the hand, then the side lean toward 0, then the CoM toward the centre,
-        then last the Trunk upright (the forward lean toward 0), which Adam's small moves reach only over many
-        refreshes. Then :meth:`put_back` on the same gaps: the hand and feet exact, each ``J`` kept. A row with anything
-        not finite keeps its posture, and a retract, which has no hand target, is only put back. With ``stages`` above
-        1 (the start's, where the hand begins far away) the ``iters`` are shared among that many calls, the target
-        of each a step further along the way from where the hand is (:func:`_between`)."""
+        then last the least human posture cost (every joint toward the standing posture, each by its weight), which
+        Adam's small moves reach only over many refreshes. Then :meth:`put_back` on the same gaps: the hand and feet
+        exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no hand
+        target, is only put back. With ``stages`` above 1 (the start's, where the hand begins far away) the ``iters``
+        are shared among that many calls, the target of each a step further along the way from where the hand is
+        (:func:`~cutamp.optimization.ik.projection.gn_project_staged`)."""
         gaps = set(gaps)
         with torch.no_grad():
             table, targets = self.stance_table(particles), self.hand_targets(particles)
@@ -540,14 +539,7 @@ class PlanOptimization:
                 names.append(name), arms.append(self.groups[j][1].operator.metadata.arm), fines.append(fine)
             if names:
                 q, stance, target, objects = (torch.cat(x) for x in zip(*rows))
-                # A hand far from its target is led there in stages: aimed straight at a target half a metre away,
-                # the projection stalled with the hand 12 to 45 cm short on a third of a stepped plan's starting
-                # postures (2026-11-28).
-                start, new = hand_poses(self.world, q, arms).to(target) if stages > 1 else None, q
-                for stage in range(1, stages + 1):
-                    goal = target if stage == stages else _between(start, target, stage / stages)
-                    new = gn_project_balanced(self.world, new, goal, arms, stances=stance, iters=iters // stages,
-                                              movables=objects).to(q)
+                new = gn_project_staged(self.world, q, target, arms, stance, iters, stages, movables=objects)
                 for name, fine, block in zip(names, fines, new.split(len(fines[0]))):
                     _keep_finite(particles[name], torch.where(fine[:, None], block, particles[name]))
         self.put_back(particles, gaps)
@@ -618,7 +610,8 @@ class PlanOptimization:
             table = self.stance_table(particles)
             for name in self.gap_of:
                 q = particles[name]
-                lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q))
+                lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q),
+                                                   model=self.world.model)
                 _keep_finite(q, q.clamp(lower, upper))
             for _, op in self.groups:
                 if op.operator.metadata.action_type == "place":
@@ -632,8 +625,9 @@ class PlanOptimization:
         the step's checks on their straight lines in the commands (``StepChecks``) and, as the soft cost's
         only values, the preferences over the pick and place postures, each in its unit: side
         lean (:func:`side_lean`), off centre and joint effort (:func:`joint_effort`); beside them, detached, each
-        particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and forward lean, which valid plans
-        are ordered by, 2026-11-25), its ``rank`` (:func:`plan_rank`), its worst ``effort`` and
+        particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and forward lean, the first key of
+        the order a plan's valid rows are tried in, ``PlanRow.order``, 2026-11-30), its ``rank`` (:func:`plan_rank`),
+        its worst ``effort`` and
         ``cost_at_start_weights``, the total with
         every requirement at its starting weight and the check lines at weight 1, which the stop rule's countdown reads
         before any particle is valid. Every requirement row carries its weight per particle
@@ -677,33 +671,39 @@ class PlanOptimization:
         return cost
 
 
-def start_optimization(proposal, world, config, predictor, inputs, checker, *, reducer, deadline=None):
+def start_optimization(proposal, world, config, predictor, inputs, checker, *, reducer, deadline=None, lift_cut=False):
     """A skeleton through its three stages up to the Adam loop: the plan's structure (:class:`PlanOptimization`), its
     sampled starting values (:func:`cutamp.sampling.plan.sample_plan`: grasps, placements, step commands), and the
-    starting pass on them (:meth:`PlanOptimization.start`). Returns the plan, ready for the loop."""
+    starting pass on them (:meth:`PlanOptimization.start`). The grasp choice's records go to
+    ``plan.stats["grasp_choice"]``; ``lift_cut``: the planner's try with the cut lifted. Returns the plan, ready for
+    the loop."""
     plan = PlanOptimization(proposal, world, config, predictor, inputs, checker, reducer=reducer)
     with torch.no_grad(), prediction_precision():
         sampled = sample_plan(proposal, world, config.num_particles, settle=partial(plan.settle, deadline=deadline),
-                              deadline=deadline)
+                              tol=IKTol.from_checker(checker), deadline=deadline, lift_cut=lift_cut)
+        plan.stats["grasp_choice"] = sampled.grasp_choice
         plan.start(sampled, deadline=deadline)
     return plan
 
 
 def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, inputs, predictor, timer,
-                        visualizer, deadline) -> PlanResult:
+                        visualizer, deadline, lift_cut=False) -> PlanResult:
     """A plan through the Adam loop, with or without steps: its starting values, the loop with its
     refreshes, and the rows its last refresh passes, each with what the arm-motion check needs
     (``PlanRow.motion_inputs``; :func:`cutamp.motion.step_preview.check_arm_motion`). Without steps the feet stay where the
-    robot stands, so the loop is the IK projection and Adam on the postures and placements.
+    robot stands, so the loop is the IK projection and Adam on the postures and placements. A robot that cannot step
+    has no stepping model (``predictor`` None) and plans without steps only; a robot that can step needs it for every
+    plan, else ``unavailable``.
 
     ``diagnostics["adam"]`` holds the Adam steps run, their rate over the optimizer's call, the step the loop stopped
     early at (None: it did not) and the plan's ``stats``. A deadline that passes before the loop, or during it with no
-    row passing, answers ``budget_exhausted``."""
-    if predictor is None:
+    row passing, answers ``budget_exhausted``. ``lift_cut``: the planner's try with the cut lifted
+    (:func:`start_optimization`)."""
+    if predictor is None and world.model.can_step:
         return PlanResult([], None, "unavailable", "missing trained landing predictor")
     try:
         plan = start_optimization(proposal, world, config, predictor, inputs, constraint_checker,
-                          reducer=cost_reducer, deadline=deadline)
+                          reducer=cost_reducer, deadline=deadline, lift_cut=lift_cut)
     except TimeoutError as e:
         return PlanResult([], None, "budget_exhausted", str(e))
     except NoStartingPath as e:

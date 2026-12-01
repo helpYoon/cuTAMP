@@ -54,7 +54,7 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
     is the second pass's, those joints' columns zero; ``capped`` marks the rows whose correction ``MAX_CORRECTION``
     scaled down in either pass. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a
     zero ``J``."""
-    lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q))
+    lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
     capped = torch.zeros(len(q), dtype=torch.bool, device=q.device)
     for _ in range(2):
         r, jac = held_rows(world, q, stance, target, arm)

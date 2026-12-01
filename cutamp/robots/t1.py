@@ -2,7 +2,8 @@
 T1 Robot Module — Single-MotionPlanner Humanoid Support for cuTAMP
 ================================================================================
 
-The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`T1Model`): bfm_wm's pinned 33-DOF T1
+The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`~cutamp.robots.model.RobotModel`, which
+``T1Model`` names): bfm_wm's pinned 33-DOF T1
 (``assets/t1_29dof``), its legs on six massless base joints whose limits are the legs' reach, standing
 on the home stance, its limits cut to route A's envelope (``assets/envelopes``). The 21-DOF simplified
 model the paper's ablation arms ran on lives on branch ``ablation-baseline``.
@@ -17,17 +18,16 @@ The head (2 DOF) and grippers (4+4 DOF) are construction-time lock_joints in
 import copy
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
 from pathlib import Path
 from functools import lru_cache
-from typing import Dict, Literal, NamedTuple, Tuple, Union
+from typing import Dict, Literal, Tuple, Union
 
 import numpy as np
 import rerun as rr
-import roma
 import torch
 import trimesh
 from yourdfpy import URDF
@@ -39,8 +39,23 @@ from curobo.scene import Scene
 from curobo.types import DeviceCfg
 
 from cutamp.robots.envelope import Envelope, load_envelope
+from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent: re-exported, under their old names)
+    RobotModel,
+    Support,
+    _span,
+    checked_posture_cut,
+    read_human_posture,
+    hip_height,
+    hip_height_percent,
+    tool_from_ee,
+    tool_link_spheres,
+    trunk_pose_from_q,
+)
+from cutamp.robots.model import load_sweep_volume as _load_sweep_volume
 from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
+
+_log = logging.getLogger(__name__)
 
 # =============================================================================
 # Arms, tool frames and grippers
@@ -73,44 +88,33 @@ GRIPPER_JOINT_NAMES: Dict[str, Tuple[str, ...]] = {
 # =============================================================================
 
 T1_29DOF_DIR = Path(__file__).parent / "assets" / "t1_29dof"
+SWEEP_VOLUME_PATH = Path(__file__).parent / "assets" / "t1_description" / "graspgenx" / "sweep_volume.json"
+
+#: The T1's planning model is the type every robot plans on.
+T1Model = RobotModel
+
+#: The point midway between the two hip pitch joints, in the Trunk frame: the Waist joint's origin in the planner
+#: URDF. The hips sit 0.106 m to either side of it and the Waist turns about a vertical axis through it, so the point
+#: does not move with the Waist.
+HIP_POINT_IN_TRUNK = (0.0625, 0.0, -0.1155)
+#: That point's height over the soles, metres: upright (the model's home), and in the deepest squat the legs reach
+#: with the soles flat (the knees at their upper limit, the ankle pitch at the value that lowers the hips most).
+#: tests/test_functional_stability.py recomputes both.
+HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
 
 
-class Support(NamedTuple):
-    """The frame the floor's wrench and the ZMP are measured in."""
-    link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
+def _foot_box(urdf_path: Path) -> Tuple[float, float, float]:
+    """``left_foot_link``'s collision box in ``urdf_path``, full sizes, metres (the right foot's is its mirror)."""
+    for link in ET.parse(str(urdf_path)).getroot().findall("link"):
+        if link.get("name") == "left_foot_link":
+            return tuple(float(v) for v in link.find("collision").find("geometry").find("box").get("size").split())
+    raise ValueError(f"{urdf_path.name} has no left_foot_link")
 
 
-@dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
-class T1Model:
-    """The planning model of the T1: its cuRobo config, cspace layout, home and support region."""
-    name: str                            # "real_legs", which every saved plan records
-    cfg_path: Path                       # the cuRobo robot YAML
-    asset_root: Path                     # where its relative asset paths resolve
-    joint_names: Tuple[str, ...]         # == world.kinematics.joint_names
-    base: slice
-    body: slice                          # legs and trunk joints
-    legs: slice                          # the two legs' Hip, Knee and Ankle joints (body without the Waist)
-    left_arm: slice
-    right_arm: slice
-    home: Tuple[float, ...]
-    support: Support
-    sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
-    sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
-    envelope: Envelope                   # what the policy may be sent; its limits are cut to it
-
-
-def _span(names: Tuple[str, ...], members) -> slice:
-    """The slice of ``names`` that ``members`` fill; raises unless they fill it without a gap."""
-    idx = sorted(names.index(n) for n in members)
-    if not idx or idx != list(range(idx[0], idx[0] + len(idx))):
-        raise ValueError(f"joints {sorted(members)} are not contiguous in {names}")
-    return slice(idx[0], idx[-1] + 1)
-
-
-def _load_real_legs() -> T1Model:
+def _load_real_legs() -> RobotModel:
     """The real-leg model, from the ``cutamp`` block that build_planner_model.py writes into
     t1_29dof.yml: cuRobo's joint order for that file's tool frames, home (bfm_wm's default_q, on the base pose
-    that stands the soles flat on the floor) and the sole geometry."""
+    that stands the soles flat on the floor) and the sole geometry; and the T1's hand, head, foot and hip facts."""
     cfg_path = T1_29DOF_DIR / "t1_29dof.yml"
     block = load_yaml(str(cfg_path))["cutamp"]
     names = tuple(block["joint_order"])
@@ -124,7 +128,7 @@ def _load_real_legs() -> T1Model:
     home = tuple(float(v) for v in block["home"])
     if len(home) != len(names):
         raise ValueError(f"{cfg_path.name}: {len(home)} home values for {len(names)} joints")
-    return T1Model(
+    return RobotModel(
         name="real_legs",
         cfg_path=cfg_path,
         asset_root=T1_29DOF_DIR,
@@ -140,6 +144,29 @@ def _load_real_legs() -> T1Model:
         sole_frames=("left_sole_link", "right_sole_link"),
         sole_box=tuple(block["sole_box"]),
         envelope=load_envelope("route_a_start"),  # by name: route A has no checkpoint to pick it by
+        robot="t1",
+        can_step=True,
+        tool_frames=TOOL_FRAME_FOR_ARM,
+        # Each hand's own links: the palm (the tool frame), the hand link it is fixed to and the four finger links.
+        hand_links={side: (f"{side}_base_link", f"{side}_hand_link",
+                           *(f"{side}_{link}" for link in ("Link1", "Link11", "Link2", "Link22")))
+                    for side in ("left", "right")},
+        # The hand link's spheres and the wrist's (AL6 / AR6): Hand_Roll moves the wrist sphere less than 2 mm in the
+        # tool frame across its range, so the set is taken as rigid there (TAMPWorld.hand_spheres).
+        hand_sphere_links={"left": ("left_hand_link", "AL6"), "right": ("right_hand_link", "AR6")},
+        finger_joints=GRIPPER_JOINT_NAMES,
+        fingers_open=GRIPPER_OPEN,
+        fingers_closed=GRIPPER_CLOSED,
+        head_joints=("AAHead_yaw", "Head_pitch"),  # the URDF's yaw and pitch joints, locked in t1_29dof.yml
+        foot_box=_foot_box(T1_29DOF_DIR / "t1_planner.urdf"),
+        hip_point=HIP_POINT_IN_TRUNK,
+        hip_chain=(),  # the hip point is fixed in the Trunk
+        hip_heights=(HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST),
+        sweep_volume={"left": SWEEP_VOLUME_PATH, "right": SWEEP_VOLUME_PATH},  # the two grippers are alike
+        pad_sweeps=None,
+        mesh_root=T1_29DOF_DIR,
+        posture_weights=read_human_posture(cfg_path.parent / "human_posture.json", names, (left_arm, right_arm)),
+        posture_cut=checked_posture_cut(cfg_path.parent / "human_posture.json", "t1"),
     )
 
 
@@ -151,7 +178,7 @@ REAL_LEGS = _load_real_legs()
 # =============================================================================
 
 @lru_cache(maxsize=None)
-def t1_curobo_cfg(model: T1Model) -> dict:
+def t1_curobo_cfg(model: RobotModel) -> dict:
     """``model``'s cuRobo robot config, its asset paths resolved to absolutes, without the YAML's ``cutamp``
     block (the model's own data, which cuRobo never reads), its limits cut to ``model.envelope``. Shared:
     deep-copy it before editing."""
@@ -205,7 +232,7 @@ def _cut_to_envelope(kinematics: dict, envelope: Envelope) -> None:
         kinematics["urdf_path"] = str(path)
 
 
-def _check_joint_order(model: T1Model, joint_names) -> None:
+def _check_joint_order(model: RobotModel, joint_names) -> None:
     """Raise unless a build's joints are ``model.joint_names``, in that order (the YAML's lock_joints, the head and
     fingers, are not among them).
 
@@ -231,7 +258,7 @@ def _nominal_kinematics_cfg(config_json, device_cfg, _asset_versions):
     return cfg
 
 
-def get_t1_kinematics(model: T1Model, device_cfg: DeviceCfg = None, *, robot_cfg=None) -> Kinematics:
+def get_t1_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg=None) -> Kinematics:
     """``model``'s Kinematics over its whole cspace (both arms and the base, which nothing here locks).
 
     Always built with ``compute_com=True`` so ``KinematicsState.robot_com``
@@ -295,7 +322,7 @@ def _trajopt_metrics_dict() -> dict:
 
 
 def get_t1_motion_planner(
-    model: T1Model,
+    model: RobotModel,
     scene: Scene,
     *,
     use_cuda_graph: bool = True,
@@ -320,9 +347,9 @@ def get_t1_motion_planner(
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
-    COM projects outside the keyframes' support region of the stance ``initial_soles`` (``[2, 3]``, left then right
-    sole as x, y, yaw; ``planner.set_support_stance`` moves it), on trajopt's FK with the CoM on
-    (``install_floor_wrench`` turns it on).
+    COM projects outside the functional stability region of the stance ``initial_soles`` (``[2, 3]``, left then right
+    sole as x, y, yaw; ``planner.set_support_stance`` moves it), each frame at its own hip height, on trajopt's FK
+    with the CoM on (``install_floor_wrench`` turns it on).
 
     The joint limits are bfm_wm's soft limits cut by the envelope, with no further margin; trajopt bounds
     them at ``TRAJOPT_POSITION_BOUND_WEIGHT``.
@@ -376,12 +403,14 @@ def get_t1_motion_planner(
     from cutamp._curobo_internals import add_extra_cost
     from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
-    # A barrier on the trajectory's CoM: zero inside the stance's keyframe support region less COM_INSIDE_MARGIN,
+    # A barrier on the trajectory's CoM: zero inside the stance's functional stability region less COM_INSIDE_MARGIN,
     # quadratic past it, at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real
-    # legs).
+    # legs). The region is the one the planner's postures are held to; until 2026-11-30 it was the keyframe support
+    # region (looser, except by up to 2 mm on a few staggered stepped stances), and cuRobo's hand transfers on the T2
+    # rocked the trunk back until the CoM reached it.
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
     cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
-                                     initial_soles, model.sole_box)
+                                     initial_soles, model)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
     return planner
@@ -394,87 +423,29 @@ def get_t1_motion_planner(
 def get_t1_tool_from_ee(
     device_cfg: DeviceCfg = None,
 ) -> Dict[str, torch.Tensor]:
-    """``world_from_ee = world_from_obj @ obj_from_G @ tool_from_ee``, with ``tool_from_ee = G_from_base``.
-
-    A grasp is the pose of GraspGenX's gripper frame G in the object frame. The EE frames are ``left_base_link`` /
-    ``right_base_link``, and ``load_sweep_volume()["base_from_G"]`` places G in that base frame, so the rigid inverse
-    of it is the tool transform. Both arms share it.
-    """
-    if device_cfg is None:
-        device_cfg = DeviceCfg()
-    base_from_G = torch.tensor(load_sweep_volume()["base_from_G"], device=device_cfg.device, dtype=torch.float32)
-    G_from_base = torch.eye(4, device=device_cfg.device, dtype=torch.float32)
-    G_from_base[:3, :3] = base_from_G[:3, :3].T
-    G_from_base[:3, 3] = -base_from_G[:3, :3].T @ base_from_G[:3, 3]
-    return {LEFT_TOOL_FRAME: G_from_base, RIGHT_TOOL_FRAME: G_from_base.clone()}
-
-
-SWEEP_VOLUME_PATH = Path(__file__).parent / "assets" / "t1_description" / "graspgenx" / "sweep_volume.json"
+    """``REAL_LEGS``'s :func:`~cutamp.robots.model.tool_from_ee`: ``G_from_base`` for ``left_base_link`` and
+    ``right_base_link``, both from T1's one description (``load_sweep_volume()``)."""
+    return tool_from_ee(REAL_LEGS, device_cfg)
 
 
 def load_sweep_volume() -> dict:
-    """The gripper's GraspGenX swept-volume numbers (``cutamp.scripts.graspgenx_sweep_volume`` writes the file)."""
-    with open(SWEEP_VOLUME_PATH) as f:
-        return json.load(f)
+    """The T1 gripper's GraspGenX swept-volume numbers, both arms' (``cutamp.scripts.graspgenx_sweep_volume`` writes
+    the file)."""
+    return _load_sweep_volume(SWEEP_VOLUME_PATH)
 
 
 def get_t1_gripper_spheres(
     arm: Literal["left", "right"],
     device_cfg: DeviceCfg,
 ) -> torch.Tensor:
-    """``[n, 4]`` collision spheres of the named gripper, in its base frame: the ``{arm}_base_link`` spheres of
-    ``t1_29dof_spheres.yml``, the file cuRobo loads (the finger links hold none)."""
-    if arm not in ("left", "right"):
-        raise ValueError(f"Invalid arm: {arm}")
-    spheres = load_yaml(str(T1_29DOF_DIR / "t1_29dof_spheres.yml"))["collision_spheres"][TOOL_FRAME_FOR_ARM[arm]]
-    return torch.tensor([[*s["center"], s["radius"]] for s in spheres], dtype=torch.float32, device=device_cfg.device)
+    """``REAL_LEGS``'s :func:`~cutamp.robots.model.tool_link_spheres`: the ``{arm}_base_link`` spheres of
+    ``t1_29dof_spheres.yml``, in that frame (the finger links hold none)."""
+    return tool_link_spheres(REAL_LEGS, arm, device_cfg)
 
 
 # =============================================================================
 # Visualization
 # =============================================================================
-
-def trunk_pose_from_q(model: T1Model, q) -> torch.Tensor:
-    """``[..., 4, 4]`` float64 world_from_Trunk of confs ``q`` ``[..., len(model.joint_names)]``.
-
-    The floating base's six joints (x, y, z, pitch, roll, yaw) chain ``base_link_z`` -> ``base_link_pitch``
-    (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
-    (t1_29dof.yml), so the Trunk sits at (x, y, z) with R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF
-    visualization at the planned base pose.
-    """
-    q = torch.as_tensor(q, dtype=torch.float64)
-    base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]
-    pose = torch.eye(4, dtype=torch.float64).repeat(*q.shape[:-1], 1, 1)
-    pose[..., :3, :3] = roma.euler_to_rotmat("YXZ", base[..., 3:])  # intrinsic: Ry(pitch) Rx(roll) Rz(yaw)
-    pose[..., :3, 3] = base[..., :3]
-    return pose
-
-
-#: The point midway between the two hip pitch joints, in the Trunk frame: the Waist joint's origin in the planner
-#: URDF. The hips sit 0.106 m to either side of it and the Waist turns about a vertical axis through it, so the point
-#: does not move with the Waist.
-HIP_POINT_IN_TRUNK = (0.0625, 0.0, -0.1155)
-#: That point's height over the soles, metres: upright (the model's home), and in the deepest squat the legs reach
-#: with the soles flat (the knees at their upper limit, the ankle pitch at the value that lowers the hips most).
-#: tests/test_functional_stability.py recomputes both.
-HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
-
-
-def hip_height(model: T1Model, q: torch.Tensor) -> torch.Tensor:
-    """``[...]``: the height of the point midway between the hip joints of confs ``q`` ``[..., dof]``, in metres over
-    the soles' plane. With the Trunk at (x, y, z) and R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`), it
-    is z plus the third row of R on :data:`HIP_POINT_IN_TRUNK`. Differentiable in ``q``."""
-    z, pitch, roll, yaw = (q[..., model.joint_names.index(f"base_j_{a}")] for a in ("z", "pitch", "roll", "yaw"))
-    px, py, pz = HIP_POINT_IN_TRUNK
-    sp, cp, sr, cr, sy, cy = pitch.sin(), pitch.cos(), roll.sin(), roll.cos(), yaw.sin(), yaw.cos()
-    return z + px * (cp * sr * sy - sp * cy) + py * (sp * sy + cp * sr * cy) + pz * cp * cr
-
-
-def hip_height_percent(model: T1Model, q: torch.Tensor) -> torch.Tensor:
-    """``[...]``: :func:`hip_height` of ``q`` as a percentage of the way from the deepest squat (0) to upright (100),
-    the hip-height scale of Sugama et al. (2020). Not clamped."""
-    return 100.0 * (hip_height(model, q) - HIP_HEIGHT_DEEPEST) / (HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST)
-
 
 def _get_scene_transforms(
     scene: trimesh.Scene, root_node: str, root_path: Union[str, None] = None
@@ -505,22 +476,22 @@ def _get_scene_transforms(
     return path_to_transform
 
 
-class T1RerunRobot:
-    """Rerun URDF robot for the T1 on ``model``, its base pose logged as a ``Transform3D`` on the robot's root
+class RerunRobot:
+    """Rerun URDF robot for the robot on ``model``, its base pose logged as a ``Transform3D`` on the robot's root
     entity (``name``), so the rendered robot moves with the planner.
 
-    It accepts the model's 33-DOF conf, in ``model.joint_names`` order. The six base joints, cuRobo
-    ``extra_links`` the URDF doesn't include, give the Trunk's world pose (:func:`trunk_pose_from_q`). Every URDF
-    joint is set by name: the model's from the conf, the fingers from the gripper state (:meth:`set_grippers`), and
-    the others the planner locks (the head) at their locked values, 0.
+    It accepts the model's conf, in ``model.joint_names`` order. The six base joints, cuRobo ``extra_links`` the URDF
+    doesn't include, give the trunk's world pose (:func:`trunk_pose_from_q`). Every actuated URDF joint is set by
+    name: the model's from the conf, each hand's driven finger joints (``model.finger_joints``) from its shape
+    (:meth:`set_grippers`; both open at the start), and the others the planner locks (the head) at their locked
+    values, 0. The URDF's coupled (mimic) finger joints follow the driven ones.
     """
 
-    def __init__(self, name: str, urdf: URDF, model: T1Model, load_mesh: bool = True):
+    def __init__(self, name: str, urdf: URDF, model: RobotModel, load_mesh: bool = True):
         self.name = name
         self.urdf = urdf
         self.model = model
-        self._left_gripper: Tuple[float, ...] = GRIPPER_OPEN
-        self._right_gripper: Tuple[float, ...] = GRIPPER_OPEN
+        self._grippers: Dict[str, Tuple[float, ...]] = {"left": model.fingers_open, "right": model.fingers_open}
         self._locked = dict(t1_curobo_cfg(model)["robot_cfg"]["kinematics"].get("lock_joints") or {})
         unset = set(urdf.actuated_joint_names) - set(model.joint_names) - set(self._locked)
         if unset:
@@ -528,9 +499,16 @@ class T1RerunRobot:
         rr.log(self.urdf.base_link, rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, add_mesh=load_mesh)
 
-    def set_grippers(self, left=GRIPPER_OPEN, right=GRIPPER_OPEN) -> None:
-        self._left_gripper = tuple(left)
-        self._right_gripper = tuple(right)
+    def set_grippers(self, left="open", right="open") -> None:
+        """Each hand's shape: its driven finger joints' values (``model.finger_joints``' order), or ``"open"`` /
+        ``"closed"`` for the model's own shapes."""
+        shapes = {"open": self.model.fingers_open, "closed": self.model.fingers_closed}
+        for side, state in (("left", left), ("right", right)):
+            state = tuple(shapes[state] if isinstance(state, str) else state)
+            if len(state) != len(self.model.finger_joints[side]):
+                raise ValueError(f"Expected the {side} hand's {len(self.model.finger_joints[side])} finger joints, "
+                                 f"got {len(state)} values")
+            self._grippers[side] = state
 
     def _log_base_transform(self, q_curobo) -> None:
         """Apply the Trunk pose of the conf ``q_curobo`` to the robot's root entity."""
@@ -547,8 +525,8 @@ class T1RerunRobot:
     def _real_legs_urdf_cfg(self, q: list) -> list:
         """Every one of the URDF's actuated joints, by name, at the conf ``q``."""
         value = {**self._locked, **dict(zip(self.model.joint_names, q))}
-        for side, state in (("left", self._left_gripper), ("right", self._right_gripper)):
-            value.update(zip(GRIPPER_JOINT_NAMES[side], state))
+        for side, state in self._grippers.items():
+            value.update(zip(self.model.finger_joints[side], state))
         return [value[n] for n in self.urdf.actuated_joint_names]
 
     def set_joint_positions(self, joint_positions) -> None:
@@ -590,7 +568,7 @@ class T1RerunRobot:
         if head is not None:
             if head.shape != (len(confs), 2):
                 raise ValueError("Expected one head yaw and pitch for each motion frame")
-            cols = [self.urdf.actuated_joint_names.index(n) for n in ("AAHead_yaw", "Head_pitch")]
+            cols = [self.urdf.actuated_joint_names.index(n) for n in self.model.head_joints]
             joint_positions[:, cols] = torch.as_tensor(head, dtype=joint_positions.dtype, device="cpu")
         path_to_tforms = {}  # map of path to list of transforms
 
@@ -612,15 +590,24 @@ class T1RerunRobot:
         return path_to_components
 
 
-def load_t1_rerun(model: T1Model, load_mesh: bool = True) -> T1RerunRobot:
-    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization."""
+#: The T1's name for the Rerun robot, which shows either robot.
+T1RerunRobot = RerunRobot
+
+
+def load_t1_rerun(model: RobotModel, load_mesh: bool = True) -> RerunRobot:
+    """Load ``model``'s URDF, the one its cuRobo config plans on, for Rerun visualization, as the entity
+    ``model.robot``. Its meshes come from ``model.mesh_root``; where that folder is missing (the T2's are in a
+    booster_assets checkout, not in this repository) it warns once and loads none, so the robot's frames still show."""
     urdf_path = Path(t1_curobo_cfg(model)["robot_cfg"]["kinematics"]["urdf_path"])
     if not urdf_path.exists():
-        raise FileNotFoundError(f"T1 URDF not found at {urdf_path}")
+        raise FileNotFoundError(f"The {model.robot}'s URDF is not at {urdf_path}")
+    has_meshes = model.mesh_root.is_dir()
+    if not has_meshes:
+        _log.warning(f"The {model.robot}'s meshes are not at {model.mesh_root}: the viewer shows its frames only")
 
-    def _locate_t1_asset(fname: str) -> str:
-        full_path = model.asset_root / fname
+    def _locate_mesh(fname: str) -> str:
+        full_path = model.mesh_root / fname
         return str(full_path) if full_path.exists() else fname
 
-    urdf = URDF.load(str(urdf_path), filename_handler=_locate_t1_asset)
-    return T1RerunRobot("t1", urdf, model, load_mesh=load_mesh)
+    urdf = URDF.load(str(urdf_path), filename_handler=_locate_mesh, load_meshes=has_meshes)
+    return RerunRobot(model.robot, urdf, model, load_mesh=load_mesh)

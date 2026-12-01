@@ -13,9 +13,15 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
+# The robots cuTAMP plans on, by the name cutamp.robots.load_model takes.
+ROBOTS = ("t1", "t2")
+
 
 @dataclass(frozen=True)
 class TAMPConfiguration:
+    # The robot the run plans on, one of ROBOTS (cutamp.robots.load_model's name).
+    robot: str = "t1"
+
     # Number of particles to initialize and optimize over.
     num_particles: int = 128
 
@@ -54,9 +60,11 @@ class TAMPConfiguration:
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
-    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the score
-    # (whole units of the worst posture's side lean, off centre and forward lean, added), then the rank (whole units
-    # of side lean, then of centring), then the worst joint effort. Up to this many rows in all (1 = no retry).
+    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order, the
+    # user, 2026-11-30): the score (whole units of the worst side lean, off centre and forward lean, added), then the
+    # human posture cost of the row's worst pick or place posture, then the rank (whole units of side lean, then of
+    # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a row identical to one
+    # whose motion failed is skipped and not counted (the user, 2026-11-30).
     # Mitigates per-particle trajopt failures that look feasible but never converge.
     # 10 (the user, 2026-11-05): a stage 3 gate run on the real legs first planned on its 6th candidate.
     motion_plan_max_retries: int = 10
@@ -75,6 +83,8 @@ class TAMPConfiguration:
 
 
 def validate_tamp_config(config: TAMPConfiguration):
+    if config.robot not in ROBOTS:
+        raise ValueError(f"robot must be one of {ROBOTS}, not {config.robot!r}")
     if config.num_particles <= 0:
         raise ValueError(f"num_particles must be positive, not {config.num_particles}")
 

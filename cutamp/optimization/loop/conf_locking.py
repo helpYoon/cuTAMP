@@ -28,14 +28,14 @@ import torch
 from cutamp.task_planning import PlanSkeleton
 
 if TYPE_CHECKING:
-    from cutamp.robots.t1 import T1Model
+    from cutamp.robots.model import RobotModel
 
 
 def _indices(s: slice) -> List[int]:
     return list(range(s.start, s.stop))
 
 
-def get_conf_locked_dofs(plan_skeleton: PlanSkeleton, conf_name: str, model: "T1Model") -> List[int]:
+def get_conf_locked_dofs(plan_skeleton: PlanSkeleton, conf_name: str, model: "RobotModel") -> List[int]:
     """Return the DOF indices that should be gradient-locked for ``conf_name``: its operator's idle arm.
 
     Locking is determined by the metadata of the first operator in the plan
@@ -52,7 +52,7 @@ def get_conf_locked_dofs(plan_skeleton: PlanSkeleton, conf_name: str, model: "T1
     return []
 
 
-def build_grad_masks(plan_skeleton: PlanSkeleton, confs: Dict[str, torch.Tensor], model: "T1Model") -> Dict[int, torch.Tensor]:
+def build_grad_masks(plan_skeleton: PlanSkeleton, confs: Dict[str, torch.Tensor], model: "RobotModel") -> Dict[int, torch.Tensor]:
     """A mask per posture of ``confs`` (name -> tensor) that has locked joints; index = ``id(tensor)``.
 
     The mask has the posture's last dimension and contains 1.0 at free joints and 0.0 at locked ones. Apply by

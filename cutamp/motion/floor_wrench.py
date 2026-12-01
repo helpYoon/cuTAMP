@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from curobo.motion_planner import MotionPlanner
     from curobo.types import JointState
 
-    from cutamp.robots.t1 import T1Model
+    from cutamp.robots.model import RobotModel
 
 
 def base_axes(pitch: torch.Tensor, roll: torch.Tensor):
@@ -134,7 +134,7 @@ class SegmentTorques:
     velocity times the YAML's velocity_scale: cuRobo applies that scale twice).
     """
 
-    def __init__(self, model: T1Model, config: KinematicsCfg):
+    def __init__(self, model: RobotModel, config: KinematicsCfg):
         from curobo._src.robot.dynamics.dynamics import Dynamics
         from curobo._src.robot.dynamics.dynamics_cfg import DynamicsCfg
         from curobo.kinematics import Kinematics

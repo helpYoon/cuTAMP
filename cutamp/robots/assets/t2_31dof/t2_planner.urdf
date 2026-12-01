@@ -1,5 +1,11 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="T2_31dof">
+  <link name="world" />
+  <joint name="world_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="world" />
+    <child link="trunk" />
+  </joint>
   <link name="trunk">
     <inertial>
       <origin xyz="0.050015 -0.000463 0.074569" rpy="0 0 0" />
@@ -1967,5 +1973,17 @@
     <origin xyz="0.12037 0.035 -0.04486" rpy="-2.32128791 0 -1.570796" />
     <parent link="trunk" />
     <child link="waist_booster_stereo_rgb_link" />
+  </joint>
+  <link name="left_grasp_link" />
+  <joint name="left_grasp_joint" type="fixed">
+    <origin xyz="0.007779682852860376 -0.011732217233931561 0.04900309953039132" rpy="1.3657628723678994 -0.5275934973303187 0.1043164148833885" />
+    <parent link="left_base_link" />
+    <child link="left_grasp_link" />
+  </joint>
+  <link name="right_grasp_link" />
+  <joint name="right_grasp_joint" type="fixed">
+    <origin xyz="0.007779682852860375 0.011732217233931558 0.049003099530391316" rpy="1.7758297812218946 -0.5275934973303187 -0.1043164148833885" />
+    <parent link="right_base_link" />
+    <child link="right_grasp_link" />
   </joint>
 </robot>

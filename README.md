@@ -1,6 +1,8 @@
 # cuTAMP with Booster T1
 
-cuTAMP plans on one model, the real-legs T1: bfm_wm's T1 on its home stance.
+cuTAMP plans on two robots, chosen with `--robot`: the real-legs T1 (`t1`, the
+default), bfm_wm's T1 on its home stance, and the Booster T2 (`t2`), which
+plans standing only ([Booster T2](#booster-t2-standing-only)).
 The simplified 21-DOF model and the paper's ablation reproduce from branch
 `ablation-baseline` (cuTAMP f29516b with fork f4e4ff2), and the G1-era code
 from tag `paper-g1-comfix`. Both need the cuRobo fork helpYoon/curobo (with
@@ -187,9 +189,20 @@ graph LR
    turn, that is legal, in reach where the map has an answer and clear of its
    own scene from the particle's own feet, or the path at its turn when none is
    (`sampling/steps.draw_step_paths`). Each
-   pick takes its object's grasps in score order (`world.grasp_candidates`: none
-   with a hand sphere below the object's bottom face or touching the object,
-   `grasps.drop_grasps`), each place row draws its placement
+   pick's usable grasps (`world.grasp_candidates`: GraspGenX score at least 0.7,
+   none with a hand sphere below the object's bottom face or touching the
+   object, `grasps.drop_grasps`) are costed by the human posture cost (see
+   "The human posture cost" below): the pick posture each grasp needs is
+   solved with the planner's own IK, and the grasps the hand reaches whose
+   cost is at most the robot's cut are dealt to the candidates cheapest first
+   (`sampling/grasp_choice.py`). Where no reached grasp is under the cut, the
+   cheapest reached grasp alone is dealt; where none is reached, score order.
+   Only picks made from the standing stance are costed: a pick that follows
+   steps keeps score order (held by the user's ruling of 2026-11-30; its
+   costing, built once in commit add1f56, showed no posture benefit on the T1
+   under its current fit and comes back when the T1 has a usable fit or the T2
+   can step), and a re-pick is not costed (no plan can make one: the domain
+   forbids it). Each place row draws its placement
    (`place_4dof_sampler`), its yaw turned so the held grasp approaches from the
    robot's side, and each pick, place and retract posture starts from the
    posture the robot stands in on its stance, which the balance-first IK
@@ -211,10 +224,17 @@ graph LR
    best-seen particles; once a particle is valid the countdown restarts only
    when a valid plan reaches a lower score. A plan's score adds whole units of
    its worst side lean (0.05 rad), its worst off-centre distance (5 mm) and
-   its worst forward lean (0.05 rad) (`step_costs.plan_score`).
+   its worst forward lean (0.05 rad) (`step_costs.plan_score`); that score is
+   the optimizer's stop rule and the first key of the motions' order (step 4).
    `ConstraintChecker` decides which particles satisfy.
 4. **Motion planning** — up to `motion_plan_max_retries` satisfying rows, in
-   order of their score, plan through
+   the order (score, human posture cost, balance rank, joint effort) — the
+   score of step 3 first (the user, 2026-11-30: summed, so a deep fold cannot
+   win on centring, as a plan folded 117 degrees back won on 15 mm of it under
+   a strict order on 2026-11-25); among rows of one score, the largest human
+   posture cost of the row's pick and place postures, least first; then whole
+   units of side lean, then of off-centre distance; then the largest joint
+   effort (`PlanRow.order`) — plan through
    `step_preview.plan_predicted_step_motion` and `motion_solver.solve_curobo`,
    first success wins. Each pick and place is three segments: an approach to a
    pre conf, a straight insert to the particle conf and a straight leave to a
@@ -235,7 +255,14 @@ graph LR
    every actuated joint's speed within cuRobo's limit and every torque within
    its effort. A ZMP, torque or speed failure retries the segment at uniform
    time scales up to 4× slower (`RETIME_MAX`); a segment no scale passes fails
-   the row, naming the check.
+   the row, naming the check. A row whose motion inputs are exactly equal to
+   those of a row whose motion just failed is skipped, neither tried nor counted
+   against the limit (`motion_plan_skipped_identical`); a pick-only plan draws
+   nothing random, so its candidates are often identical. When the plan search
+   has run out of plans and none gave a motion, the plans that left reached
+   grasps undealt (the cut kept them out) are tried once more with those
+   grasps (`lift_cut`, recorded as `cut_lifted` on the attempt): the cut is
+   lifted last.
 5. **Playback / save** — the Rerun visualizer renders every trajectory (both
    arms' held objects tracked); `--save_plan` pickles the plan raw
    (`stage4-raw`, `raw_motion_plan` in `utils/plan_processor.py`): per segment,
@@ -253,8 +280,12 @@ shared `TAMPWorld`.
 ## T1 Single-Planner Architecture (cuRobo v0.9.0)
 
 cuTAMP plans for the T1 humanoid through a **single MotionPlanner** on one
-planning model, `REAL_LEGS` (`T1Model` in `robots/t1.py`): bfm_wm's T1
+planning model, `REAL_LEGS` (a `RobotModel`, the type in `robots/model.py`,
+built in `robots/t1.py`): bfm_wm's T1
 (`assets/t1_29dof/`) on a six-joint floating base, built from `t1_29dof.yml`.
+The T2 plans through the same code on its own `RobotModel` (`robots/t2.py`):
+35 joints, the same six base joints, two 7-joint arms, a 3-joint waist and
+12 leg joints.
 Its cspace, in cuRobo's order (`t1_29dof.yml`'s `joint_order`), is:
 
 ```
@@ -285,6 +316,77 @@ inactive arm's tool moves through world during single-arm planning: the base,
 legs and Waist carry it, and `plan_cspace` holds nothing between the endpoint
 confs. The visualizer tracks both arms' held objects through every trajectory
 (`motion_solver._held_obj_poses`).
+
+## The human posture cost
+
+When a plan can reach a hand target several ways, the planner prefers the posture
+a person would take. The **human posture cost** of a posture is the sum over
+joints of `weight * (joint - standing joint)^2`, the joints' moves from the
+robot's standing posture on its own stance (`posture_cost.py`: the standing
+posture is home carried to the stance's centre and heading). It has three
+users in the planner, and outside it only the fit script reads it
+(`cutamp/scripts/fit_posture_weights.py`, which measures and fits it, below):
+
+- **The IK's last level** pulls every free joint toward the standing posture,
+  by its weight, below the balance, the pose, the side lean and the centring
+  (`projection.py`), and every level shares a reach among the joints by the
+  same weights.
+- **The grasp choice** (`sampling/grasp_choice.py`) costs each usable grasp of
+  a pick by the posture the planner's IK settles on for it, and deals to the
+  candidates only the grasps the hand reaches whose cost is at most the
+  robot's **cut**, cheapest first. The cut is the cost of the farthest natural
+  human reach (1.3 to 1.5 arm lengths, bin 7 of the human curve): T2 28.39,
+  T1 13.75. The cut is strict. It is lifted last: only when the plan search
+  has run out of plans and none gave a motion are the plans that left reached
+  grasps undealt tried once more with those grasps. A candidate whose motion
+  inputs equal those of one whose motion just failed is not tried again.
+- **The motion order** breaks ties: rows are tried by score first, then by the
+  human cost of their worst pick or place posture, then by balance rank, then
+  by joint effort.
+
+**Weights.** Each robot has one weight per joint group (trunk turn, trunk
+bend, trunk shift, waist turn, waist bend, legs; the arms stay 1), in
+`human_posture.json` beside its cuRobo YAML, which the IK reads and the T1's
+step set's fingerprint hashes. A second file, `human_posture_fit.json`, holds the
+fit's record (the cut, the misfit, the table against people, the date and the
+sha1 of the weights it was measured on, taken of the parsed weights, so a
+reformatted weights file keeps its record), so re-measuring a robot never makes
+its step set stale. Where the record is missing or was measured on other
+weights the model still loads, without a cut, and the grasp choice refuses to
+use the cut, naming the repairs (`RobotModel.require_cut`, `read_posture_cut`).
+A weight that is not positive and finite is refused when the model loads.
+`cutamp/scripts/fit_posture_weights.py` measures a robot's reach postures against the human curve (`human_reach_curve.json`) and
+fits the weights by Nelder-Mead on bins 0 to 7 (`--keep-weights` only
+measures).
+
+**The human data** is this project's own measurement on the BONES-SEED motion
+set (`docs/research_notes/human-reach-bones-seed/report.md`): people reach with
+the arm alone to about 0.9 arm lengths; then the chest turns 16 to 26 degrees
+while the bend is 3 to 8; the bend takes over past 1.2 arm lengths.
+
+**The T2's fit** follows that curve (misfit 8.3), though its bend runs 12.5 to
+13.3 degrees over people's at 1.24 to 1.35 arm lengths. **The T1's fit is a poor
+local answer** (misfit 29.1): its chest turns 1.4 to 2.3 times as far as people's
+from 0.85 arm lengths and it leans back 11.7 degrees at short reaches. A search
+started from the T2's weights fits better (11.0), but its weights fail the
+planner's own balance check on every starting posture tested, so they are not
+used. Against before the cost, the T1 ends a tilted start 4.0 degrees more tilted,
+and in one run of the blocks scene its picks turn the trunk 40.6 and 30.1 degrees
+where they turned 9.9 and 11.6 (its places 38.0 and 38.6 where they turned 61.6
+and 65.4). Its fit is to be redesigned; do not read the T1's postures as improved
+by the cost.
+
+**Sources.** The design rests on: Zhang, Kuo and Chaffin 1998 (J Biomech
+31:1035) and Zhang and Chaffin 2000 (Ergonomics 43:1314), weighted least squares
+reproducing seated reaches with one weight per body segment; Zou et al. 2011
+(Digital Human Modeling symposium), a weighted joint displacement from a neutral
+posture with weights from human standing reaches; Kaminski, Bock and Gentile
+1995 (Exp Brain Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people
+reach with the arm first and lean before the arm's limit; and Sha and Thomas
+2011 (arXiv:1108.1940), hand error alone is not how people reach. Only Sha and
+Thomas was read in full; the other five were read as abstracts only. No
+published human-fitted weights for arm against trunk were found: the weights
+are this project's own fit.
 
 ## Layout
 
@@ -324,6 +426,18 @@ provenance.
   `route_a_start.yml`, route A's envelope: the joint ranges the planner
   enforces (the Waist's, and the ankle pitches' up to home, so no plan pitches
   a shin back past the home stance).
+- **[`assets/t2_31dof/`](cutamp/robots/assets/t2_31dof/)** — the T2's
+  planning model: a pinned copy of Booster's T2 with Revo2 hands
+  (`urdf/T2_31dof_Revo2Hand.urdf` and the licence; `PROVENANCE.yml` gives
+  each file's source and sha1, and those of the meshes left in
+  booster_assets). `build_planner_model.py` derives from it, byte for byte
+  each run, `t2_planner.urdf` (the vendor URDF with bfm_wm's ankle pitch
+  range, a `world` link and a grasp link fixed to each palm, the T2's tool
+  frames), `t2_31dof.yml` (the cuRobo robot config, with the `cutamp:` block
+  `robots/t2.py` reads), `t2_31dof_spheres.yml` and `sole_base_reach.json`
+  (each leg's reach about its home sole). `write_sweep_volume.py` writes `sweep_volume_left.json` and
+  `sweep_volume_right.json`, each hand as GraspGenX takes it (two boxes in its
+  gripper frame and a fingertip depth), from that hand's touch pad meshes.
 
 - [`__init__.py`](cutamp/robots/__init__.py) — `RobotContainer` and its
   factory `load_t1_container(model)`. The container's tool frames are the two
@@ -332,6 +446,16 @@ provenance.
 
 - [`envelope.py`](cutamp/robots/envelope.py) — `Envelope` and
   `load_envelope`, the envelope a policy is trained on.
+
+- [`model.py`](cutamp/robots/model.py) — `RobotModel`, the planning model
+  type both robots plan on, and what is read from a model alone: a conf's
+  trunk pose and hip height (`trunk_pose_from_q`, `hip_height`), each hand's
+  tool transform (`tool_from_ee`) and its tool link's spheres
+  (`tool_link_spheres`).
+
+- [`t2.py`](cutamp/robots/t2.py) — `load_t2()`, the T2's `RobotModel`, read
+  from the `cutamp:` block of `t2_31dof.yml`: it cannot step (`can_step`
+  False) and no envelope cuts its limits.
 
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
   - `T1Model`, the planning model as data, and its one instance `REAL_LEGS`:
@@ -392,7 +516,10 @@ provenance.
   height). One barrier, `com_barrier` (outside quadratic plus an inside margin,
   `COM_INSIDE_MARGIN` / `COM_INSIDE_WEIGHT`, with `COM_TOL` its value on the
   side), serves `compute_com_polygon_penalties` (the `FunctionalStability`
-  constraint) and `ComOverAchievedStanceCost` (trajopt's cost). Also here: the
+  constraint) and `ComOverAchievedStanceCost` (trajopt's cost), both on the
+  functional stability region: a motion's CoM is pushed to stay inside the
+  region its end postures are held to, each frame at its own hip height. Also
+  here: the
   soles' tolerances (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`) and, for
   the trajectory gate, `com_zmp_in_support` (each frame's CoM and multibody
   ZMP, the ZMP from the floor's wrench, RNEA's first-pass base wrench).
@@ -435,6 +562,11 @@ provenance.
   `AZIMUTH_CONE`, `GRASP_REDRAW_ROUNDS`, and the line check's `LINE_TOL`,
   `LINE_BACKTRACK` and `LINE_END_TOL`).
 
+- [`sampling/grasp_choice.py`](cutamp/sampling/grasp_choice.py) — the grasp choice:
+  costs a pick's grasps by the human posture cost and deals them, the cut
+  strict and lifted last (`cost_grasps`, `deal`, `choose_grasps`; which picks
+  are costed, `standing_picks`); `optimization/objective/posture_cost.py` holds
+  the cost.
 - [`sampling/placements.py`](cutamp/sampling/placements.py) — the placement and yaw samplers
   (`place_4dof_sampler`, `sample_yaw`); grasps come from GraspGenX
   (`grasps.py`).
@@ -458,9 +590,9 @@ provenance.
   `LeftPick`, `LeftPlace`, `LeftRetractHolding`, `LeftRetractFree` and their
   `Right…` twins.
 
-- [`config.py`](cutamp/config.py) — `TAMPConfiguration` (only T1 supported).
-  Notable defaults: `num_particles` 128; the IK projection every
-  `reik_interval=5` steps; `cuda_graphs=True`;
+- [`config.py`](cutamp/config.py) — `TAMPConfiguration`; its `robot` is one of
+  `ROBOTS`, `t1` (the default) or `t2`. Notable defaults: `num_particles`
+  128; the IK projection every `reik_interval=5` steps; `cuda_graphs=True`;
   `early_stop_patience=50`; `motion_plan_max_retries=10`.
 
 - [`algorithm.py`](cutamp/algorithm.py) — `setup_cutamp` + `run_cutamp`
@@ -476,20 +608,23 @@ provenance.
 
 - [`projection.py`](cutamp/optimization/ik/projection.py) — batched damped Gauss-Newton
   projection of the warm conf onto a moved pose target, balance first:
-  `gn_project_balanced`, whose level 1 keeps the CoM in the keyframe
-  rectangle, both soles on the stance, the robot out of collision with the
-  scene, itself and the movable objects (one row on the summed penetration,
-  `collision_penetration`, aimed 5 mm past contact, a solver margin), whose
-  level 2 is the pose, least
-  squares inside it, whose level 3, beside the collision row, pulls the
-  CoM toward the rectangle's centre in the freedom left (`_centring_step`; on
-  every iteration but the last, and a row in contact, or whose step would end
-  in contact or with a CoM axis past the rectangle,
-  takes levels 1-2's step), and whose level 4, below it, pulls the Trunk
-  toward upright, the base's pitch and roll toward 0 (`_upright_step`; a row
-  whose level-3 step is taken back takes neither, and one whose level-4 step
-  would end in contact takes levels 1-3's), every step
-  scaled inside the joint limits, with no cuRobo during Adam.
+  `gn_project_balanced`, whose level 1 keeps the CoM in the stance's
+  functional stability region, both soles on the stance, the robot out of
+  collision with the scene, itself and the movable objects (one row on the
+  summed penetration, `collision_penetration`, aimed 5 mm past contact, a
+  solver margin), whose level 2 is the pose, least squares inside it, and
+  whose preference levels below it follow a plan's rank: level 3 the side
+  lean toward 0 (`_side_lean_row`), level 4 the CoM toward the support's
+  centre in the freedom left (`_centring_step`), and level 5, last, the
+  least human posture cost, every free joint pulled toward the standing
+  posture on the row's stance, each by its weight (`_posture_step`). A row in
+  contact, or whose step would carry the CoM past a region bound that levels
+  1-2 leave it inside, takes the shorter step (levels 1-3's, or levels 1-2's
+  if even that would). Every level weighs the joints by the model's human
+  posture weights: each Jacobian's columns are scaled by 1/sqrt(weight) and
+  each step scaled back, so each level takes its least weighted step; level
+  1 keeps its rows, targets and margins. Every step is scaled inside the
+  joint limits, with no cuRobo during Adam.
 
 - [`cuda_graphs.py`](cutamp/optimization/loop/cuda_graphs.py) — `CapturedGraph` capture and
   replay of those graphs, refusing a replay once a device address it
@@ -562,7 +697,8 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
 ### 📁 [`cutamp/scripts/`](cutamp/scripts/)
 
 - [`run_cutamp.py`](cutamp/scripts/run_cutamp.py) — main entry point
-  (installed as `cutamp-demo`), T1 only. `--env` picks the scene, a shipped
+  (installed as `cutamp-demo`). `--robot` picks the robot, `t1` (the default)
+  or `t2`; `--env` picks the scene, a shipped
   name (`blocks_t1`, the default, `shelf_t1`, `cylinder_t1`, `cup_t1`,
   `two_steps_floor_transfer`, `two_steps_right_transfer`) or an
   env file's path; `--surface_height` raises its movables and surfaces onto a
@@ -573,6 +709,10 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
   the hand's swept volume as GraspGenX takes it (two boxes in its gripper
   frame and a fingertip depth), from the gripper's meshes, into
   `t1_description/graspgenx/sweep_volume.json`.
+- [`fit_posture_weights.py`](cutamp/scripts/fit_posture_weights.py) — fits a
+  robot's human posture weights to the BONES-SEED reach curve and measures its
+  cut (`--robot t1|t2`; `--keep-weights` measures only); writes
+  `human_posture.json` and the record `human_posture_fit.json`.
 - [`make_cup_mesh.py`](cutamp/scripts/make_cup_mesh.py) — writes cup_t1's
   `meshes/cup.obj`, a revolved, watertight cup.
 - [`real_legs_report.py`](cutamp/scripts/real_legs_report.py) — the saved
@@ -602,7 +742,7 @@ every particle's commands; its landings and their slope enter the costs, and
 each pick and place posture goes through the planner's IK projection on its new
 stance (`projection.gn_project_balanced`: balance and
 feet, then the hand, then the side lean toward 0, then the CoM toward the
-centre, then last the trunk upright, the forward lean toward 0), as it does
+centre, then last the least human posture cost), as it does
 once at the start. At
 every Adam step each pick and place posture is put back on its hand target and
 its stance, each retract on its stance. An Adam step
@@ -635,7 +775,8 @@ strict order once returned a posture folded 117° backward because it was
 successful skeleton. If optimization or motion planning fails, the plan search
 supplies the next skeleton; when it runs out, the planner reports failure. Use
 `--max_duration` to bound this search.
-A connected prediction carries the status `model_predicted_motion`.
+A connected prediction carries the status `model_predicted_motion`; on the T2,
+which cannot step, a connected motion carries `standing_motion`.
 
 The `two_steps_floor_transfer` demo starts the learned-step planner from a
 synthetic standing start: the landing model's home pose with a settled controller
@@ -681,6 +822,40 @@ mean something only for plans that take no step.
 the CoM nearer the support's centre (weighted by `--com_center_weight`),
 less forward lean and less joint effort; the hand and the feet are held by the
 IK projection every `reik_interval` steps, not costed.
+
+### Booster T2 (standing only)
+
+`--robot t2` plans on the Booster T2 with Revo2 hands:
+
+```bash
+uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks_t1 --surface_height 0.75
+```
+
+The T2 plans standing only: it has no step set, no reach map and no trained
+stepping model, so the plan search offers no steps and the motion check
+stands the robot on its own sole frames. A target out of its standing reach
+has no plan, and a run that finds no motion says the T2 plans standing only.
+Planning reads none of Booster's meshes. The viewer reads them from a
+booster_assets checkout at `$BOOSTER_ASSETS`, else `~/booster_assets`, and
+without them shows the robot's frames, with one warning;
+`write_sweep_volume.py` reads them too.
+
+A T2 run's `overall_metrics.json` has `step_search.map` null and, on every
+attempt, `map_reaches` all false and `missing_reach_evidence` true, by
+design: the T2 has no reach map. A T2 run that finds a plan has the status
+`standing_motion` (`model_feasible` with `--no-motion_plan`). A run on
+either robot records `robot` in its `config.yml`; its metrics'
+`grasp_candidates` give, per object and hand it drew grasps for, four counts:
+the grasps GraspGenX gave, those scoring at least 0.7, those the hand's
+spheres also kept and those kept in the end (on the T2, only grasps whose
+closing brings the thumb's pad and a finger's pad onto the object);
+`grasp_choice` gives, per costed pick (`"object:arm"`), `given`, `gate`,
+`hand_checks` (the kept count), `reached`, `under_cut`, `cut_exceeded`,
+`dealt`, `cut_lifted` and `seconds`; `human_cost` is the returned
+candidate's largest posture cost over its picks and places and `human_costs`
+the cost of each; `motion_plan_skipped_identical` counts the candidates not
+tried again; and its saved plan's `hand_shapes` give each hand's driven
+finger joints and their open and closed values.
 
 ### Remote visualization with Rerun
 

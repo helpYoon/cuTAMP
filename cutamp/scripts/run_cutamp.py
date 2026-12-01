@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from cutamp.algorithm import run_cutamp
-from cutamp.config import TAMPConfiguration, validate_tamp_config
+from cutamp.config import ROBOTS, TAMPConfiguration, validate_tamp_config
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.problem import TAMPEnvironment
@@ -73,9 +73,9 @@ def cutamp_demo(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # The plan is saved raw, in its model's joint order, until stage 6's schema 4 (decision 9). See
         # cutamp/utils/plan_processor.py.
-        from cutamp.robots import REAL_LEGS
+        from cutamp.robots import load_model
         from cutamp.utils.plan_processor import raw_motion_plan
-        processed = raw_motion_plan(curobo_plan, REAL_LEGS)
+        processed = raw_motion_plan(curobo_plan, load_model(config.robot))
         with open(out_path, "wb") as f:
             pickle.dump(processed, f)
         n_traj = len(curobo_plan)
@@ -91,6 +91,9 @@ def cutamp_demo(
         ]
         if failures:
             details.append(f"The first reported failure was ‘{failures[0]}’.")
+        from cutamp.robots import load_model
+        if not load_model(config.robot).can_step:
+            details.append(f"The {config.robot} plans standing only: a target out of standing reach has no plan.")
         details.append(f"See {Path(config.experiment_root) / experiment_id / 'overall_metrics.json'}")
         _log.warning(" ".join(details))
     elif save_plan is not None and curobo_plan is None:
@@ -109,6 +112,10 @@ def entrypoint():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
+    parser.add_argument(
+        "--robot", choices=ROBOTS, default=_defaults.robot,
+        help="The robot to plan on.",
+    )
     parser.add_argument(
         "-n", "--num_particles", type=int, default=_defaults.num_particles,
         help="Number of plan particles per skeleton."
@@ -190,6 +197,7 @@ def entrypoint():
     # We only expose a subset of the full TAMPConfiguration. Check config.py for the full configuration.
     args = parser.parse_args()
     config = TAMPConfiguration(
+        robot=args.robot,
         num_particles=args.num_particles,
         num_opt_steps=args.num_opt_steps,
         com_center_weight=args.com_center_weight,

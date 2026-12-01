@@ -1,7 +1,7 @@
 """Connect the searched foot commands to supported pick/place trajectories in the learned model."""
 
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import fields, is_dataclass, replace
 from time import monotonic
 
 import torch
@@ -25,18 +25,19 @@ from cutamp.stepping.step_validation import (
     compatible_boundary,
     validate_step_geometry,
 )
-from cutamp.stepping.stance import stance_joint_limits
+from cutamp.stepping.stance import planar, stance_joint_limits
 from cutamp.utils.common import get_world_cfg
 
 
-def set_stance_base_limits(cfg, soles):
+def set_stance_base_limits(cfg, soles, model=None):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
-    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`), into the kinematics ``cfg``'s base limits."""
+    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes; None: the T1's), into the
+    kinematics ``cfg``'s base limits."""
     soles = torch.as_tensor(soles, dtype=torch.float64)
     if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
     none = torch.zeros(2, dtype=torch.float64)
-    lower, upper = stance_joint_limits(soles, none, none)
+    lower, upper = stance_joint_limits(soles, none, none, model=model)
     if (lower >= upper).any():
         raise ValueError("The two leg workspaces have no shared virtual-base XY range")
     for k, axis in enumerate("xy"):
@@ -57,12 +58,17 @@ APPROACH_ITERS = 10
 
 class PredictedSteppedMotion:
     """One model-only step/arm motion attempt, shared across the grounded operators. All mutable FK and obstacle
-    state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own."""
+    state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own.
+
+    A robot that cannot step (``world.model.can_step`` False) has no stepping model: ``adapter`` is None, and its feet
+    start on its own sole frames at ``world.q_init`` (``world.stance_soles``) instead of where the stepping model puts
+    them (up to 0.05 mm away on the T1). Its plan has no steps, so nothing else here reads the adapter."""
 
     direct_dt = MOTION_INTERPOLATION_DT
 
     def __init__(self, skeleton, particle, inputs, adapter, world, deadline):
-        self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model)
+        stepping = world.model.can_step
+        self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model) if stepping else None
         self.world = copy(world)
         self.world._site_kinematics = {}
         self.neutral_world = world
@@ -84,7 +90,10 @@ class PredictedSteppedMotion:
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None
-        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
+        if stepping:
+            self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
+        else:
+            self.stance = planar(world.stance_soles)
 
     def initial_velocity(self):
         initial, _, _, *preparations = self.inputs[0]
@@ -96,8 +105,9 @@ class PredictedSteppedMotion:
         the loop's last refresh left on that stance and which is taken as it is: the planner's IK
         projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the hand to each of the two
         approach targets, balance and feet first, and the put-back closes the hand and the feet
-        (:func:`~cutamp.optimization.ik.held.put_back`). Raises where either leaves the hand or a sole outside
-        ``ik_tol``."""
+        (:func:`~cutamp.optimization.ik.held.put_back`). Its collision row is off, so only the projection's levels 1
+        and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
+        them, never do. Raises where either leaves the hand or a sole outside ``ik_tol``."""
         from cutamp.motion.approach import approach_targets, is_vertical
         from cutamp.optimization.ik import held
         from cutamp.optimization.ik.projection import gn_project_balanced
@@ -169,7 +179,7 @@ class PredictedSteppedMotion:
         cfg = deepcopy(self.charts)
         kin_cfg = cfg["robot_cfg"]["kinematics"]
         kin_cfg["lock_joints"].update(dict(zip(HEAD_JOINTS, angles.tolist())))
-        set_stance_base_limits(kin_cfg, self.stance.tolist())
+        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.
@@ -280,7 +290,9 @@ class PredictedSteppedMotion:
 
 @torch.no_grad()
 def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline):
-    """Return and label a model-only preview after actual handoff, geometry and supported motion checks."""
+    """Return and label a model-only preview after actual handoff, geometry and supported motion checks. A robot that
+    cannot step (``world.model.can_step`` False; ``adapter`` None) plans standing: its motion is labelled ``planned``,
+    predicts no landing, so it has no ``max_predicted_landing_*`` metrics, and leaves ``row.evidence`` None."""
     from cutamp.optimization.loop.plan_result import _evidence
 
     bindings = dict(row.particle)
@@ -318,6 +330,13 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
             series = head.expand(entry["plan"].position.reshape(-1, entry["plan"].position.shape[-1]).shape[0], -1)
         entry["head"] = series
     row.particle.update(bindings)
+    if not world.model.can_step:
+        return plan, {
+            **metrics,
+            "motion_validation": "planned",
+            "independent_motion": "untested",
+            "connected_motion_gaps": connected,
+        }
     row.evidence = _evidence(motion.adapter, motion.replayed)
     return plan, {
         **metrics,
@@ -338,16 +357,44 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     }
 
 
+def _same(a, b) -> bool:
+    """``a`` and ``b`` exactly equal, no tolerance, through dicts, tuples, lists and dataclasses (as
+    :func:`cutamp.optimization.loop.step_refresh._each` walks a saved refresh): tensors by dtype, shape, device and
+    ``torch.equal``, any other value by ``is`` or ``==``."""
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        return (torch.is_tensor(a) and torch.is_tensor(b) and a.dtype == b.dtype and a.shape == b.shape
+                and a.device == b.device and torch.equal(a, b))
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (tuple, list)):
+        return type(a) is type(b) and len(a) == len(b) and all(map(_same, a, b))
+    if is_dataclass(a) and not isinstance(a, type):
+        return type(a) is type(b) and all(_same(getattr(a, f.name), getattr(b, f.name)) for f in fields(a))
+    return a is b or a == b
+
+
 def _validate_motion_rows(rows, config, attempt, *, deadline):
-    """The arm-motion check on ``rows`` in the order of their score (``row.order``), up to
-    ``config.motion_plan_max_retries`` of them, until one passes or the deadline; one retry budget for the plan."""
-    diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": []}
+    """The arm-motion check on ``rows`` in ``row.order``, up to ``config.motion_plan_max_retries`` tries, until one
+    passes or the deadline; one retry budget for the plan. A row is built into its motion from its posture values
+    (``row.particle``) and its ``row.motion_inputs`` (the adapter and its saved refresh) alone; a row whose values
+    there are all exactly equal (:func:`_same`) to those of a row whose motion failed in this call is skipped: not
+    tried and not counted against the limit, so the tries go to distinct candidates (the user's ruling, 2026-11-30;
+    cuRobo's motion planning is not always repeatable, so a repeat try could occasionally have planned).
+    ``motion_plan_skipped_identical`` counts the rows skipped; ``motion_plan_rank`` is the winner's place in the
+    order, the skipped rows counted."""
+    diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": [], "motion_plan_skipped_identical": 0}
     if not rows or (deadline is not None and monotonic() >= deadline):
         return diagnostics
-    candidates = sorted(rows, key=lambda row: row.order)[:config.motion_plan_max_retries]
-    for rank, row in enumerate(candidates):
+    failed = []  # the failed rows' own values, not copies, held for this call only
+    for rank, row in enumerate(sorted(rows, key=lambda row: row.order)):
+        if diagnostics["motion_plan_attempts"] >= config.motion_plan_max_retries:
+            break
         if deadline is not None and monotonic() >= deadline:
             break
+        inputs = (row.particle, row.motion_inputs)
+        if any(_same(inputs, seen) for seen in failed):
+            diagnostics["motion_plan_skipped_identical"] += 1
+            continue
         row.motion_plan, info = attempt(row)
         row.metrics.update(info)
         diagnostics["motion_plan_attempts"] += 1
@@ -355,15 +402,17 @@ def _validate_motion_rows(rows, config, attempt, *, deadline):
             row.metrics["motion_plan_rank"] = rank
             break
         diagnostics["motion_plan_failures"].append(info.get("reason", info["motion_validation"]))
+        failed.append(inputs)
     return diagnostics
 
 
 def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline) -> dict:
     """The arm-motion check on a plan's valid ``rows`` (:func:`_validate_motion_rows`): each row tried plans its
     motion from its own postures and the steps the controller is predicted to take
-    (:func:`plan_predicted_step_motion`, on the row's ``motion_inputs``) and keeps it as ``row.motion_plan``. Returns
-    ``motion_plan_attempts`` and ``motion_plan_failures``. The planner plays the winner's motion after the search,
-    so none is shown here."""
+    (:func:`plan_predicted_step_motion`, on the row's ``motion_inputs``; ``(None, {})`` on a robot that cannot step,
+    which plans standing on its own sole frames) and keeps it as ``row.motion_plan``. Returns
+    ``motion_plan_attempts``, ``motion_plan_failures`` and ``motion_plan_skipped_identical``. The planner plays the
+    winner's motion after the search, so none is shown here."""
     ik_tol = IKTol.from_checker(checker)
 
     def attempt(row):

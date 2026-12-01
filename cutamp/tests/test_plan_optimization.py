@@ -247,21 +247,101 @@ def test_result_rows(stepped_call):
         assert m["rank"] == float(plan_rank(torch.tensor(lean), torch.tensor(centre)))
 
 
-def test_valid_rows_go_to_arm_motion_by_score_then_rank_then_effort():
-    # Row 0 is centred but folded (rank 0, score 40); rows 1 to 3 share a lower score.
+def _tried_in_order(metrics):
+    """The row indices ``_validate_motion_rows`` tries, every motion failing, for rows of ``metrics`` (each row its own
+    posture, so none is skipped as identical to a failed one)."""
     from cutamp.motion.step_preview import _validate_motion_rows
     from cutamp.optimization.loop.plan_result import PlanRow
-    rows = [PlanRow(i, {}, 0.0, {"score": score, "rank": rank, "joint_effort": effort,
-                                "com_center_distances_m": [0.004]})
-            for i, (score, rank, effort) in enumerate([(40.0, 0.0, 0.1), (23.0, 3.0, 0.3), (23.0, 4.0, 0.2),
-                                                       (23.0, 3.0, 0.2)])]
+    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {**m, "com_center_distances_m": [0.004]})
+            for i, m in enumerate(metrics)]
     tried = []
     def attempt(row):
         tried.append(row.index)
         return None, {"motion_validation": "failed"}
-    config = SimpleNamespace(com_center_weight=1.0, motion_plan_max_retries=3)
+    config = SimpleNamespace(com_center_weight=1.0, motion_plan_max_retries=len(rows))
     _validate_motion_rows(rows, config, attempt, deadline=None)
-    assert tried == [3, 1, 2] and rows[1].order == (23.0, 3.0, 0.3)
+    return tried, rows
+
+
+def test_valid_rows_go_to_arm_motion_by_score_then_human_cost_then_rank_then_effort():
+    # Rows (human_cost, score, rank, effort): A (5.0, 0.1, 0, 1.0), B (2.0, 0.9, 1, 1.0), C (2.0, 0.9, 0, 3.0),
+    # D (1.0, 0.9, 5, 1.0). By score, then human cost, then rank (the user's ruling, 2026-11-30): A, D, C, B.
+    # Score, rank, effort gives A, C, B, D; rank, human cost, effort gives C, A, B, D; human cost, rank, effort gives
+    # D, C, B, A.
+    rows = [(5.0, 0.1, 0.0, 1.0), (2.0, 0.9, 1.0, 1.0), (2.0, 0.9, 0.0, 3.0), (1.0, 0.9, 5.0, 1.0)]
+    tried, built = _tried_in_order([{"human_cost": cost, "score": score, "rank": rank, "joint_effort": effort}
+                                    for cost, score, rank, effort in rows])
+    assert tried == [0, 3, 2, 1]  # A, D, C, B
+    assert built[0].order == (0.1, 5.0, 0.0, 1.0)
+
+
+def test_a_deep_fold_does_not_go_first_on_better_centring():
+    # Two valid rows whose score and rank are the planner's own (plan_score, plan_rank): one upright and 12 mm off
+    # centre, one folded 117 degrees forward and centred to 1 mm; neither leans to the side, and their human cost and
+    # effort are equal. A strict order on balance puts the fold first (rank 0 against 2); the summed score keeps it
+    # last (40 against 2), the case plan_score's docstring records (blocks_t1, 2026-11-25).
+    import math
+
+    from cutamp.optimization.objective.step_costs import plan_rank, plan_score
+
+    def metrics(off_centre, bow):
+        lean, off, fold = torch.tensor(0.0), torch.tensor(off_centre), torch.tensor(bow)
+        return {"score": float(plan_score(lean, off, fold)), "rank": float(plan_rank(lean, off)),
+                "human_cost": 10.0, "joint_effort": 0.2}
+
+    upright, fold = metrics(0.012, 0.0), metrics(0.001, math.radians(117.0))
+    assert fold["rank"] < upright["rank"] and upright["score"] < fold["score"]
+    tried, _ = _tried_in_order([fold, upright])
+    print(f"fold {fold}, upright {upright}, tried {tried}")
+    assert tried == [1, 0]  # upright first
+
+
+def _motion_rows(values):
+    """``PlanRow``s whose motion order is their index, row ``i``'s motion inputs built afresh from ``values[i]`` (a
+    posture value and a saved-refresh value): rows built from equal values hold equal tensors, never the same ones."""
+    from cutamp.optimization.loop.plan_result import PlanRow
+    from cutamp.stepping.landing_predictor import LandingState
+
+    def saved(s):
+        return {0: (LandingState((torch.tensor([s, 1.0]),), torch.tensor([s]), "nominal"), torch.tensor([[s]]), None)}
+    return [PlanRow(i, {"left_q0": torch.zeros(2), "left_q1": torch.tensor([q, 2.0])}, 0.0,
+                    {"score": 0.0, "human_cost": float(i), "rank": 0.0, "joint_effort": 0.0},
+                    motion_inputs=(None, saved(s)))
+            for i, (q, s) in enumerate(values)]
+
+
+def _try_motion(rows, limit, plans=()):
+    """The rows ``_validate_motion_rows`` tries, at ``limit`` tries, the motion of the rows in ``plans`` planning and
+    every other failing, and its diagnostics."""
+    from cutamp.motion.step_preview import _validate_motion_rows
+    tried = []
+
+    def attempt(row):
+        tried.append(row.index)
+        if row.index in plans:
+            return ["a path"], {"motion_validation": "planned"}
+        return None, {"motion_validation": "rejected", "reason": "connection failed"}
+    report = _validate_motion_rows(rows, SimpleNamespace(motion_plan_max_retries=limit), attempt, deadline=None)
+    return tried, report
+
+
+def test_a_row_identical_to_a_failed_one_is_not_tried_again():
+    # Rows 0 to 2 are identical; row 3 differs only in its saved refresh, row 4 only in its posture.
+    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 3 + [(0.0, 1.0), (1.0, 0.0)]), 3)
+    assert tried == [0, 3, 4]
+    assert report["motion_plan_skipped_identical"] == 2 and report["motion_plan_attempts"] == 3
+
+
+def test_distinct_rows_are_all_tried():
+    tried, report = _try_motion(_motion_rows([(float(i), 0.0) for i in range(5)]), 3)
+    assert tried == [0, 1, 2]
+    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 3
+
+
+def test_a_row_identical_to_an_untried_row_is_tried():
+    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 2), 3, plans={0})
+    assert tried == [0]
+    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 1
 
 
 from cutamp.optimization.loop.plan_optimization import optimize_plan
@@ -1014,11 +1094,13 @@ def test_the_rows_traces_reach_the_host_in_one_copy_per_tensor(stepped_call, mon
 @needs_cuda
 def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_call, monkeypatch):
     """A stepped plan's pick and place postures go through the planner's IK projection (balance and feet, the hand, the
-    side lean to 0, the CoM to the centre) at the start, every posture in one call, and gap by gap at each refresh (a
-    call of another size would re-size the buffers the recorded Adam step replays on), with the scene's objects; not at
-    the loop's last refresh, after which nothing is judged again, and not in the Adam step's put-back. The starting
-    postures on record are the projected ones, retracts included: the projection's put-back moves those too."""
-    import cutamp.optimization.loop.plan_optimization as SL
+    side lean to 0, the CoM to the centre, the least human posture cost) at the start, every posture in one call, and
+    gap by gap at each refresh (a call of another size would re-size the buffers the recorded Adam step replays on),
+    with the scene's objects; not at the loop's last refresh, after which nothing is judged again, and not in the Adam
+    step's put-back. The starting postures on record are the projected ones, retracts included: the projection's
+    put-back moves those too. The calls are the staging's (``projection.gn_project_staged``), so the spy sits in
+    the IK's module."""
+    from cutamp.optimization.ik import projection as SL
     from cutamp.optimization.ik.projection import GN_ITERS
     from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
 

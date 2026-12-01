@@ -1,0 +1,56 @@
+{
+ "robot": "t1",
+ "groups": {
+  "trunk_turn": {
+   "joints": [
+    "base_j_yaw"
+   ],
+   "weight": 3.6925385030814373
+  },
+  "trunk_bend": {
+   "joints": [
+    "base_j_pitch",
+    "base_j_roll"
+   ],
+   "weight": 1.0983415363593365
+  },
+  "trunk_shift": {
+   "joints": [
+    "base_j_x",
+    "base_j_y",
+    "base_j_z"
+   ],
+   "weight": 0.48575286860415184
+  },
+  "waist_turn": {
+   "joints": [
+    "Waist"
+   ],
+   "weight": 4.059992130008181
+  },
+  "legs": {
+   "joints": [
+    "Left_Hip_Pitch",
+    "Left_Hip_Roll",
+    "Left_Hip_Yaw",
+    "Left_Knee_Pitch",
+    "Right_Hip_Pitch",
+    "Right_Hip_Roll",
+    "Right_Hip_Yaw",
+    "Right_Knee_Pitch",
+    "Left_Ankle_Pitch",
+    "Left_Ankle_Roll",
+    "Right_Ankle_Pitch",
+    "Right_Ankle_Roll"
+   ],
+   "weight": 0.7209967547038043
+  }
+ },
+ "arm_weight": 1.0,
+ "source": {
+  "weights": "fitted by cutamp/scripts/fit_posture_weights.py to bins 0 to 7 of human_reach_curve.json; the fit's record is human_posture_fit.json",
+  "groups": "joints assigned once by group() of ik_weights_patch.py, then written here; this file is the source"
+ },
+ "date": "2026-11-30",
+ "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t1"
+}

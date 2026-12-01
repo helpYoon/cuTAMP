@@ -304,18 +304,14 @@ def spheres_excluding(kp, names):
 
 
 def payload_body_ids(world, kp, arm):
-    """The robot spheres outside ``arm``'s hand (its tool frame, its hand link and its gripper links): what an object
-    that arm carries is checked against (:func:`spheres_excluding`)."""
-    from cutamp.robots.t1 import GRIPPER_JOINT_NAMES
-
-    return spheres_excluding(kp, (world.tool_frame_for_arm(arm), f"{arm}_hand_link", *GRIPPER_JOINT_NAMES[arm]))
+    """The robot spheres outside ``arm``'s hand (``world.model.hand_links[arm]``): what an object that arm carries is
+    checked against (:func:`spheres_excluding`)."""
+    return spheres_excluding(kp, world.model.hand_links[arm])
 
 
-@lru_cache(maxsize=8)
 def foot_half_extents(robot):
-    from cutamp.stepping.step_set import _facts
-
-    return tuple(size * 0.5 for size in _facts(robot)["foot_box"])
+    """The half sizes of ``robot``'s foot box (``foot_box``), metres."""
+    return tuple(size * 0.5 for size in robot.foot_box)
 
 
 @torch.no_grad()

@@ -1,0 +1,278 @@
+"""The planning model type every robot plans on, :class:`RobotModel`, and what is read from one alone: the trunk's
+pose and the hip height of a conf, the hand's GraspGenX description, its tool transforms and its tool links' spheres.
+
+Each robot's module builds its model from its own files (``cutamp.robots.t1.REAL_LEGS``).
+"""
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, NamedTuple, Optional, Tuple
+
+import roma
+import torch
+
+from curobo.config_io import load_yaml
+from curobo.types import DeviceCfg
+
+from cutamp.robots.envelope import Envelope
+
+
+class Support(NamedTuple):
+    """The frame the floor's wrench and the ZMP are measured in."""
+    link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
+
+
+@dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
+class RobotModel:
+    """A robot's planning model: its cuRobo config, cspace layout, home and support region, and the facts about its
+    hands, head, feet and hips that the planner reads."""
+    name: str                            # the model's name, which every saved plan records ("real_legs" on the T1)
+    cfg_path: Path                       # the cuRobo robot YAML
+    asset_root: Path                     # where its relative asset paths resolve
+    joint_names: Tuple[str, ...]         # == world.kinematics.joint_names
+    base: slice
+    body: slice                          # legs and trunk joints
+    legs: slice                          # the two legs' Hip, Knee and Ankle joints (body without the Waist)
+    left_arm: slice
+    right_arm: slice
+    home: Tuple[float, ...]
+    support: Support
+    sole_frames: Tuple[str, str]         # ("left_sole_link", "right_sole_link")
+    sole_box: Tuple[float, float]        # full physical length and width in the sole frame, metres
+    envelope: Envelope                   # what the policy may be sent; its limits are cut to it
+    #                                      (Envelope("none", {}): none)
+    robot: str                           # "t1" | "t2": the --robot name and the viewer's entity
+    can_step: bool                       # has a step set, a reach map and a trained stepping model
+    tool_frames: Dict[str, str]          # arm -> tool frame
+    hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked
+    #                                      against them
+    hand_sphere_links: Dict[str, Tuple[str, ...]]  # arm -> links whose spheres, at home in the tool frame, join the
+    #                                      tool link's own for the grasp drops
+    finger_joints: Dict[str, Tuple[str, ...]]  # arm -> the driven finger joints, in fingers_open's order
+    fingers_open: Tuple[float, ...]
+    fingers_closed: Tuple[float, ...]
+    head_joints: Tuple[str, str]         # yaw, pitch
+    foot_box: Tuple[float, float, float]  # the foot's box, full sizes, metres; its bottom face is the sole box
+    hip_point: Tuple[float, float, float]  # midway between the hip joints, in the frame hip_chain's last joint moves
+    #                                      (the trunk's when hip_chain is empty)
+    hip_chain: Tuple[Tuple[str, Tuple[float, float, float], Tuple[float, float, float]], ...]  # trunk-to-pelvis
+    #                                      joints: (name, origin xyz, axis)
+    hip_heights: Tuple[float, float]     # the hip point over the soles: at home, in the deepest flat-footed squat
+    sweep_volume: Dict[str, Path]        # arm -> its hand's GraspGenX description
+    pad_sweeps: Optional[Dict[str, tuple]]  # arm -> [5][S][3], the pads' points from open to closed;
+    #                                      None: no thumb rule
+    mesh_root: Path                      # where the viewer finds the URDF's meshes
+    posture_weights: Tuple[float, ...]   # per joint, in joint_names order: the human posture cost's weight (the arms'
+    #                                      is 1), read from human_posture.json beside the cuRobo YAML
+    posture_cut: Optional[float]         # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
+    #                                      lengths), from the fit's record of those weights (read_posture_cut); None
+    #                                      where that record is missing, unreadable or of other weights (require_cut)
+
+    def require_cut(self) -> float:
+        """``posture_cut``, for a use of the cut. Where it is None, the fit's record is read again
+        (:func:`read_posture_cut`), whose ``ValueError`` names the record, what is wrong and the repairs: the model
+        loads without a cut, so the fit script can re-measure it, and only a use of the cut is refused."""
+        if self.posture_cut is None:
+            return read_posture_cut(self.cfg_path.parent / "human_posture.json", self.robot)
+        return self.posture_cut
+
+    @property
+    def home_lean(self) -> Tuple[float, float]:
+        """Home's base pitch and roll, rad. The leans subtract them from a posture's own (``_trunk_angles`` in
+        ``cutamp.optimization.objective.step_costs``), which measures the lean from home's exactly only while the
+        stance's heading is 0 and home's roll is 0 (R = Ry(pitch) Rx(roll) Rz(yaw), :func:`trunk_pose_from_q`: the
+        pitch and roll turn before the yaw, so they do not turn with the heading, and turns about two different axes
+        do not subtract angle by angle). Every model meets that: T1's home lean is zero, and the T2 cannot step and
+        stands on its home stance, heading 0, with home's roll 0."""
+        return tuple(self.home[self.joint_names.index(f"base_j_{a}")] for a in ("pitch", "roll"))
+
+
+def _span(names: Tuple[str, ...], members) -> slice:
+    """The slice of ``names`` that ``members`` fill; raises unless they fill it without a gap."""
+    idx = sorted(names.index(n) for n in members)
+    if not idx or idx != list(range(idx[0], idx[0] + len(idx))):
+        raise ValueError(f"joints {sorted(members)} are not contiguous in {names}")
+    return slice(idx[0], idx[-1] + 1)
+
+
+def _weight(path: Path, group: str, value) -> float:
+    """``value`` as a weight; raises ``ValueError`` naming ``group`` unless it is positive and finite (0 leaves a
+    joint free, a negative weight rewards a move, one not finite makes NaN postures)."""
+    weight = float(value)
+    if not (math.isfinite(weight) and weight > 0):
+        raise ValueError(f"{path.name}: {group}'s weight is {weight}; a weight is positive and finite")
+    return weight
+
+
+def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> Tuple[float, ...]:
+    """A weight per joint of ``joint_names``, from the human posture file ``path``: each group's weight on its joints,
+    ``arm_weight`` on the joints of ``arm_slices`` (slices of ``joint_names``). Raises ``ValueError`` naming the joint
+    when a joint outside the arms is in no group or in two, or when a group names a joint the model lacks, and naming
+    the group (or ``arm_weight``) whose weight is not positive and finite."""
+    with open(path) as f:
+        data = json.load(f)
+    arms = {n for sl in arm_slices for n in joint_names[sl]}
+    arm_weight = _weight(path, "arm_weight", data["arm_weight"])
+    weight = {n: arm_weight for n in arms}
+    for group, spec in data["groups"].items():
+        group_weight = _weight(path, group, spec["weight"])
+        for n in spec["joints"]:
+            if n not in joint_names:
+                raise ValueError(f"{path.name}: group {group!r} names {n!r}, which the model lacks")
+            if n in weight:
+                raise ValueError(f"{path.name}: joint {n!r} is in two groups (or a group and the arms)")
+            weight[n] = group_weight
+    for n in joint_names:
+        if n not in weight:
+            raise ValueError(f"{path.name}: joint {n!r} is in no group")
+    return tuple(weight[n] for n in joint_names)
+
+
+def posture_fit_path(path: Path) -> Path:
+    """The fit's record beside the human posture file ``path``: ``human_posture_fit.json``, which
+    ``cutamp/scripts/fit_posture_weights.py`` writes. The step set's fingerprint hashes the weights file, not the
+    record, so re-measuring a robot never makes its step set stale."""
+    return path.with_name("human_posture_fit.json")
+
+
+def posture_sha1(data: dict) -> str:
+    """The sha1 of what the IK reads from a human posture file's content ``data``: each group's joints and weight
+    and ``arm_weight``, in a canonical form (groups by name, each group's joints sorted, weights as floats, JSON with
+    sorted keys and no spaces). Reformatting the file or adding a final newline leaves it alone; a changed weight,
+    joint or group does not. The fit's record keeps it as ``posture_sha1``."""
+    groups = {name: {"joints": sorted(spec["joints"]), "weight": float(spec["weight"])}
+              for name, spec in data["groups"].items()}
+    canonical = {"arm_weight": float(data["arm_weight"]), "groups": groups}
+    return hashlib.sha1(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_posture_cut(path: Path, robot: str) -> float:
+    """The cut of the human posture file ``path``: its fit record's ``cut``, the posture cost of the farthest natural
+    human reach (:func:`posture_fit_path`). Raises ``ValueError`` when the record is missing or unreadable, or was
+    measured on other weights (its ``posture_sha1`` is not :func:`posture_sha1` of ``path``'s content): a cut is never
+    used under weights it was not measured on. The message names the record, what is wrong and both repairs for
+    ``robot``: re-measure, or restore the weights file."""
+    record_path = posture_fit_path(path)
+    repairs = (f"re-measure the cut with python -B cutamp/scripts/fit_posture_weights.py --robot {robot} "
+               f"--keep-weights, or, if {path.name} was changed by mistake, git restore {path}")
+    if not record_path.exists():
+        raise ValueError(f"{record_path}: missing, so no cut is known for {path.name}; {repairs}")
+    try:
+        record = json.loads(record_path.read_text())
+        measured, cut = record["posture_sha1"], float(record["cut"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{record_path}: unreadable ({error!r}); {repairs}") from error
+    sha1 = posture_sha1(json.loads(path.read_text()))
+    if measured != sha1:
+        raise ValueError(f"{record_path}: measured on weights whose posture_sha1 is {measured}, not those of "
+                         f"{path.name} now ({sha1}); {repairs}")
+    return cut
+
+
+def checked_posture_cut(path: Path, robot: str) -> Optional[float]:
+    """:func:`read_posture_cut`, or None where it raises: what a model is built with, so a missing or stale record
+    never stops a model from loading (:meth:`RobotModel.require_cut` refuses the cut's use)."""
+    try:
+        return read_posture_cut(path, robot)
+    except ValueError:
+        return None
+
+
+# =============================================================================
+# The trunk and the hips
+# =============================================================================
+
+def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
+    """``[..., 4, 4]`` float64 world_from_Trunk of confs ``q`` ``[..., len(model.joint_names)]``.
+
+    The floating base's six joints (x, y, z, pitch, roll, yaw) chain ``base_link_z`` -> ``base_link_pitch``
+    (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
+    (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with
+    R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF visualization at the planned base pose.
+    """
+    q = torch.as_tensor(q, dtype=torch.float64)
+    base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]
+    pose = torch.eye(4, dtype=torch.float64).repeat(*q.shape[:-1], 1, 1)
+    pose[..., :3, :3] = roma.euler_to_rotmat("YXZ", base[..., 3:])  # intrinsic: Ry(pitch) Rx(roll) Rz(yaw)
+    pose[..., :3, 3] = base[..., :3]
+    return pose
+
+
+def _hip_point_in_trunk(model: RobotModel, q: torch.Tensor) -> tuple:
+    """``(x, y, z)``: ``model.hip_point`` in the trunk's frame at confs ``q`` ``[..., dof]``, carried out through
+    ``model.hip_chain``'s joints from the last to the first. Each joint moves its child by its origin's offset then a
+    turn of its angle (read from ``q`` by name) about its unit axis (Rodrigues' formula). Each coordinate is ``[...]``
+    in ``q``'s dtype; with an empty chain it is ``model.hip_point``'s own float."""
+    point = model.hip_point
+    for name, origin, axis in reversed(model.hip_chain):
+        angle = q[..., model.joint_names.index(name)]
+        c, s = angle.cos(), angle.sin()
+        (ax, ay, az), (px, py, pz) = axis, point
+        across = (ay * pz - az * py, az * px - ax * pz, ax * py - ay * px)  # axis x point
+        along = ax * px + ay * py + az * pz  # axis . point
+        point = tuple(o + p * c + x * s + a * along * (1 - c) for o, p, x, a in zip(origin, point, across, axis))
+    return point
+
+
+def hip_height(model: RobotModel, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: the height of the point midway between the hip joints of confs ``q`` ``[..., dof]``, in metres over
+    the soles' plane. With the Trunk at (x, y, z) and R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`), it
+    is z plus the third row of R on ``model.hip_point`` carried through the waist into the trunk's frame
+    (:func:`_hip_point_in_trunk`; on the T1, whose chain is empty, the point itself). Differentiable in ``q``."""
+    z, pitch, roll, yaw = (q[..., model.joint_names.index(f"base_j_{a}")] for a in ("z", "pitch", "roll", "yaw"))
+    px, py, pz = _hip_point_in_trunk(model, q)
+    sp, cp, sr, cr, sy, cy = pitch.sin(), pitch.cos(), roll.sin(), roll.cos(), yaw.sin(), yaw.cos()
+    return z + px * (cp * sr * sy - sp * cy) + py * (sp * sy + cp * sr * cy) + pz * cp * cr
+
+
+def hip_height_percent(model: RobotModel, q: torch.Tensor) -> torch.Tensor:
+    """``[...]``: :func:`hip_height` of ``q`` as a percentage of the way from the deepest squat (0) to upright (100)
+    (``model.hip_heights``), the hip-height scale of Sugama et al. (2020). Not clamped."""
+    upright, deepest = model.hip_heights
+    return 100.0 * (hip_height(model, q) - deepest) / (upright - deepest)
+
+
+# =============================================================================
+# The hands
+# =============================================================================
+
+def load_sweep_volume(path: Path) -> dict:
+    """A hand's GraspGenX description, as its file holds it (with its ``sha256`` and ``base_from_G``)."""
+    with open(path) as f:
+        return json.load(f)
+
+
+def tool_from_ee(model: RobotModel, device_cfg: DeviceCfg = None) -> Dict[str, torch.Tensor]:
+    """``{tool frame: G_from_tool [4, 4]}``, one per hand: ``world_from_ee = world_from_obj @ obj_from_G @
+    tool_from_ee``.
+
+    A grasp is the pose of GraspGenX's gripper frame G in the object frame. Each arm's description
+    (``model.sweep_volume[arm]``) places G in that arm's tool frame (its ``base_from_G``), so the rigid inverse of it
+    is the tool transform.
+    """
+    if device_cfg is None:
+        device_cfg = DeviceCfg()
+    out = {}
+    for arm, frame in model.tool_frames.items():
+        base_from_G = torch.tensor(load_sweep_volume(model.sweep_volume[arm])["base_from_G"], device=device_cfg.device,
+                                   dtype=torch.float32)
+        G_from_tool = torch.eye(4, device=device_cfg.device, dtype=torch.float32)
+        G_from_tool[:3, :3] = base_from_G[:3, :3].T
+        G_from_tool[:3, 3] = -base_from_G[:3, :3].T @ base_from_G[:3, 3]
+        out[frame] = G_from_tool
+    return out
+
+
+def tool_link_spheres(model: RobotModel, arm: str, device_cfg: DeviceCfg) -> torch.Tensor:
+    """``[n, 4]`` collision spheres of ``arm``'s tool link, in its frame: those the model's sphere file (its cuRobo
+    config's ``collision_spheres``, the file cuRobo loads) lists on ``model.tool_frames[arm]``; ``[0, 4]`` where it
+    lists none."""
+    if arm not in model.tool_frames:
+        raise ValueError(f"Invalid arm: {arm}")
+    sphere_file = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["collision_spheres"]
+    spheres = load_yaml(str(model.asset_root / sphere_file))["collision_spheres"].get(model.tool_frames[arm]) or []
+    return torch.tensor([[*s["center"], s["radius"]] for s in spheres], dtype=torch.float32,
+                        device=device_cfg.device).reshape(-1, 4)

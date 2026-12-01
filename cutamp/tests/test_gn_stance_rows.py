@@ -7,10 +7,11 @@ from cutamp.optimization.objective.balance import (_fk_state, margin_from_suppor
                                      support_region_planes, support_region_sides)
 from cutamp.utils.common import curobo_pose_error
 from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
+from cutamp.optimization.objective.step_costs import side_lean
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.stepping.stance import planar
 from cutamp.tests.conftest import needs_cuda
-from cutamp.tests.test_real_legs_gn import FAR, _first_pick, _hand_error, _moved_targets, _tilt
+from cutamp.tests.test_real_legs_gn import FAR, _first_pick, _hand_error, _moved_targets
 from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _poses
 
 #: A stance two steps from the world's own, outside the world's base box.
@@ -33,6 +34,14 @@ def _shifted(q, targets, stances):
 def _sole_errors(world, q, stances):
     soles = torch.stack([_poses(world, q, frame) for frame in world.model.sole_frames], dim=1)
     return curobo_pose_error(soles, stance_sole_goals(stances))
+
+
+def _tilt(q):
+    """``[B]`` float64: the Trunk tilt from the vertical, ``arccos(cos(pitch) cos(roll))`` of the base."""
+    names = list(REAL_LEGS.joint_names)
+    q = q.double()
+    c = q[:, names.index("base_j_pitch")].cos() * q[:, names.index("base_j_roll")].cos()
+    return torch.arccos(c.clamp(-1.0, 1.0))
 
 
 def _margin(world, q, stances):
@@ -142,6 +151,10 @@ def test_a_posture_follows_a_foot_that_moved(real_world, real_plan):
 
 @needs_cuda
 def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
+    # Tilted 0.3 rad further sideways: the side lean's level takes the sideways tilt out, and the whole tilt ends below
+    # the tilted start's. The forward bow has no level of its own: the last one weighs it with the T1's fitted weights
+    # toward the standing posture (medians 0.767 to 0.732 rad on them, 2026-11-30; at weights of 1 the whole tilt grew,
+    # 0.804 to 0.820 rad).
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets = _poses(real_world, q0, real_world.tool_frame_for_arm(arm))
     stances = _home(real_world, len(q0))
@@ -152,6 +165,8 @@ def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
     q = tilted
     for _ in range(5):
         q = gn_project_balanced(real_world, q, targets, arm, stances=stances)
+    sideways = [float(side_lean(x, stances, REAL_LEGS).abs().median()) for x in (q, tilted)]
+    assert sideways[0] < sideways[1]
     assert float(_tilt(q).median()) < float(_tilt(tilted).median())
     assert float(_hand_error(real_world, q, targets, arm).median()) <= POS_TOL
     assert float(_sole_errors(real_world, q, stances)[0].median()) <= POS_TOL

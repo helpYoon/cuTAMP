@@ -14,25 +14,30 @@ RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off cent
 
 
 def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
-    """The base's pitch and roll in postures ``q`` and the mean heading of ``stance`` (:func:`stance_heading`)."""
-    p = q[..., model.joint_names.index("base_j_pitch")]
-    r = q[..., model.joint_names.index("base_j_roll")]
+    """The base's pitch and roll in postures ``q``, each less home's (``model.home_lean``: zero on the T1, the T2's
+    trunk 0.05 rad back), and the mean heading of ``stance`` (:func:`stance_heading`). The difference is the lean
+    from home's exactly only while the stance's heading is 0 and home's roll is 0, as on every model today
+    (``RobotModel.home_lean`` says why)."""
+    home_pitch, home_roll = model.home_lean
+    p = q[..., model.joint_names.index("base_j_pitch")] - home_pitch
+    r = q[..., model.joint_names.index("base_j_roll")] - home_roll
     return p, r, stance_heading(stance[..., 2].to(q))
 
 
 def side_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     """The sine of the side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's
-    x, y, yaw): the trunk's own up axis (``base_j_pitch``, ``base_j_roll``) along the left of the two soles' mean
-    heading. Positive toward the robot's left."""
+    x, y, yaw), measured from home's: the trunk's own up axis (``base_j_pitch``, ``base_j_roll``, less home's) along the
+    left of the two soles' mean heading. Positive toward the robot's left."""
     p, r, h = _trunk_angles(q, stance, model)
     return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin()
 
 
 def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The forward lean ``[...]`` in radians: the trunk's up axis tipped along the two soles' mean heading, the angle
-    of its part along the heading over its vertical part. Positive forward (a bow), negative leaning back. An angle, not
-    a sine as :func:`side_lean`'s: a sine is 0 again with the trunk upside down, and past 90 degrees its slope points
-    there (blocks_t1 folded a place 120 degrees back on it, 2026-11-25)."""
+    """The forward lean ``[...]`` in radians, measured from home's: the trunk's up axis (the base's pitch and roll less
+    home's) tipped along the two soles' mean heading, the angle of its part along the heading over its vertical part.
+    Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
+    with the trunk upside down, and past 90 degrees its slope points there (blocks_t1 folded a place 120 degrees back
+    on it, 2026-11-25)."""
     p, r, h = _trunk_angles(q, stance, model)
     return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos())
 
@@ -65,16 +70,19 @@ def joint_effort(world, q: Tensor) -> Tensor:
 def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
     """Whole units of a plan's worst side ``lean`` (radians), then of its worst ``off_centre`` (metres), in strict
     order, smaller first: 0 where both are under one unit, which is what ends the Adam loop
-    (:meth:`cutamp.optimization.loop.adam_loop._BestSnapshot.should_stop`), and the tie-break between plans of one
-    :func:`plan_score`."""
+    (:meth:`cutamp.optimization.loop.adam_loop._BestSnapshot.should_stop`), and, after the :func:`plan_score` and the
+    human posture cost, the third key of the order a plan's valid rows are tried in
+    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`)."""
     return (lean / UNIT_RAD).floor() * RANK_BASE + (off_centre / UNIT_M).floor().clamp(max=RANK_BASE - 1)
 
 
 def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
     """A plan's preferences as one number, smaller first: whole units of its worst side ``lean``, of its worst
-    ``off_centre`` and of its worst forward lean ``bow`` (radians, metres, radians), added. Valid plans are ordered by
-    it: in a strict order one unit of an earlier preference outweighs any amount of a later one, and a plan folded 117
-    degrees back won on 15 mm of centring (blocks_t1, 2026-11-25)."""
+    ``off_centre`` and of its worst forward lean ``bow`` (radians, metres, radians), added. It is the Adam loop's stop
+    rule's measure and the first key of the order a plan's valid rows are tried in
+    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`; the user, 2026-11-25 and again 2026-11-30): in a
+    strict order one unit of an earlier preference outweighs any amount of a later one, and a plan folded 117 degrees
+    back won on 15 mm of centring (blocks_t1, 2026-11-25)."""
     return (lean / UNIT_RAD).floor() + (off_centre / UNIT_M).floor() + (bow / UNIT_RAD).floor()
 
 

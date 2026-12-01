@@ -1,0 +1,62 @@
+{
+ "robot": "t2",
+ "groups": {
+  "trunk_turn": {
+   "joints": [
+    "base_j_yaw"
+   ],
+   "weight": 2.065758241198949
+  },
+  "trunk_bend": {
+   "joints": [
+    "base_j_pitch",
+    "base_j_roll"
+   ],
+   "weight": 19.031318809525203
+  },
+  "trunk_shift": {
+   "joints": [
+    "base_j_x",
+    "base_j_y",
+    "base_j_z"
+   ],
+   "weight": 0.7590491428693995
+  },
+  "waist_turn": {
+   "joints": [
+    "waist_yaw_joint"
+   ],
+   "weight": 45.08151270730186
+  },
+  "waist_bend": {
+   "joints": [
+    "waist_pitch_joint",
+    "waist_roll_joint"
+   ],
+   "weight": 1.1559437526674596
+  },
+  "legs": {
+   "joints": [
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_pitch_joint",
+    "left_ankle_pitch_joint",
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_pitch_joint",
+    "right_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_ankle_roll_joint"
+   ],
+   "weight": 12.799424723829246
+  }
+ },
+ "arm_weight": 1.0,
+ "source": {
+  "weights": "docs/research_notes/human-reach-bones-seed/t2_fit_posture.json: one weight per group fitted to the BONES-SEED human reach curve (human_reach_curve.json) with the IK's posture level on",
+  "groups": "joints assigned once by group() of ik_weights_patch.py in the same note, then written here; this file is the source"
+ },
+ "date": "2026-11-30"
+}

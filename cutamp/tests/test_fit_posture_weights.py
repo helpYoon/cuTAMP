@@ -1,0 +1,229 @@
+"""The fit of a robot's human posture weights to the human reach curve (``cutamp/scripts/fit_posture_weights.py``): its
+loss, its hand targets, the T2's arm length, each robot's table at its stored weights, and each model's cut, read from
+the fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
+
+import gc
+import json
+import shutil
+
+import numpy as np
+import pytest
+import torch
+
+from cutamp.robots import load_model
+from cutamp.scripts.fit_posture_weights import (
+    CURVE_PATH,
+    FIT_BINS,
+    arm_length,
+    loss,
+    planner_urdf,
+    posture_file,
+    reach_world,
+    table,
+    targets,
+)
+from cutamp.tests.conftest import needs_cuda
+
+
+def test_loss_by_hand():
+    # Bin 1's people: chest 8.45 deg, pelvis 3.8 deg, bend 0.0 deg, arm 0.7055 (human_reach_curve.json).
+    people = {"chest_turn_deg": 8.45, "pelvis_turn_deg": 3.8, "bend_fwd_deg": 0.0, "arm_extension": 0.7055}
+    row = {"chest": 1.2, "pelvis": 0.7, "bend": -1.0, "arm": 0.68, "miss": 0.0}
+    # 0.525625 + 0.0961 + 0.01 + 0.2601 = 0.891825
+    assert loss([row], {"bins": [people]}) == pytest.approx(0.725 ** 2 + 0.31 ** 2 + 0.1 ** 2 + 0.51 ** 2, rel=1e-12)
+
+
+def test_targets_mirror_the_people_side():
+    # The people's sideways part is toward the reaching side; the robot reaches with its right arm, on -y.
+    got = targets({"bins": [{"target_vec_arm_lengths": [0.5, 0.1, -0.2]}]}, np.array([0.0, -0.2, 1.2]), 0.6)
+    np.testing.assert_allclose(got, [[0.3, -0.26, 1.08]], rtol=0, atol=1e-12)
+
+
+def test_t2_arm_length():
+    # docs/research_notes/human-reach-bones-seed/t2_fit_posture.json's arm_length_m.
+    m = load_model("t2")
+    assert arm_length(planner_urdf(m), m) == pytest.approx(0.598490356686881, rel=0, abs=1e-12)
+
+
+#: Against people, bins 0 to 7: the what-if's own worst differences at its fitted weights (chest 7.2 deg, pelvis
+#: 3.1 deg, arm 0.03, bend 13.3 deg; docs/research_notes/human-reach-bones-seed/fit_posture.log, "fitted weights +
+#: posture level"), each rounded up to the next whole degree or hundredth of an arm length. They check that the real IK
+#: is no farther from people than the what-if was; they are not limits on the robot.
+PEOPLE_BOUNDS = {"chest": ("chest_turn_deg", 8.0), "pelvis": ("pelvis_turn_deg", 4.0), "arm": ("arm_extension", 0.04),
+                 "bend": ("bend_fwd_deg", 14.0)}
+
+
+def reproduce_stored_table(robot):
+    """The robot's table measured now on its stored weights, after checking it against the stored one (the fit's
+    record): each measure within half the unit the table prints, 0.1 deg, 0.01 of the arm, 0.1 mm; the cut's 0.01."""
+    m = load_model(robot)
+    stored = json.loads(record_file(m).read_text())
+    curve = json.loads(CURVE_PATH.read_text())
+    world = reach_world(m)
+    try:
+        rows, _ = table(world, m)
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()
+    assert len(rows) == len(stored["table"]) == len(curve["bins"])
+    for i, (row, was) in enumerate(zip(rows, stored["table"])):
+        for key, half in (("chest", 0.05), ("pelvis", 0.05), ("bend", 0.05), ("arm", 0.005), ("miss", 0.05e-3)):
+            assert abs(row[key] - was[key]) <= half, (i, key, row[key], was[key])
+    assert abs(rows[7]["cost"] - stored["cut"]) <= 0.005, (rows[7]["cost"], stored["cut"])
+    return rows, curve
+
+
+@needs_cuda
+def test_t1_stored_weights_reproduce_the_stored_table():
+    # The T1's closeness to people is reported (human_posture_fit.json's table), not bounded.
+    reproduce_stored_table("t1")
+
+
+@needs_cuda
+def test_t2_stored_weights_reproduce_the_stored_table():
+    rows, curve = reproduce_stored_table("t2")
+    for i, (row, people) in enumerate(zip(rows[:FIT_BINS], curve["bins"])):
+        for key, (theirs, bound) in PEOPLE_BOUNDS.items():
+            assert abs(row[key] - people[theirs]) <= bound, (i, key, row[key], people[theirs])
+
+
+def record_file(m):
+    """The fit's record beside the robot's weights file."""
+    return posture_file(m).with_name("human_posture_fit.json")
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_posture_cut_is_the_assets(robot):
+    m = load_model(robot)
+    assert m.posture_cut == json.loads(record_file(m).read_text())["cut"]
+
+
+def test_a_cut_measured_on_other_weights_is_refused(tmp_path):
+    # A copy of the T2's weights file and its record: the cut reads back; one weight edited, the record no longer
+    # matches the weights it was measured on, and the reader refuses it, naming the script to rerun.
+    from cutamp.robots.model import read_posture_cut
+
+    m = load_model("t2")
+    for source in (posture_file(m), record_file(m)):
+        shutil.copy(source, tmp_path / source.name)
+    path = tmp_path / posture_file(m).name
+    assert read_posture_cut(path, "t2") == m.posture_cut
+    data = json.loads(path.read_text())
+    data["groups"]["trunk_turn"]["weight"] *= 2
+    path.write_text(json.dumps(data, indent=1) + "\n")
+    with pytest.raises(ValueError, match="posture_sha1.*fit_posture_weights.py --robot t2"):
+        read_posture_cut(path, "t2")
+
+
+# ---- A missing or stale record: the model loads, the cut's use is refused ----------------------------------------
+
+POSTURE_FILES = ("human_posture.json", "human_posture_fit.json")
+
+
+def asset_copy(tmp_path, robot):
+    """A copy of the robot's asset folder in ``tmp_path``: the two posture files copied, every other entry linked."""
+    source = posture_file(load_model(robot)).parent
+    folder = tmp_path / source.name
+    folder.mkdir()
+    for entry in source.iterdir():
+        if entry.name in POSTURE_FILES:
+            shutil.copy(entry, folder / entry.name)
+        else:
+            (folder / entry.name).symlink_to(entry)
+    return folder
+
+
+def model_from(monkeypatch, robot, folder):
+    """The robot's model as its own builder makes it, from ``folder`` (an :func:`asset_copy`)."""
+    from cutamp.robots import t1, t2
+
+    if robot == "t1":
+        monkeypatch.setattr(t1, "T1_29DOF_DIR", folder)
+        return t1._load_real_legs()
+    monkeypatch.setattr(t2, "T2_31DOF_DIR", folder)
+    return t2.load_t2.__wrapped__()  # not load_t2's cached model
+
+
+def spoil(folder, case):
+    """Make the record in ``folder`` missing, unreadable, or measured on other weights (one weight edited); returns
+    what the refusal names."""
+    weights, record = (folder / name for name in POSTURE_FILES)
+    if case == "missing":
+        record.unlink()
+        return "missing"
+    if case == "unreadable":
+        record.write_text("{")
+        return "unreadable"
+    data = json.loads(weights.read_text())
+    data["groups"]["trunk_turn"]["weight"] *= 2
+    weights.write_text(json.dumps(data, indent=1) + "\n")
+    return "posture_sha1"
+
+
+@pytest.mark.parametrize("case", ["edited", "missing", "unreadable"])
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_a_stale_or_missing_record_lets_the_model_load_and_its_cut_is_refused(tmp_path, monkeypatch, robot, case):
+    # The model loads without a cut; using the cut raises, naming the record, what is wrong and both repairs.
+    folder = asset_copy(tmp_path, robot)
+    what = spoil(folder, case)
+    m = model_from(monkeypatch, robot, folder)
+    assert m.posture_cut is None and m.cfg_path.parent == folder
+    with pytest.raises(ValueError) as refused:
+        m.require_cut()
+    message = str(refused.value)
+    print(message)
+    assert "human_posture_fit.json" in message and what in message
+    assert f"python -B cutamp/scripts/fit_posture_weights.py --robot {robot} --keep-weights" in message
+    assert "git restore" in message
+
+
+def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(tmp_path, monkeypatch):
+    # A standing pick on a model whose record was measured on other weights: the grasp choice raises the model's
+    # refusal before any grasp is costed.
+    from types import SimpleNamespace
+
+    from cutamp.sampling import grasp_choice
+    from cutamp.sampling.grasps import GraspSet
+
+    folder = asset_copy(tmp_path, "t2")
+    spoil(folder, "edited")
+    m = model_from(monkeypatch, "t2", folder)
+    monkeypatch.setattr(grasp_choice, "cost_grasps", lambda *a, **k: pytest.fail("costed before the cut was read"))
+    op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="pick", arm="left")),
+                         arg={"obj": "obj", "grasp": "g"}.get)
+    world = SimpleNamespace(model=m, _grasp_costs={})
+    pools = {"g": GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), torch.tensor([0.9]))}
+    with pytest.raises(ValueError, match="posture_sha1.*git restore"):
+        grasp_choice.choose_grasps([([], op)], world, pools, SimpleNamespace(pos=1e-3, rot=1e-2))
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_a_reformatted_weights_file_keeps_its_record(tmp_path, monkeypatch, robot):
+    # The same weights in other bytes (another indent, the keys sorted, a final newline): the record still matches.
+    folder = asset_copy(tmp_path, robot)
+    weights, record = (folder / name for name in POSTURE_FILES)
+    before = weights.read_bytes()
+    weights.write_text(json.dumps(json.loads(before), indent=4, sort_keys=True) + "\n")
+    assert weights.read_bytes() != before
+    m = model_from(monkeypatch, robot, folder)
+    assert m.posture_cut == m.require_cut() == json.loads(record.read_text())["cut"]
+
+
+@needs_cuda
+@pytest.mark.parametrize("robot, case", [("t1", "edited"), ("t2", "missing")])
+def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_path, monkeypatch, robot, case):
+    # What the fit script's main builds before it measures (its load), from an asset folder whose record is stale or
+    # missing: the model and the reach world on it, so the script can re-measure.
+    from cutamp.scripts import fit_posture_weights as fit
+
+    folder = asset_copy(tmp_path, robot)
+    spoil(folder, case)
+    monkeypatch.setattr(fit, "load_model", lambda name: model_from(monkeypatch, name, folder))
+    model, world = fit.load(robot)
+    try:
+        assert model.posture_cut is None and model.cfg_path.parent == folder and world.model is model
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()

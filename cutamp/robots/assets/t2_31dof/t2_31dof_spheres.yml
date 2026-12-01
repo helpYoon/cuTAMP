@@ -322,3 +322,14 @@ collision_spheres:
     radius: 0.033
   - center: [0.12, -0.016, 0.0109]
     radius: 0.033
+  logo: []
+  left_thumb_touch_link: []
+  left_index_touch_link: []
+  left_middle_touch_link: []
+  left_ring_touch_link: []
+  left_pinky_touch_link: []
+  right_thumb_touch_link: []
+  right_index_touch_link: []
+  right_middle_touch_link: []
+  right_ring_touch_link: []
+  right_pinky_touch_link: []
