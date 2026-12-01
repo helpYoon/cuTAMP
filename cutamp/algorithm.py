@@ -171,7 +171,8 @@ def free_cublas_workspaces() -> bool:
     first: ``setup_cutamp`` freezes it, and the scan does not see frozen objects; the next setup freezes it again."""
     gc.unfreeze()
     gc.collect()
-    if any(isinstance(obj, torch._C._CUDAGraph) for obj in gc.get_objects()):
+    # type(), not isinstance: isinstance reads __class__, which warns on torch.distributed.reduce_op.
+    if any(issubclass(type(obj), torch._C._CUDAGraph) for obj in gc.get_objects()):
         return False
     torch.cuda.synchronize()
     torch._C._cuda_clearCublasWorkspaces()

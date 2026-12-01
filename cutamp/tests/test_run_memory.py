@@ -78,3 +78,18 @@ def test_the_workspaces_stay_while_a_captured_graph_lives():
     a.copy_(torch.randn_like(a))
     graph.replay()
     torch.testing.assert_close(out, a @ b)
+
+
+@needs_cuda
+def test_the_graph_scan_warns_nothing():
+    """The scan for a live graph reads each object's type: an ``isinstance`` reads ``__class__``, which on
+    ``torch.distributed.reduce_op`` raises a FutureWarning at every run's end."""
+    import warnings
+
+    import torch.distributed  # noqa: F401  (puts reduce_op on the heap)
+
+    from cutamp.algorithm import free_cublas_workspaces
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        free_cublas_workspaces()
