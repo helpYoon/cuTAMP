@@ -7,6 +7,7 @@ Each ``run_cutamp`` call builds its own planning world, so no test here holds a 
 import copy
 import dataclasses
 import gc
+import math
 import pickle
 import subprocess
 import sys
@@ -290,6 +291,11 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     assert plan is not None and metrics["status"] == "standing_motion", metrics.get("motion_plan_failures")
     assert n > 0 and metrics["total_steps"] == 0
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
+    # No posture of the plan leans back more than 30 degrees (step_costs.forward_lean; positive is a bow). With the
+    # weights before the 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it
+    # bows forward 103 to 109. The 30 degrees is a choice: far from both, not a limit on the robot.
+    lean = metrics["forward_lean_rad"]
+    assert min(lean) >= math.radians(-30), [round(math.degrees(x), 1) for x in lean]
     world = seen["world"]
     torques = world.segment_torques
     lower, upper = world.kinematics.get_joint_limits().position
