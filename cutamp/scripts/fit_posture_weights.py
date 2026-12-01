@@ -8,7 +8,7 @@ wrists were measured, not their hand's turn), from home on the home stance, and 
 people's were (:func:`measure`): chest turn, pelvis turn, forward bend, arm extension.
 
 The fit (:func:`fit`) moves one weight per group of ``human_posture.json`` (the arms' stays 1) until bins 0 to 7 match
-people (:func:`loss`). The cut is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of
+people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batched solve (:func:`tables`). The cut is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of
 a full stretch). A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step
 set's fingerprint hashes); every run writes its record, the cut, the misfit and the table, into
 ``human_posture_fit.json`` beside it, with the sha1 of the weights it was measured on
@@ -18,8 +18,8 @@ file's own weights and leaves the weights file alone, so re-measuring a robot ne
 modes run where the record is missing or stale (:func:`load`).
 
 Ported from ``docs/research_notes/human-reach-bones-seed/t2_reach_whatif.py`` (its ``Robot``: the arm length, the
-links, ``measure``, the targets, the loss and the Nelder-Mead fit), on the planner's own IK with nothing patched, for
-both robots.
+links, ``measure``, the targets and the loss; its Nelder-Mead fit, one weight set a solve, is replaced by the batched
+CMA-ES), on the planner's own IK with nothing patched, for both robots.
 
 usage (GPU, under the lock): python -B cutamp/scripts/fit_posture_weights.py --robot t1|t2 [--keep-weights]
 """
@@ -192,61 +192,144 @@ def _geometry(model: RobotModel):
     return _GEOMETRY[model.cfg_path]
 
 
-def table(world, model: RobotModel):
-    """``(rows, loss)``: for each bin's target, the posture the IK settles on ``model`` (its weights) from home on the
-    home stance, measured; each row holds the measures, the ``miss`` (m), the posture ``q`` and its ``cost``
-    (:func:`~cutamp.optimization.objective.posture_cost.posture_cost`)."""
+def _settle(world, goal, weights=None):
+    """``(q, stances)``: the posture the IK settles for each hand target of ``goal`` ``[n, 3]`` from home on the home
+    stance, the hand's position only; ``weights`` ``[n, dof]`` gives each row its own joint weights."""
     from cutamp.optimization.ik.projection import settled_posture
     from cutamp.optimization.objective.balance import hand_poses
-    from cutamp.optimization.objective.posture_cost import posture_cost
     from cutamp.stepping.stance import planar
 
-    world = with_model(world, model)
-    curve = json.loads(CURVE_PATH.read_text())
-    urdf, (L, shoulder0, ref) = planner_urdf(model), _geometry(model)
-    goal = targets(curve, shoulder0, L)
     n = len(goal)
     q0 = world.q_init[None].repeat(n, 1)
     stances = planar(world.stance_soles)[None].repeat(n, 1, 1)
     target = hand_poses(world, q0, ARM)
     target[:, :3, 3] = torch.as_tensor(goal, dtype=target.dtype, device=target.device)
-    q = settled_posture(world, q0, target, ARM, stances, position_only=True)
-    cost = posture_cost(q, stances, model).cpu().numpy()
+    return settled_posture(world, q0, target, ARM, stances, position_only=True, weights=weights), stances
+
+
+def _measured(model: RobotModel, curve: dict, q, goal, cost) -> list:
+    """One table's rows: each bin's settled posture ``q`` measured, with its ``miss`` (m), ``q`` and ``cost``."""
+    urdf, ref = planner_urdf(model), _geometry(model)[2]
     rows = []
-    for b, qi, gi, ci in zip(curve["bins"], q.cpu().numpy(), goal, cost):
+    for b, qi, gi, ci in zip(curve["bins"], q, goal, cost):
         m = measure(urdf, model, qi, ref)
         rows.append({"target_arm_lengths": b["target_arm_lengths"],
                      **{k: m[k] for k in ("chest", "pelvis", "bend", "arm")},
                      "miss": float(np.linalg.norm(m["hand"] - gi)), "cost": float(ci), "q": qi})
+    return rows
+
+
+def table(world, model: RobotModel):
+    """``(rows, loss)``: for each bin's target, the posture the IK settles on ``model`` (its weights) from home on the
+    home stance, measured; each row holds the measures, the ``miss`` (m), the posture ``q`` and its ``cost``
+    (:func:`~cutamp.optimization.objective.posture_cost.posture_cost`)."""
+    from cutamp.optimization.objective.posture_cost import posture_cost
+
+    world = with_model(world, model)
+    curve = json.loads(CURVE_PATH.read_text())
+    L, shoulder0, _ = _geometry(model)
+    goal = targets(curve, shoulder0, L)
+    q, stances = _settle(world, goal)
+    rows = _measured(model, curve, q.cpu().numpy(), goal, posture_cost(q, stances, model).cpu().numpy())
     return rows, loss(rows, curve)
 
 
-def fit(world, model: RobotModel, max_evals: int = 400) -> dict:
-    """``{group: weight}`` of ``human_posture.json``'s groups that best fit people (:func:`loss`): Nelder-Mead in
-    log-weight from 0 (every weight 1), its first simplex steps 1.5 (scipy's own from 0 are 0.00025), ``xatol`` and
-    ``fatol`` 0.05, at most ``max_evals`` evaluations: the what-if's settings, not derived. Each trial is a
-    ``dataclasses.replace`` of ``model`` in a shallow copy of ``world``."""
-    from scipy.optimize import minimize
+def tables(world, model: RobotModel, weight_sets) -> list:
+    """``[(rows, loss)]``, :func:`table`'s for each of ``weight_sets`` (each ``{group: weight}``, as
+    :func:`with_weights` takes), all settled in ONE batched solve: every set's bins are rows of one call, each row on
+    its own set's joint weights (``settled_posture``'s ``weights``). The solve's time grows little with its rows, so a
+    population of weight sets costs about what one set does; that is what makes the fit fast."""
+    from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
 
+    world = with_model(world, model)
     groups = json.loads(posture_file(model).read_text())["groups"]
-    names = list(groups)
-    evals = []
+    curve = json.loads(CURVE_PATH.read_text())
+    L, shoulder0, _ = _geometry(model)
+    goal = targets(curve, shoulder0, L)
+    n = len(goal)
+    w = torch.tensor([with_weights(model, groups, ws).posture_weights for ws in weight_sets], dtype=torch.float64,
+                     device=world.q_init.device).repeat_interleave(n, 0)                    # [sets * n, dof]
+    q, stances = _settle(world, np.tile(goal, (len(weight_sets), 1)), weights=w)
+    cost = (posture_offset(q, standing_posture(model, stances), model) ** 2 * w).sum(-1).cpu().numpy()
+    q = q.cpu().numpy()
+    out = []
+    for k in range(len(weight_sets)):
+        rows = _measured(model, curve, q[k * n:(k + 1) * n], goal, cost[k * n:(k + 1) * n])
+        out.append((rows, loss(rows, curve)))
+    return out
+
+
+def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float, seed: int = 0):
+    """``(best, value, evals)``: the least point ``evaluate`` was given, by CMA-ES, the (mu/mu_w, lambda) evolution
+    strategy with its default parameters (Hansen, "The CMA Evolution Strategy: A Tutorial", arXiv:1604.00772, its
+    equations 38 to 47 and table 1). ``evaluate`` values a whole population ``[popsize, n]`` in one call and returns
+    ``[popsize]``. The search starts at ``x0`` with step ``sigma`` and ends when the population's longest axis is
+    shorter than ``xtol`` or another generation would pass ``max_evals``."""
+    rng = np.random.default_rng(seed)
+    n, mu = len(x0), popsize // 2
+    w = math.log(mu + 0.5) - np.log(np.arange(1, mu + 1))
+    w /= w.sum()
+    mueff = 1.0 / float((w ** 2).sum())
+    cc = (4 + mueff / n) / (n + 4 + 2 * mueff / n)
+    cs = (mueff + 2) / (n + mueff + 5)
+    c1 = 2 / ((n + 1.3) ** 2 + mueff)
+    cmu = min(1 - c1, 2 * (mueff - 2 + 1 / mueff) / ((n + 2) ** 2 + mueff))
+    damps = 1 + 2 * max(0.0, math.sqrt((mueff - 1) / (n + 1)) - 1) + cs
+    chi = math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n))
+    mean, cov, pc, ps = np.array(x0, dtype=np.float64), np.eye(n), np.zeros(n), np.zeros(n)
+    best, value, evals, generation = mean.copy(), math.inf, 0, 0
+    while evals + popsize <= max_evals:
+        d2, b = np.linalg.eigh(cov)
+        d = np.sqrt(np.maximum(d2, 1e-20))
+        if sigma * d.max() < xtol:
+            break
+        y = (rng.standard_normal((popsize, n)) * d) @ b.T                # each row B D z, z ~ N(0, I)
+        x = mean + sigma * y
+        f = np.asarray(evaluate(x), dtype=np.float64)
+        evals, generation = evals + popsize, generation + 1
+        order = np.argsort(f)                                           # a nan sorts last
+        if f[order[0]] < value:
+            best, value = x[order[0]].copy(), float(f[order[0]])
+        chosen = y[order[:mu]]
+        step = w @ chosen
+        mean = mean + sigma * step
+        ps = (1 - cs) * ps + math.sqrt(cs * (2 - cs) * mueff) * (b @ ((b.T @ step) / d))
+        norm = float(np.linalg.norm(ps))
+        hsig = norm / math.sqrt(1 - (1 - cs) ** (2 * generation)) / chi < 1.4 + 2 / (n + 1)
+        pc = (1 - cc) * pc + hsig * math.sqrt(cc * (2 - cc) * mueff) * step
+        cov = ((1 - c1 - cmu) * cov + c1 * (np.outer(pc, pc) + (1 - hsig) * cc * (2 - cc) * cov)
+               + cmu * (chosen.T * w) @ chosen)
+        sigma *= math.exp((cs / damps) * (norm / chi - 1))
+    return best, value, evals
+
+
+#: The fit's population and its budget of weight sets: 64 a generation (Hansen's default for six weights is 9; the
+#: batched solve values 64 in about the time of one, and a wider population searches more of the space), at most 64
+#: generations. This script's choices, not derived.
+POPULATION, MAX_EVALS = 64, 4096
+
+
+def fit(world, model: RobotModel, max_evals: int = MAX_EVALS, popsize: int = POPULATION) -> dict:
+    """``{group: weight}`` of ``human_posture.json``'s groups that best fit people (:func:`loss`): CMA-ES
+    (:func:`cma_es`) in log-weight from 0 (every weight 1) with step 1.5, each generation's ``popsize`` weight sets
+    valued in one batched solve (:func:`tables`), until the population is within 0.05 in log-weight or ``max_evals``
+    sets are spent. The start, the step and the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not
+    derived)."""
+    names = list(json.loads(posture_file(model).read_text())["groups"])
+    generations = []
 
     def trial(x):
-        weights = dict(zip(names, np.exp(x)))
         t0 = time.perf_counter()
-        value = table(world, with_weights(model, groups, weights))[1]
-        evals.append(value)
-        print(f"eval {len(evals):3d}: loss {value:8.3f} ({time.perf_counter() - t0:.1f} s) "
-              + " ".join(f"{g} {w:.3f}" for g, w in weights.items()), flush=True)
-        return value
+        values = np.array([misfit for _, misfit in tables(world, model, [dict(zip(names, np.exp(v))) for v in x])])
+        generations.append(float(np.nanmin(values)))
+        print(f"generation {len(generations):3d}: best {generations[-1]:8.3f}, so far {min(generations):8.3f}, median "
+              f"{float(np.nanmedian(values)):8.3f} ({time.perf_counter() - t0:.1f} s for {len(x)} weight sets)",
+              flush=True)
+        return values
 
-    x0 = np.zeros(len(names))
-    simplex = np.vstack([x0, x0 + 1.5 * np.eye(len(names))])
-    best = minimize(trial, x0, method="Nelder-Mead",
-                    options={"xatol": 0.05, "fatol": 0.05, "maxfev": max_evals, "initial_simplex": simplex})
-    print(f"fit: loss {best.fun:.3f} after {best.nfev} evaluations ({best.message})", flush=True)
-    return dict(zip(names, (float(v) for v in np.exp(best.x))))
+    best, value, evals = cma_es(trial, np.zeros(len(names)), sigma=1.5, popsize=popsize, max_evals=max_evals, xtol=0.05)
+    print(f"fit: loss {value:.3f} after {evals} weight sets in {len(generations)} generations", flush=True)
+    return dict(zip(names, (float(v) for v in np.exp(best))))
 
 
 def print_table(rows, curve: dict, misfit: float, label: str) -> None:

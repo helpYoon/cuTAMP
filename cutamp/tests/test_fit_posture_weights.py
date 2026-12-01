@@ -15,12 +15,15 @@ from cutamp.scripts.fit_posture_weights import (
     CURVE_PATH,
     FIT_BINS,
     arm_length,
+    cma_es,
     loss,
     planner_urdf,
     posture_file,
     reach_world,
     table,
+    tables,
     targets,
+    with_weights,
 )
 from cutamp.tests.conftest import needs_cuda
 
@@ -227,3 +230,44 @@ def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_pat
         del world
         gc.collect()
         torch.cuda.empty_cache()
+
+
+def test_cma_es_finds_the_bottom_of_a_tilted_bowl():
+    # A 6-dimensional bowl, 1000 times steeper along one tilted axis than the others, its bottom at (1, ..., 1) with
+    # value 0: the population is valued in one call, as a batched solve values a population of weight sets.
+    rng = np.random.default_rng(1)
+    turn = np.linalg.qr(rng.standard_normal((6, 6)))[0]
+    steep = np.logspace(0, 3, 6)
+    calls = []
+
+    def bowl(population):
+        calls.append(len(population))
+        return (((population - 1.0) @ turn) ** 2 * steep).sum(-1)
+
+    best, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=4000, xtol=1e-7)
+    np.testing.assert_allclose(best, np.ones(6), rtol=0, atol=1e-5)
+    assert value < 1e-9 and evals == sum(calls) <= 4000 and set(calls) == {16}
+
+
+@needs_cuda
+def test_one_batched_solve_gives_each_weight_set_its_own_table():
+    # Two weight sets settled in one call, each row on its own set's weights: each set's table is the one the set gets
+    # alone on a model of its weights, to the half-units the stored tables are checked to.
+    m = load_model("t2")
+    groups = json.loads(posture_file(m).read_text())["groups"]
+    sets = [{g: spec["weight"] for g, spec in groups.items()}, {g: 1.0 for g in groups}]
+    world = reach_world(m)
+    try:
+        both = tables(world, m, sets)
+        alone = [table(world, with_weights(m, groups, w)) for w in sets]
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()
+    assert len(both) == 2 and abs(alone[0][1] - alone[1][1]) > 1.0  # the two sets do settle differently
+    for (rows, misfit), (rows1, misfit1) in zip(both, alone):
+        assert misfit == pytest.approx(misfit1, rel=0, abs=0.05)
+        for i, (row, was) in enumerate(zip(rows, rows1)):
+            for key, half in (("chest", 0.05), ("pelvis", 0.05), ("bend", 0.05), ("arm", 0.005), ("miss", 0.05e-3),
+                              ("cost", 0.005)):
+                assert abs(row[key] - was[key]) <= half, (i, key, row[key], was[key])

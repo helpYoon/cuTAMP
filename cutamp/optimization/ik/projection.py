@@ -489,7 +489,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     It runs on ``jac``, ``jac_com``, ``jac_sole`` and ``coll``'s Jacobian already masked by ``col_mask``. Every op is
     row-wise, so a row's step doesn't depend on which deps share the call.
 
-    ``scale`` ``[dof]`` (float64; ``None``: ones) weighs the joints in every level's least squares: each Jacobian's
+    ``scale`` ``[dof]``, or ``[N, dof]`` with a row's own (float64; ``None``: ones), weighs the joints in every level's least squares: each Jacobian's
     columns are multiplied by it (a joint of weight ``w`` has scale ``1 / sqrt(w)``,
     :func:`~cutamp.optimization.objective.posture_cost.posture_scale`) and each level's step by it on the way back, so
     a level's minimum-norm step is the one of least ``sum w dq^2``. Level 1's rows stay in the scaled columns, where
@@ -558,8 +558,11 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     def cols(x):
         """``x diag(scale)`` in ``x``'s dtype: a Jacobian onto the scaled columns, or a level's step in them back onto
         the joints'. Levels 1-2 scale in their inputs' float32 and the levels below in float64, each level's own
-        precision."""
-        return x if scale is None else x * scale.to(x.dtype)
+        precision. A ``scale`` of ``[N, dof]`` gives each row its own."""
+        if scale is None:
+            return x
+        s = scale.to(x.dtype)
+        return x * (s.unsqueeze(1) if s.dim() == 2 and x.dim() == 3 else s)
 
     f64 = torch.float64
     free = torch.ones_like(q)
@@ -656,6 +659,7 @@ def gn_project_balanced(
     sole_goals: torch.Tensor | None = None,
     balance: bool = True,
     position_only: bool = False,
+    weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
@@ -696,6 +700,8 @@ def gn_project_balanced(
     Every level weighs the joints by the model's human posture weights (``world.model.posture_weights``, through
     :func:`~cutamp.optimization.objective.posture_cost.posture_scale`): each level's step is the one of least
     weighted norm, so a reach is shared among the joints as people share it. The closing step below is unweighted.
+    ``weights`` ``[N, dof]`` gives each row its own joint weights in the model's place (the fit of the weights settles
+    many weight sets in one call, cutamp/scripts/fit_posture_weights.py); the standing posture stays the model's.
 
     Beyond the hierarchy:
     - steps are scaled into the ``GN_STEP_CLAMP`` box (level 1 first, then
@@ -742,6 +748,8 @@ def gn_project_balanced(
         lower, upper = stance_joint_limits(stances, lower, upper, model=world.model)
         centroid = physical_support_centroid(stances, world.model.sole_box)
         scale, standing = posture_scale(world.model, q.device), standing_posture(world.model, stances)
+        if weights is not None:
+            scale = weights.to(device=q.device, dtype=torch.float64).rsqrt()
         if not hand:
             r = torch.zeros(N, 6, device=q.device, dtype=q.dtype)
             jac = torch.zeros(N, 6, q.shape[1], device=q.device, dtype=q.dtype)
@@ -829,7 +837,8 @@ def between(start, target, fraction):
 
 
 @torch.no_grad()
-def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=None, position_only=False):
+def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=None, position_only=False,
+                      weights=None):
     """:func:`gn_project_balanced` from ``q`` toward ``target`` in ``stages`` calls of ``iters // stages`` iterations,
     the target of each a step further along the way from where the hand is (:func:`between`), the last on ``target``
     itself; one call of ``iters`` with ``stages`` 1. A hand far from its target is led there in stages: aimed straight
@@ -841,18 +850,18 @@ def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=N
     for stage in range(1, stages + 1):
         goal = target if stage == stages else between(start, target, stage / stages)
         new = gn_project_balanced(world, new, goal, arms, stances=stances, iters=iters // stages, movables=movables,
-                                  position_only=position_only).to(q)
+                                  position_only=position_only, weights=weights).to(q)
     return new
 
 
 @torch.no_grad()
-def settled_posture(world, q, target, arms, stances, movables=None, position_only=False):
+def settled_posture(world, q, target, arms, stances, movables=None, position_only=False, weights=None):
     """The posture the planner settles on for ``target`` from ``q``: the plan's staged start
     (:func:`gn_project_staged`, ``GN_START_ITERS`` in ``GN_START_STAGES`` stages), then ``POSTURE_REFRESHES`` calls of
     ``GN_ITERS``, as the Adam loop's refreshes take it further; the arguments are :func:`gn_project_balanced`'s."""
     q = gn_project_staged(world, q, target, arms, stances, GN_START_ITERS, GN_START_STAGES, movables=movables,
-                          position_only=position_only)
+                          position_only=position_only, weights=weights)
     for _ in range(POSTURE_REFRESHES):
         q = gn_project_balanced(world, q, target, arms, stances=stances, iters=GN_ITERS, movables=movables,
-                                position_only=position_only).to(q)
+                                position_only=position_only, weights=weights).to(q)
     return q
