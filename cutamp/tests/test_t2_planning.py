@@ -258,6 +258,56 @@ def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypa
 
 @needs_cuda
 @needs_graspgenx
+def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
+    # The left-hand pick of block3 above, in blocks_t1 as the scene ships it (`--env blocks_t1`): the block on the
+    # floor, no table. The T2 plans it standing, with the motion check, within the 120 s the scene runs allow. Its two
+    # motion defects made this fail: the direct path's leg closure pushed a leg joint on its limit past it, so the
+    # limit check rejected the floor insert, and cuRobo's fallback held the soles too softly on a plan without steps,
+    # so they drifted past the balance gate's tolerance on the long motions to the floor. 64 particles at seed 0 (the
+    # optimizer's own step count) is the smallest of the settings tried on which the code before the two fixes found
+    # no plan (2026-12-01: all four candidates left the stance; 16 particles at T1's test settings planned). Then
+    # test_t2_plans_the_blocks_scene_from_the_command_line's checks of every segment, and every frame inside the
+    # planner's joint limits at the motion stage's tolerance.
+    from cutamp.problem.utils import get_env_dir, load_env
+    seen, solve = {}, ms.solve_curobo
+
+    def solve_spy(plan_info, particle, world, *args, **kwargs):
+        seen["world"] = world  # the last call's: the motion that passed
+        return solve(plan_info, particle, world, *args, **kwargs)
+
+    monkeypatch.setattr(ms, "solve_curobo", solve_spy)
+    env = _left_pick(load_env(str(Path(get_env_dir()) / "blocks_t1.yml")))
+    assert all(obj.pose[2] < 0.1 for obj in env.movables)  # on the floor
+    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=64, max_loop_dur=120, enable_visualizer=False,
+                            cuda_graphs=False, experiment_root=str(tmp_path))
+    monkeypatch.setattr(alg, "_load_predictor", _boom)
+    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
+    first_schedules(monkeypatch, 1)
+    torch.manual_seed(0)
+    plan, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
+                                      ConstraintChecker(default_constraint_to_tol), experiment_id="t2-floor-pick")
+    assert plan is not None and metrics["status"] == "standing_motion", metrics.get("motion_plan_failures")
+    assert n > 0 and metrics["total_steps"] == 0
+    assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
+    world = seen["world"]
+    torques = world.segment_torques
+    lower, upper = world.kinematics.get_joint_limits().position
+    for k, entry in enumerate(plan):
+        q = ms._full_positions(world, entry["plan"])
+        pos, rot = _sole_errors(world, q)
+        assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
+        assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
+        excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
+        assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
+        speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
+        assert float(speed.max()) <= 1.0, (k, float(speed.max()))
+        if entry["phase"] in ("insert", "lift", "back_out"):  # still on its line from its first frame to its conf
+            palm = hand_poses(world, q, entry["arm"])[:, :3, 3]
+            ms.check_line(palm, palm[0], palm[-1])
+
+
+@needs_cuda
+@needs_graspgenx
 def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks_t1
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no

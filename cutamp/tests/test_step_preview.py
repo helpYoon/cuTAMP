@@ -125,18 +125,23 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     from cutamp.motion import step_preview
 
     preview = object.__new__(step_preview.PredictedSteppedMotion)
-    preview.stance, preview.world = object(), object()
+    from curobo.types import DeviceCfg, ToolPoseCriteria
+    cpu = DeviceCfg(device=torch.device("cpu"))
+    preview.stance = object()
+    preview.world = SimpleNamespace(model=SimpleNamespace(sole_frames=("left", "right")), device_cfg=cpu)
     preview.physical_cfg = preview._fallback = None
+    preview.sole_tracking_scale = 3.0
     source = torch.arange(16, dtype=torch.float32).reshape(1, 4, 4)
     target = torch.zeros_like(source)
     manager = lambda data: SimpleNamespace(kinematics_params=SimpleNamespace(link_spheres=data))
     preview.attachment_manager = manager(source)
-    enabled, positions = {}, {}
+    enabled, positions, criteria = {}, {}, []
     scene = SimpleNamespace(
         enable_obstacle=lambda name, enable: enabled.update({name: enable}),
         update_obstacle_pose=lambda name, w_obj_pose: positions.update({name: w_obj_pose.position.clone()}),
     )
-    full = SimpleNamespace(scene_collision_checker=scene, attachment_manager=manager(target))
+    full = SimpleNamespace(scene_collision_checker=scene, attachment_manager=manager(target),
+                           update_tool_pose_criteria=criteria.append)
     built = []
 
     def build(world, *, initial_soles, robot_cfg):
@@ -153,3 +158,8 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     assert enabled["box"] and torch.equal(target, source)
     torch.testing.assert_close(positions["box"].flatten(), pose[:3, 3])
     assert built == [(preview.world, preview.stance, None)]
+    # Built once, before any step (no physical_cfg), with both soles held at the preview's scale.
+    held = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=3.0, device_cfg=cpu)
+    (rows,) = criteria
+    assert sorted(rows) == ["left", "right"]
+    assert all(torch.equal(getattr(rows[f], n), getattr(held, n)) for f in rows for n in held.tensor_field_names())

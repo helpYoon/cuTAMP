@@ -179,3 +179,31 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
         assert not bool(feasible(q))
     finally:
         empty_hands()
+
+
+def _sole_rows(world, planner) -> list:
+    """``planner``'s sole rows: ``_criteria_rows`` cut to ``world``'s sole frames, in their order."""
+    return [{name: x[[frames.index(f) for f in world.model.sole_frames]] for name, x in stack.items()}
+            for frames, stack in _criteria_rows(planner)]
+
+
+@needs_cuda
+def test_the_fallback_holds_the_soles_before_a_step_as_after_one(real_world):
+    # The motion stage's cuRobo fallback holds both soles on the stance by a pose cost at every waypoint. On the stance
+    # a plan starts on, before any step, it holds them as firmly as on a stance a step reaches holding nothing (a
+    # step's last segment configures it, step_segments -> configure_stance): the two fallbacks' sole rows are equal,
+    # tensor by tensor. Before a step they were the planner factory's scale 1, after it 8.
+    from types import SimpleNamespace
+
+    from cutamp.motion.step_preview import PredictedSteppedMotion
+    from cutamp.tests.conftest import landing_predictor
+    motion = PredictedSteppedMotion([], {}, {}, SimpleNamespace(predictor=landing_predictor()), real_world, None)
+    motion.get_planner()
+    before = _sole_rows(real_world, motion.fallback_planner({}, {}))
+    head = torch.zeros(1, len(motion.adapter.names), device=real_world.device)  # the controller's state: head at 0
+    motion.last_state = SimpleNamespace(tensors=(None,) * 4 + (head,))
+    motion.configure_stance({})
+    after = _sole_rows(real_world, motion.fallback_planner({}, {}))
+    assert before and len(before) == len(after)
+    for old, new in zip(before, after):
+        assert old.keys() == new.keys() and all(torch.equal(old[name], new[name]) for name in old), (old, new)

@@ -340,8 +340,8 @@ def get_t1_motion_planner(
       (``_trajopt_metrics_dict``): the balance gate slows each segment until every effort holds. cuRobo's energy term
       keeps its default weight;
     - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, stage 2's verified
-      weight), tracks the hands at the terminal only, and leaves the ``stance`` frame untracked (it is world-fixed,
-      and the CoM cost's support frame);
+      weight; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``), tracks the hands at the
+      terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
     - turns cuRobo's timeopt off (its RNEA has no floor push; the balance gate paces each segment) and gives
       trajopt's first solve ``TRAJOPT_INITIAL_ITERS``;
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.

@@ -257,6 +257,25 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(t2_world, t2_planner):
 
 
 @needs_cuda
+def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
+    # The T2 never steps: the motion stage's cuRobo fallback holds its soles on the one stance it plans on as firmly as
+    # it holds the T1's on a stance a step reaches holding nothing (step_preview.sole_tracking_scale, which
+    # configure_stance gives that stance; test_approach_segments checks the T1's two alike). At the planner factory's
+    # scale 1 the T2's soles drifted 2-14 mm on its floor motions, past the balance gate's 5 mm.
+    from curobo.types import ToolPoseCriteria
+
+    from cutamp.motion.step_preview import PredictedSteppedMotion, sole_tracking_scale
+    from cutamp.tests.test_approach_segments import _criteria_rows, _row_is
+    motion = PredictedSteppedMotion([], {}, {}, None, t2_world, None)
+    motion.get_planner()
+    planner = motion.fallback_planner({}, {})
+    held = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=sole_tracking_scale({}),
+                                                            device_cfg=planner.device_cfg)
+    rows = _criteria_rows(planner)
+    assert rows and all(_row_is(rows, frame, held) for frame in t2_world.model.sole_frames)
+
+
+@needs_cuda
 def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkeypatch):
     # The T2's floor insert above, from rest: a leg joint on its limit at an endpoint. The direct path's leg closure
     # used to push the right hip roll 0.84 mrad and the left ankle pitch 2.1 mrad past their limits, so the motion

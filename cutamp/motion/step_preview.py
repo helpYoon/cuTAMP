@@ -56,6 +56,17 @@ def _check_issued_landings(predictor, initial, order, commands, prediction):
 APPROACH_ITERS = 10
 
 
+def sole_tracking_scale(held) -> float:
+    """The motion stage's cuRobo fallback holds both soles on the stance by a pose cost at every waypoint; this is that
+    cost's non-terminal scale (``ToolPoseCriteria.track_position_and_orientation``) on a stance the robot enters
+    holding ``held`` (``{arm: (object, grasp)}``): 24 with an object held, else 8. Both values came with the stepped
+    planner (412d577, 2026-11-19) with no recorded derivation; the planner factory's own 1.0
+    (``get_t1_motion_planner``, stage 2's least passing weight on ten T1 table reaches, 2026-11-03) let the T2's soles
+    drift 2-14 mm past the gate's 5 mm on its floor motions, where 8 held 30 replayed segments within 1.06 mm (the
+    2026-11-30 diagnosis)."""
+    return 24.0 if held else 8.0
+
+
 class PredictedSteppedMotion:
     """One model-only step/arm motion attempt, shared across the grounded operators. All mutable FK and obstacle
     state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own.
@@ -90,6 +101,8 @@ class PredictedSteppedMotion:
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None
+        # The plan's first stance gets the soles' hold of a stance a step reaches: it starts holding nothing.
+        self.sole_tracking_scale = sole_tracking_scale({})
         if stepping:
             self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
         else:
@@ -152,14 +165,15 @@ class PredictedSteppedMotion:
             self._fallback.set_support_stance(stance)
 
     def fallback_planner(self, object_poses, held):
-        """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path."""
+        """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path,
+        holding the soles at ``sole_tracking_scale`` on every stance, the first included."""
         if self._fallback is None:
             self._fallback = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
-            if self.physical_cfg is not None:
-                self._fallback.update_tool_pose_criteria({
-                    f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=self.sole_tracking_scale)
-                    for f in self.world.model.sole_frames
-                })
+            self._fallback.update_tool_pose_criteria({
+                f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=self.sole_tracking_scale,
+                                                                   device_cfg=self.world.device_cfg)
+                for f in self.world.model.sole_frames
+            })
         planner = self._fallback
         for name, pose in object_poses.items():
             planner.scene_collision_checker.update_obstacle_pose(
@@ -194,7 +208,7 @@ class PredictedSteppedMotion:
         world._kinematics_jac = world._segment_torques = None
         world._site_kinematics.clear()
         self.physical_cfg = physical_cfg
-        self.sole_tracking_scale = 24.0 if held else 8.0
+        self.sole_tracking_scale = sole_tracking_scale(held)
         self._fallback = None
         old = self.attachment_manager.kinematics_params
         self._install_collision_kinematics()
