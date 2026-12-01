@@ -2,6 +2,7 @@
 
 import json
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,6 +19,25 @@ from cutamp.tests.test_t2_hand import BLOCK_GRASPS, hand_spheres_cpu
 CPU = DeviceCfg(device=torch.device("cpu"))
 # t2_scene's world fixtures: pytest finds a fixture by its name in the module.
 _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
+
+#: The first and last frames, float32-exact in the model's 35 joints, of a direct insert the motion stage rejected on
+#: its joint limits in the T2's floor pick (the 2026-11-30 diagnosis: `run_cutamp --robot t2 --env blocks_t1 --seed 0`
+#: on ad4dcdf, t2_floor_probe.pkl's 'limits' record 9, LeftPick(block3, grasp1, left_q1) insert). The right hip roll
+#: is on its upper limit at both ends, the left ankle pitch on its limit at the end.
+FLOOR_INSERT_START = (
+    0.05824710428714752, -0.07447327673435211, 0.5801569819450378, -2.0570414066314697, -0.09931093454360962,
+    0.6974484324455261, 0.7028435468673706, -0.5443024635314941, 1.0427684783935547, -0.10515608638525009,
+    0.32727664709091187, 0.6075491309165955, 0.2001943737268448, 0.20000000298023224, 1.2999999523162842, 0.0, 0.5,
+    0.0, 0.0, 0.0, 0.493055522441864, 0.322013258934021, -0.5173340439796448, 1.8834255933761597, -0.2624014616012573,
+    0.41839587688446045, 0.19490186870098114, -0.5854086875915527, 1.82747483253479, 0.4703662395477295,
+    -0.06413242220878601, 0.12915436923503876, -0.5074636936187744, -0.09559600800275803, -0.15573346614837646)
+FLOOR_INSERT_TARGET = (
+    0.04359382390975952, -0.05196084454655647, 0.5696924924850464, -2.1551778316497803, -0.09934909641742706,
+    0.7922354936599731, 0.8192098140716553, -0.44344595074653625, 1.0180472135543823, -0.10515608638525009,
+    0.2873660922050476, 0.6075491309165955, 0.26564696431159973, 0.20000000298023224, 1.2999999523162842, 0.0, 0.5,
+    0.0, 0.0, 0.0, 0.48945850133895874, 0.322013258934021, -0.5583662986755371, 1.922013521194458, -0.2826511859893799,
+    0.46010762453079224, 0.264072448015213, -0.59690260887146, 1.8867466449737549, 0.4703662395477295,
+    -0.016577258706092834, 0.13110794126987457, -0.46397921442985535, -0.06657664477825165, -0.12375742197036743)
 
 
 def test_t1_is_the_generalised_type_with_its_own_facts():
@@ -234,3 +254,34 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(t2_world, t2_planner):
                                    atol=1e-3, rtol=0)
     finally:
         ms._detach_object(planner, obj, arm)
+
+
+@needs_cuda
+def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkeypatch):
+    # The T2's floor insert above, from rest: a leg joint on its limit at an endpoint. The direct path's leg closure
+    # used to push the right hip roll 0.84 mrad and the left ankle pitch 2.1 mrad past their limits, so the motion
+    # stage's limit check rejected an otherwise clean path. Its path now passes, as the motion stage checks it: the
+    # balance gate (both soles on the stance within its tolerance, then the CoM, the ZMP, torques and speeds), then the
+    # joint limits at the gate's tolerance and the joint rates on the path the gate accepted. The collision checks are
+    # left out: this world's scene is the table's, not the floor's (the diagnosis found the path clear of both in its
+    # own scene).
+    from curobo.types import JointState
+
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.stepping.stance import planar
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    names = list(m.joint_names)
+    lower, upper = w.kinematics.get_joint_limits().position  # the same config as the motion stage's FK (step_preview)
+    start, target = (torch.tensor(q, device=w.device) for q in (FLOOR_INSERT_START, FLOOR_INSERT_TARGET))
+    hip, ankle = names.index("right_hip_roll_joint"), names.index("left_ankle_pitch_joint")
+    assert float(start[hip]) == float(target[hip]) == float(upper[hip])
+    assert float(target[ankle]) in (float(lower[ankle]), float(upper[ankle]))
+    path = ms._direct_supported_path(JointState.from_position(start[None], joint_names=names), target,
+                                     w.kinematics_jac, m, dt)
+    accepted, _, _ = ms._supported_segment_gate(w, path, dt, planar(w.stance_soles))  # or raises
+    monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
+        torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
+    planner = SimpleNamespace(kinematics=w.kinematics)
+    ms._check_supported_path_geometry(planner, w, None, accepted, dt)  # or raises
+    ms._check_path_rates(planner, accepted)  # or raises

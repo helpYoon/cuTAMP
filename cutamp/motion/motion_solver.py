@@ -358,8 +358,9 @@ def _select_idle_arm_route(path, names, dt, collides):
 def _direct_supported_path(start, target, kin, model, dt):
     """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints alone
     are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg closure, not
-    the planner's IK projection: the trunk and both hands stay on the curve. ``kin`` is a kinematics that also gives
-    Jacobians (``world.kinematics_jac``)."""
+    the planner's IK projection: the trunk and both hands stay on the curve. The steps keep the legs inside ``kin``'s
+    joint limits, so a leg joint on its limit at an endpoint stays on it rather than being pushed past. ``kin`` is a
+    kinematics that also gives Jacobians (``world.kinematics_jac``), with the planner's joint limits."""
     from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 
     q0 = start.position.reshape(-1)
@@ -388,6 +389,7 @@ def _direct_supported_path(start, target, kin, model, dt):
     # Each six-joint leg can correct its sole without affecting the wrist or the other arm.
     legs = list(range(len(model.joint_names))[model.legs])
     cols = torch.tensor(legs, device=q.device)
+    lower, upper = kin.get_joint_limits().position[:, cols].to(q)
     identity = torch.eye(len(legs), dtype=torch.float64, device=q.device)
     every = torch.ones_like(q)
     curve = q.clone()
@@ -397,7 +399,11 @@ def _direct_supported_path(start, target, kin, model, dt):
             break
         J = jac[:, :, cols].double()
         delta = torch.linalg.solve(J.mT @ J + 0.00005 * identity, J.mT @ residual.double().unsqueeze(-1)).squeeze(-1)
-        curve[:, cols] += delta.clamp(-0.18, 0.18).to(curve)
+        # Each step is projected onto the limits; the next one re-linearizes there. Holding a joint on its limit out of
+        # the solve instead lets the leg's other joints take up the whole sole error, but near a straight knee they
+        # do it fast: on the T2's floor inserts that broke the acceleration or jerk limit on 10 of the 11 that keep
+        # them without the limits (2026-12-01).
+        curve[:, cols] = (curve[:, cols] + delta.clamp(-0.18, 0.18).to(curve)).clamp(lower, upper)
     # Taper the correction at each boundary so the polynomial's measured incoming velocity is preserved.
     taper = (t / 0.08).clamp(max=1) * ((1 - t) / 0.08).clamp(max=1)
     taper = taper.square() * (3 - 2 * taper)
