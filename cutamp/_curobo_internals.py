@@ -51,14 +51,18 @@ _PINNED_SOURCES = {
     # the solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
     # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as link-local
     # (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and compiles to a
-    # cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executor reset, the optimizer's carried
-    # iteration state and the planner's seed reset (reset_planner).
+    # cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executors an optimizer makes (none when
+    # eager), the executor reset, the optimizer's carried iteration state and the planner's and its RRT's seed resets
+    # (reset_planner).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
     "curobo._src.optim.components.gradient_opt_core:GradientOptCore.reset_cuda_graph": "40d20cdb0418",
     "curobo._src.optim.components.gradient_opt_core:GradientOptCore._optimize_impl": "1634e63a7e35",
     "curobo._src.motion.motion_planner:MotionPlanner.reset_seed": "f32bf99454e3",
+    "curobo._src.optim.components.gradient_opt_core:GradientOptCore.finish_init": "fc3f9cfeb449",
+    "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner.reset_seed": "bdde359ca6c5",
+    "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner.reset_buffer": "9725f68ee367",
     "curobo._src.transition.robot_state_transition:RobotStateTransition.compute_augmented_state": "b850477475b9",
     "curobo._src.transition.robot_state_transition:RobotStateTransition._create_dynamics": "35ecd3d908e1",
     "curobo._src.util.warp:get_warp_device_stream": "ba0736c58155",
@@ -132,7 +136,9 @@ def reset_planner(planner) -> None:
     for optimizer in planner.trajopt_solver.optimizer.optimizers:
         core = optimizer._core
         core._continuation_state = core._iteration_state = None
-        core._executors["_opt_iters"].reset()
+        executor = core._executors.get("_opt_iters")  # none on an eager optimizer (GradientOptCore.finish_init)
+        if executor is not None:
+            executor.reset()
 
 
 def set_external_wrench_fn(transition, fn: Callable) -> None:
@@ -303,7 +309,12 @@ def _keep_tuned_kernels() -> None:
     with more than one candidate, so cuRobo's single-candidate kernels were tuned again in every process: 11 on the
     T2's first motion-stage solve, 2.3 s. With static launching off, inductor loads each kernel from its source,
     where the saved config is read (``check_autotune_cache``). Tuning times its candidates, so its pick can change
-    from process to process (3 of those 11 kernels did between two runs); a process now keeps the last pick."""
+    from process to process (3 of those 11 kernels did between two runs); a process now keeps the last pick.
+
+    The price: a kernel launched outside a captured CUDA graph goes through Triton's launcher, not the static one.
+    On the T2 (blocks at 0.75 m, seed 0, 2026-12-01) the two kernel launches of trajopt's eager rollout took 24.1 us
+    per warm call against 22.9 us with static launching (300 calls), and the run's 248 uncaptured launches after each
+    kernel's first took 3.7 ms against 3.4 ms; the first calls, where tuning happens, took 2.08 s against 3.02 s."""
     import torch._inductor.config
 
     torch._inductor.config.use_static_cuda_launcher = False

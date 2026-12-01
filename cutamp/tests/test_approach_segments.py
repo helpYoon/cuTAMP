@@ -318,6 +318,31 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(real_world,
 
 
 @needs_cuda
+def test_a_fallback_that_failed_inside_curobo_is_built_again(real_world, real_plan, monkeypatch):
+    # A try that dies inside cuRobo's plan_cspace (a capture error, an out-of-memory warm-up, a launch error) may leave
+    # its graphs and buffers half made, so the next try builds a fresh planner. cuTAMP's own rejections, raised after
+    # plan_cspace returns (here the balance gate's), keep the shared one.
+    from cutamp.motion import motion_solver as ms
+
+    obj, _, start, goals = _reach_goals(real_world, real_plan)
+    planners = {}
+    used = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    with pytest.raises(RuntimeError, match="the gate rejects"):
+        _plans(used, obj, start, goals[:1])
+        raise ms._gate_error("zmp", "the gate rejects the first try")
+    assert _preview(real_world, planners).fallback_planner(_scene(real_world), {}) is used
+
+    def launch_error(*args, **kwargs):
+        raise RuntimeError("CUDA error: unspecified launch failure")
+
+    monkeypatch.setattr(used.trajopt_solver, "solve_cspace", launch_error)
+    with pytest.raises(RuntimeError, match="launch failure"):
+        _plans(used, obj, start, goals[:1])
+    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    assert again is not used and planners["start"] is again
+
+
+@needs_cuda
 def test_a_failed_try_leaves_nothing_in_the_reused_fallback(real_world, real_plan):
     # The first try holds a block, moves another, puts the balance cost on another stance, plans inside a line motion
     # with an obstacle out of the scene, and fails there. The next try's plans equal a fresh planner's.

@@ -30,6 +30,24 @@ from cutamp.stepping.stance import planar, stance_joint_limits
 from cutamp.utils.common import get_world_cfg
 
 
+def _drop_on_curobo_error(planner, planners):
+    """Make an error out of ``planner.plan_cspace``, raised inside cuRobo (a capture error, an out-of-memory warm-up, a
+    launch error), drop ``planner`` from the run's fallback cache ``planners``: the failure may have left its graphs
+    and buffers half made, so the next try builds a fresh one. cuTAMP's own rejections (the balance gate's, a plan
+    cuRobo calls failed, a line check) are raised after ``plan_cspace`` returns and keep it."""
+    plan_cspace = planner.plan_cspace
+
+    def dropping(*args, **kwargs):
+        try:
+            return plan_cspace(*args, **kwargs)
+        except Exception:
+            if planners.get("start") is planner:
+                del planners["start"]
+            raise
+
+    planner.plan_cspace = dropping
+
+
 def set_stance_base_limits(cfg, soles, model=None):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
     intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes; None: the T1's), into the
@@ -172,13 +190,15 @@ class PredictedSteppedMotion:
         holding the soles at ``sole_tracking_scale`` on every stance, the first included. On the stance the plan
         starts on (no ``physical_cfg``) the planner is the run's (``planners``): built by the first try that needs it,
         and reset by each later one (``reset_planner``, the balance cost back on this stance), so it plans what a
-        fresh one would. A stance a step reaches gets its own."""
+        fresh one would; a try that dies inside its ``plan_cspace`` drops it (:func:`_drop_on_curobo_error`). A stance
+        a step reaches gets its own."""
         if self._fallback is None:
             shared = self.planners.get("start") if self.physical_cfg is None else None
             if shared is None:
                 shared = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
                 if self.physical_cfg is None:
                     self.planners["start"] = shared
+                    _drop_on_curobo_error(shared, self.planners)
             else:
                 reset_planner(shared)
                 shared.set_support_stance(self.stance)

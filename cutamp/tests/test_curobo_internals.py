@@ -126,3 +126,22 @@ def test_a_second_process_reuses_curobos_tuned_kernels(tmp_path):
     tunings = [int(subprocess.run([sys.executable, "-B", "-c", _TUNED_KERNEL], env=env, capture_output=True, text=True,
                                   check=True).stdout.split()[-1]) for _ in range(2)]
     assert tunings[0] > 0 and tunings[1] == 0, tunings
+
+
+def test_reset_planner_skips_an_optimizer_with_no_captured_iterations():
+    """An eager optimizer (no CUDA graphs) has no ``_opt_iters`` executor: reset_planner still resets the seeds and
+    drops the carried iteration state, and resets the executor where one exists."""
+    from types import SimpleNamespace
+
+    import cutamp._curobo_internals as ci
+
+    calls = []
+    graph = SimpleNamespace(reset=lambda: calls.append("graph"))
+    cores = [SimpleNamespace(_executors={}, _continuation_state=1, _iteration_state=2),
+             SimpleNamespace(_executors={"_opt_iters": graph}, _continuation_state=1, _iteration_state=2)]
+    optimizers = [SimpleNamespace(_core=core) for core in cores]
+    planner = SimpleNamespace(reset_seed=lambda: calls.append("seed"),
+                              trajopt_solver=SimpleNamespace(optimizer=SimpleNamespace(optimizers=optimizers)))
+    ci.reset_planner(planner)
+    assert calls == ["seed", "graph"]
+    assert all(core._continuation_state is None and core._iteration_state is None for core in cores)

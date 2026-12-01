@@ -143,7 +143,7 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
         update_obstacle_pose=lambda name, w_obj_pose: positions.update({name: w_obj_pose.position.clone()}),
     )
     full = SimpleNamespace(scene_collision_checker=scene, attachment_manager=manager(target),
-                           update_tool_pose_criteria=criteria.append)
+                           update_tool_pose_criteria=criteria.append, plan_cspace=lambda *args, **kwargs: None)
     built = []
 
     def build(world, *, initial_soles, robot_cfg):
