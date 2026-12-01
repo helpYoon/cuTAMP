@@ -324,7 +324,8 @@ a person would take. The **human posture cost** of a posture is the sum over
 joints of `weight * (joint - standing joint)^2`, the joints' moves from the
 robot's standing posture on its own stance (`posture_cost.py`: the standing
 posture is home carried to the stance's centre and heading). It has three
-users, and nothing else reads it:
+users in the planner, and outside it only the fit script reads it
+(`cutamp/scripts/fit_posture_weights.py`, which measures and fits it, below):
 
 - **The IK's last level** pulls every free joint toward the standing posture,
   by its weight, below the balance, the pose, the side lean and the centring
@@ -363,14 +364,17 @@ set (`docs/research_notes/human-reach-bones-seed/report.md`): people reach with
 the arm alone to about 0.9 arm lengths; then the chest turns 16 to 26 degrees
 while the bend is 3 to 8; the bend takes over past 1.2 arm lengths.
 
-**The T2's fit** reproduces that curve (misfit 8.3). **The T1's fit is a poor
-local answer** (misfit 29.1): its chest turns 1.5 to 2.3 times as far as people's
+**The T2's fit** follows that curve (misfit 8.3), though its bend runs 12.5 to
+13.3 degrees over people's at 1.24 to 1.35 arm lengths. **The T1's fit is a poor
+local answer** (misfit 29.1): its chest turns 1.4 to 2.3 times as far as people's
 from 0.85 arm lengths and it leans back 11.7 degrees at short reaches. A search
 started from the T2's weights fits better (11.0), but its weights fail the
 planner's own balance check on every starting posture tested, so they are not
-used. Against before the cost, the T1 ends a tilted start 4.0 degrees more tilted
-and its picks still turn the trunk 30 to 41 degrees. Its fit is to be redesigned;
-do not read the T1's postures as improved by the cost.
+used. Against before the cost, the T1 ends a tilted start 4.0 degrees more tilted,
+and in one run of the blocks scene its picks turn the trunk 40.6 and 30.1 degrees
+where they turned 9.9 and 11.6 (its places 38.0 and 38.6 where they turned 61.6
+and 65.4). Its fit is to be redesigned; do not read the T1's postures as improved
+by the cost.
 
 **Sources.** The design rests on: Zhang, Kuo and Chaffin 1998 (J Biomech
 31:1035) and Zhang and Chaffin 2000 (Ergonomics 43:1314), weighted least squares

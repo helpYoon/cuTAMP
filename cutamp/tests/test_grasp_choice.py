@@ -181,9 +181,35 @@ def test_the_cost_key_holds_the_tolerances():
     # ``reached`` is judged by the tolerances, so costs made under one pair of them are not served under another.
     from cutamp.sampling.grasp_choice import cost_key
 
-    tol = _tol()
-    assert cost_key("obj", "left", SOLES, tol) != cost_key("obj", "left", SOLES, tol._replace(pos=tol.pos / 2))
-    assert cost_key("obj", "left", SOLES, tol) != cost_key("obj", "left", SOLES, tol._replace(rot=tol.rot / 2))
+    tol, w = _tol(), (1.0, 2.0)
+    assert cost_key("obj", "left", SOLES, tol, w) != cost_key("obj", "left", SOLES, tol._replace(pos=tol.pos / 2), w)
+    assert cost_key("obj", "left", SOLES, tol, w) != cost_key("obj", "left", SOLES, tol._replace(rot=tol.rot / 2), w)
+
+
+def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(monkeypatch):
+    # A shallow copy of a world shares its cost cache (as fit_posture_weights.with_model's copies do); on a model of
+    # other posture weights its standing pick is costed again, not served the first model's costs. The same model is
+    # served from the cache.
+    from cutamp.sampling import grasp_choice
+
+    solved = []
+
+    def stand_in(world, obj_pose, arm, grasps, q0, stance, tol):
+        solved.append(world.model.posture_weights)
+        return _costs([float(len(solved))], [True])
+
+    monkeypatch.setattr(grasp_choice, "cost_grasps", stand_in)
+    soles = torch.eye(4).repeat(2, 1, 1)
+    soles[:, 1, 3] = torch.tensor([0.1, -0.1])
+    world = SimpleNamespace(_grasp_costs={}, stance_soles=soles, q_init=torch.zeros(3),
+                            get_object_pose=lambda obj: torch.eye(4), model=SimpleNamespace(posture_weights=(1.0, 2.0)))
+    grasps, tol = torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), _tol()
+    first = grasp_choice.standing_costs(world, "obj", "left", grasps, tol)
+    other = copy.copy(world)
+    other.model = SimpleNamespace(posture_weights=(1.0, 3.0))
+    again = grasp_choice.standing_costs(other, "obj", "left", grasps, tol)
+    assert solved == [(1.0, 2.0), (1.0, 3.0)] and first.cost.tolist() == [1.0] and again.cost.tolist() == [2.0]
+    assert grasp_choice.standing_costs(world, "obj", "left", grasps, tol) is first
 
 
 _HELD = {"block:left": {"reached": 3, "dealt": 1}}

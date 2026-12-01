@@ -8,7 +8,9 @@ within the planner's tolerances, and whose cost is at most the robot's cut (``Ro
 farthest natural human reach), are dealt to the candidates in the order of their cost (:func:`deal`). Some grasps point
 the hand where the arm cannot reach facing forward: the T2 picked a block in front of it with its trunk turned 84
 degrees, and choosing grasps this way kept every posture's trunk turn under 15 degrees on three seeds (the what-if,
-docs/superpowers/specs/assets/2026-11-29-t2-planner-wiring/tune/weighted_ik_whatif.py, ``GRASPS=human``).
+docs/superpowers/specs/assets/2026-11-29-t2-planner-wiring/tune/weighted_ik_whatif.py, ``GRASPS=human``). The built
+planner, one run per seed (2026-11-30), keeps the T2's picks within 1.1 degrees, but its places turn up to 23.2 degrees
+(seed 0's right-hand place, as at 61bf3d5; seeds 1 and 2 at most 7.8 and 12.0).
 
 Only a pick made from the standing stance is costed, once per world (:func:`choose_grasps`); every other pick keeps
 the score order. :func:`standing_picks` says which picks are costed and why the others are not.
@@ -123,11 +125,13 @@ def standing_picks(groups) -> list[int]:
     return picks
 
 
-def cost_key(obj, arm, stance, tol) -> tuple:
+def cost_key(obj, arm, stance, tol, weights) -> tuple:
     """The key in ``world._grasp_costs`` of ``arm``'s grasps of ``obj`` on ``stance`` ``[2, 3]``: the object's name,
-    the arm, the stance's bytes and the tolerances ``reached`` is judged by (``tol.pos``, ``tol.rot``). The object's
-    name stands for its world pose, which is fixed per world, as the grasps are (``TAMPWorld.grasp_candidates``)."""
-    return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot
+    the arm, the stance's bytes, the tolerances ``reached`` is judged by (``tol.pos``, ``tol.rot``) and the model's
+    posture ``weights`` (``RobotModel.posture_weights``), which the IK and the cost read: a shallow copy of a world on
+    another model shares the cache, and is not served the first model's costs. The object's name stands for its world
+    pose, which is fixed per world, as the grasps are (``TAMPWorld.grasp_candidates``)."""
+    return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot, tuple(weights)
 
 
 def standing_costs(world, obj, arm, grasps, tol) -> GraspCosts:
@@ -136,7 +140,7 @@ def standing_costs(world, obj, arm, grasps, tol) -> GraspCosts:
     object's name stands for its pose, which is fixed per world, and ``grasps`` are its usable grasps for that arm,
     also fixed per world (``TAMPWorld.grasp_candidates``)."""
     stance = planar(world.stance_soles)
-    key = cost_key(obj, arm, stance, tol)
+    key = cost_key(obj, arm, stance, tol, world.model.posture_weights)
     if key not in world._grasp_costs:
         world._grasp_costs[key] = cost_grasps(world, world.get_object_pose(obj), arm, grasps, world.q_init, stance,
                                               tol)
