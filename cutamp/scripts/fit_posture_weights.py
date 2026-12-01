@@ -278,15 +278,32 @@ def tables(world, model: RobotModel, weight_sets) -> list:
 REACHED_M, REACHED_RAD = 0.005, 0.05
 
 
+#: The scene the joint-data fit settles people's reaches in: blocks_t1 as it is, its blocks on the floor, no table
+#: (``reach_world(model, 0.0)``), as its what-if did.
+GROUND_SCENE = "blocks_t1"
+
+
+def _scene(env) -> tuple:
+    """``env``'s name and its objects' kinds, names and poses, to tell one scene from another."""
+    return env.name, sorted((type(o).__name__, o.name, tuple(o.pose)) for o in [*env.statics, *env.movables])
+
+
 def settle_reaches(world, model: RobotModel, weight_sets, people: dict) -> tuple:
     """``(q, pos, rot)``, ``[sets * M, ...]``: for each of ``weight_sets`` (each ``{group: weight}``, as :func:`tables`
     takes) and each of the M reaches of ``people`` (:func:`reach_postures`), the posture the IK settles for the
     person's full hand pose from home on the home stance, as the planner settles a grasp, all in ONE batched solve; and
-    the hand's position (m) and rotation (rad) misses. ``world`` is the ground scene (:func:`reach_world` at 0)."""
+    the hand's position (m) and rotation (rad) misses. ``world`` must be the ground scene (:data:`GROUND_SCENE`,
+    :func:`reach_world` at 0); any other is a ``ValueError``, before any solve."""
     from cutamp.optimization.ik.projection import settled_posture
     from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.problem.utils import load_env, resolve_env_path
     from cutamp.stepping.stance import planar
     from cutamp.utils.common import curobo_pose_error
+
+    if _scene(world.env) != _scene(load_env(resolve_env_path(GROUND_SCENE))):
+        raise ValueError(f"people's reaches are settled in the ground scene ({GROUND_SCENE} as it is, "
+                         f"reach_world(model, 0.0)), not in {world.env.name} with "
+                         f"{', '.join(o.name for o in world.env.statics)}")
 
     groups = json.loads(posture_file(model).read_text())["groups"]
     qh = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float32, device=world.device)
@@ -298,20 +315,32 @@ def settle_reaches(world, model: RobotModel, weight_sets, people: dict) -> tuple
     return (q, *curobo_pose_error(hand_poses(world, q, ARM), target))
 
 
+def compared_joints(model: RobotModel) -> list:
+    """The joints the joint-data misfit compares (indices in the model's order): every one but the arms', on the T2
+    the base's six, the waist's three and the legs' twelve. The arms are not compared: the retargeter's arm and the
+    IK's may differ by the arm's redundancy."""
+    joints = range(len(model.joint_names))
+    arms = set(joints[model.left_arm]) | set(joints[model.right_arm])
+    return [i for i in joints if i not in arms]
+
+
 def joint_misfits(q, pos, people: dict, model: RobotModel) -> np.ndarray:
     """``[sets]``: each weight set's misfit to ``people``'s postures (:func:`settle_reaches`' ``q`` and hand miss
-    ``pos``): over every joint but the arms' (the base's six, the waist's, the legs'), each one's difference from the
-    person's (the base yaw wrapped) over its standard deviation across the M people, squared and summed, plus (hand
-    miss / 1 cm) squared; the mean over the reaches. The arms are not compared: the retargeter's arm and the IK's may
-    differ by the arm's redundancy. A set with a non-finite posture scores infinity."""
+    ``pos``): over :func:`compared_joints`, each one's difference from the person's (the base yaw wrapped) over its
+    standard deviation across the M people, squared and summed, plus (hand miss / 1 cm) squared; the mean over the
+    reaches. A set with a non-finite posture scores infinity. A coordinate people never move (no spread) is a
+    ``ValueError`` naming it."""
     from cutamp.optimization.objective.posture_cost import posture_offset
 
     qh = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64, device=q.device)
-    joints = range(len(model.joint_names))
-    cols = [i for i in joints if i not in set(joints[model.left_arm]) | set(joints[model.right_arm])]
-    m = len(qh)
+    cols = compared_joints(model)
+    m, spread = len(qh), qh[:, cols].std(0)
+    still = [model.joint_names[c] for c, s in zip(cols, spread.tolist()) if not s > 0]
+    if still:
+        raise ValueError(f"people's postures do not vary in {', '.join(still)} over their {m} reaches: the joint-data "
+                         "misfit divides each coordinate's difference by its spread")
     d = posture_offset(q, qh.repeat(len(q) // m, 1), model)[:, cols]
-    per = ((d / qh[:, cols].std(0)) ** 2).sum(-1) + (pos.double() / MISS_SCALE) ** 2
+    per = ((d / spread) ** 2).sum(-1) + (pos.double() / MISS_SCALE) ** 2
     values = per.view(-1, m).mean(1)
     finite = torch.isfinite(q).all(-1).view(-1, m).all(1) & torch.isfinite(values)
     return torch.where(finite, values, torch.inf).cpu().numpy()
@@ -409,7 +438,7 @@ def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = P
     solve, until the population is within 0.05 in log-weight or ``max_evals`` sets are spent (by default
     :data:`MAX_EVALS`, or :data:`JOINT_MAX_EVALS` for the joint-data fit). The start, the step and the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not derived). For a robot with people's
     postures at their reaches (:func:`reach_postures`, the T2), the misfit to them (:func:`settle_reaches`,
-    :func:`joint_misfits`; ``world`` the ground scene), and the search also ends when its generations' best misfits
+    :func:`joint_misfits`; ``world`` must be the ground scene, which ``settle_reaches`` checks), and the search also ends when its generations' best misfits
     over the last ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own
     0.05 again, a choice); for one without (the T1), the nine-bin misfit (:func:`tables`, :func:`loss`; ``world``
     :func:`reach_world`), as before."""

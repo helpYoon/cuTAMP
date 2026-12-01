@@ -2,8 +2,10 @@
 loss, its hand targets, the T2's arm length, each robot's table at its stored weights, and each model's cut, read from
 the fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
 
+import copy
 import gc
 import json
+import math
 import shutil
 from collections import Counter
 
@@ -18,6 +20,8 @@ from cutamp.scripts.fit_posture_weights import (
     arm_length,
     band_table,
     cma_es,
+    compared_joints,
+    fit,
     joint_misfits,
     loss,
     planner_urdf,
@@ -121,7 +125,11 @@ def test_t2_stored_weights_reproduce_the_records_joint_data_misfit_and_bands():
     groups = json.loads(posture_file(m).read_text())["groups"]
     people = reach_postures(m)
     q, pos, rot = settled_reaches(m, [{g: spec["weight"] for g, spec in groups.items()}])
-    assert joint_misfits(q, pos, people, m)[0] == pytest.approx(stored["posture_misfit"], rel=1e-3)
+    misfit = joint_misfits(q, pos, people, m)[0]
+    assert misfit == pytest.approx(stored["posture_misfit"], rel=1e-3)
+    arms = q.clone()
+    arms[:, [i for i in range(len(m.joint_names)) if i not in compared_joints(m)]] += 0.5
+    assert joint_misfits(arms, pos, people, m)[0] == misfit  # a solved posture's arms are not compared
     bands = band_table(m, people, q, pos, rot)
     assert len(bands) == len(stored["bands"]) == 6
     for band, was in zip(bands, stored["bands"]):
@@ -144,6 +152,62 @@ def test_one_batched_solve_gives_each_weight_set_its_own_joint_data_misfit():
     alone = [joint_misfits(*settled_reaches(m, [w])[:2], people, m)[0] for w in sets]
     assert len(both) == 2 and abs(alone[0] - alone[1]) > 1.0  # the two sets do settle differently
     np.testing.assert_allclose(both, alone, rtol=1e-3)
+
+
+LEGS = [f"{side}_{joint}_joint" for side in ("left", "right")
+        for joint in ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")]
+
+
+def test_the_joint_data_misfit_compares_the_base_waist_and_legs_only():
+    # Exactly the T2's 21 coordinates: the base's 6, the waist's 3, the legs' 12. Moving the arms changes nothing,
+    # and neither does a whole turn of the base's yaw. On people's postures each moved 0.1 rad (or m) off.
+    m = load_model("t2")
+    people = reach_postures(m)
+    names = list(m.joint_names)
+    compared = [names[i] for i in compared_joints(m)]
+    assert len(compared) == 21 and sorted(compared) == sorted(
+        [f"base_j_{a}" for a in ("x", "y", "z", "pitch", "roll", "yaw")]
+        + ["waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"] + LEGS)
+    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64) + 0.1
+    pos = torch.full((len(q),), 0.002, dtype=torch.float64)
+    misfit = joint_misfits(q, pos, people, m)[0]
+    assert misfit > 1.0
+    arms = q.clone()
+    arms[:, [i for i, n in enumerate(names) if n not in compared]] += 0.5
+    assert joint_misfits(arms, pos, people, m)[0] == misfit
+    turned = q.clone()
+    turned[:, names.index("base_j_yaw")] += 2 * math.pi
+    assert joint_misfits(turned, pos, people, m)[0] == pytest.approx(misfit, rel=1e-9)
+
+
+def test_a_coordinate_people_never_move_is_refused_by_name():
+    # The misfit divides each coordinate's difference by its spread across people; one that never moves would make
+    # every score infinite or NaN, so it is an error that names the coordinate.
+    m = load_model("t2")
+    people = copy.deepcopy(reach_postures(m))
+    i = m.joint_names.index("waist_roll_joint")
+    for r in people["reaches"]:
+        r["q"][i] = 0.05
+    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64)
+    with pytest.raises(ValueError, match="waist_roll_joint"):
+        joint_misfits(q, torch.zeros(len(q), dtype=torch.float64), people, m)
+
+
+def test_the_joint_data_solve_refuses_any_scene_but_the_ground():
+    # settle_reaches (which fit and main call) settles people's reaches in the ground scene only: the nine-bin
+    # table's world, blocks_t1 with its table at 0.2 m, is refused before any solve. A stand-in world holding only
+    # its scene: the check reads nothing else.
+    from types import SimpleNamespace
+
+    from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
+
+    m = load_model("t2")
+    groups = json.loads(posture_file(m).read_text())["groups"]
+    table = SimpleNamespace(env=raise_surface_height(load_env(resolve_env_path("blocks_t1")), 0.2))
+    with pytest.raises(ValueError, match="ground scene"):
+        settle_reaches(table, m, [{g: 1.0 for g in groups}], reach_postures(m))
+    with pytest.raises(ValueError, match="ground scene"):
+        fit(table, m)
 
 
 def test_a_non_finite_posture_scores_infinity():

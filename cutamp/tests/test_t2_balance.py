@@ -296,3 +296,48 @@ def test_a_replaced_models_weights_are_used(t2_world):
     turned = [abs(p[0, yaw].item() - m.home[yaw]) for p in (first, second)]
     print(f"base yaw turned {turned[0]:.4f} rad, with the turn 100 times dearer {turned[1]:.4f} rad")
     assert turned[1] < turned[0]
+
+
+@needs_cuda
+@needs_graspgenx
+def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
+    # A NaN joint gives a NaN hip height, which balance.functional_limits reads as upright, its widest region (the
+    # guard against a device-side assert). The row must still fail, and nothing may raise. The plan's starting
+    # particles on the T2 (zero_step_plan) have a row that passes the planner's own check (final_rows: the constraint
+    # checker on the plan's costs); with a NaN knee at its first pick or place it is no longer among the valid rows,
+    # and its balance constraint (FunctionalStability) flags that posture. The motion's balance gate rejects a path
+    # with a NaN frame by its own error (the soles' check, its first), not by a crash.
+    from curobo.types import JointState
+
+    from cutamp.domain.constraints import FunctionalStability
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.loop.plan_result import final_rows
+    from cutamp.optimization.objective.judging import CostReducer
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.scripts.utils import default_constraint_to_mult
+    from cutamp.stepping.stance import planar
+    from cutamp.tests.conftest import clone_particles, default_checker, zero_step_plan
+
+    w, names = t2_world, list(t2_world.model.joint_names)
+    plan = zero_step_plan(w, enable_visualizer=False)
+    reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
+    valid = [row.index for row in final_rows(plan, clone_particles(plan.particles), reducer, checker).rows]
+    assert valid, "no starting row passes: the test needs one to spoil"
+    row, key = valid[0], next(k for k in plan.gap_of if plan._holds_hand(k))
+    spoiled = clone_particles(plan.particles)
+    with torch.no_grad():
+        spoiled[key][row, names.index("left_knee_pitch_joint")] = math.nan
+    after = [r.index for r in final_rows(plan, spoiled, reducer, checker).rows]
+    assert after == [i for i in valid if i != row]
+    with torch.no_grad():
+        masks = checker.get_full_mask(plan(plan.rollout(spoiled), spoiled))
+    assert not bool(masks[FunctionalStability.type][key][row])
+
+    home = torch.tensor(t2_world.model.home, device=w.device)
+    frames = home.repeat(5, 1)
+    frames[2, names.index("left_knee_pitch_joint")] = math.nan
+    path = JointState(position=frames, velocity=torch.zeros_like(frames), acceleration=torch.zeros_like(frames),
+                      joint_names=names)
+    with pytest.raises(RuntimeError) as rejected:
+        ms._supported_segment_gate(w, path, MOTION_INTERPOLATION_DT, planar(w.stance_soles))
+    assert rejected.value.check == "soles"
