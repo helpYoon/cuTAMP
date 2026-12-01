@@ -217,6 +217,7 @@ print("no T1 file")
 
 @needs_cuda
 @needs_graspgenx
+@pytest.mark.slow
 def test_a_t2_run_opens_no_t1_file(tmp_path):
     gc.collect()
     torch.cuda.empty_cache()  # the child plans on the same card: hand it what this process holds cached
@@ -308,6 +309,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 
 @needs_cuda
 @needs_graspgenx
+@pytest.mark.slow
 def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks_t1
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no

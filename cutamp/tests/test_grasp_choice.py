@@ -331,6 +331,7 @@ def _left_pick_t1():
 
 @needs_cuda
 @needs_graspgenx
+@pytest.mark.slow
 def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkeypatch):
     # test_standing_route's T1 pick through the planner: the T1 marked unable to step (as t2_scene.no_step_world marks
     # it), so its search offers plans without steps only, and of those the first only (first_schedules, as the

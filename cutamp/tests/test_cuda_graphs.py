@@ -205,6 +205,7 @@ class _ProfilingTimer(TorchTimer):
 
 
 @needs_cuda
+@pytest.mark.slow
 def test_loop_sync_audit(real_world):
     # Each profiled step without a refresh has the loop's 3 device syncs, the profiler's own and packed.tolist()'s
     # copy and stream sync. A G step is 1 graph launch plus the eager Adam step and the plan's own step, so it launches

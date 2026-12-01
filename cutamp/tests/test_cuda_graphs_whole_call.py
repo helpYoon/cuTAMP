@@ -9,6 +9,7 @@ import random
 import sys
 
 import numpy as np
+import pytest
 import torch
 
 from cutamp.tests.conftest import assert_bitwise, bitwise_diffs, clone_particles, make_optimizer, needs_cuda
@@ -40,6 +41,7 @@ def _install_recorder(monkeypatch) -> dict:
 
 
 @needs_cuda
+@pytest.mark.slow
 def test_graph_calls_give_the_eager_result(real_world, monkeypatch):
     from cutamp.utils.timer import TorchTimer
     from cutamp.utils.visualizer import Visualizer

@@ -215,6 +215,7 @@ def _worst(a, b):
 
 @needs_cuda
 @needs_graspgenx
+@pytest.mark.slow
 def test_no_step_candidates_equal_todays(real_world):
     """Proven on the T1, where the answer is known: a T1 model marked as unable to step (``no_step_world``, a test
     helper) plans blocks_t1's standing plan with no stepping model and no adapter, and its candidates and rows are

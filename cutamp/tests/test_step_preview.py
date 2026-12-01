@@ -22,6 +22,7 @@ def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
 
 
 @needs_cuda
+@pytest.mark.slow
 def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landings(tmp_path, monkeypatch):
     """A fixed grasp and foot order isolate motion compilation. The Adam loop optimizes the foot commands, postures
     and placement on this GPU."""

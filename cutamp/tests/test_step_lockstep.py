@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from typing import Dict, List, Tuple
 from unittest import mock
 
+import pytest
 import torch
 
 from cutamp.tests.conftest import (
@@ -149,6 +150,7 @@ def _install_lockstep(monkeypatch, world) -> List[tuple]:
 
 
 @needs_cuda
+@pytest.mark.slow
 def test_step_lockstep_vs_head(real_world, monkeypatch):
     # Dedicated never-reset sites vs HEAD's one shared instance, on a plan without steps; the sites' buffers never
     # move once built.

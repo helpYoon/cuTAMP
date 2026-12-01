@@ -35,6 +35,7 @@ def paired_case(label, output):
 
 
 @needs_cuda
+@pytest.mark.slow
 def test_shared_grasp_and_achieved_stance_at_pick_and_place(tmp_path):
     for label in ("near", "far"):
         result = paired_case(label, tmp_path)

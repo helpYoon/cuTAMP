@@ -789,6 +789,7 @@ def test_right_is_the_left_mirrored_and_the_count_is_recorded():
 
 
 @needs_meshes
+@pytest.mark.slow
 def test_coverage_is_no_worse_than_the_approved_layout():
     tools = _tools_module()
     recorded = yaml.safe_load((T2 / "coverage.yml").read_text())
@@ -879,6 +880,7 @@ def test_home_pose_is_boosters_file():
     assert _sha1(DEPLOY) == source["sha1"] and source["path"] == "booster_deploy/robots/t2.py"
 
 
+@pytest.mark.slow
 def test_base_limits_are_the_legs_reach():
     """The six base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach over the
     soft limits, never a bound of their own: x, y and z 1 cm past the overlap of the two legs' reach, pitch and yaw
