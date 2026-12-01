@@ -323,6 +323,10 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     `held` maps an arm to (object name, world-tool-frame-relative object pose).
     Check the carried rigid object's geometry against the scene, every other movable
     and the robot outside its holding hand. The model contains no payload dynamics.
+
+    Balance: a preparatory HOLD keeps its mass centre inside the functional stability region of the stance it starts
+    on, each tick at its own hip height. A step's swing is not checked for balance (the stepping model's own phase
+    checks, ``deadline_ok``, ``support_ok`` and ``hold_ok``, decide it).
     """
     from curobo.types import JointState
 
@@ -457,12 +461,15 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
         if step.side == "HOLD":
             ok &= step.tracking_ok
             ok &= (step.sole_height.abs() <= 0.005).all((1, 2)) & (step.sole_tilt <= 0.05).all((1, 2))
-            # Remain in double support during the preparatory HOLD.
-            from cutamp.optimization.objective.balance import margin_from_support_planes, support_region_planes
+            # The preparatory HOLD keeps its mass centre in its stance's functional stability region, each tick at its
+            # own hip height.
+            from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
+            from cutamp.robots.model import hip_height_percent
 
             com = torch.cat(moments).reshape(B, T, 2)
-            support = support_region_planes(step.sole_trace[:, 0], world.model.sole_box, False)
-            ok &= (margin_from_support_planes(com, support[0][:, None], support[1][:, None]) >= 0).all(1)
+            region = functional_region_planes(step.sole_trace[:, None, 0], world.model.sole_box,
+                                              hip_height_percent(world.model, q))
+            ok &= (margin_from_support_planes(com, *region) >= 0).all(1)
         else:
             p = step.phases
             ok &= p.deadline_ok & p.support_ok & p.hold_ok

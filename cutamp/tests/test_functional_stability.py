@@ -116,26 +116,6 @@ def test_the_region_moves_and_turns_with_the_stance():
         assert _margin(there, moved, 35.0).item() == pytest.approx(_margin(point, hip=35.0).item(), abs=1e-12)
 
 
-def test_the_region_lies_inside_the_arm_motions_limit_for_stepped_stances():
-    """So one region serves: a posture inside it is inside the soles moved in 2 cm with both feet loaded."""
-    from cutamp.optimization.objective.balance import (functional_region_planes, margin_from_support_planes, physical_support_centroid,
-                                         support_region_planes)
-
-    g = torch.Generator().manual_seed(0)
-    n = 400
-    soles = HOME_SOLES.repeat(n, 1, 1)
-    soles[:, 1, 0] += (torch.rand(n, generator=g, dtype=torch.float64) - 0.5) * 0.6      # right foot ahead or behind
-    soles[:, 1, 1] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.25            # and further out
-    soles[:, 1, 2] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.6             # toes out
-    hip = torch.rand(n, generator=g, dtype=torch.float64) * 100
-    centre = physical_support_centroid(soles, SOLE_BOX)
-    points = centre[:, None] + (torch.rand(n, 300, 2, generator=g, dtype=torch.float64) - 0.5) * 0.7
-    inside = margin_from_support_planes(points, *(x[:, None] for x in functional_region_planes(soles, SOLE_BOX, hip))) >= 0
-    gate = margin_from_support_planes(points, *(x[:, None] for x in support_region_planes(soles, SOLE_BOX, False)))
-    assert inside.any(1).all() and inside.sum() > 5000
-    assert (gate[inside] >= 0).all()
-
-
 def test_the_margin_has_finite_slopes_in_the_centre_of_mass_the_stance_and_the_hip_height():
     point = torch.tensor([0.0101 + 0.04, 0.01], dtype=torch.float64, requires_grad=True)
     soles = HOME_SOLES.clone().requires_grad_(True)

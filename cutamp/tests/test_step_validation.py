@@ -143,6 +143,38 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
 
 
 @needs_cuda
+@torch.no_grad()
+def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
+    """A hold's mass centre is checked against its stance's functional stability region at each tick's hip height:
+    the same hold on soles 8.5 cm further ahead leaves its mass centre more than 2 cm inside the soles' outline, but
+    behind the region, and fails."""
+    from dataclasses import replace
+
+    from cutamp.optimization.objective.balance import (
+        _fk_state,
+        functional_region_planes,
+        margin_from_support_planes,
+        physical_support_margin,
+    )
+    from cutamp.robots.model import hip_height_percent
+    from cutamp.stepping.step_validation import validate_step_geometry
+
+    _, adapter, world, context, _, _ = rollout_scene
+    preparation = adapter.initialize(world.q_init[None], context, world=world).preparation
+    hold = preparation.steps[0]
+    ahead = hold.sole_trace.clone()
+    ahead[..., 0] += 0.085
+    q = adapter.planner(hold.trajectory)[0][0]
+    com = _fk_state(world, q).robot_com[..., :2].reshape(-1, 2)
+    stance = ahead[0, 0].expand(len(q), 2, 3)
+    assert float(physical_support_margin(com, stance, world.model.sole_box).min()) > 0.02
+    region = functional_region_planes(stance, world.model.sole_box, hip_height_percent(world.model, q))
+    assert float(margin_from_support_planes(com, *region).min()) < 0
+    moved = replace(preparation, steps=(replace(hold, sole_trace=ahead),))
+    assert not validate_step_geometry(world, adapter, moved)["valid"].any()
+
+
+@needs_cuda
 def test_swing_geometry_clearance(rollout_scene):
     from cutamp.stepping.step_validation import validate_step_geometry
 

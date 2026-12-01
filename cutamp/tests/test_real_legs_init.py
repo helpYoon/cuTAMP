@@ -1,6 +1,6 @@
 """A plan's starting particles on the stance. On the real legs:
 - every pick, place and retract conf of a plan without steps (``real_plan``) stands on the stance, each pick and place
-  with its CoM in the keyframe rectangle;
+  with its CoM held by the balance constraint (the functional stability region);
 - the tests' noisy start (:func:`_noisy_start`) stands on the stance, its base re-solved there (the stance is the
   noise's root);
 - every conf locks only its idle arm out of Adam, and retract confs join the joint-limit and self-collision

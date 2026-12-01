@@ -1,16 +1,14 @@
 """Where the centre of mass may be: the support regions of a stance, and every balance check on them.
 
-Three regions of the two soles where they stand (``soles``: left then right, (x, y, yaw) in the world):
+Two regions of the two soles where they stand (``soles``: left then right, (x, y, yaw) in the world):
 
 * the physical support region (:func:`physical_support_planes`): the soles' hull;
-* the trajectory's (:func:`support_region_planes`): the hull moved in by ``COM_SAFETY_MARGIN``, inside the load
-  guard's region; the arm-motion check (the balance gate) and step validation read it;
 * the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
-  centre to the human limit for the posture's hip height; the planner's balance constraint
-  (:func:`compute_com_polygon_penalties`), its IK projection, the reach map and trajopt's costs on the CoM and the
-  ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`, each frame at its own hip height) read
-  it. It lies inside the trajectory's region, and trajopt's costs push the mass centre and the ZMP of a motion between
-  two postures to stay inside the region the postures themselves are held to.
+  centre to the human limit for the posture's hip height. It is the only region balance is held to: the planner's
+  balance constraint (:func:`compute_com_polygon_penalties`), its IK projection, the reach map, trajopt's costs on the
+  CoM and the ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`) and cuRobo's success test,
+  the arm-motion check (the balance gate, :func:`functional_margins`), step validation's hold check and the reported
+  margins read it, each posture or frame at its own hip height.
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
 inside the region, so an optimizer steers away from the edge instead of bouncing off it.
@@ -35,20 +33,10 @@ from curobo._src.geom.transform import torch_quaternion_to_matrix
 from cutamp.stepping.stance import stance_heading
 
 
-# --- The support region's margins, the CoM penalty's barrier and the balance tolerances ---
-# The trajectory's region (support_region_planes) shrinks the soles' hull by COM_SAFETY_MARGIN for the model and
-# tracking errors a real robot adds. A keyframe's sits COM_DYNAMIC_RESERVE further in, so a segment can decelerate
-# into its end conf without the ZMP leaving. The reserve was set on the simplified model (branch ablation-baseline):
-# a conf on the support edge needed 4-7x slowdowns, and a 1 cm reserve left the optimizer no satisfying conf on 2 of
-# 4 blocks_t1 seeds.
-# ponytail: since trajopt's cost moved to the functional region, only tests read the keyframe's region
-# (support_region_planes(..., keyframe=True)); cut it and COM_DYNAMIC_RESERVE with those tests once that move is kept.
-COM_SAFETY_MARGIN = 0.02               # model, tracking and sole-edge error budget, meters
-COM_DYNAMIC_RESERVE = 0.005            # keyframe CoM room for an arrival's deceleration, meters
+# --- The CoM penalty's barrier and the balance tolerances ---
 COM_INSIDE_MARGIN = 0.02             # inside-edge soft-barrier band width, meters
 COM_INSIDE_WEIGHT = 1.0              # inside-barrier scale vs the outside quadratic
 COM_TOL = COM_INSIDE_WEIGHT * COM_INSIDE_MARGIN**2  # on-boundary penalty, 4e-4
-LOAD_GUARD_A = 0.1                   # each foot carries at least this share of the weight
 # How far a planted sole may leave the stance, the hand's IK tolerances: the kinematic
 # constraint holds every conf to them (scripts/utils.py), and the balance gate every trajectory frame.
 SOLE_POS_TOL = 0.005                 # meters
@@ -444,54 +432,12 @@ def functional_region_bounds(sides, hip_percent: torch.Tensor) -> torch.Tensor:
     return torch.where(bounds.isfinite(), at_centre + share * reach, bounds)
 
 
-def _perp_unit(d: torch.Tensor):
-    """Both unit normals of ``d`` ``[..., 2]`` (stacked on a new axis -2) and whether ``d`` is not degenerate."""
-    length = d.norm(dim=-1, keepdim=True)
-    u = d / length.clamp_min(1e-9)
-    n = torch.stack([torch.stack([u[..., 1], -u[..., 0]], -1), torch.stack([-u[..., 1], u[..., 0]], -1)], -2)
-    return n, (length > 1e-9).squeeze(-1)
-
-
-def support_region_planes(soles: torch.Tensor, sole_box: Tuple[float, float], keyframe: bool):
-    """``(n [..., 552, 2], b [..., 552])`` whose intersection is the support region of ``soles`` ``[..., 2, 3]``.
-    The 552 candidate normals: the soles' 8 edges, the 32 segments from a corner of one sole to a corner of the other
-    (the hull's edges) and the 512 segments from a vertex of a L + (1 - a) R to one of (1 - a) L + a R (the load
-    guard's edges). For each, b is the smaller of the two sets' support values, the hull's moved in by
-    ``COM_SAFETY_MARGIN``: an intersection of convex sets is the intersection of their supporting half-planes, and
-    moving a set in by a distance lowers each support value by it. The keyframe region moves in by
-    ``COM_DYNAMIC_RESERVE`` more. A degenerate candidate gets b = +inf."""
-    lead = soles.shape[:-2]
-    soles = soles.reshape(-1, 2, 3)
-    N, a = soles.shape[0], LOAD_GUARD_A
-    V, ex, ey = _sole_corners(soles, sole_box)                           # [N, 2, 4, 2]; [N, 2, 2]
-    VL, VR = V[:, 0], V[:, 1]
-    n_edge = torch.cat([ex, -ex, ey, -ey], 1)                           # [N, 8, 2]
-    ok_edge = torch.ones(N, 8, dtype=torch.bool, device=soles.device)
-    n_h, ok_h = _perp_unit((VR[:, None, :, :] - VL[:, :, None, :]).reshape(N, 16, 2))
-    n_h, ok_h = n_h.reshape(N, 32, 2), ok_h[:, :, None].expand(N, 16, 2).reshape(N, 32)
-    A_ = (a * VL[:, :, None, :] + (1 - a) * VR[:, None, :, :]).reshape(N, 16, 2)
-    B_ = ((1 - a) * VL[:, :, None, :] + a * VR[:, None, :, :]).reshape(N, 16, 2)
-    n_s, ok_s = _perp_unit((B_[:, None, :, :] - A_[:, :, None, :]).reshape(N, 256, 2))
-    n_s, ok_s = n_s.reshape(N, 512, 2), ok_s[:, :, None].expand(N, 256, 2).reshape(N, 512)
-    n = torch.cat([n_edge, n_h, n_s], 1)                                 # [N, 552, 2]
-    ok = torch.cat([ok_edge, ok_h, ok_s], 1)
-    # The two sole rectangles' support values along every normal.
-    hx, hy = sole_box[0] / 2, sole_box[1] / 2
-    h = ((n[:, None] * soles[:, :, None, :2]).sum(-1) + hx * (n[:, None] * ex[:, :, None]).sum(-1).abs()
-         + hy * (n[:, None] * ey[:, :, None]).sum(-1).abs())             # [N, 2, K]
-    hL, hR = h[:, 0], h[:, 1]
-    h_guard = torch.maximum(a * hL + (1 - a) * hR, (1 - a) * hL + a * hR)
-    b = torch.minimum(h_guard, torch.maximum(hL, hR) - COM_SAFETY_MARGIN) - (COM_DYNAMIC_RESERVE if keyframe else 0.0)
-    b = torch.where(ok, b, torch.full_like(b, float("inf")))
-    return n.reshape(*lead, -1, 2), b.reshape(*lead, -1)
-
-
 def support_region_sides(normals: torch.Tensor, bounds: torch.Tensor) -> torch.Tensor:
     """``bounds`` ``[..., K]`` with ``+inf`` on every plane of ``(normals [..., K, 2], bounds)`` (unit normals,
-    ``n . p <= b``, as :func:`support_region_planes` gives them) that is not a side of their region: a side touches
-    the region along a segment of positive length. :func:`support_region_planes`' candidates bound the region, but
-    most lie outside it or touch it at a vertex only; the GN solve holds a plane as an equality, which on such a plane
-    drags the CoM out through a side (:func:`cutamp.optimization.ik.projection._balanced_step`'s ``region``).
+    ``n . p <= b``, as :func:`functional_region_planes` gives them) that is not a side of their region: a side touches
+    the region along a segment of positive length. A plane that lies outside the region or touches it at a vertex only
+    is not one; the GN solve holds a plane as an equality, which on such a plane drags the CoM out through a side
+    (:func:`cutamp.optimization.ik.projection._balanced_step`'s ``region``).
 
     On plane k's line ``p(t) = b_k n_k + t d_k``, ``d_k`` its normal turned +90 degrees, every other plane j leaves
     ``t (n_k x n_j) <= b_j - b_k (n_k . n_j)``: a bound on t from above or below by the sign of the cross product, and

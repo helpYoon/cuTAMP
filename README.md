@@ -216,7 +216,7 @@ graph LR
    plus the preferences side lean, off centre and joint effort. Adam moves the
    postures, the placements and, when the plan steps, the step commands; every
    `reik_interval` steps the IK projection (`gn_project_balanced`: the CoM in
-   the support region, both soles on the stance and no collision first, then
+   the functional stability region, both soles on the stance and no collision first, then
    the pose, every step kept inside the joint limits) puts each posture back on
    its target. The hand and the feet are held, not costs. With no steps the
    feet stay on the starting stance and only the postures and placements move.
@@ -251,11 +251,13 @@ graph LR
    (`_line_motion`) and FK checks it (`check_line`). Each segment then passes
    `_supported_segment_gate`: every frame keeps both soles on the achieved
    stance and its CoM and multibody ZMP (`com_zmp_in_support`, from cuRobo's
-   RNEA with the floor's push on the soles) inside the achieved support region,
-   every actuated joint's speed within cuRobo's limit and every torque within
-   its effort. A ZMP, torque or speed failure retries the segment at uniform
-   time scales up to 4× slower (`RETIME_MAX`); a segment no scale passes fails
-   the row, naming the check. A row whose motion inputs are exactly equal to
+   RNEA with the floor's push on the soles) inside the functional stability
+   region at each frame's hip height, every actuated joint's speed within
+   cuRobo's limit and every torque within its effort, at the planner's own
+   timing; nothing slows a segment. cuRobo's success test already fails a
+   trajectory outside the region, so its attempts retry it; a direct path the
+   gate rejects goes to cuRobo, and a cuRobo path it rejects fails the row,
+   naming the check. A row whose motion inputs are exactly equal to
    those of a row whose motion just failed is skipped, neither tried nor counted
    against the limit (`motion_plan_skipped_identical`); a pick-only plan draws
    nothing random, so its candidates are often identical. When the plan search
@@ -269,9 +271,7 @@ graph LR
    its arm, its op's index, its phase (`approach`, `insert`, `lift`,
    `back_out` or `retract`) and the gripper event at its end, and positions,
    velocities and accelerations in the model's joint order at
-   cuRobo's interpolation dt, until stage 6's schema-4 export. A segment the
-   gate slowed down also carries `planner_timing`, the
-   same segment at the motion planner's own timing (`None` otherwise).
+   cuRobo's interpolation dt, until stage 6's schema-4 export.
 
 `run_cutamp` (`algorithm.py`) orchestrates these stages and makes the grasps
 (`grasp_sets`) of the objects a skeleton picks; `setup_cutamp` builds the
@@ -507,22 +507,20 @@ provenance.
   (custom-cost dispatch on the planner's trajopt optimizer rollouts).
 
 - [`balance.py`](cutamp/optimization/objective/balance.py) — single source of
-  truth for the balance geometry, every region built from the two soles where
-  they stand: the soles' hull (`physical_support_planes`), the trajectory's
-  region inside it (`support_region_planes`: the load guard `LOAD_GUARD_A`, a
-  tenth of the weight on each foot, `COM_SAFETY_MARGIN` of 2 cm and, for a
-  keyframe, `COM_DYNAMIC_RESERVE`, a further 5 mm), and the functional
+  truth for the balance geometry, both regions built from the two soles where
+  they stand: the soles' hull (`physical_support_planes`) and the functional
   stability region (`functional_region_planes`: the hull pulled in by hip
-  height). One barrier, `com_barrier` (outside quadratic plus an inside margin,
+  height), the only region balance is held to, each posture or frame at its
+  own hip height. One barrier, `com_barrier` (outside quadratic plus an inside margin,
   `COM_INSIDE_MARGIN` / `COM_INSIDE_WEIGHT`, with `COM_TOL` its value on the
   side), serves `compute_com_polygon_penalties` (the `FunctionalStability`
-  constraint) and `ComOverAchievedStanceCost` (trajopt's cost), both on the
-  functional stability region: a motion's CoM is pushed to stay inside the
-  region its end postures are held to, each frame at its own hip height. Also
-  here: the
-  soles' tolerances (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`) and, for
-  the trajectory gate, `com_zmp_in_support` (each frame's CoM and multibody
-  ZMP, the ZMP from the floor's wrench, RNEA's first-pass base wrench).
+  constraint) and `ComOverAchievedStanceCost` with `ZmpOverAchievedStanceCost`
+  (trajopt's costs): a motion's CoM and ZMP are pushed to stay inside the
+  region its end postures are held to. Also here: the soles' tolerances
+  (`SOLE_POS_TOL`, `SOLE_ROT_TOL`, `soles_planted`) and, for the trajectory
+  gate, `com_zmp_in_support` (each frame's CoM and multibody ZMP, the ZMP from
+  the floor's wrench, RNEA's first-pass base wrench) and `functional_margins`
+  (each frame's CoM and ZMP distance inside the region).
 
 - [`floor_wrench.py`](cutamp/motion/floor_wrench.py) — the floor's push on the
   planted soles: `install_floor_wrench` hooks it into trajopt's RNEA, and
@@ -537,18 +535,17 @@ provenance.
   insert, then lift or back-out; a retract one), first on the direct path
   (`_direct_supported_path`), else with `plan_cspace`, then passes
   `_supported_segment_gate`: every frame keeps both soles on the achieved
-  stance and its CoM and ZMP inside the achieved support region, every speed
-  and torque within its limit, and a ZMP, torque or speed failure retries the
-  segment resampled (`_retime`, a C² cubic spline) at scales up to
-  `RETIME_MAX` = 4×. Each segment is appended to `accum_plans` (with
-  `held_objs`, `_held_obj_poses` for every arm holding an object; a slowed one
-  also keeps `planner_timing`, the path at the planner's own timing), then the
+  stance and its CoM and ZMP inside the functional stability region at its hip
+  height, every speed and torque within its limit, at the planner's own
+  timing; a direct path that fails it goes to cuRobo. Each segment is appended
+  to `accum_plans` (with `held_objs`, `_held_obj_poses` for every arm holding
+  an object), then the
   object is attached/detached via the AttachmentManager. A held mesh is fit on
   its convex hull (`held_fit_obstacle`): cuRobo's VOXEL fit inscribes its
   spheres, and a thin wall such as cup_t1's holds none of use. Playback walks
   `accum_plans` and hands each entry to the visualizer. The run metrics get the
-  gate's `retime_min`, `retime_max`, `retime_binding`, `traj_com_min_margin`
-  and `traj_zmp_min_margin`, plus `plan_duration_s`.
+  gate's `traj_com_min_margin` and `traj_zmp_min_margin` (distances inside the
+  functional stability region), plus `plan_duration_s`.
 
 - [`sampling/grasps.py`](cutamp/sampling/grasps.py) — the grasps: `grasp_sets` runs
   GraspGenX's graspmoe planner on an object shape's surface points when a
@@ -679,8 +676,7 @@ provenance.
   `raw_motion_plan` builds the plan `--save_plan` writes, schema `stage4-raw`:
   per segment, its arm, op index, phase and gripper event, and the model's
   joints' positions, velocities and accelerations at
-  cuRobo's interpolation dt, and `planner_timing` for a segment the gate
-  retimed (else `None`).
+  cuRobo's interpolation dt.
 
 - Other [`utils/`](cutamp/utils/): `collision.py` (`WorldCollisionCost`,
   the sphere-vs-scene collision cost), `common.py` (pose / transform helpers,
@@ -719,8 +715,7 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
   plans under a directory of `run_cutamp` experiment directories: per joint,
   the peak torque against its effort and the peak speed against the motor's
   knee speed and cuRobo's limit; per run, the largest Trunk tilt and sole
-  drift, the segments the gate slowed, its margins, time scales
-  and binding checks, and any planner-timed segment past an effort
+  drift, the gate's margins, and any segment past an effort
   (`PREFIX.json`, `PREFIX.md`).
 - [`utils.py`](cutamp/scripts/utils.py) — the default cost multipliers and
   constraint tolerances, and `setup_logging`.

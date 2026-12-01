@@ -11,9 +11,10 @@ import torch
 
 from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, StepCommand, StepTests
 from cutamp.optimization.loop.step_refresh import _each
-from cutamp.optimization.objective.balance import physical_support_margin
+from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.optimization.objective.posture_cost import posture_cost
+from cutamp.robots.model import hip_height_percent
 from cutamp.stepping.step_validation import StepStateAdapter
 
 if TYPE_CHECKING:
@@ -173,7 +174,10 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         published = costs["soft"]  # the cost's per-posture values (PlanOptimization.__call__)
         at_start = published["cost_at_start_weights"]  # the weights grow; reported at their start
         ep = _endpoints(plan, masks, n)
-        margin = physical_support_margin(rollout["com_xy"], published["stances"], sole_box)
+        # Each posture's mass centre inside its stance's functional stability region, at its own hip height.
+        q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
+        margin = margin_from_support_planes(rollout["com_xy"], *functional_region_planes(
+            published["stances"], sole_box, hip_height_percent(plan.world.model, q)))
         center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]

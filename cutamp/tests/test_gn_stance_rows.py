@@ -3,11 +3,13 @@ import math
 
 import torch
 
-from cutamp.optimization.objective.balance import (_fk_state, margin_from_support_planes, physical_support_centroid,
-                                     support_region_planes, support_region_sides)
+from cutamp.optimization.objective.balance import (_fk_state, functional_region_planes, margin_from_support_planes,
+                                                   physical_support_centroid, physical_support_planes,
+                                                   support_region_sides)
 from cutamp.utils.common import curobo_pose_error
 from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
 from cutamp.optimization.objective.step_costs import side_lean
+from cutamp.robots.model import hip_height_percent
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.stepping.stance import planar
 from cutamp.tests.conftest import needs_cuda
@@ -45,8 +47,18 @@ def _tilt(q):
 
 
 def _margin(world, q, stances):
+    """``[B]``: each conf's mass centre inside the functional stability region of its stance, at its hip height."""
     com = _fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
-    return margin_from_support_planes(com[..., :2], *support_region_planes(stances, world.model.sole_box, keyframe=True))
+    region = functional_region_planes(stances, world.model.sole_box, hip_height_percent(world.model, q))
+    return margin_from_support_planes(com[..., :2], *region)
+
+
+def _hull_and_region(stances, hip=60.0):
+    """The stance's hull planes (:func:`physical_support_planes`) beside its functional stability region's at hip
+    height ``hip``: the region lies inside the hull, so no hull plane is a side of their intersection."""
+    hull = physical_support_planes(stances, REAL_LEGS.sole_box)
+    region = functional_region_planes(stances, REAL_LEGS.sole_box, torch.tensor([hip]))
+    return torch.cat([hull[0], region[0]], -2), torch.cat([hull[1], region[1]], -1)
 
 
 def _side_by_side():
@@ -58,16 +70,16 @@ def _side_by_side():
 
 
 def test_the_sides_keep_the_region():
-    # Inside, the margin over the sides alone is the margin over every plane, and no point changes side. Outside, the
-    # margin over every plane is no distance: a plane beyond a corner can be violated more than any side (from 27.6 mm
-    # out on the side-by-side stance and 9.0 mm on the stepped one, 2026-11-23), so only the side is compared there.
+    # Inside, the margin over the sides alone is the margin over every plane, and no point changes side; the hull's
+    # planes, outside the region, are dropped. Outside, a margin over planes is not a distance, so only the side is
+    # compared there.
     stepped = _side_by_side()
     stepped[:, 1, 0] += 0.15
     stepped[:, 1, 2] += math.radians(20)
     g = torch.linspace(-0.3, 0.3, 61)
     grid = torch.stack(torch.meshgrid(g, g, indexing="ij"), -1).reshape(-1, 2)
     for stances in (_side_by_side(), stepped):
-        normals, bounds = support_region_planes(stances, REAL_LEGS.sole_box, keyframe=True)
+        normals, bounds = _hull_and_region(stances)
         sides = support_region_sides(normals, bounds)
         assert int(sides.isfinite().sum()) < int(bounds.isfinite().sum())    # not vacuous: planes were dropped
         points = physical_support_centroid(stances, REAL_LEGS.sole_box) + grid
@@ -79,24 +91,11 @@ def test_the_sides_keep_the_region():
 
 
 def test_the_side_by_side_stance_has_four_sides():
-    normals, bounds = support_region_planes(_side_by_side(), REAL_LEGS.sole_box, keyframe=True)
+    normals, bounds = _hull_and_region(_side_by_side())
     sides = normals[0, support_region_sides(normals, bounds)[0].isfinite()]
     axes = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
     near = (sides.unsqueeze(1) - axes).norm(dim=-1) <= 1e-6                    # [sides, 4]
     assert bool(near.any(1).all()) and bool(near.any(0).all())
-
-
-@needs_cuda
-def test_the_worlds_stance_region_at_home_is_a_rectangle(real_world):
-    # Side by side at home the keyframes' region is a rectangle about the mid-sole, 8.745 by 13.0 cm half-widths.
-    home = _home(real_world, 1)
-    centre = home[0, :, :2].mean(0)
-    normals, bounds = support_region_planes(home, real_world.model.sole_box, keyframe=True)
-    hx, hy = 0.08745, 0.130
-    for dx, dy, inside in ((hx, hy, True), (-hx, -hy, True), (hx + 1e-4, 0.0, False), (0.0, hy + 1e-4, False)):
-        point = centre + torch.tensor([dx, dy], device=centre.device)
-        margin = float(margin_from_support_planes(point[None], normals, bounds))
-        assert (margin >= -1e-6) == inside, (dx, dy, margin)
 
 
 @needs_cuda

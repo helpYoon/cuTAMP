@@ -227,14 +227,26 @@ def test_joint_effort_has_a_slope(stepped_call):
 
 @needs_cuda
 def test_result_rows(stepped_call):
+    from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
     from cutamp.optimization.objective.step_costs import plan_rank
+    from cutamp.robots.model import hip_height_percent
     plan = make_plan(stepped_call)
     res = final_rows(plan, plan.particles, stepped_call["reducer"], stepped_call["checker"])
     assert res.endpoint_ok.shape == (16, 2) and res.status in ("model_feasible", "unresolved")
     assert all(row.motion_inputs is not None for row in res.rows)
     assert res.rows
+    # Each pick and place posture's margin is its mass centre's distance inside the functional stability region of its
+    # stance at its own hip height.
+    model, p = plan.world.model, plan.particles
+    with torch.no_grad():
+        rollout = plan.rollout(p)
+        table = plan.stance_table(p)
+        inside = torch.stack([margin_from_support_planes(rollout["com_xy"][:, h], *functional_region_planes(
+            table[name], model.sole_box, hip_height_percent(model, p[name])))
+            for h, name in enumerate(rollout["conf_params"])], 1)
     for row in res.rows:
         m = row.metrics
+        torch.testing.assert_close(torch.tensor(m["com_margins_m"]), inside[row.index].cpu(), rtol=0, atol=1e-6)
         assert len(m["com_center_distances_m"]) == len(m["com_margins_m"]) == 2
         assert row.max_center_distance_m == max(m["com_center_distances_m"])
         pick, place = m["gaps"]

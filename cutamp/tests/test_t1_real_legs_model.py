@@ -1,4 +1,4 @@
-"""The planning model as data: the real legs' layout, the load guard,
+"""The planning model as data: the real legs' layout
 and the blocks_t1 world on the real legs, standing on the home stance. The GPU tests share conftest's module-scoped
 ``real_world``: one world per module."""
 
@@ -10,7 +10,6 @@ import pytest
 import torch
 import yaml
 
-from cutamp.optimization.objective.balance import LOAD_GUARD_A
 from cutamp.config import TAMPConfiguration
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.tests.conftest import link_kinematics, needs_cuda
@@ -136,22 +135,6 @@ def test_cli_defaults_to_predicted_motion_and_allows_keyframes(monkeypatch):
     cfg = _cli_config(monkeypatch)
     assert cfg.curobo_plan
     assert not _cli_config(monkeypatch, "--no-motion_plan").curobo_plan
-
-
-def test_load_guard_is_the_hull_of_its_32_sums():
-    # Design 7.4: S_a = conv(a F_L + (1 - a) F_R  u  (1 - a) F_L + a F_R), over the two soles' corners.
-    from scipy.spatial import ConvexHull
-    assert LOAD_GUARD_A == 0.1
-    a, (length, width), y0 = LOAD_GUARD_A, (0.2249, 0.100), 0.10625
-    corners = np.array([(sx * length / 2, sy * width / 2) for sx in (-1, 1) for sy in (-1, 1)])
-    left, right = corners + (0.0, y0), corners - (0.0, y0)
-    sums = np.array([w * c_l + (1 - w) * c_r for c_l in left for c_r in right for w in (a, 1 - a)])
-    assert sums.shape == (32, 2)
-    hull = ConvexHull(sums)
-    half = np.array([0.11245, 0.135])
-    vertices = sums[hull.vertices]
-    assert len(vertices) == 4 and np.abs(np.abs(vertices) - half).max() < 1e-9  # its vertices are the corners
-    assert abs(hull.volume - 4 * half.prod()) < 1e-9                             # and it fills the rectangle
 
 
 @needs_cuda
