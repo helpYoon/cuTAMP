@@ -70,16 +70,19 @@ def joint_effort(world, q: Tensor) -> Tensor:
 def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
     """Whole units of a plan's worst side ``lean`` (radians), then of its worst ``off_centre`` (metres), in strict
     order, smaller first: 0 where both are under one unit, which is what ends the Adam loop
-    (:meth:`cutamp.optimization.loop.adam_loop._BestSnapshot.should_stop`), and the tie-break between plans of one
-    :func:`plan_score`."""
+    (:meth:`cutamp.optimization.loop.adam_loop._BestSnapshot.should_stop`), and, after the :func:`plan_score` and the
+    human posture cost, the third key of the order a plan's valid rows are tried in
+    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`)."""
     return (lean / UNIT_RAD).floor() * RANK_BASE + (off_centre / UNIT_M).floor().clamp(max=RANK_BASE - 1)
 
 
 def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
     """A plan's preferences as one number, smaller first: whole units of its worst side ``lean``, of its worst
-    ``off_centre`` and of its worst forward lean ``bow`` (radians, metres, radians), added. Valid plans are ordered by
-    it: in a strict order one unit of an earlier preference outweighs any amount of a later one, and a plan folded 117
-    degrees back won on 15 mm of centring (blocks_t1, 2026-11-25)."""
+    ``off_centre`` and of its worst forward lean ``bow`` (radians, metres, radians), added. It is the Adam loop's stop
+    rule's measure and the first key of the order a plan's valid rows are tried in
+    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`; the user, 2026-11-25 and again 2026-11-30): in a
+    strict order one unit of an earlier preference outweighs any amount of a later one, and a plan folded 117 degrees
+    back won on 15 mm of centring (blocks_t1, 2026-11-25)."""
     return (lean / UNIT_RAD).floor() + (off_centre / UNIT_M).floor() + (bow / UNIT_RAD).floor()
 
 

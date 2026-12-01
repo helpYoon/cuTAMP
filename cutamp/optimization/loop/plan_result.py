@@ -44,14 +44,10 @@ class PlanRow:
         return max(self.metrics["com_center_distances_m"])
 
     @property
-    def order(self) -> tuple[float, float, float]:
-        """A row's place among its plan's valid rows, smaller first, in which the arm-motion check tries them
-        (2026-11-30): balance first, as the IK keeps side lean and centring above the posture level: its rank
-        (:func:`cutamp.optimization.objective.step_costs.plan_rank`), then its ``human_cost`` (the human posture cost of
-        its worst pick or place posture, :func:`final_rows`), then its worst joint effort. The score
-        (:func:`cutamp.optimization.objective.step_costs.plan_score`) still stops the Adam loop; it no longer orders
-        the rows."""
-        return self.metrics["rank"], self.metrics["human_cost"], self.metrics["joint_effort"]
+    def order(self) -> tuple[float, float, float, float]:
+        """The arm-motion check's order of valid rows, smaller first (the user, 2026-11-30): score, human_cost, rank,
+        joint_effort. The summed score (``plan_score``) comes first: it keeps a deep fold from winning on centring."""
+        return self.metrics["score"], self.metrics["human_cost"], self.metrics["rank"], self.metrics["joint_effort"]
 
 
 @dataclass

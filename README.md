@@ -224,14 +224,17 @@ graph LR
    best-seen particles; once a particle is valid the countdown restarts only
    when a valid plan reaches a lower score. A plan's score adds whole units of
    its worst side lean (0.05 rad), its worst off-centre distance (5 mm) and
-   its worst forward lean (0.05 rad) (`step_costs.plan_score`); that score
-   stays the optimizer's stop rule and a metric, and it does not order the
-   motions (step 4). `ConstraintChecker` decides which particles satisfy.
+   its worst forward lean (0.05 rad) (`step_costs.plan_score`); that score is
+   the optimizer's stop rule and the first key of the motions' order (step 4).
+   `ConstraintChecker` decides which particles satisfy.
 4. **Motion planning** — up to `motion_plan_max_retries` satisfying rows, in
-   the order (balance rank, human posture cost, joint effort) — whole units of
-   side lean, then of off-centre distance, first; among rows equal in those,
-   the largest human posture cost of the row's pick and place postures, least
-   first; then the largest joint effort (`PlanRow.order`) — plan through
+   the order (score, human posture cost, balance rank, joint effort) — the
+   score of step 3 first (the user, 2026-11-30: summed, so a deep fold cannot
+   win on centring, as a plan folded 117 degrees back won on 15 mm of it under
+   a strict order on 2026-11-25); among rows of one score, the largest human
+   posture cost of the row's pick and place postures, least first; then whole
+   units of side lean, then of off-centre distance; then the largest joint
+   effort (`PlanRow.order`) — plan through
    `step_preview.plan_predicted_step_motion` and `motion_solver.solve_curobo`,
    first success wins. Each pick and place is three segments: an approach to a
    pre conf, a straight insert to the particle conf and a straight leave to a
@@ -336,8 +339,9 @@ users, and nothing else reads it:
   has run out of plans and none gave a motion are the plans that left reached
   grasps undealt tried once more with those grasps. A candidate whose motion
   inputs equal those of one whose motion just failed is not tried again.
-- **The motion order** breaks ties: rows are tried by balance rank first, then
-  by the human cost of their worst pick or place posture, then by joint effort.
+- **The motion order** breaks ties: rows are tried by score first, then by the
+  human cost of their worst pick or place posture, then by balance rank, then
+  by joint effort.
 
 **Weights.** Each robot has one weight per joint group (trunk turn, trunk
 bend, trunk shift, waist turn, waist bend, legs; the arms stay 1), in

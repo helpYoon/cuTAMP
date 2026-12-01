@@ -184,7 +184,9 @@ class _BestSnapshot:
 
     Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
     ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock: the
-    returned plan is the one of the lowest score, so neither the count of valid particles nor the loss changes it. Once that plan has rank 0, no unit of side lean
+    motion stage tries a plan's valid rows lowest score first (``PlanRow.order``: score, then human cost, rank and
+    joint effort), so neither the count of valid particles nor the loss changes which it tries first. Once that plan
+    has rank 0, no unit of side lean
     or off centre left, the loop ends at once: it does not wait for the forward lean, the last preference, to fall
     further (user, 2026-11-25). A plan of rank 0 that is not the best one, such as a centred fold, ends nothing.
     """

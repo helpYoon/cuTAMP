@@ -454,10 +454,10 @@ def test_particle_and_motion_defaults():
 def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limit, expire, expected):
     from cutamp.motion import step_preview as step_loop
 
-    # One rank, so by human cost: row 5 first, then row 2, then rows 1 and 0.
+    # One score, so by human cost: row 5 first, then row 2, then rows 1 and 0.
     # Each row its own posture, so none is skipped as identical to a failed one.
     rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0,
-                    {"human_cost": cost, "rank": 0.0, "joint_effort": 0.0})
+                    {"score": 0.0, "human_cost": cost, "rank": 0.0, "joint_effort": 0.0})
             for i, cost in [(0, 4.0), (1, 3.0), (2, 1.0), (5, 0.1)]]
     calls = []
     monkeypatch.setattr(step_loop, "monotonic", lambda: 1.0 if expire and calls else 0.0)

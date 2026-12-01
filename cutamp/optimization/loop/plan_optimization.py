@@ -625,8 +625,9 @@ class PlanOptimization:
         the step's checks on their straight lines in the commands (``StepChecks``) and, as the soft cost's
         only values, the preferences over the pick and place postures, each in its unit: side
         lean (:func:`side_lean`), off centre and joint effort (:func:`joint_effort`); beside them, detached, each
-        particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and forward lean, which valid plans
-        are ordered by, 2026-11-25), its ``rank`` (:func:`plan_rank`), its worst ``effort`` and
+        particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and forward lean, the first key of
+        the order a plan's valid rows are tried in, ``PlanRow.order``, 2026-11-30), its ``rank`` (:func:`plan_rank`),
+        its worst ``effort`` and
         ``cost_at_start_weights``, the total with
         every requirement at its starting weight and the check lines at weight 1, which the stop rule's countdown reads
         before any particle is valid. Every requirement row carries its weight per particle
