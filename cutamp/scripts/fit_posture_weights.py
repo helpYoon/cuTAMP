@@ -396,13 +396,18 @@ def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float
 #: batched solve values 64 in about the time of one, and a wider population searches more of the space), at most 64
 #: generations. This script's choices, not derived.
 POPULATION, MAX_EVALS = 64, 4096
+#: The joint-data fit's budget (a robot with people's postures at its reaches, the T2): 512 generations of 64 weight
+#: sets, about 27 minutes at 3.2 s a generation. Its ftol stop rarely fires (a generation's best is noisier than
+#: 0.05), so the budget is its practical end; the what-if's fit still gained about 0.1 per 50 generations at its
+#: 302nd. A choice (2026-12-01), not derived; the nine-bin fit keeps MAX_EVALS.
+JOINT_MAX_EVALS = 512 * POPULATION
 
 
-def fit(world, model: RobotModel, max_evals: int = MAX_EVALS, popsize: int = POPULATION) -> dict:
+def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = POPULATION) -> dict:
     """``{group: weight}`` of ``human_posture.json``'s groups that best fit people: CMA-ES (:func:`cma_es`) in
     log-weight from 0 (every weight 1) with step 1.5, each generation's ``popsize`` weight sets valued in one batched
-    solve, until the population is within 0.05 in log-weight or ``max_evals`` sets are spent. The start, the step and
-    the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not derived). For a robot with people's
+    solve, until the population is within 0.05 in log-weight or ``max_evals`` sets are spent (by default
+    :data:`MAX_EVALS`, or :data:`JOINT_MAX_EVALS` for the joint-data fit). The start, the step and the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not derived). For a robot with people's
     postures at their reaches (:func:`reach_postures`, the T2), the misfit to them (:func:`settle_reaches`,
     :func:`joint_misfits`; ``world`` the ground scene), and the search also ends when its generations' best misfits
     over the last ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own
@@ -425,6 +430,8 @@ def fit(world, model: RobotModel, max_evals: int = MAX_EVALS, popsize: int = POP
               flush=True)
         return values
 
+    if max_evals is None:
+        max_evals = MAX_EVALS if people is None else JOINT_MAX_EVALS
     best, value, evals = cma_es(trial, np.zeros(len(names)), sigma=1.5, popsize=popsize, max_evals=max_evals, xtol=0.05,
                                 ftol=0.0 if people is None else 0.05)
     print(f"fit: loss {value:.3f} after {evals} weight sets in {len(generations)} generations", flush=True)
