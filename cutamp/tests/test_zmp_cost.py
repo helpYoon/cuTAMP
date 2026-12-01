@@ -2,6 +2,7 @@
 and of the torques (with the floor's push) through trajopt's B-spline knots match finite differences."""
 
 import gc
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -151,3 +152,61 @@ def test_the_torques_slope_through_the_knots_counts_the_floors_push(t2_rollout):
     # 1e-2 all three directions agree within 0.3 %.
     for auto, fd in _slopes(functional, knots, model.base, eps=1e-2):
         assert auto == pytest.approx(fd, rel=1e-2)
+
+
+@needs_cuda
+def test_curobos_success_tests_carry_the_balance_constraint(t2_rollout):
+    # Trajopt's two success tests, on its own frames (metrics_rollout) and on the interpolated ones, each hold the
+    # mass centre and the ZMP to the functional region: zero on the planned segment's frames, positive on every frame
+    # once the stance is 0.3 m ahead of them. Values are [batch, horizon, 1], as cuRobo's metrics stack them.
+    _, soles, planner, rollout, knots = t2_rollout
+    ts = planner.trajopt_solver
+    state = rollout.evaluate_action(knots).state
+    ahead = soles.clone()
+    ahead[:, 0] += 0.3
+    try:
+        for stance, balanced in ((soles, True), (ahead, False)):
+            planner.set_support_stance(stance)
+            for test in (ts.metrics_rollout, ts.additional_metrics_rollouts["interpolated_rollout"]):
+                found = test.metrics_constraint_manager.compute_costs(state)
+                value = found.values[found.names.index("functional_balance")]
+                assert value.shape == (*state.joint_state.position.shape[:2], 1)
+                assert bool((value == 0).all()) if balanced else bool((value > 0).all())
+    finally:
+        planner.set_support_stance(soles)
+
+
+@needs_cuda
+def test_curobo_fails_a_segment_that_cannot_be_balanced(t2_rollout):
+    # Both arms raised forward, on a stance moved back until home's mass centre is 5 mm inside the region's front:
+    # the goal's is outside, and at rest there, so no path or timing between them is balanced. Before cuRobo's
+    # success test checked balance it returned such a segment as a success.
+    from curobo.types import DeviceCfg, JointState
+
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+
+    model, soles, planner, _, _ = t2_rollout
+    names = list(planner.trajopt_solver.joint_names)
+    home = torch.tensor(model.home, device=soles.device)[None]
+    forward = home.clone()
+    forward[0, [names.index(j) for j in names if "shoulder_pitch" in j]] -= 1.5
+
+    def outside(q, stance):  # the mass centre's distance past the region, at rest
+        cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg()), stance, model)
+        ks = planner.kinematics.compute_kinematics(JointState.from_position(q, joint_names=names))
+        return float(cost.outside(SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=ks.robot_com[None]),
+                                                  joint_state=SimpleNamespace(position=q[None]))))
+
+    back = soles.clone()
+    back[:, 0] -= 0.2  # far enough back that the region's front side binds; that side moves with the stance
+    stance = soles.clone()
+    stance[:, 0] += 0.005 + outside(home, back) - 0.2
+    assert outside(home, stance) < 0 < outside(forward, stance)
+    planner.set_support_stance(stance)
+    try:
+        with torch.enable_grad():
+            result = planner.plan_cspace(JointState.from_position(forward, joint_names=names),
+                                         JointState.from_position(home, joint_names=names), max_attempts=2)
+    finally:
+        planner.set_support_stance(soles)
+    assert result is None or not bool(result.success.any())

@@ -185,26 +185,26 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
     assert torch.isfinite(slope) and slope < 0
 
 
-def test_trajopts_zmp_cost_walls_the_region_and_counts_a_lifting_floor_as_outside():
-    """cuRobo's ZMP cost (``ZmpOverAchievedStanceCost``) is ``com_barrier`` of the exact ZMP's distance past the same
-    region, the ZMP read from the floor's wrench (RNEA's free base torques, ``floor_wrench.base_wrench``) about the
-    support frame. Each frame's base torques are built from a wrench whose ZMP is known, with a sideways push so the
-    pelvis's lever counts. On the stance above, upright: at the centre it costs nothing, 6 cm behind it is in the
-    barrier's band, and 8 cm behind it is 0.0114055 m outside. A floor that pushes with no force, or pulls, has no ZMP:
-    the frame is outside."""
-    from types import SimpleNamespace
-
+def _zmp_cost():
+    """trajopt's ZMP cost at weight 1, on the CPU, for soles side by side at y = +-0.1 (the support frame is tool 0)."""
     from curobo.types import DeviceCfg
 
-    from cutamp.motion.floor_wrench import base_axes
     from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    cost = ZmpOverAchievedStanceCost(cfg, soles, REAL_LEGS, support_tool=0)
-    q = torch.tensor(REAL_LEGS.home, dtype=torch.float32).repeat(5, 1)
-    fz = torch.tensor([300.0, 300.0, 300.0, 0.0, -50.0])
-    zmp = torch.tensor([[0.0, 0.0], [-0.06, 0.0], [-0.08, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    return ZmpOverAchievedStanceCost(cfg, soles, REAL_LEGS, support_tool=0)
+
+
+def _floor_state(fz, zmp, com):
+    """A trajopt state of ``len(fz)`` frames at the home posture whose floor wrench has upward force ``fz`` ``[T]``
+    and ZMP ``zmp`` ``[T, 2]`` (with a sideways push, so the pelvis's lever counts), its mass centre at ``com``
+    ``[T, 2]``, and its support frame level at the origin: the base torques are built from that wrench."""
+    from types import SimpleNamespace
+
+    from cutamp.motion.floor_wrench import base_axes
+
+    q = torch.tensor(REAL_LEGS.home, dtype=torch.float32).repeat(len(fz), 1)
     force = torch.stack([torch.full_like(fz, 30.0), torch.full_like(fz, -20.0), fz], -1)
     about_origin = torch.stack([zmp[:, 1] * fz, -zmp[:, 0] * fz, torch.zeros_like(fz)], -1)
     pelvis, pitch, roll = q[:, :3], q[:, 3], q[:, 4]
@@ -212,11 +212,36 @@ def test_trajopts_zmp_cost_walls_the_region_and_counts_a_lifting_floor_as_outsid
     tau = torch.zeros_like(q)
     tau[:, :3] = force
     tau[:, 3:6] = torch.stack([(axis * moment).sum(-1) for axis in base_axes(pitch, roll)], -1)
-    support = SimpleNamespace(position=torch.zeros(1, 5, 1, 3),  # the support frame: level, at the origin
-                              quaternion=torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(1, 5, 1, 4))
-    state = SimpleNamespace(joint_state=SimpleNamespace(position=q[None]), free_joint_torque=tau[None],
-                            cuda_robot_model_state=SimpleNamespace(tool_poses=support))
-    got = cost.forward(state)[0, :, 0]
+    support = SimpleNamespace(position=torch.zeros(1, len(fz), 1, 3),
+                              quaternion=torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(1, len(fz), 1, 4))
+    robot_com = torch.cat([com, torch.zeros(len(fz), 2)], -1)[None]
+    return SimpleNamespace(joint_state=SimpleNamespace(position=q[None]), free_joint_torque=tau[None],
+                           cuda_robot_model_state=SimpleNamespace(tool_poses=support, robot_com=robot_com))
+
+
+def test_trajopts_zmp_cost_walls_the_region_and_counts_a_lifting_floor_as_outside():
+    """cuRobo's ZMP cost (``ZmpOverAchievedStanceCost``) is ``com_barrier`` of the exact ZMP's distance past the same
+    region, the ZMP read from the floor's wrench (RNEA's free base torques, ``floor_wrench.base_wrench``) about the
+    support frame. Each frame's base torques are built from a wrench whose ZMP is known, with a sideways push so the
+    pelvis's lever counts. On the stance above, upright: at the centre it costs nothing, 6 cm behind it is in the
+    barrier's band, and 8 cm behind it is 0.0114055 m outside. A floor that pushes with no force, or pulls, has no ZMP:
+    the frame is outside."""
+    cost = _zmp_cost()
+    fz = torch.tensor([300.0, 300.0, 300.0, 0.0, -50.0])
+    zmp = torch.tensor([[0.0, 0.0], [-0.06, 0.0], [-0.08, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    got = cost.forward(_floor_state(fz, zmp, torch.zeros(5, 2)))[0, :, 0]
     expected = torch.tensor([0.0, (0.02 - 0.0085945) ** 2, 0.0114055**2 + 0.0314055**2])
     torch.testing.assert_close(got[:3], expected, rtol=1e-3, atol=1e-8)
     assert got[3] > 0 and got[4] > 0
+
+
+def test_curobos_success_test_fails_a_frame_whose_mass_centre_or_zmp_is_outside():
+    """The balance constraint of cuRobo's success test (``ZmpOverAchievedStanceCost.violation``): zero while both the
+    mass centre and the ZMP are inside the region, else the distance of whichever is further outside. Upright on the
+    stance above the region ends 0.0685945 m behind the centre: 8 cm behind is 0.0114055 m outside, 6 cm is inside."""
+    cost = _zmp_cost()
+    fz = torch.full((4,), 300.0)
+    zmp = torch.tensor([[-0.06, 0.0], [-0.08, 0.0], [-0.06, 0.0], [0.0, 0.0]])
+    com = torch.tensor([[-0.06, 0.0], [-0.06, 0.0], [-0.08, 0.0], [0.0, 0.0]])
+    got = cost.violation(_floor_state(fz, zmp, com))[0]
+    torch.testing.assert_close(got, torch.tensor([0.0, 0.0114055, 0.0114055, 0.0]), rtol=1e-3, atol=1e-7)

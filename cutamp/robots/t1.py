@@ -346,6 +346,9 @@ def get_t1_motion_planner(
       warm-up: cuRobo's CUDA graphs keep the hook they were captured with). Its success test bounds no torque
       (``_trajopt_metrics_dict``): the balance gate slows each segment until every effort holds. cuRobo's energy term
       keeps its default weight;
+    - holds every frame's CoM and ZMP to the functional stability region in trajopt's success test, on its own frames
+      and on the interpolated ones (``ZmpOverAchievedStanceCost.violation``), so an unbalanced trajectory is not a
+      success and ``plan_cspace`` goes on to its next attempt;
     - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, stage 2's verified
       weight; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``), tracks the hands at the
       terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
@@ -408,7 +411,7 @@ def get_t1_motion_planner(
     })
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
-    from cutamp._curobo_internals import add_extra_cost
+    from cutamp._curobo_internals import add_extra_cost, add_success_constraint
     from cutamp.optimization.objective.balance import (
         ComOverAchievedStanceCost,
         ComOverStanceCostCfg,
@@ -431,6 +434,8 @@ def get_t1_motion_planner(
                                     initial_soles, model, support)
     zmp.sides = cost.sides
     add_extra_cost(planner, "zmp_polygon", zmp)
+    # The costs push toward the region; the success test holds every frame to it, cuRobo's own and the interpolated.
+    add_success_constraint(planner, "functional_balance", zmp.violation)
     return planner
 
 

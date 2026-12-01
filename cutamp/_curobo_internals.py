@@ -35,10 +35,12 @@ import inspect
 import os
 import pickle
 import threading
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
 import torch
+from curobo._src.state.state_robot import RobotState
 
 CUROBO_COMMIT = "42498cf4e7d0d6fbd4ef9fbcec1243c00c888a83"
 """NVlabs cuRobo v0.9.0, the version the patches below were written against."""
@@ -49,11 +51,12 @@ _PINNED_SOURCES = {
     # factory (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on
     # every call (install_floor_wrench flips it); RNEA's f_ext layout and reused torque buffer (set_external_wrench_fn);
     # the solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
-    # attachment, which disables the obstacles it names, and its fit, whose world-frame centres it writes as link-local
-    # (motion_solver._attach_object); the kernel compile, which imports cuda.core.Program on each call and compiles to a
-    # cubin (_patch_kernel_disk_cache); the graph capture's warm-up runs, the executors an optimizer makes (none when
-    # eager), the executor reset, the optimizer's carried iteration state and the planner's and its RRT's seed resets
-    # (reset_planner).
+    # metrics rollouts' constraint managers, a positive constraint failing its frame, and success needing both rollouts'
+    # feasibility (add_success_constraint); the attachment, which disables the obstacles it names, and its fit, whose
+    # world-frame centres it writes as link-local (motion_solver._attach_object); the kernel compile, which imports
+    # cuda.core.Program on each call and compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up
+    # runs, the executors an optimizer makes (none when eager), the executor reset, the optimizer's carried iteration
+    # state and the planner's and its RRT's seed resets (reset_planner).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -72,6 +75,9 @@ _PINNED_SOURCES = {
     "curobo._src.solver.solver_trajopt:TrajOptSolver.get_all_rollout_instances": "284a926d8db7",
     "curobo._src.solver.solver_core:SolverCore.get_all_rollout_instances": "87a2594a222f",
     "curobo._src.rollout.cost_manager.cost_manager_robot:RobotCostManager.compute_costs": "06ce73fe202f",
+    "curobo._src.rollout.rollout_robot:RobotRollout._compute_costs_and_constraints_metrics_impl": "3d118af0e36e",
+    "curobo._src.rollout.metrics:CostsAndConstraints.get_feasible": "8cdb036e3dde",
+    "curobo._src.solver.processor_trajopt_result:TorchTrajOptResultProcessor._process_candidate_metrics": "1f27e7bc8857",
     "curobo._src.collision.attachment_manager:AttachmentManager.attach": "decf92a8d1f3",
     "curobo._src.collision.attachment_manager:AttachmentManager._obstacles_to_trimesh": "db3f10e800cf",
     "curobo._src.collision.attachment_manager:AttachmentManager.update": "70e3f1f9c584",
@@ -121,6 +127,24 @@ def add_extra_cost(planner, name: str, cost) -> None:
         manager.compute_costs = with_extra
 
 
+def add_success_constraint(planner, name: str, fn: Callable) -> None:
+    """Add ``fn(state)`` ``[B, H]`` (zero on a frame that passes, positive on one that fails) as the constraint
+    ``name`` of trajopt's success test: the constraint managers of both metrics rollouts, the one that judges
+    trajopt's own frames and the one that judges the interpolated frames (``interpolated_rollout``). cuRobo calls a
+    frame feasible only when every constraint is at most 0 (``CostsAndConstraints.get_feasible``) and a trajectory a
+    success only when both rollouts find every frame feasible, so ``plan_cspace`` goes on to its next attempt."""
+    solver = planner.trajopt_solver
+    for rollout in (solver.metrics_rollout, *solver.additional_metrics_rollouts.values()):
+        manager = rollout.metrics_constraint_manager
+
+        def with_constraint(state, cost_collection=None, goal=None, _compute=manager.compute_costs, **kwargs):
+            cc = _compute(state, cost_collection=cost_collection, goal=goal, **kwargs)
+            cc.add(fn(state).unsqueeze(-1), name)  # [batch, horizon, 1], as cuRobo's metrics stack them
+            return cc
+
+        manager.compute_costs = with_constraint
+
+
 def reset_planner(planner) -> None:
     """Make the used MotionPlanner ``planner`` plan what a fresh one would: cuRobo's own seed reset (the IK's and
     trajopt's seeds, the RRT's tree and samples), and each trajopt optimizer's graph of its iterations dropped, so the
@@ -141,27 +165,49 @@ def reset_planner(planner) -> None:
             executor.reset()
 
 
+@dataclass
+class FloorRobotState(RobotState):
+    """cuRobo's ``RobotState`` with RNEA's first-pass torques, ``free_joint_torque``, beside the second pass's
+    ``joint_torque`` (``set_external_wrench_fn``). A CUDA graph that takes a state as input (the interpolated
+    trajectory's success test) clones it and copies each call's into it by the state's own ``clone`` and ``copy_``, so
+    these carry the field."""
+
+    free_joint_torque: torch.Tensor | None = None
+
+    def clone(self):
+        return FloorRobotState(**vars(super().clone()), free_joint_torque=self.free_joint_torque.clone())
+
+    def copy_(self, other):
+        super().copy_(other)
+        self.free_joint_torque.copy_(other.free_joint_torque)
+        return self
+
+    def detach(self):
+        return FloorRobotState(**vars(super().detach()), free_joint_torque=self.free_joint_torque.detach())
+
+
 def set_external_wrench_fn(transition, fn: Callable) -> None:
     """Make one ``RobotStateTransition`` run RNEA twice, the second time with the links' external wrenches.
 
     ``compute_augmented_state`` first runs as cuRobo wrote it (free RNEA on ``transition.robot_dynamics``, FK); then
     ``f_ext = fn(joint_state, kinematics_state, tau_free)`` ``[B, H, n_links, 6]`` (Dynamics' layout), and the torques
     of ``compute_inverse_dynamics(joint_state, f_ext=f_ext)`` on a second Dynamics replace the free ones, which the
-    state keeps as ``free_joint_torque`` (the floor's wrench: the ZMP cost reads it). Gradients flow through both
-    passes and ``f_ext``, so the torques' slope counts the floor's push and the ZMP's is exact. The second pass has its
-    own Dynamics because a Dynamics keeps one torque buffer and one forward cache, which a second call on it overwrites
-    before the first call's backward reads them; read that way the ZMP's slope was 5.8 times off (2026-12-01). It is
-    made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size) and grows its buffers on a
-    larger call, as the first does. cuRobo has the ``f_ext`` argument but no hook for it in the transition."""
+    state keeps as ``free_joint_torque`` (a :class:`FloorRobotState`; the floor's wrench: the ZMP cost reads it).
+    Gradients flow through both passes and ``f_ext``, so the torques' slope counts the floor's push and the ZMP's is
+    exact. The second pass has its own Dynamics because a Dynamics keeps one torque buffer and one forward cache, which
+    a second call on it overwrites before the first call's backward reads them; read that way the ZMP's slope was 5.8
+    times off (2026-12-01). It is made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size)
+    and grows its buffers on a larger call, as the first does. cuRobo has the ``f_ext`` argument but no hook for it in
+    the transition."""
     compute = type(transition).compute_augmented_state
     second = transition._create_dynamics()
 
     def two_pass(state_seq, idxs_env=None):
         state = compute(transition, state_seq, idxs_env)
-        state.free_joint_torque = state.joint_torque
         f_ext = fn(state.joint_state, state.cuda_robot_model_state, state.joint_torque)
-        state.joint_torque = second.compute_inverse_dynamics(state.joint_state, f_ext=f_ext)
-        return state
+        return FloorRobotState(joint_state=state.joint_state, cuda_robot_model_state=state.cuda_robot_model_state,
+                               joint_torque=second.compute_inverse_dynamics(state.joint_state, f_ext=f_ext),
+                               free_joint_torque=state.joint_torque)
 
     transition.compute_augmented_state = two_pass
 

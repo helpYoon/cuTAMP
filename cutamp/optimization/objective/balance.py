@@ -93,7 +93,8 @@ class ComOverAchievedStanceCost(BaseCost):
         for buffer, value in zip(self.sides, functional_region_sides(soles.to(self.sides[0]), self.model.sole_box)):
             buffer.copy_(value)
 
-    def forward(self, state):
+    def outside(self, state) -> torch.Tensor:
+        """``[B, H]``: how far each frame's CoM lies past the region, in metres (negative inside)."""
         from cutamp.robots.model import hip_height_percent
 
         xy = state.cuda_robot_model_state.robot_com[..., :2]
@@ -101,8 +102,10 @@ class ComOverAchievedStanceCost(BaseCost):
         if q.shape[-1] != len(self.model.joint_names):  # hip_height_percent reads q by the model's joint order
             raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
         bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
-        outside = (xy @ self.sides[0].T - bounds).amax(-1)
-        return com_barrier(outside).unsqueeze(-1) * self._weight
+        return (xy @ self.sides[0].T - bounds).amax(-1)
+
+    def forward(self, state):
+        return com_barrier(self.outside(state)).unsqueeze(-1) * self._weight
 
 
 ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
@@ -150,8 +153,11 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
 
-    def forward(self, state):
-        return com_barrier(self.outside(state)).unsqueeze(-1) * self._weight
+    def violation(self, state) -> torch.Tensor:
+        """``[B, H]``: trajopt's success test's balance constraint (``_curobo_internals.add_success_constraint``):
+        zero while both the CoM and the ZMP are inside the region, else the distance, in metres, of whichever lies
+        further outside."""
+        return torch.maximum(super().outside(state), self.outside(state)).clamp_min(0)
 
 
 def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:

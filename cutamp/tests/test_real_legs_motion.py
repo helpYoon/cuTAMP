@@ -139,6 +139,7 @@ def test_trajopt_success_test_leaves_torque_to_the_gate(planner):
 def _plan_reach(world, real_plan, planner):
     """A planned home -> reach segment: plan_cspace's result for the first pick conf of ``real_plan`` that plans."""
     from curobo.types import JointState
+    from cutamp._curobo_internals import reset_planner
     from cutamp.motion.motion_solver import _plan_arm_to_conf
     from cutamp.tests.test_real_legs_gn import _accepted
     skeleton, particles = real_plan
@@ -147,6 +148,9 @@ def _plan_reach(world, real_plan, planner):
     names = list(world.model.joint_names)
     home = torch.tensor(world.model.home, device=world.device)
     start = JointState.from_position(home[None], joint_names=names)
+    # A fresh planner's plan, whichever test plans first: a warm planner's first attempt differs (reset_planner), and on
+    # blocks_t1's first reach its ZMP passes 0.008 cm outside the functional region, which trajopt's success test fails.
+    reset_planner(planner)
     for q in particles[conf][_accepted(world, real_plan, conf)][:8]:  # reaches the IK check accepts; some may not plan
         try:
             return _plan_arm_to_conf(planner, q, start, disable_obstacle=obj, ground_op=op)
