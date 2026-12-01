@@ -271,6 +271,45 @@ def functional_margins(world, frames, stance):
     return margin(com), torch.where(pushes, margin(torch.where(pushes[:, None], zmp, 0.0)), -math.inf)
 
 
+def least_balanced_time_scale(world, frames, stance) -> float:
+    """The least factor ``s >= 1`` by which ``frames``' duration must grow, the same path at the same points, for
+    every frame's exact ZMP to lie inside the functional stability region of ``stance`` at its hip height, in closed
+    form (``frames``, ``stance`` as for :func:`functional_margins`): 1.0 when it already does, inf when no ``s`` does
+    (a frame's mass centre outside: standing still, a robot's ZMP is its mass centre).
+
+    Slowed by ``s``, a path's velocities divide by ``s`` and its accelerations by ``s^2``, so RNEA's first pass, and
+    with it the floor's wrench (``SegmentTorques.floor``), is ``w0 + (w1 - w0) u`` at ``u = 1 / s^2``: ``w1`` at the
+    frames' own timing, ``w0`` standing still. Each region side's ``n . zmp <= b``, times ``F_z > 0``, is linear in the
+    wrench, so in ``u``, and so is ``F_z > 0`` itself; the largest ``u <= 1`` meeting every one is the answer. The
+    frames are judged where they are: a path built at another duration samples other points of it. Ported from the
+    2026-12-01 feasibility study's ``min_uniform_slowdown``."""
+    from curobo.types import JointState
+
+    from cutamp.robots.model import hip_height_percent
+
+    still = JointState(position=frames.position, velocity=torch.zeros_like(frames.velocity),
+                       acceleration=torch.zeros_like(frames.acceleration), joint_names=frames.joint_names)
+    (F1, M1, _), (F0, M0, _) = world.segment_torques.floor(frames), world.segment_torques.floor(still)
+    s = stance.reshape(2, 3).to(world.q_init)
+    X = (_fk_state(world, world.q_init).tool_poses
+         .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4)).double()
+    hip = hip_height_percent(world.model, frames.position)
+    normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
+    normals, bounds = normals.double(), bounds.double()
+
+    def rows(F, M):  # [T, sides + 1], each <= 0 inside: F_z (n . zmp - b) for every side (the world frame), and -F_z
+        F, M = F.double(), M.double()
+        pushed = torch.stack([-M[:, 1], M[:, 0]], -1) @ X[:2, :2].T  # F_z times the ZMP, turned into the world frame
+        side = (normals * pushed[:, None, :]).sum(-1) - (bounds - (normals * X[:2, 3]).sum(-1)) * F[:, 2:]
+        return torch.cat([torch.where(bounds.isfinite(), side, -1.0), -F[:, 2:]], -1)
+
+    g0, g1 = rows(F0, M0), rows(F1, M1)
+    if bool((g0 > 0).any()):
+        return math.inf
+    u = torch.where(g1 > 0, -g0 / (g1 - g0), 1.0).clamp(max=1.0)  # g1 > 0 >= g0: the root of g0 + (g1 - g0) u
+    return float(1.0 / u.min().sqrt())
+
+
 def compute_com_polygon_penalties(
     world,
     particles: "dict[str, torch.Tensor]",

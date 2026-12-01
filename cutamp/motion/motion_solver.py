@@ -355,20 +355,43 @@ def _select_idle_arm_route(path, names, dt, collides):
     return path, "curobo_collision_avoidance"
 
 
-def _direct_supported_path(start, target, kin, model, dt):
+def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=None):
     """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints alone
-    are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg closure, not
-    the planner's IK projection: the trunk and both hands stay on the curve. The steps keep the legs inside ``kin``'s
-    joint limits, so a leg joint on its limit at an endpoint stays on it rather than being pushed past. ``kin`` is a
-    kinematics that also gives Jacobians (``world.kinematics_jac``), with the planner's joint limits."""
+    are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals (:func:`_direct_curve`).
+
+    Its duration is the speed-limit one: unit peak joint speed, at least 0.5 s, rounded up to the frame grid. Given
+    ``world`` and the segment's ``stance``, it is the larger of that and the least duration at which every frame's ZMP
+    is inside the functional stability region at its hip height, in closed form from the speed-limit path's frames
+    (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, sampled on more frames. A
+    path already inside comes out unchanged; one whose mass centre leaves the region is not stretched, since no
+    duration helps. The balance gate still checks the path, and a path it fails goes to cuRobo."""
+    from cutamp.optimization.objective.balance import least_balanced_time_scale
+
+    q0 = start.position.reshape(-1)
+    # Unit peak joint speed for the proposal. The trajectory gate uses the actual per-joint limits and dynamics.
+    count = 1 + math.ceil(max(0.5, 1.875 * float((target - q0).abs().max())) / dt)
+    path = _direct_curve(start, target, kin, model, dt, count)
+    if world is None:
+        return path
+    scale = least_balanced_time_scale(world, _model_frames(world, path), stance)
+    if not 1.0 < scale < math.inf:
+        return path
+    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)))
+
+
+def _direct_curve(start, target, kin, model, dt, count):
+    """The direct path from ``start`` to ``target`` on ``count`` frames ``dt`` apart: a minimum-jerk curve whose leg
+    joints alone are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg
+    closure, not the planner's IK projection: the trunk and both hands stay on the curve. The steps keep the legs
+    inside ``kin``'s joint limits, so a leg joint on its limit at an endpoint stays on it rather than being pushed
+    past. ``kin`` is a kinematics that also gives Jacobians (``world.kinematics_jac``), with the planner's joint
+    limits."""
     from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 
     q0 = start.position.reshape(-1)
     v0 = torch.zeros_like(q0) if start.velocity is None else start.velocity.reshape(-1)
     a0 = torch.zeros_like(q0) if start.acceleration is None else start.acceleration.reshape(-1)
     zero = torch.zeros_like(q0)
-    # Unit peak joint speed for the proposal. The trajectory gate uses the actual per-joint limits and dynamics.
-    count = 1 + math.ceil(max(0.5, 1.875 * float((target - q0).abs().max())) / dt)
     q, v, a, jerk = _quintic_segment(q0, target, v0, zero, a0, zero, count, dt)
     names = list(kin.config.kinematics_config.joint_names)
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in model.sole_frames)
@@ -545,7 +568,8 @@ def solve_curobo(
             solved = None
             source = "curobo"
             with _disabled_world_obstacle(planner, disable):
-                path = _direct_supported_path(last_js, conf, world.kinematics_jac, world.model, dt)
+                path = _direct_supported_path(last_js, conf, world.kinematics_jac, world.model, dt, world=world,
+                                              stance=stance)
                 try:
                     solved = checked(path)
                     source = "direct_supported"

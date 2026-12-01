@@ -429,7 +429,7 @@ def test_an_idle_arm_swap_that_breaks_balance_keeps_curobos_arm(real_world, plan
                                            "Left_Shoulder_Pitch": 0.75}, 6.0)
     lifted = curobos.clone()
     lifted.position[:, names.index("base_j_z")] += 0.05
-    monkeypatch.setattr(ms, "_direct_supported_path", lambda *args: lifted)
+    monkeypatch.setattr(ms, "_direct_supported_path", lambda *args, **kwargs: lifted)
     monkeypatch.setattr(ms, "_plan_arm_to_conf",
                         lambda *args, **kwargs: SimpleNamespace(get_interpolated_plan=lambda: curobos))
     (entry,), _ = _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)

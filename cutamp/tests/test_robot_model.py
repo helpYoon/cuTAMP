@@ -309,3 +309,26 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     planner = SimpleNamespace(kinematics=w.kinematics)
     ms._check_supported_path_geometry(planner, w, None, path, dt)  # or raises
     ms._check_path_rates(planner, path)  # or raises
+
+
+@needs_cuda
+def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_world):
+    # The T2's floor insert above starts with its mass centre 0.42 cm outside the functional stability region: no
+    # duration brings a frame's ZMP inside, so with the stance the direct path keeps its speed-limit duration and
+    # frames, the gate fails it on its mass centre and the motion stage asks cuRobo (a gate error names its check).
+    from curobo.types import JointState
+
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.stepping.stance import planar
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    stance = planar(w.stance_soles)
+    start, target = (torch.tensor(q, device=w.device) for q in (FLOOR_INSERT_START, FLOOR_INSERT_TARGET))
+    js = JointState.from_position(start[None], joint_names=list(m.joint_names))
+    plain = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt)
+    kept = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt, world=w, stance=stance)
+    for field in ("position", "velocity", "acceleration", "jerk"):
+        assert torch.equal(getattr(kept, field), getattr(plain, field)), field
+    with pytest.raises(RuntimeError) as rejected:
+        ms._supported_segment_gate(w, kept, stance)
+    assert rejected.value.check == "com"
