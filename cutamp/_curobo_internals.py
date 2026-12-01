@@ -49,11 +49,12 @@ _PINNED_SOURCES = {
     # sha1[:12] of the source at CUROBO_COMMIT of each cuRobo function a patch here wraps or whose behavior cuTAMP
     # relies on: the parser's link parameters (_patch_mass_floor); the transition's augmented state and its Dynamics
     # factory (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on
-    # every call (install_floor_wrench flips it); RNEA's f_ext layout and reused torque buffer (set_external_wrench_fn);
-    # the solver's rollout list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the
-    # metrics rollouts' constraint managers, a positive constraint failing its frame, and success needing both rollouts'
-    # feasibility (add_success_constraint); the attachment, which disables the obstacles it names, and its fit, whose
-    # world-frame centres it writes as link-local (motion_solver._attach_object); the kernel compile, which imports
+    # every call (install_floor_wrench flips it); RNEA's f_ext layout, reused torque buffer, lazy f_ext gradient buffer
+    # and buffer sizing, and the transition's resizing of its Dynamics (set_external_wrench_fn); the solver's rollout
+    # list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the metrics rollouts'
+    # constraint managers, a positive constraint failing its frame, and success needing both rollouts' feasibility
+    # (add_success_constraint); the attachment, which disables the obstacles it names, and its fit, whose world-frame
+    # centres it writes as link-local (motion_solver._attach_object); the kernel compile, which imports
     # cuda.core.Program on each call and compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up
     # runs, the executors an optimizer makes (none when eager), the executor reset, the optimizer's carried iteration
     # state and the planner's and its RRT's seed resets (reset_planner).
@@ -72,6 +73,8 @@ _PINNED_SOURCES = {
     "curobo._src.robot.kinematics.kinematics:Kinematics._forward": "c77db1c18ed6",
     "curobo._src.curobolib.backends.cuda_core_backend.kinematics:launch_kinematics_link_wrench_backward": "21403a994f1a",
     "curobo._src.robot.dynamics.dynamics:Dynamics.compute_inverse_dynamics": "88bc59d7b638",
+    "curobo._src.robot.dynamics.dynamics:Dynamics.setup_batch_size": "97ad5363c514",
+    "curobo._src.transition.robot_state_transition:RobotStateTransition.update_batch_size": "3bc6845a9d94",
     "curobo._src.solver.solver_trajopt:TrajOptSolver.get_all_rollout_instances": "284a926d8db7",
     "curobo._src.solver.solver_core:SolverCore.get_all_rollout_instances": "87a2594a222f",
     "curobo._src.rollout.cost_manager.cost_manager_robot:RobotCostManager.compute_costs": "06ce73fe202f",
@@ -196,14 +199,34 @@ def set_external_wrench_fn(transition, fn: Callable) -> None:
     Gradients flow through both passes and ``f_ext``, so the torques' slope counts the floor's push and the ZMP's is
     exact. The second pass has its own Dynamics because a Dynamics keeps one torque buffer and one forward cache, which
     a second call on it overwrites before the first call's backward reads them; read that way the ZMP's slope was 5.8
-    times off (2026-12-01). It is made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size)
-    and grows its buffers on a larger call, as the first does. cuRobo has the ``f_ext`` argument but no hook for it in
-    the transition."""
+    times off (2026-12-01). It is made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size),
+    kept as ``transition.floor_dynamics``, and sized with the first wherever cuRobo sizes that one
+    (``update_batch_size`` calls its ``setup_batch_size``) or grows it (a call larger than its buffers), its ``f_ext``
+    gradient buffer included: a call that fits the first's buffers fits its, so it never reallocates a buffer a
+    captured graph reads unless the first does too.
+    cuRobo has the ``f_ext`` argument but no hook for it in the transition."""
     compute = type(transition).compute_augmented_state
-    second = transition._create_dynamics()
+    first, second = transition.robot_dynamics, transition._create_dynamics()
+
+    def size_second(batch_size, horizon):
+        # Dynamics would allocate it on the first call whose f_ext needs a gradient: inside a capture, or after one.
+        second._grad_f_ext_buffer = torch.zeros((batch_size * horizon, second._n_links, 6),
+                                                device=second._tau_buffer.device, dtype=torch.float32)
+
+    def setup_both(batch_size, horizon=1):
+        type(first).setup_batch_size(first, batch_size, horizon)
+        second.setup_batch_size(batch_size, horizon)
+        size_second(batch_size, horizon)
+
+    size_second(transition.batch_size, transition.config.horizon)
+    first.setup_batch_size = setup_both
+    transition.floor_dynamics = second
 
     def two_pass(state_seq, idxs_env=None):
         state = compute(transition, state_seq, idxs_env)
+        rows = first._tau_buffer.shape[0]
+        if second._grad_f_ext_buffer.shape[0] < rows:  # the first grew on this call, the second grows on it too
+            size_second(rows, 1)
         f_ext = fn(state.joint_state, state.cuda_robot_model_state, state.joint_torque)
         return FloorRobotState(joint_state=state.joint_state, cuda_robot_model_state=state.cuda_robot_model_state,
                                joint_torque=second.compute_inverse_dynamics(state.joint_state, f_ext=f_ext),

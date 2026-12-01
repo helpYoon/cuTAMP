@@ -193,7 +193,22 @@ def _zmp_cost():
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    return ZmpOverAchievedStanceCost(cfg, soles, REAL_LEGS, support_tool=0)
+    return ZmpOverAchievedStanceCost(cfg, soles, REAL_LEGS, support_tool=0, joint_names=REAL_LEGS.joint_names)
+
+
+def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
+    """The ZMP cost reads the floor's wrench from the columns of the model's base joints and the hip height by the
+    model's order, so trajopt's joints must come in the model's order: with the base joints last, the cost is not
+    built."""
+    from curobo.types import DeviceCfg
+
+    from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
+
+    names = list(REAL_LEGS.joint_names)
+    base_last = names[REAL_LEGS.base.stop:] + names[REAL_LEGS.base]
+    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
+    with pytest.raises(ValueError, match="joint order"):
+        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), REAL_LEGS, support_tool=0, joint_names=base_last)
 
 
 def _floor_state(fz, zmp, com):

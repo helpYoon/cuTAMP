@@ -122,20 +122,21 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     :func:`com_zmp_in_support`'s, the multibody one: the floor's wrench is RNEA's first-pass base wrench
     (``state.free_joint_torque``, kept with its gradient by ``_curobo_internals.set_external_wrench_fn``), its moment
     taken about the support frame (tool ``support_tool`` of trajopt's FK), and the ZMP is ``(-M_y, M_x) / F_z`` on that
-    frame's sole plane. A frame whose ``F_z`` is not positive has no ZMP (the soles would lift) and is outside."""
+    frame's sole plane. A frame whose ``F_z`` is not positive has no ZMP (the soles would lift) and is outside.
+    ``joint_names`` is trajopt's joint order, which must be the model's: the wrench is read from the base joints'
+    columns (``model.base``) and the hip height by the model's order."""
 
-    def __init__(self, cfg, initial_soles, model, support_tool: int):
+    def __init__(self, cfg, initial_soles, model, support_tool: int, joint_names):
+        if tuple(joint_names) != tuple(model.joint_names):
+            raise ValueError("trajopt's joint order is not the model's: the ZMP cost reads the base joints at "
+                             f"{model.base} and the hip height by the model's order")
         super().__init__(cfg, initial_soles, model)
         self.support = support_tool
 
-    def outside(self, state) -> torch.Tensor:
-        """``[B, H]``: how far each frame's ZMP lies past the region, in metres (negative inside). Per side ``n . p <=
-        b``, ``g = n . F_z (zmp - o) - (b - n . o) F_z`` (``o`` the support origin) is linear in the wrench, and the
-        largest ``g`` over ``F_z`` is the distance past the region when ``F_z`` is at least ``ZMP_FZ_FLOOR``. When
-        ``F_z <= 0`` some side's ``g`` is not negative (no point lies strictly outside every side of a bounded
-        region), so the frame reads as outside."""
+    def _floor(self, state):
+        """``(origin [B, H, 2], p [B, H, 2], fz [B, H, 1])``: the support frame's origin in the world, ``F_z (zmp -
+        origin)`` and ``F_z``, from RNEA's free base wrench, its moment about the support origin in that frame."""
         from cutamp.motion.floor_wrench import base_wrench
-        from cutamp.robots.model import hip_height_percent
 
         q = state.joint_state.position
         force, moment, pelvis = base_wrench(q[..., self.model.base], state.free_joint_torque[..., self.model.base])
@@ -144,12 +145,27 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         rot = torch_quaternion_to_matrix(pose.quaternion[..., self.support, :])
         f, m = ((rot.transpose(-1, -2) @ v.unsqueeze(-1)).squeeze(-1)
                 for v in (force, moment + torch.linalg.cross(pelvis - origin, force)))
-        fz = f[..., 2:]
-        p = (rot[..., :2, :2] @ torch.stack([-m[..., 1], m[..., 0]], -1).unsqueeze(-1)).squeeze(-1)  # F_z (zmp - o)
+        p = (rot[..., :2, :2] @ torch.stack([-m[..., 1], m[..., 0]], -1).unsqueeze(-1)).squeeze(-1)
+        return origin[..., :2], p, f[..., 2:]
+
+    def zmp(self, state) -> torch.Tensor:
+        """``[B, H, 2]``: each frame's ZMP in the world (meaningless where ``F_z <= 0``)."""
+        origin, p, fz = self._floor(state)
+        return origin + p / fz
+
+    def outside(self, state) -> torch.Tensor:
+        """``[B, H]``: how far each frame's ZMP lies past the region, in metres (negative inside). Per side ``n . p <=
+        b``, ``g = n . F_z (zmp - o) - (b - n . o) F_z`` (``o`` the support origin) is linear in the wrench, and the
+        largest ``g`` over ``F_z`` is the distance past the region when ``F_z`` is at least ``ZMP_FZ_FLOOR``. When
+        ``F_z <= 0`` some side's ``g`` is not negative (no point lies strictly outside every side of a bounded
+        region), so the frame reads as outside."""
+        from cutamp.robots.model import hip_height_percent
+
+        origin, p, fz = self._floor(state)
         normals = self.sides[0]
-        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
+        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, state.joint_state.position))
         finite = bounds.isfinite()
-        room = torch.where(finite, bounds - origin[..., :2] @ normals.T, 0.0)  # 0, not inf, keeps the slope finite
+        room = torch.where(finite, bounds - origin @ normals.T, 0.0)  # 0, not inf, keeps the slope finite
         g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
 
@@ -243,6 +259,28 @@ def com_zmp_in_support(world, plan_js):
     force, moment, com = world.segment_torques.floor(plan_js)
     zmp = torch.stack([-moment[:, 1], moment[:, 0]], dim=-1) / force[:, 2:]
     return com[:, :2], torch.where(force[:, 2:] > 0, zmp, math.inf)
+
+
+def functional_margins(world, frames, stance):
+    """``(com [T], zmp [T])``: how far inside the functional stability region of ``stance`` (``[2, 3]``, left then
+    right sole as x, y, yaw) each frame's mass centre and exact ZMP lie, in metres (negative outside), each frame at
+    its own hip height. ``frames`` is a plan's frames in the model's joint order (position, velocity, acceleration
+    ``[T, n]``, ``motion_solver._model_frames``); the ZMP is :func:`com_zmp_in_support`'s, and a frame whose floor
+    would have to pull has none: its margin is ``-inf``."""
+    from cutamp.robots.model import hip_height_percent
+
+    s = stance.reshape(2, 3).to(world.q_init)
+    to_world = (_fk_state(world, world.q_init).tool_poses
+                .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
+    com, zmp = com_zmp_in_support(world, frames)
+    hip = hip_height_percent(world.model, frames.position)
+    normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
+
+    def margin(xy):
+        return margin_from_support_planes(xy @ to_world[:2, :2].T + to_world[:2, 3], normals, bounds)
+
+    pushes = zmp.isfinite().all(-1)
+    return margin(com), torch.where(pushes, margin(torch.where(pushes[:, None], zmp, 0.0)), -math.inf)
 
 
 def compute_com_polygon_penalties(

@@ -1,5 +1,6 @@
 """Connect the searched foot commands to supported pick/place trajectories in the learned model."""
 
+import gc
 from copy import copy, deepcopy
 from dataclasses import fields, is_dataclass, replace
 from time import monotonic
@@ -33,8 +34,9 @@ from cutamp.utils.common import get_world_cfg
 def _drop_on_curobo_error(planner, planners):
     """Make an error out of ``planner.plan_cspace``, raised inside cuRobo (a capture error, an out-of-memory warm-up, a
     launch error), drop ``planner`` from the run's fallback cache ``planners``: the failure may have left its graphs
-    and buffers half made, so the next try builds a fresh one. cuTAMP's own rejections (the balance gate's, a plan
-    cuRobo calls failed, a line check) are raised after ``plan_cspace`` returns and keep it."""
+    and buffers half made, so the next try builds a fresh one (``PredictedSteppedMotion.fallback_planner``, which
+    first frees this one). cuTAMP's own rejections (the balance gate's, a plan cuRobo calls failed, a line check) are
+    raised after ``plan_cspace`` returns and keep it."""
     plan_cspace = planner.plan_cspace
 
     def dropping(*args, **kwargs):
@@ -43,6 +45,7 @@ def _drop_on_curobo_error(planner, planners):
         except Exception:
             if planners.get("start") is planner:
                 del planners["start"]
+                planners["dropped"] = True
             raise
 
     planner.plan_cspace = dropping
@@ -191,10 +194,21 @@ class PredictedSteppedMotion:
         starts on (no ``physical_cfg``) the planner is the run's (``planners``): built by the first try that needs it,
         and reset by each later one (``reset_planner``, the balance cost back on this stance), so it plans what a
         fresh one would; a try that dies inside its ``plan_cspace`` drops it (:func:`_drop_on_curobo_error`). A stance
-        a step reaches gets its own."""
+        a step reaches gets its own.
+
+        A preview holding the run's planner after it was dropped lets go of it. cuRobo's planner sits in reference
+        cycles (its graph executors hold its own bound methods), so dropped, it would keep its GPU memory until the
+        cyclic collector ran: the next one is built only after it is collected and its cached memory released, for
+        after an out-of-memory error both would not fit."""
+        dropped = self.physical_cfg is None and self.planners.get("start") is not self._fallback
+        if self._fallback is not None and dropped:
+            self._fallback = None
         if self._fallback is None:
             shared = self.planners.get("start") if self.physical_cfg is None else None
             if shared is None:
+                if self.physical_cfg is None and self.planners.pop("dropped", False):
+                    gc.collect()
+                    torch.cuda.empty_cache()
                 shared = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
                 if self.physical_cfg is None:
                     self.planners["start"] = shared
