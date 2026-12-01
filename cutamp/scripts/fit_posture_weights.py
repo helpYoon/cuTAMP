@@ -425,11 +425,13 @@ def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float
 #: batched solve values 64 in about the time of one, and a wider population searches more of the space), at most 64
 #: generations. This script's choices, not derived.
 POPULATION, MAX_EVALS = 64, 4096
-#: The joint-data fit's budget (a robot with people's postures at its reaches, the T2): 512 generations of 64 weight
-#: sets, about 27 minutes at 3.2 s a generation. Its ftol stop rarely fires (a generation's best is noisier than
-#: 0.05), so the budget is its practical end; the what-if's fit still gained about 0.1 per 50 generations at its
-#: 302nd. A choice (2026-12-01), not derived; the nine-bin fit keeps MAX_EVALS.
-JOINT_MAX_EVALS = 512 * POPULATION
+#: The joint-data fit's budget (a robot with people's postures at its reaches, the T2): 128 generations of 64 weight
+#: sets, about 7 minutes at 3.2 s a generation. Its ftol stop rarely fires (a generation's best is noisier than
+#: 0.05), so the budget is its practical end. The reason is the what-if's misfit curve (joint_fit_A.log, round 8):
+#: 72.6 at all ones; the best 20.57 at generation 10, 19.39 at 64, 18.84 at 100, 18.70 at 200, 18.63 at 302. After
+#: 100 generations it has all but about 0.2 of what it reaches at 302. A choice (2026-12-01), not derived; the
+#: nine-bin fit keeps MAX_EVALS.
+JOINT_MAX_EVALS = 128 * POPULATION
 
 
 def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = POPULATION) -> dict:

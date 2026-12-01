@@ -357,7 +357,7 @@ def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_pat
 
 
 def test_the_joint_data_fit_has_its_own_budget_and_stop(monkeypatch):
-    # The T2 (people's postures at its reaches, 15 groups) gets 512 generations of 64 weight sets and the ftol stop;
+    # The T2 (people's postures at its reaches, 15 groups) gets 128 generations of 64 weight sets and the ftol stop;
     # the T1 (the nine-bin curve, 5 groups) keeps 4096 sets and no ftol stop. CMA-ES is stubbed: no solve runs.
     import cutamp.scripts.fit_posture_weights as F
 
@@ -370,7 +370,7 @@ def test_the_joint_data_fit_has_its_own_budget_and_stop(monkeypatch):
     monkeypatch.setattr(F, "cma_es", stub)
     for robot in ("t1", "t2"):
         F.fit(None, load_model(robot))
-    assert seen == {5: (64, 4096, 0.05, 0.0), 15: (64, 512 * 64, 0.05, 0.05)}
+    assert seen == {5: (64, 4096, 0.05, 0.0), 15: (64, 128 * 64, 0.05, 0.05)}
 
 
 def test_the_t2_has_peoples_postures_at_48_reaches_in_six_bands():
