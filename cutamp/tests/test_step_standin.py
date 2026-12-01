@@ -185,7 +185,8 @@ def test_candidates_take_surviving_paths_that_pass_their_own_tests():
     pool = plan_stances(inc[:1], orders, reach, [shared(pad), None, shared(pad)], FOOT_HALF, 0).paths
     draws, info = draw_step_paths(orders, inc, reach, [pad, None, pad], FOOT_HALF, pool)
     assert draws[1] is None and draws[0].shape == (64, 2, 3) and draws[2].shape == (64, 1, 3)
-    assert draws[0].dtype == torch.float32 and info == {"paths": len(pool), "own": 64} and len(pool) >= 64
+    assert draws[0].dtype == torch.float32 and info == {"paths": len(pool), "own": 64, "turn_kept": 64}
+    assert len(pool) >= 64
     assert (draws[0][:, 0, 1] > 0).all() and (draws[0][:, 1, 1] < 0).all()  # a right swing is the mirror image
     assert legal64(orders, inc, draws) and in_trained_range(draws)
     ends = end_pairs(orders, inc, draws)
@@ -201,7 +202,7 @@ def test_a_small_pool_is_shared_by_turns():
     inc = incoming()[:1].repeat(16, 1, 1).double()
     pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]], [[0.18, 0.28, 0.2618]]], dtype=torch.float64)
     draws, info = draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, pool)
-    assert info == {"paths": 3, "own": 16}
+    assert info == {"paths": 3, "own": 16, "turn_kept": 16}
     assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(16) % 3, 0], atol=1e-6)
 
 
@@ -213,7 +214,7 @@ def test_a_candidate_skips_a_path_that_fails_its_own_scene():
     # Under the far landing, for candidates 8-15.
     scene[0][8:, 0, :2, 3] = torch.tensor([0.30, 0.10], dtype=torch.float64)
     draws, info = draw_step_paths(("L",), inc, [None], [scene], FOOT_HALF, pool)
-    assert info == {"paths": 2, "own": 16}
+    assert info == {"paths": 2, "own": 16, "turn_kept": 12}  # 8, 10, 12, 14 leave their turn
     assert torch.allclose(draws[0][8:, 0, 0].double(), torch.full((8,), 0.12, dtype=torch.float64), atol=1e-6)
     assert sorted({round(float(x), 2) for x in draws[0][:8, 0, 0]}) == [0.12, 0.24]  # the others keep their turn
     assert feet_clear(landings(("L",), inc, draws), *scene, FOOT_HALF).all()
@@ -223,7 +224,7 @@ def test_a_candidate_with_no_passing_path_takes_the_one_at_its_turn():
     inc = incoming()[:1].repeat(4, 1, 1).double()
     pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]]], dtype=torch.float64)
     draws, info = draw_step_paths(("L",), inc, [lambda p: np.zeros(len(p), bool)], [None], FOOT_HALF, pool)
-    assert info == {"paths": 2, "own": 0}
+    assert info == {"paths": 2, "own": 0, "turn_kept": 4}  # each keeps the path at its turn
     assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(4) % 2, 0], atol=1e-6)
 
 
