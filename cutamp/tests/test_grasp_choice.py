@@ -225,6 +225,33 @@ def test_keyed_deal_takes_each_keys_order_at_the_candidates_rank():
     assert choice.tolist() == [1, 1, 2, 0, 0, 0] and record["cut_lifted"] == 1
 
 
+def test_the_batched_costings_rows_are_pinned_to_their_stance_and_grasp(monkeypatch):
+    # keyed_costs solves the keys not yet costed in one cost_grasps call: each grasp against each key's start posture
+    # and stance, then reads the rows back by key. The stand-in's cost of a row is built from that row's own start
+    # posture (hundreds), stance (tens) and grasp (units), so a row read back under the wrong key or grasp is caught.
+    # Key "b" is already costed: only "a" and "c" are solved, and "b" is served from the world as it was.
+    from cutamp.sampling import grasp_choice
+    from cutamp.sampling.grasp_choice import GraspCosts, keyed_costs
+
+    def stand_in(world, obj_pose, arm, grasps, q0, stance, tol):
+        assert obj_pose.shape == (len(grasps), 4, 4) and len(q0) == len(stance) == len(grasps)
+        cost = 100 * q0[:, 0] + 10 * stance[:, 0, 0] + grasps[:, 0]
+        return GraspCosts(cost.to(torch.float64), cost > 0)
+
+    monkeypatch.setattr(grasp_choice, "cost_grasps", stand_in)
+    kept = _costs([-1.0, -1.0, -1.0, -1.0], [False] * 4)
+    world = SimpleNamespace(_grasp_costs={"b": kept})
+    grasps = torch.tensor([[float(j + 1), 0, 0, 0, 0, 0, 1] for j in range(4)])
+    q0 = torch.tensor([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]])
+    stances = torch.zeros(3, 2, 3)
+    stances[:, 0, 0] = torch.tensor([4.0, 5.0, 6.0])
+    costs = keyed_costs(world, "left", grasps, ["a", "b", "c"], torch.eye(4), q0, stances, _tol())
+    assert costs[0].cost.tolist() == [141.0, 142.0, 143.0, 144.0] and costs[0].reached.all()
+    assert costs[1] is kept
+    assert costs[2].cost.tolist() == [361.0, 362.0, 363.0, 364.0] and costs[2].reached.all()
+    assert world._grasp_costs["a"] is costs[0] and world._grasp_costs["c"] is costs[2]
+
+
 _HELD ={"block:left": {"reached": 3, "dealt": 1}}
 """A grasp choice record with reached grasps the first pass did not deal: what makes a plan with no row held."""
 
