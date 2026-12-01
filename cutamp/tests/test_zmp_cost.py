@@ -359,6 +359,47 @@ def test_curobos_success_tests_carry_the_balance_constraint(eager):
         e.planner.set_support_stance(e.soles)
 
 
+#: The T2's place approach on shelf_t1 (op 4, the left hand taking its block to the shelf), from home to this pre-place
+#: conf, in the model's joint order: from the T2 check runs of 2026-11-30 (t2_shelf_s0's segment 4), where at cuRobo's
+#: own pace its ZMP left the functional region by 19.0 cm and the old gate slowed it 3x.
+SHELF_PLACE_APPROACH_GOAL = (
+    -0.03476, 0.03686, 0.98216, 0.12415, 0.01919, -0.33686, -0.49604, -1.34134, 0.81621, -1.28032, -0.23457, -0.10586,
+    0.74904, 0.2, 1.3, 0.0, 0.5, 0.0, 0.0, 0.0, -0.20042, 0.02817, 0.0057, 0.08982, -0.02192, 0.35178, 0.1661,
+    -0.18112, -0.10212, 0.03245, 0.35492, 0.35927, -0.18078, 0.01201, 0.02317)
+
+
+@needs_cuda
+def test_the_shelf_place_approach_is_inside_the_region_or_fails():
+    # plan_cspace with _plan_arm_to_conf's 20 attempts, on the T2's planner for shelf_t1 (graphs on, the scene's
+    # objects where they start: nothing held), returns a segment every frame of which is inside the functional
+    # region by the gate's measure, or no success; never one outside.
+    from curobo.types import DeviceCfg, JointState
+
+    from cutamp.motion.motion_solver import _model_frames
+    from cutamp.optimization.objective.balance import functional_margins
+    from cutamp.problem.utils import load_env, resolve_env_path
+    from cutamp.robots import load_model
+    from cutamp.robots.t1 import get_t1_motion_planner
+    from cutamp.utils.common import get_world_cfg
+
+    model, dc = load_model("t2"), DeviceCfg()
+    soles = _home_soles(model, dc)
+    planner = get_t1_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf_t1")), include_movables=True),
+                                    use_cuda_graph=True, device_cfg=dc, initial_soles=soles)
+    names = list(planner.trajopt_solver.joint_names)
+    assert names == list(model.joint_names)
+    home = torch.tensor(model.home, device=dc.device)[None]
+    goal = torch.tensor(SHELF_PLACE_APPROACH_GOAL, device=dc.device)[None]
+    with torch.enable_grad():
+        result = planner.plan_cspace(JointState.from_position(goal, joint_names=names),
+                                     JointState.from_position(home, joint_names=names), max_attempts=20)
+    if result is None or not bool(result.success.any()):
+        return
+    world = _gate_world(model)
+    com, zmp = functional_margins(world, _model_frames(world, result.get_interpolated_plan()), soles)
+    assert float(com.min()) >= 0 and float(zmp.min()) >= 0, (float(com.min()), float(zmp.min()))
+
+
 @needs_cuda
 def test_curobo_fails_a_segment_that_cannot_be_balanced(eager):
     # Before cuRobo's success test checked balance it returned such a segment as a success.
