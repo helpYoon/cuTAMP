@@ -5,103 +5,104 @@
    "joints": [
     "base_j_x"
    ],
-   "weight": 0.7590491428693995
+   "weight": 291.0580395604671
   },
   "base_y": {
    "joints": [
     "base_j_y"
    ],
-   "weight": 0.7590491428693995
+   "weight": 0.011046310554876345
   },
   "base_z": {
    "joints": [
     "base_j_z"
    ],
-   "weight": 0.7590491428693995
+   "weight": 114.21036484910579
   },
   "base_pitch": {
    "joints": [
     "base_j_pitch"
    ],
-   "weight": 19.031318809525203
+   "weight": 4.767387898052473
   },
   "base_roll": {
    "joints": [
     "base_j_roll"
    ],
-   "weight": 19.031318809525203
+   "weight": 2.9841475051064412
   },
   "base_yaw": {
    "joints": [
     "base_j_yaw"
    ],
-   "weight": 2.065758241198949
+   "weight": 0.039705067415646854
   },
   "waist_yaw": {
    "joints": [
     "waist_yaw_joint"
    ],
-   "weight": 45.08151270730186
+   "weight": 348.9750205937608
   },
   "waist_roll": {
    "joints": [
     "waist_roll_joint"
    ],
-   "weight": 1.1559437526674596
+   "weight": 1.606792961819778
   },
   "waist_pitch": {
    "joints": [
     "waist_pitch_joint"
    ],
-   "weight": 1.1559437526674596
+   "weight": 2.2994863021897207
   },
   "hip_pitch": {
    "joints": [
     "left_hip_pitch_joint",
     "right_hip_pitch_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 0.24052183192817428
   },
   "hip_roll": {
    "joints": [
     "left_hip_roll_joint",
     "right_hip_roll_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 466.00759190747357
   },
   "hip_yaw": {
    "joints": [
     "left_hip_yaw_joint",
     "right_hip_yaw_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 0.0006083241107307627
   },
   "knee": {
    "joints": [
     "left_knee_pitch_joint",
     "right_knee_pitch_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 0.03270328471200934
   },
   "ankle_pitch": {
    "joints": [
     "left_ankle_pitch_joint",
     "right_ankle_pitch_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 1579.0425309010311
   },
   "ankle_roll": {
    "joints": [
     "left_ankle_roll_joint",
     "right_ankle_roll_joint"
    ],
-   "weight": 12.799424723829246
+   "weight": 0.0004053480263800364
   }
  },
  "arm_weight": 1.0,
  "source": {
-  "weights": "each joint keeps its weight of 2026-11-30's six-group fit (docs/research_notes/human-reach-bones-seed/t2_fit_posture.json: one weight per group fitted to the BONES-SEED human reach curve, human_reach_curve.json, with the IK's posture level on)",
+  "weights": "fitted by cutamp/scripts/fit_posture_weights.py to people's postures at their reaches, human_reach_postures.json; the fit's record is human_posture_fit.json",
   "groups": "one group a coordinate: the base's six, the three waist joints, each leg joint with its mirror (left and right one group), for the per-joint fit to people's reaches (docs/superpowers/specs/2026-12-01-t2-joint-weights-design.md); this file is the source"
  },
- "date": "2026-12-01"
+ "date": "2026-12-01",
+ "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t2"
 }

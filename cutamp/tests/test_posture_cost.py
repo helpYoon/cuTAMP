@@ -11,9 +11,13 @@ from curobo.config_io import load_yaml
 from cutamp.robots import load_model
 from cutamp.robots.model import read_human_posture
 
-# The six weights of docs/research_notes/human-reach-bones-seed/t2_fit_posture.json (the T2's fit to the BONES-SEED curve).
-T2_W = {"turn": 2.065758241198949, "bend": 19.031318809525203, "shift": 0.7590491428693995,
-        "waist_yaw": 45.08151270730186, "waist": 1.1559437526674596, "leg": 12.799424723829246}
+# The fifteen weights of cutamp/robots/assets/t2_31dof/human_posture.json (the T2's fit to people's postures at their
+# reaches, cutamp/scripts/fit_posture_weights.py --robot t2, 2026-12-01; its record is human_posture_fit.json beside it).
+T2_W = {"base_x": 291.0580395604671, "base_y": 0.011046310554876345, "base_z": 114.21036484910579,
+        "base_pitch": 4.767387898052473, "base_roll": 2.9841475051064412, "base_yaw": 0.039705067415646854,
+        "waist_yaw": 348.9750205937608, "waist_roll": 1.606792961819778, "waist_pitch": 2.2994863021897207,
+        "hip_pitch": 0.24052183192817428, "hip_roll": 466.00759190747357, "hip_yaw": 0.0006083241107307627,
+        "knee": 0.03270328471200934, "ankle_pitch": 1579.0425309010311, "ankle_roll": 0.0004053480263800364}
 T2_FILE = load_model("t2").cfg_path.parent / "human_posture.json"
 # The five weights of cutamp/robots/assets/t1_29dof/human_posture.json (the T1's fit to the BONES-SEED curve,
 # cutamp/scripts/fit_posture_weights.py --robot t1, 2026-11-30; its record is human_posture_fit.json beside it).
@@ -36,13 +40,17 @@ def test_t2_weights_by_joint():
     m = load_model("t2")
     w = named(m)
     assert len(m.posture_weights) == 35
-    assert w["base_j_yaw"] == T2_W["turn"]
-    assert w["base_j_pitch"] == w["base_j_roll"] == T2_W["bend"]
-    assert w["base_j_x"] == w["base_j_y"] == w["base_j_z"] == T2_W["shift"]
-    assert w["waist_yaw_joint"] == T2_W["waist_yaw"]
-    assert w["waist_pitch_joint"] == w["waist_roll_joint"] == T2_W["waist"]
-    assert all(w[n] == T2_W["leg"] for n in m.joint_names[m.legs])
-    assert all(w[n] == 1.0 for n in m.joint_names[m.left_arm] + m.joint_names[m.right_arm])
+    seen = []
+    for group, weight in T2_W.items():  # a base or waist group is its one joint, a leg group a joint and its mirror
+        if group.startswith(("base_", "waist_")):
+            joints = ["base_j_" + group[5:] if group.startswith("base_") else group + "_joint"]
+        else:
+            joints = [f"{side}_{'knee_pitch' if group == 'knee' else group}_joint" for side in ("left", "right")]
+        assert all(w[n] == weight for n in joints), group
+        seen += joints
+    arms = m.joint_names[m.left_arm] + m.joint_names[m.right_arm]
+    assert sorted(seen) == sorted(n for n in m.joint_names if n not in arms)
+    assert all(w[n] == 1.0 for n in arms)
 
 
 def test_t1_weights_are_its_fit():
@@ -123,7 +131,7 @@ def test_cost_by_hand():
     q[0, m.joint_names.index("base_j_yaw")] += 0.1
     q[0, m.joint_names.index("waist_yaw_joint")] += 0.1
     q[0, m.right_arm.start] += 0.2
-    want = 0.01 * T2_W["turn"] + 0.01 * T2_W["waist_yaw"] + 0.04 * 1.0
+    want = 0.01 * T2_W["base_yaw"] + 0.01 * T2_W["waist_yaw"] + 0.04 * 1.0
     assert posture_cost(q, stance, m).item() == pytest.approx(want, rel=1e-12)
 
 
@@ -134,7 +142,7 @@ def test_a_turn_across_pi_costs_its_short_way():
     stance = torch.tensor([[[0.0, 0.1, yaw], [0.0, -0.1, yaw]]], dtype=F64)
     q = standing_posture(m, stance).clone()
     q[0, m.joint_names.index("base_j_yaw")] = m.home[m.joint_names.index("base_j_yaw")] + math.radians(179)
-    assert posture_cost(q, stance, m).item() == pytest.approx(math.radians(2) ** 2 * T2_W["turn"], rel=1e-9)
+    assert posture_cost(q, stance, m).item() == pytest.approx(math.radians(2) ** 2 * T2_W["base_yaw"], rel=1e-9)
 
 
 def test_scale_follows_a_replaced_model():

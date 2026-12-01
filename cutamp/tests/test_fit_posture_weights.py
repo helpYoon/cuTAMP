@@ -16,7 +16,6 @@ import torch
 from cutamp.robots import load_model
 from cutamp.scripts.fit_posture_weights import (
     CURVE_PATH,
-    FIT_BINS,
     arm_length,
     band_table,
     cma_es,
@@ -57,12 +56,13 @@ def test_t2_arm_length():
     assert arm_length(planner_urdf(m), m) == pytest.approx(0.598490356686881, rel=0, abs=1e-12)
 
 
-#: Against people, bins 0 to 7: the what-if's own worst differences at its fitted weights (chest 7.2 deg, pelvis
-#: 3.1 deg, arm 0.03, bend 13.3 deg; docs/research_notes/human-reach-bones-seed/fit_posture.log, "fitted weights +
-#: posture level"), each rounded up to the next whole degree or hundredth of an arm length. They check that the real IK
-#: is no farther from people than the what-if was; they are not limits on the robot.
-PEOPLE_BOUNDS = {"chest": ("chest_turn_deg", 8.0), "pelvis": ("pelvis_turn_deg", 4.0), "arm": ("arm_extension", 0.04),
-                 "bend": ("bend_fwd_deg", 14.0)}
+#: Against people, the T2's per-band medians: the worst difference over the six bands at the stored weights, from the
+#: 2026-12-01 joint-data fit's record (human_posture_fit.json's bands: base drop 0.0521 m, trunk pitch 21.1 deg and
+#: knee 39.5 deg in the lowest band, waist pitch 16.7 deg and hip pitch 8.9 deg in the 0.56-0.83 m band), each rounded
+#: up to the next unit the table prints, 1 mm or 1 deg. They check that the IK is no farther from people than the fit
+#: left it; they are not limits on the robot.
+BAND_BOUNDS = {"base_drop_m": 0.053, "trunk_pitch_deg": 22.0, "knee_deg": 40.0, "waist_pitch_deg": 17.0,
+               "hip_pitch_deg": 9.0}
 
 
 def reproduce_stored_table(robot):
@@ -94,10 +94,9 @@ def test_t1_stored_weights_reproduce_the_stored_table():
 
 @needs_cuda
 def test_t2_stored_weights_reproduce_the_stored_table():
-    rows, curve = reproduce_stored_table("t2")
-    for i, (row, people) in enumerate(zip(rows[:FIT_BINS], curve["bins"])):
-        for key, (theirs, bound) in PEOPLE_BOUNDS.items():
-            assert abs(row[key] - people[theirs]) <= bound, (i, key, row[key], people[theirs])
+    # The T2's closeness to people's curve is reported (the record's table), not bounded: its weights are fitted to
+    # people's postures, bounded per band in the joint-data test below.
+    reproduce_stored_table("t2")
 
 
 def record_file(m):
@@ -138,6 +137,7 @@ def test_t2_stored_weights_reproduce_the_records_joint_data_misfit_and_bands():
                           ("waist_pitch_deg", 0.5), ("hip_pitch_deg", 0.5)):
             assert band[key]["people"] == pytest.approx(was[key]["people"], rel=0, abs=1e-9)
             assert abs(band[key]["robot"] - was[key]["robot"]) <= half, (band["band"], key, band[key], was[key])
+            assert abs(band[key]["robot"] - band[key]["people"]) <= BAND_BOUNDS[key], (band["band"], key, band[key])
 
 
 @needs_cuda
