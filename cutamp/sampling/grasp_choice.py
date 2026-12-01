@@ -176,10 +176,11 @@ def choose_grasps(groups, world, pools, tol, *, lift_cut=False) -> tuple[dict, d
     for j in standing_picks(groups):
         op = groups[j][1]
         obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
+        cut = world.model.require_cut()  # before the costing: a missing or stale fit record is refused here
         began = monotonic()
         costs = standing_costs(world, obj, arm, pools[grasp].grasps, tol)
         # The record's counts wait for the device, so the seconds hold the solve.
-        order, record = deal(costs, pools[grasp].scores, world.model.posture_cut, lifted=lift_cut)
+        order, record = deal(costs, pools[grasp].scores, cut, lifted=lift_cut)
         given, gate, _, hand_checks = world.grasp_counts[(obj, arm)]
         orders[grasp] = order.to(pools[grasp].grasps.device)
         records[f"{obj}:{arm}"] = {"given": given, "gate": gate, "hand_checks": hand_checks, **record,
@@ -242,7 +243,7 @@ def keyed_choice(world, obj, arm, pool, stances, tol, *, lift_cut=False):
     like = world.stance_soles
     costs = keyed_costs(world, arm, pool.grasps, keys, world.get_object_pose(obj),
                         standing_posture(world.model, rows).to(world.q_init), rows.to(like.device, like.dtype), tol)
-    choice, record = deal_by_key(costs, of, pool.scores, world.model.posture_cut, lifted=lift_cut)
+    choice, record = deal_by_key(costs, of, pool.scores, world.model.require_cut(), lifted=lift_cut)
     given, gate, _, hand_checks = world.grasp_counts[(obj, arm)]
     return choice.to(pool.grasps.device), {"given": given, "gate": gate, "hand_checks": hand_checks, **record,
                                            "seconds": monotonic() - began}

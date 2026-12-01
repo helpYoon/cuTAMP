@@ -72,6 +72,22 @@ def test_a_joint_in_no_group_or_two_is_refused(tmp_path, edit, joint):
         read_human_posture(path, m.joint_names, (m.left_arm, m.right_arm))
 
 
+@pytest.mark.parametrize("bad", [0.0, -1.0, math.nan, math.inf])
+@pytest.mark.parametrize("group", ["waist_turn", "arm_weight"])
+def test_a_weight_not_positive_and_finite_is_refused(tmp_path, group, bad):
+    # A weight of 0 leaves a joint free, a negative one rewards a move, one not finite gives NaN postures.
+    m = load_model("t2")
+    data = json.loads(T2_FILE.read_text())
+    if group == "arm_weight":
+        data["arm_weight"] = bad
+    else:
+        data["groups"][group]["weight"] = bad
+    path = tmp_path / "human_posture.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=group):
+        read_human_posture(path, m.joint_names, (m.left_arm, m.right_arm))
+
+
 @pytest.mark.parametrize("robot", ["t1", "t2"])
 def test_standing_posture_on_the_home_stance_is_home(robot):
     from cutamp.optimization.objective.posture_cost import standing_posture

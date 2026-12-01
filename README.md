@@ -341,9 +341,12 @@ bend, trunk shift, waist turn, waist bend, legs; the arms stay 1), in
 `human_posture.json` beside its cuRobo YAML, which the IK reads and the T1's
 step set's fingerprint hashes. A second file, `human_posture_fit.json`, holds the
 fit's record (the cut, the misfit, the table against people, the date and the
-sha1 of the weights it was measured on), so re-measuring a robot never makes
-its step set stale; a record measured on other weights is refused
-(`read_posture_cut`). `cutamp/scripts/fit_posture_weights.py` measures a
+sha1 of the weights it was measured on, taken of the parsed weights, so a
+reformatted weights file keeps its record), so re-measuring a robot never makes
+its step set stale. Where the record is missing or was measured on other
+weights the model still loads, without a cut, and the grasp choice refuses to
+use the cut, naming the repairs (`RobotModel.require_cut`, `read_posture_cut`).
+A weight that is not positive and finite is refused when the model loads. `cutamp/scripts/fit_posture_weights.py` measures a
 robot's reach postures against the human curve (`human_reach_curve.json`) and
 fits the weights by Nelder-Mead on bins 0 to 7 (`--keep-weights` only
 measures).

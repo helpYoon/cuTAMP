@@ -6,6 +6,7 @@ Each robot's module builds its model from its own files (``cutamp.robots.t1.REAL
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, NamedTuple, Optional, Tuple
@@ -66,8 +67,17 @@ class RobotModel:
     mesh_root: Path                      # where the viewer finds the URDF's meshes
     posture_weights: Tuple[float, ...]   # per joint, in joint_names order: the human posture cost's weight (the arms'
     #                                      is 1), read from human_posture.json beside the cuRobo YAML
-    posture_cut: float                   # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
-    #                                      lengths), from the fit's record of those weights (read_posture_cut)
+    posture_cut: Optional[float]         # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
+    #                                      lengths), from the fit's record of those weights (read_posture_cut); None
+    #                                      where that record is missing, unreadable or of other weights (require_cut)
+
+    def require_cut(self) -> float:
+        """``posture_cut``, for a use of the cut. Where it is None, the fit's record is read again
+        (:func:`read_posture_cut`), whose ``ValueError`` names the record, what is wrong and the repairs: the model
+        loads without a cut, so the fit script can re-measure it, and only a use of the cut is refused."""
+        if self.posture_cut is None:
+            return read_posture_cut(self.cfg_path.parent / "human_posture.json", self.robot)
+        return self.posture_cut
 
     @property
     def home_lean(self) -> Tuple[float, float]:
@@ -88,21 +98,33 @@ def _span(names: Tuple[str, ...], members) -> slice:
     return slice(idx[0], idx[-1] + 1)
 
 
+def _weight(path: Path, group: str, value) -> float:
+    """``value`` as a weight; raises ``ValueError`` naming ``group`` unless it is positive and finite (0 leaves a
+    joint free, a negative weight rewards a move, one not finite makes NaN postures)."""
+    weight = float(value)
+    if not (math.isfinite(weight) and weight > 0):
+        raise ValueError(f"{path.name}: {group}'s weight is {weight}; a weight is positive and finite")
+    return weight
+
+
 def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> Tuple[float, ...]:
     """A weight per joint of ``joint_names``, from the human posture file ``path``: each group's weight on its joints,
     ``arm_weight`` on the joints of ``arm_slices`` (slices of ``joint_names``). Raises ``ValueError`` naming the joint
-    when a joint outside the arms is in no group or in two, or when a group names a joint the model lacks."""
+    when a joint outside the arms is in no group or in two, or when a group names a joint the model lacks, and naming
+    the group (or ``arm_weight``) whose weight is not positive and finite."""
     with open(path) as f:
         data = json.load(f)
     arms = {n for sl in arm_slices for n in joint_names[sl]}
-    weight = {n: float(data["arm_weight"]) for n in arms}
+    arm_weight = _weight(path, "arm_weight", data["arm_weight"])
+    weight = {n: arm_weight for n in arms}
     for group, spec in data["groups"].items():
+        group_weight = _weight(path, group, spec["weight"])
         for n in spec["joints"]:
             if n not in joint_names:
                 raise ValueError(f"{path.name}: group {group!r} names {n!r}, which the model lacks")
             if n in weight:
                 raise ValueError(f"{path.name}: joint {n!r} is in two groups (or a group and the arms)")
-            weight[n] = float(spec["weight"])
+            weight[n] = group_weight
     for n in joint_names:
         if n not in weight:
             raise ValueError(f"{path.name}: joint {n!r} is in no group")
@@ -116,18 +138,47 @@ def posture_fit_path(path: Path) -> Path:
     return path.with_name("human_posture_fit.json")
 
 
-def read_posture_cut(path: Path) -> float:
+def posture_sha1(data: dict) -> str:
+    """The sha1 of what the IK reads from a human posture file's content ``data``: each group's joints and weight
+    and ``arm_weight``, in a canonical form (groups by name, each group's joints sorted, weights as floats, JSON with
+    sorted keys and no spaces). Reformatting the file or adding a final newline leaves it alone; a changed weight,
+    joint or group does not. The fit's record keeps it as ``posture_sha1``."""
+    groups = {name: {"joints": sorted(spec["joints"]), "weight": float(spec["weight"])}
+              for name, spec in data["groups"].items()}
+    canonical = {"arm_weight": float(data["arm_weight"]), "groups": groups}
+    return hashlib.sha1(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_posture_cut(path: Path, robot: str) -> float:
     """The cut of the human posture file ``path``: its fit record's ``cut``, the posture cost of the farthest natural
-    human reach (:func:`posture_fit_path`). Raises ``ValueError`` when the record was measured on other weights (its
-    ``posture_sha1`` is not the sha1 of ``path``'s bytes): a cut is never used under weights it was not measured on."""
+    human reach (:func:`posture_fit_path`). Raises ``ValueError`` when the record is missing or unreadable, or was
+    measured on other weights (its ``posture_sha1`` is not :func:`posture_sha1` of ``path``'s content): a cut is never
+    used under weights it was not measured on. The message names the record, what is wrong and both repairs for
+    ``robot``: re-measure, or restore the weights file."""
     record_path = posture_fit_path(path)
-    record = json.loads(record_path.read_text())
-    sha1 = hashlib.sha1(path.read_bytes()).hexdigest()
-    if record["posture_sha1"] != sha1:
-        raise ValueError(f"{record_path.name}: measured on a {path.name} whose posture_sha1 is {record['posture_sha1']},"
-                         f" not this one's {sha1}; rerun python -B cutamp/scripts/fit_posture_weights.py --robot "
-                         f"{record['robot']} --keep-weights")
-    return float(record["cut"])
+    repairs = (f"re-measure the cut with python -B cutamp/scripts/fit_posture_weights.py --robot {robot} "
+               f"--keep-weights, or, if {path.name} was changed by mistake, git restore {path}")
+    if not record_path.exists():
+        raise ValueError(f"{record_path}: missing, so no cut is known for {path.name}; {repairs}")
+    try:
+        record = json.loads(record_path.read_text())
+        measured, cut = record["posture_sha1"], float(record["cut"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"{record_path}: unreadable ({error!r}); {repairs}") from error
+    sha1 = posture_sha1(json.loads(path.read_text()))
+    if measured != sha1:
+        raise ValueError(f"{record_path}: measured on weights whose posture_sha1 is {measured}, not those of "
+                         f"{path.name} now ({sha1}); {repairs}")
+    return cut
+
+
+def checked_posture_cut(path: Path, robot: str) -> Optional[float]:
+    """:func:`read_posture_cut`, or None where it raises: what a model is built with, so a missing or stale record
+    never stops a model from loading (:meth:`RobotModel.require_cut` refuses the cut's use)."""
+    try:
+        return read_posture_cut(path, robot)
+    except ValueError:
+        return None
 
 
 # =============================================================================

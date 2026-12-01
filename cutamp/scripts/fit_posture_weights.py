@@ -11,9 +11,11 @@ The fit (:func:`fit`) moves one weight per group of ``human_posture.json`` (the 
 people (:func:`loss`). The cut is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of
 a full stretch). A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step
 set's fingerprint hashes); every run writes its record, the cut, the misfit and the table, into
-``human_posture_fit.json`` beside it, with the sha1 of the weights file it was measured on
-(:func:`~cutamp.robots.model.read_posture_cut` refuses a record of other weights). ``--keep-weights`` measures the
-file's own weights and leaves the weights file alone, so re-measuring a robot never makes its step set stale.
+``human_posture_fit.json`` beside it, with the sha1 of the weights it was measured on
+(:func:`~cutamp.robots.model.posture_sha1`, of the parsed weights, not the file's bytes;
+:func:`~cutamp.robots.model.read_posture_cut` refuses a record of other weights). ``--keep-weights`` measures the
+file's own weights and leaves the weights file alone, so re-measuring a robot never makes its step set stale. Both
+modes run where the record is missing or stale (:func:`load`).
 
 Ported from ``docs/research_notes/human-reach-bones-seed/t2_reach_whatif.py`` (its ``Robot``: the arm length, the
 links, ``measure``, the targets, the loss and the Nelder-Mead fit), on the planner's own IK with nothing patched, for
@@ -40,7 +42,7 @@ import yourdfpy
 from curobo.config_io import load_yaml
 
 from cutamp.robots import load_container, load_model
-from cutamp.robots.model import RobotModel, posture_fit_path, trunk_pose_from_q
+from cutamp.robots.model import RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
 
 CURVE_PATH = Path(__file__).parents[1] / "robots" / "assets" / "human_reach_curve.json"
 ARM = "right"  # the arm that reaches; the people's reaches are one-handed, mirrored to it (targets)
@@ -257,16 +259,23 @@ def print_table(rows, curve: dict, misfit: float, label: str) -> None:
               f" {r['arm']:5.2f} ({b['arm_extension']:4.2f}) | {1000 * r['miss']:6.1f} mm | {r['cost']:6.2f}")
 
 
+def load(robot: str):
+    """``(model, world)``: the robot's model and :func:`reach_world` on it, which :func:`main` measures. Neither reads
+    the fit's record (the model loads without a cut where the record is missing or stale), so a robot whose record is
+    missing, stale or never written can be measured."""
+    model = load_model(robot)
+    return model, reach_world(model)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--robot", choices=("t1", "t2"), required=True)
     parser.add_argument("--keep-weights", action="store_true", help="measure the file's own weights; do not fit")
     args = parser.parse_args()
 
-    model = load_model(args.robot)
+    model, world = load(args.robot)
     path = posture_file(model)
     raw = path.read_bytes()
-    world = reach_world(model)
     _geometry(model)  # the arm length's 4000 configurations, once, outside the timed table
     if not args.keep_weights:
         model = with_weights(model, json.loads(raw)["groups"], fit(world, model))
@@ -298,7 +307,7 @@ def main():
         "arm_length_m": _geometry(model)[0],
         "table": [{k: v for k, v in r.items() if k != "q"} for r in rows],
         "curve_sha1": hashlib.sha1(CURVE_PATH.read_bytes()).hexdigest(),
-        "posture_sha1": hashlib.sha1(raw).hexdigest(),  # the weights file it was measured on (read_posture_cut)
+        "posture_sha1": posture_sha1(json.loads(raw)),  # the weights it was measured on (read_posture_cut)
         "date": date,
         "command": command,
     }

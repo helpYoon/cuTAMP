@@ -87,7 +87,7 @@
   }
  ],
  "curve_sha1": "311aa2ff7f80b2708f74fd7bfb602d6e95c9b608",
- "posture_sha1": "0d34695c550ee7dbeabbb4ba2ca9c81bdb5ed7fa",
+ "posture_sha1": "39c71af5e3aadd9c153b0540b79b4679defd66a2",
  "date": "2026-11-30",
  "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t2 --keep-weights"
 }

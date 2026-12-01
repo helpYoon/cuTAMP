@@ -108,9 +108,122 @@ def test_a_cut_measured_on_other_weights_is_refused(tmp_path):
     for source in (posture_file(m), record_file(m)):
         shutil.copy(source, tmp_path / source.name)
     path = tmp_path / posture_file(m).name
-    assert read_posture_cut(path) == m.posture_cut
+    assert read_posture_cut(path, "t2") == m.posture_cut
     data = json.loads(path.read_text())
     data["groups"]["trunk_turn"]["weight"] *= 2
     path.write_text(json.dumps(data, indent=1) + "\n")
     with pytest.raises(ValueError, match="posture_sha1.*fit_posture_weights.py --robot t2"):
-        read_posture_cut(path)
+        read_posture_cut(path, "t2")
+
+
+# ---- A missing or stale record: the model loads, the cut's use is refused ----------------------------------------
+
+POSTURE_FILES = ("human_posture.json", "human_posture_fit.json")
+
+
+def asset_copy(tmp_path, robot):
+    """A copy of the robot's asset folder in ``tmp_path``: the two posture files copied, every other entry linked."""
+    source = posture_file(load_model(robot)).parent
+    folder = tmp_path / source.name
+    folder.mkdir()
+    for entry in source.iterdir():
+        if entry.name in POSTURE_FILES:
+            shutil.copy(entry, folder / entry.name)
+        else:
+            (folder / entry.name).symlink_to(entry)
+    return folder
+
+
+def model_from(monkeypatch, robot, folder):
+    """The robot's model as its own builder makes it, from ``folder`` (an :func:`asset_copy`)."""
+    from cutamp.robots import t1, t2
+
+    if robot == "t1":
+        monkeypatch.setattr(t1, "T1_29DOF_DIR", folder)
+        return t1._load_real_legs()
+    monkeypatch.setattr(t2, "T2_31DOF_DIR", folder)
+    return t2.load_t2.__wrapped__()  # not load_t2's cached model
+
+
+def spoil(folder, case):
+    """Make the record in ``folder`` missing, unreadable, or measured on other weights (one weight edited); returns
+    what the refusal names."""
+    weights, record = (folder / name for name in POSTURE_FILES)
+    if case == "missing":
+        record.unlink()
+        return "missing"
+    if case == "unreadable":
+        record.write_text("{")
+        return "unreadable"
+    data = json.loads(weights.read_text())
+    data["groups"]["trunk_turn"]["weight"] *= 2
+    weights.write_text(json.dumps(data, indent=1) + "\n")
+    return "posture_sha1"
+
+
+@pytest.mark.parametrize("case", ["edited", "missing", "unreadable"])
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_a_stale_or_missing_record_lets_the_model_load_and_its_cut_is_refused(tmp_path, monkeypatch, robot, case):
+    # The model loads without a cut; using the cut raises, naming the record, what is wrong and both repairs.
+    folder = asset_copy(tmp_path, robot)
+    what = spoil(folder, case)
+    m = model_from(monkeypatch, robot, folder)
+    assert m.posture_cut is None and m.cfg_path.parent == folder
+    with pytest.raises(ValueError) as refused:
+        m.require_cut()
+    message = str(refused.value)
+    print(message)
+    assert "human_posture_fit.json" in message and what in message
+    assert f"python -B cutamp/scripts/fit_posture_weights.py --robot {robot} --keep-weights" in message
+    assert "git restore" in message
+
+
+def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(tmp_path, monkeypatch):
+    # A standing pick on a model whose record was measured on other weights: the grasp choice raises the model's
+    # refusal before any grasp is costed.
+    from types import SimpleNamespace
+
+    from cutamp.sampling import grasp_choice
+    from cutamp.sampling.grasps import GraspSet
+
+    folder = asset_copy(tmp_path, "t2")
+    spoil(folder, "edited")
+    m = model_from(monkeypatch, "t2", folder)
+    monkeypatch.setattr(grasp_choice, "cost_grasps", lambda *a, **k: pytest.fail("costed before the cut was read"))
+    op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="pick", arm="left")),
+                         arg={"obj": "obj", "grasp": "g"}.get)
+    world = SimpleNamespace(model=m, _grasp_costs={})
+    pools = {"g": GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), torch.tensor([0.9]))}
+    with pytest.raises(ValueError, match="posture_sha1.*git restore"):
+        grasp_choice.choose_grasps([([], op)], world, pools, SimpleNamespace(pos=1e-3, rot=1e-2))
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_a_reformatted_weights_file_keeps_its_record(tmp_path, monkeypatch, robot):
+    # The same weights in other bytes (another indent, the keys sorted, a final newline): the record still matches.
+    folder = asset_copy(tmp_path, robot)
+    weights, record = (folder / name for name in POSTURE_FILES)
+    before = weights.read_bytes()
+    weights.write_text(json.dumps(json.loads(before), indent=4, sort_keys=True) + "\n")
+    assert weights.read_bytes() != before
+    m = model_from(monkeypatch, robot, folder)
+    assert m.posture_cut == m.require_cut() == json.loads(record.read_text())["cut"]
+
+
+@needs_cuda
+@pytest.mark.parametrize("robot, case", [("t1", "edited"), ("t2", "missing")])
+def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_path, monkeypatch, robot, case):
+    # What the fit script's main builds before it measures (its load), from an asset folder whose record is stale or
+    # missing: the model and the reach world on it, so the script can re-measure.
+    from cutamp.scripts import fit_posture_weights as fit
+
+    folder = asset_copy(tmp_path, robot)
+    spoil(folder, case)
+    monkeypatch.setattr(fit, "load_model", lambda name: model_from(monkeypatch, name, folder))
+    model, world = fit.load(robot)
+    try:
+        assert model.posture_cut is None and model.cfg_path.parent == folder and world.model is model
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()
