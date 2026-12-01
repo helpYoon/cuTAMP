@@ -132,20 +132,23 @@ def add_extra_cost(planner, name: str, cost) -> None:
 
 def add_success_constraint(planner, name: str, fn: Callable) -> None:
     """Add ``fn(state)`` ``[B, H]`` (zero on a frame that passes, positive on one that fails) as the constraint
-    ``name`` of trajopt's success test: the constraint managers of both metrics rollouts, the one that judges
-    trajopt's own frames and the one that judges the interpolated frames (``interpolated_rollout``). cuRobo calls a
-    frame feasible only when every constraint is at most 0 (``CostsAndConstraints.get_feasible``) and a trajectory a
-    success only when both rollouts find every frame feasible, so ``plan_cspace`` goes on to its next attempt."""
-    solver = planner.trajopt_solver
-    for rollout in (solver.metrics_rollout, *solver.additional_metrics_rollouts.values()):
-        manager = rollout.metrics_constraint_manager
+    ``name`` of trajopt's success test on the interpolated frames (``interpolated_rollout``'s constraint manager): the
+    frames ``plan_cspace`` returns (``get_interpolated_plan``; ``TrajOptSolver._finalize_result`` interpolates the
+    same knots at the same dt as the test) and the balance gate checks. cuRobo calls a frame feasible only when every
+    constraint is at most 0 (``CostsAndConstraints.get_feasible``), and a seed a success only when every frame of
+    both its own trajectory and its interpolated one is (``TrajOptResultProcessor._process_candidate_metrics``); it
+    ranks seeds and retries attempts on that, so ``plan_cspace`` goes on to its next attempt. The test on trajopt's
+    own frames (``metrics_rollout``) does not get it: those are not what is executed, and held to it, the shelf's
+    place approach failed 20 attempts on own frames up to 3 mm outside while its interpolated frames were inside
+    (2026-12-01)."""
+    manager = planner.trajopt_solver.additional_metrics_rollouts["interpolated_rollout"].metrics_constraint_manager
 
-        def with_constraint(state, cost_collection=None, goal=None, _compute=manager.compute_costs, **kwargs):
-            cc = _compute(state, cost_collection=cost_collection, goal=goal, **kwargs)
-            cc.add(fn(state).unsqueeze(-1), name)  # [batch, horizon, 1], as cuRobo's metrics stack them
-            return cc
+    def with_constraint(state, cost_collection=None, goal=None, _compute=manager.compute_costs, **kwargs):
+        cc = _compute(state, cost_collection=cost_collection, goal=goal, **kwargs)
+        cc.add(fn(state).unsqueeze(-1), name)  # [batch, horizon, 1], as cuRobo's metrics stack them
+        return cc
 
-        manager.compute_costs = with_constraint
+    manager.compute_costs = with_constraint
 
 
 def reset_planner(planner) -> None:

@@ -296,12 +296,12 @@ v0.9.0 planned worst (timeopt off), 50 planned 4 of 5 and 100 all 5, with 16 can
 
 TRAJOPT_ZMP_WEIGHT = 5.0e5
 """Weight of trajopt's ZMP cost (``ZmpOverAchievedStanceCost``), the CoM cost's own. A tuning choice, not a balance
-limit: the cost pushes toward the functional region and trajopt's success test holds every frame to it. Of three
-weights tried on the T2 (shelf at seed 0, cup at 0.75 m at seed 0, blocks at 0.75 m at seed 2; 2026-12-01 feasibility
-study, ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_zmp_cost/runs/table.txt``, no success test
-then), cuRobo's own trajectories left the region on 8 of 16 segments at 5e4 (worst by 5.26 cm), on 1 at 5e5 (the
-shelf, by 0.01 cm) and on 2 at 5e6 (the shelf, worst by 1.71 cm); 3 of 19 calls needed more than one cuRobo attempt
-at 5e5, 6 of 16 at 5e6."""
+limit: the cost pushes toward the functional region and trajopt's success test holds every interpolated frame to it.
+Of three weights tried on the T2 (shelf at seed 0, cup at 0.75 m at seed 0, blocks at 0.75 m at seed 2; 2026-12-01
+feasibility study, ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_zmp_cost/runs/table.txt``, no
+success test then), cuRobo's own trajectories left the region on 8 of 16 segments at 5e4 (worst by 5.26 cm), on 1 at
+5e5 (the shelf, by 0.01 cm) and on 2 at 5e6 (the shelf, worst by 1.71 cm); 3 of 19 calls needed more than one cuRobo
+attempt at 5e5, 6 of 16 at 5e6."""
 
 MOTION_INTERPOLATION_DT = 0.025
 """Seconds per supported motion frame, shared by the direct path and cuRobo trajectory interpolation."""
@@ -349,9 +349,9 @@ def get_t1_motion_planner(
       warm-up: cuRobo's CUDA graphs keep the hook they were captured with). Its success test bounds no torque
       (``_trajopt_metrics_dict``): the balance gate checks every effort. cuRobo's energy term keeps its default
       weight;
-    - holds every frame's CoM and ZMP to the functional stability region in trajopt's success test, on its own frames
-      and on the interpolated ones (``ZmpOverAchievedStanceCost.violation``), so an unbalanced trajectory is not a
-      success and ``plan_cspace`` goes on to its next attempt;
+    - holds every interpolated frame's CoM and ZMP to the functional stability region in trajopt's success test
+      (``ZmpOverAchievedStanceCost.violation``; the frames returned and gated, not trajopt's own), so an unbalanced
+      trajectory is not a success and ``plan_cspace`` goes on to its next attempt;
     - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, stage 2's verified
       weight; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``), tracks the hands at the
       terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
@@ -437,7 +437,7 @@ def get_t1_motion_planner(
                                     initial_soles, model, support, planner.trajopt_solver.joint_names)
     zmp.sides = cost.sides
     add_extra_cost(planner, "zmp_polygon", zmp)
-    # The costs push toward the region; the success test holds every frame to it, cuRobo's own and the interpolated.
+    # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.
     add_success_constraint(planner, "functional_balance", zmp.violation)
     return planner
 

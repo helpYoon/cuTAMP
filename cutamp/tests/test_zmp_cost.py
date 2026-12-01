@@ -338,23 +338,26 @@ def test_the_floor_push_dynamics_is_sized_with_curobos_own(eager):
 
 
 @needs_cuda
-def test_curobos_success_tests_carry_the_balance_constraint(eager):
-    # Trajopt's two success tests, on its own frames (metrics_rollout) and on the interpolated ones, each hold the
+def test_only_the_interpolated_success_test_holds_balance(eager):
+    # Trajopt's success test on the interpolated frames (the ones plan_cspace returns and the gate checks) holds the
     # mass centre and the ZMP to the functional region: zero on the planned segment's frames, positive on every frame
-    # once the stance is 0.3 m ahead of them. Values are [batch, horizon, 1], as cuRobo's metrics stack them.
+    # once the stance is 0.3 m ahead of them. Values are [batch, horizon, 1], as cuRobo's metrics stack them. The
+    # success test on trajopt's own frames (metrics_rollout) has no balance constraint: it failed trajectories whose
+    # interpolated frames were inside (the shelf's place approach, by up to 3 mm, 2026-12-01).
     e = eager
     ts = e.planner.trajopt_solver
     state = e.rollout.evaluate_action(e.knots).state
     ahead = e.soles.clone()
     ahead[:, 0] += 0.3
+    assert "functional_balance" not in ts.metrics_rollout.metrics_constraint_manager.compute_costs(state).names
+    interpolated = ts.additional_metrics_rollouts["interpolated_rollout"].metrics_constraint_manager
     try:
         for stance, balanced in ((e.soles, True), (ahead, False)):
             e.planner.set_support_stance(stance)
-            for test in (ts.metrics_rollout, ts.additional_metrics_rollouts["interpolated_rollout"]):
-                found = test.metrics_constraint_manager.compute_costs(state)
-                value = found.values[found.names.index("functional_balance")]
-                assert value.shape == (*state.joint_state.position.shape[:2], 1)
-                assert bool((value == 0).all()) if balanced else bool((value > 0).all())
+            found = interpolated.compute_costs(state)
+            value = found.values[found.names.index("functional_balance")]
+            assert value.shape == (*state.joint_state.position.shape[:2], 1)
+            assert bool((value == 0).all()) if balanced else bool((value > 0).all())
     finally:
         e.planner.set_support_stance(e.soles)
 
@@ -369,10 +372,12 @@ SHELF_PLACE_APPROACH_GOAL = (
 
 
 @needs_cuda
-def test_the_shelf_place_approach_is_inside_the_region_or_fails():
+def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
     # plan_cspace with _plan_arm_to_conf's 20 attempts, on the T2's planner for shelf_t1 (graphs on, the scene's
-    # objects where they start: nothing held), returns a segment every frame of which is inside the functional
-    # region by the gate's measure, or no success; never one outside.
+    # objects where they start: nothing held), returns a segment every delivered frame of which is inside the
+    # functional region, by the gate's measure and by cuRobo's success test on those frames. Judged on trajopt's own
+    # frames too, the call failed all 20 attempts (13 s) although its first attempt's interpolated frames were inside
+    # (CoM 2.70 cm, ZMP 1.37 cm; 2026-12-01).
     from curobo.types import DeviceCfg, JointState
 
     from cutamp.motion.motion_solver import _model_frames
@@ -393,16 +398,21 @@ def test_the_shelf_place_approach_is_inside_the_region_or_fails():
     with torch.enable_grad():
         result = planner.plan_cspace(JointState.from_position(goal, joint_names=names),
                                      JointState.from_position(home, joint_names=names), max_attempts=20)
-    if result is None or not bool(result.success.any()):
-        return
+    assert result is not None and bool(result.success.any())
     world = _gate_world(model)
     com, zmp = functional_margins(world, _model_frames(world, result.get_interpolated_plan()), soles)
     assert float(com.min()) >= 0 and float(zmp.min()) >= 0, (float(com.min()), float(zmp.min()))
+    # The success test's last judgement, the returned seeds' interpolated frames (TrajOptSolver._finalize_result): the
+    # balance constraint is there and zero on every frame of at least one seed.
+    judged = planner.trajopt_solver.additional_metrics_rollouts["interpolated_rollout"]
+    value = _balance_constraint(judged._compute_metrics_from_state_executor.replay(clone_outputs=False))
+    assert bool((value.reshape(value.shape[0], -1) == 0).all(1).any())
 
 
 @needs_cuda
 def test_curobo_fails_a_segment_that_cannot_be_balanced(eager):
-    # Before cuRobo's success test checked balance it returned such a segment as a success.
+    # Before cuRobo's success test checked balance it returned such a segment as a success. The interpolated frames'
+    # success test fails it.
     e = eager
     result = _plan_unbalanceable(e.planner, e.model, e.soles, max_attempts=2)
     assert result is None or not bool(result.success.any())
@@ -415,8 +425,8 @@ def _balance_constraint(metrics) -> torch.Tensor:
 
 @needs_cuda
 def test_captured_success_tests_replay_what_they_compute_eagerly(graph):
-    # The success tests' captured graphs (trajopt's own frames, the interpolated ones) hold the balance constraint,
-    # read through the floor push and the stance buffers. Replayed on their inputs of the last plan, each gives what
+    # The interpolated frames' success test's captured graph holds the balance constraint, read through the floor push
+    # and the stance buffers (trajopt's own frames' has none). Replayed on its inputs of the last plan, it gives what
     # its function computes eagerly on the same inputs: after the capture, with the stance moved (the constraint then
     # positive on every frame, so the replay reads the moved stance), and after reset_planner and another plan.
     from cutamp._curobo_internals import reset_planner
@@ -425,13 +435,15 @@ def test_captured_success_tests_replay_what_they_compute_eagerly(graph):
     ts = g.planner.trajopt_solver
 
     def compare(balanced):
-        for executor in (ts.metrics_rollout._compute_metrics_from_action_executor,
-                         ts.additional_metrics_rollouts["interpolated_rollout"]._compute_metrics_from_state_executor):
-            assert executor._graph is not None
-            replayed = _balance_constraint(executor.replay(clone_outputs=False))
-            eager = _balance_constraint(executor._capture_fn(*executor.static_inputs, **executor._capture_fn_kwargs))
-            torch.testing.assert_close(replayed, eager)
-            assert bool((replayed == 0).all()) if balanced else bool((replayed > 0).all())
+        own = ts.metrics_rollout._compute_metrics_from_action_executor
+        assert own._graph is not None
+        assert "functional_balance" not in own.replay(clone_outputs=False).costs_and_constraints.constraints.names
+        executor = ts.additional_metrics_rollouts["interpolated_rollout"]._compute_metrics_from_state_executor
+        assert executor._graph is not None
+        replayed = _balance_constraint(executor.replay(clone_outputs=False))
+        eager = _balance_constraint(executor._capture_fn(*executor.static_inputs, **executor._capture_fn_kwargs))
+        torch.testing.assert_close(replayed, eager)
+        assert bool((replayed == 0).all()) if balanced else bool((replayed > 0).all())
 
     assert bool(_plan(g.planner, g.model, g.robot).success.any())
     compare(True)
