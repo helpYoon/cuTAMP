@@ -1,0 +1,80 @@
+"""GPU memory across planning runs in one process. torch keeps a cuBLAS workspace (8.125 MiB) for each CUDA stream a
+matrix multiply has run on, until the process ends, and cuRobo records each CUDA graph on a new stream from torch's
+pool, so each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last (2026-12-01). A run's end frees them when
+no captured graph is alive (``cutamp.algorithm.free_cublas_workspaces``)."""
+
+import subprocess
+import sys
+
+import pytest
+import torch
+
+from cutamp.tests.conftest import needs_cuda, needs_graspgenx
+
+#: A choice: an eighth of one cuBLAS workspace (8.125 MiB), the unit the growth came in.
+TOLERANCE_BYTES = 2**20
+
+_THREE_PLANS = """
+import gc
+import sys
+
+import torch
+
+from cutamp.algorithm import run_cutamp
+from cutamp.config import TAMPConfiguration, validate_tamp_config
+from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
+from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
+from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
+
+config = TAMPConfiguration(robot="t2", num_particles=128, max_loop_dur=300.0, curobo_plan=True,
+                           enable_visualizer=False, experiment_root=sys.argv[1])
+validate_tamp_config(config)
+for k in range(3):
+    env = load_env(resolve_env_path("blocks_t1"))
+    raise_surface_height(env, 0.75)
+    torch.manual_seed(2)
+    plan, _, _ = run_cutamp(env, config, CostReducer(default_constraint_to_mult.copy()),
+                            ConstraintChecker(default_constraint_to_tol.copy()), experiment_id=f"t2_{k}")
+    assert plan is not None
+    del plan, env
+    gc.collect()
+    torch.cuda.synchronize()
+    print("ALLOCATED", torch.cuda.memory_allocated(), flush=True)
+"""
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.slow
+def test_a_third_plan_keeps_no_more_gpu_memory_than_the_second(tmp_path):
+    """Three T2 plans of blocks at 0.75 m, seed 2, in a fresh process (torch's stream pool has no workspace yet, and no
+    other graph is alive): the memory allocated after the third equals the second's, within ``TOLERANCE_BYTES``."""
+    run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
+                         check=False)  # a failure's stderr goes into the assertion's message
+    assert run.returncode == 0, run.stderr[-3000:]
+    allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
+    assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
+
+
+@needs_cuda
+def test_the_workspaces_stay_while_a_captured_graph_lives():
+    """A graph captured on a stream bakes in that stream's cuBLAS workspace: while one is alive nothing is freed, and
+    it still replays right."""
+    from cutamp.algorithm import free_cublas_workspaces
+
+    a, b = torch.randn(64, 3, 3, device="cuda"), torch.randn(64, 3, 1, device="cuda")
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        a @ b  # the warm-up allocates the stream's workspace
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=side):
+        out = a @ b
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_allocated()
+    assert free_cublas_workspaces() is False
+    assert torch.cuda.memory_allocated() == before
+    a.copy_(torch.randn_like(a))
+    graph.replay()
+    torch.testing.assert_close(out, a @ b)
