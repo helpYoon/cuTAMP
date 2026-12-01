@@ -179,7 +179,7 @@ def test_full_motion_returns_on_success_with_time_remaining(harness, monkeypatch
     run, _, _ = harness
     clock = [alg.monotonic()]
     monkeypatch.setattr(alg, "monotonic", lambda: clock[0])
-    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "score": 0.,
+    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "human_cost": 0., "score": 0.,
                               "rank": 0., "joint_effort": 0.}, ["complete"])
 
     def refine(*args, **kwargs):
@@ -337,11 +337,12 @@ def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypa
             return PlanResult([], torch.tensor([[False, True]]), "unresolved")
         rows = [
             PlanRow(7, {}, 0.2, {"com_center_distances_m": [.001, .05], 
-                                 "score": 10., "rank": 10., "joint_effort": .1}),
+                                 "human_cost": 10., "score": 10., "rank": 10., "joint_effort": .1}),
             PlanRow(8, {"q": torch.tensor([8])}, 0.6, {"com_center_distances_m": [.04, .04], 
-                                                       "score": 8., "rank": 8., "joint_effort": .6}),
+                                                       "human_cost": 8., "score": 8., "rank": 8.,
+                                                       "joint_effort": .6}),
             PlanRow(9, {}, 0.1, {"com_center_distances_m": [.001, .001], 
-                                 "score": 0., "rank": 0., "joint_effort": 0.}),
+                                 "human_cost": 0., "score": 0., "rank": 0., "joint_effort": 0.}),
         ]
         if p.orders == ("R", "none"):
             rows[0].motion_plan = ["less centered"]
@@ -386,7 +387,7 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
         ]
         rows = [
             PlanRow(i, {}, soft, {"com_center_distances_m": ds, 
-                                  "score": rank, "rank": rank, "joint_effort": effort}, motion)
+                                  "human_cost": rank, "score": rank, "rank": rank, "joint_effort": effort}, motion)
             for i, ds, soft, effort, rank, motion in candidates
         ]
         return PlanResult(rows, None, "model_feasible")
@@ -419,7 +420,8 @@ def test_logs_only_the_final_accepted_rows_model_evidence(harness, monkeypatch, 
             return PlanResult([], None, "unresolved")
         side = proposal.orders[0]
         row = PlanRow(2, {}, costs[side], {"com_center_distances_m": [.04], 
-                                           "score": 8., "rank": 8., "joint_effort": costs[side]},
+                                           "human_cost": 8., "score": 8., "rank": 8.,
+                                           "joint_effort": costs[side]},
                       evidence=lambda: evidence_calls.append(side) or {"side": side})
         return PlanResult([row], None, "model_feasible")
 
@@ -452,10 +454,11 @@ def test_particle_and_motion_defaults():
 def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limit, expire, expected):
     from cutamp.motion import step_preview as step_loop
 
-    # By score: row 5 first, then row 2, then rows 1 and 0.
+    # One rank, so by human cost: row 5 first, then row 2, then rows 1 and 0.
     # Each row its own posture, so none is skipped as identical to a failed one.
-    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {"score": score, "rank": 0.0, "joint_effort": 0.0})
-            for i, score in [(0, 4.0), (1, 3.0), (2, 1.0), (5, 0.1)]]
+    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0,
+                    {"human_cost": cost, "rank": 0.0, "joint_effort": 0.0})
+            for i, cost in [(0, 4.0), (1, 3.0), (2, 1.0), (5, 0.1)]]
     calls = []
     monkeypatch.setattr(step_loop, "monotonic", lambda: 1.0 if expire and calls else 0.0)
 
@@ -508,7 +511,7 @@ def test_zero_step_schedule_comes_first(harness, monkeypatch):
         return PlanResult(
             [PlanRow(0, {"q": torch.zeros(2)}, 0.1,
                      {"min_com_margin_m": 0.06, "com_center_distances_m": [.02, .03], 
-                      "score": 0., "rank": 0., "joint_effort": .09})],
+                      "human_cost": 0., "score": 0., "rank": 0., "joint_effort": .09})],
             torch.ones(1, 2, dtype=torch.bool),
             "model_feasible",
         )
@@ -566,3 +569,8 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
     assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
     assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
+    # The returned row's human cost: its worst pick or place posture's.
+    assert metrics["human_cost"] == max(metrics["human_costs"].values()) and metrics["human_cost"] >= 0
+    assert metrics["grasp_choice"]
+    for record in metrics["grasp_choice"].values():
+        assert {"given", "gate", "hand_checks", "reached", "under_cut", "cut_exceeded"} <= set(record)

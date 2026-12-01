@@ -115,7 +115,8 @@ def test_a_standing_plan_with_motion_is_standing_motion(harness, monkeypatch):
     monkeypatch.setattr(alg, "_load_predictor", _boom)
     monkeypatch.setattr(landing_options, "load_landing_options", _boom)
     monkeypatch.setattr(alg, "play_curobo_motion", lambda *a: None)
-    row = PlanRow(1, {}, 0.0, {"com_center_distances_m": [0.02], "score": 0.0, "rank": 0.0, "joint_effort": 0.0},
+    row = PlanRow(1, {}, 0.0, {"com_center_distances_m": [0.02], "human_cost": 0.0, "score": 0.0, "rank": 0.0,
+                               "joint_effort": 0.0},
                   ["motion"])
     monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([row], None, "model_feasible"))
     motion, n, m = run(robot="t2", curobo_plan=True)

@@ -161,6 +161,11 @@ def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, m
     assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
     assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
     assert metrics["grasp_candidates"]["block3:left"][3] > 0
+    # The returned row's human cost: its worst pick or place posture's.
+    assert metrics["human_cost"] == max(metrics["human_costs"].values()) and metrics["human_cost"] >= 0
+    assert metrics["grasp_choice"]
+    for record in metrics["grasp_choice"].values():
+        assert {"given", "gate", "hand_checks", "reached", "under_cut", "cut_exceeded"} <= set(record)
 
 
 # A fresh process, cwd this tree's root, so ``-c`` imports this tree's cutamp. After cutamp.algorithm's own imports,

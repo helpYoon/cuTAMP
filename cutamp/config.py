@@ -60,10 +60,10 @@ class TAMPConfiguration:
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
-    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the score
-    # (whole units of the worst posture's side lean, off centre and forward lean, added), then the rank (whole units
-    # of side lean, then of centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a
-    # row identical to one whose motion failed is skipped and not counted (the user, 2026-11-30).
+    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the rank
+    # (whole units of side lean, then of centring), then the human posture cost of the row's worst pick or place
+    # posture (2026-11-30), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a row
+    # identical to one whose motion failed is skipped and not counted (the user, 2026-11-30).
     # Mitigates per-particle trajopt failures that look feasible but never converge.
     # 10 (the user, 2026-11-05): a stage 3 gate run on the real legs first planned on its 6th candidate.
     motion_plan_max_retries: int = 10

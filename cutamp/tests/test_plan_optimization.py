@@ -247,23 +247,25 @@ def test_result_rows(stepped_call):
         assert m["rank"] == float(plan_rank(torch.tensor(lean), torch.tensor(centre)))
 
 
-def test_valid_rows_go_to_arm_motion_by_score_then_rank_then_effort():
-    # Row 0 is centred but folded (rank 0, score 40); rows 1 to 3 share a lower score.
+def test_valid_rows_go_to_arm_motion_by_rank_then_human_cost_then_effort():
+    # (human_cost, score, rank, effort): A has the best score and rank 0 but the highest human cost; B and C share a
+    # human cost and a score, B has rank 1, C rank 0 and the highest effort. By rank, then human cost: C, A, B. The
+    # score is not read (by score first: A, C, B); human cost first would give C, B, A.
     from cutamp.motion.step_preview import _validate_motion_rows
     from cutamp.optimization.loop.plan_result import PlanRow
     # Each row its own posture, so none is skipped as identical to a failed one.
-    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {"score": score, "rank": rank,
+    rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0, {"human_cost": cost, "score": score, "rank": rank,
                                                                    "joint_effort": effort,
                                                                    "com_center_distances_m": [0.004]})
-            for i, (score, rank, effort) in enumerate([(40.0, 0.0, 0.1), (23.0, 3.0, 0.3), (23.0, 4.0, 0.2),
-                                                       (23.0, 3.0, 0.2)])]
+            for i, (cost, score, rank, effort) in enumerate([(5.0, 0.1, 0.0, 1.0), (2.0, 0.9, 1.0, 1.0),
+                                                             (2.0, 0.9, 0.0, 3.0)])]
     tried = []
     def attempt(row):
         tried.append(row.index)
         return None, {"motion_validation": "failed"}
     config = SimpleNamespace(com_center_weight=1.0, motion_plan_max_retries=3)
     _validate_motion_rows(rows, config, attempt, deadline=None)
-    assert tried == [3, 1, 2] and rows[1].order == (23.0, 3.0, 0.3)
+    assert tried == [2, 0, 1] and rows[0].order == (0.0, 5.0, 1.0)  # C, A, B
 
 
 def _motion_rows(values):
@@ -275,7 +277,7 @@ def _motion_rows(values):
     def saved(s):
         return {0: (LandingState((torch.tensor([s, 1.0]),), torch.tensor([s]), "nominal"), torch.tensor([[s]]), None)}
     return [PlanRow(i, {"left_q0": torch.zeros(2), "left_q1": torch.tensor([q, 2.0])}, 0.0,
-                    {"score": float(i), "rank": 0.0, "joint_effort": 0.0}, motion_inputs=(None, saved(s)))
+                    {"human_cost": float(i), "rank": 0.0, "joint_effort": 0.0}, motion_inputs=(None, saved(s)))
             for i, (q, s) in enumerate(values)]
 
 

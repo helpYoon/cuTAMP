@@ -13,6 +13,7 @@ from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, 
 from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import physical_support_margin
 from cutamp.optimization.objective.judging import all_satisfied
+from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.stepping.step_validation import StepStateAdapter
 
 if TYPE_CHECKING:
@@ -44,9 +45,13 @@ class PlanRow:
 
     @property
     def order(self) -> tuple[float, float, float]:
-        """A stepped plan's place among valid plans, smaller first: its score (:func:`cutamp.optimization.objective.step_costs.plan_score`),
-        then its rank, then its worst joint effort (2026-11-25)."""
-        return self.metrics["score"], self.metrics["rank"], self.metrics["joint_effort"]
+        """A row's place among its plan's valid rows, smaller first, in which the arm-motion check tries them
+        (2026-11-30): balance first, as the IK keeps side lean and centring above the posture level: its rank
+        (:func:`cutamp.optimization.objective.step_costs.plan_rank`), then its ``human_cost`` (the human posture cost of
+        its worst pick or place posture, :func:`final_rows`), then its worst joint effort. The score
+        (:func:`cutamp.optimization.objective.step_costs.plan_score`) still stops the Adam loop; it no longer orders
+        the rows."""
+        return self.metrics["rank"], self.metrics["human_cost"], self.metrics["joint_effort"]
 
 
 @dataclass
@@ -153,12 +158,14 @@ def _gap_records(plan, particles, i):
 def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
     """The rows ``plan`` (a ``PlanOptimization``) hands to the motion stage, after the loop's last refresh: one
     evaluation without a gradient, one :class:`PlanRow` per particle the checker passes, its report with the side
-    lean and joint effort of each pick and place and its place among valid plans (``score``, then ``rank``, then the
-    worst ``joint_effort``; 2026-11-25). Each row's ``motion_inputs`` is the adapter and the row's saved refresh, for
-    the motion stage; it stays out of ``diagnostics``. A robot that cannot step has no stepping model, so no adapter:
-    its rows' ``motion_inputs`` are ``(None, {})`` (no steps, so nothing saved), they have no ``evidence``, and their
-    reports leave out the stepping model's ``deployment_sha256``, ``checkpoint_sha256``, ``normalized_dynamics`` and
-    ``step_lag``."""
+    lean, joint effort and human posture cost of each pick and place and its place among valid rows
+    (:attr:`PlanRow.order`). ``human_costs``: per pick and place posture (those of ``plan.gap_of`` that hold the hand
+    on a target), its :func:`~cutamp.optimization.objective.posture_cost.posture_cost` on its own stance
+    (``plan.stance_table``); ``human_cost``: their maximum. Each row's ``motion_inputs`` is the adapter and the row's
+    saved refresh, for the motion stage; it stays out of ``diagnostics``. A robot that cannot step has no stepping
+    model, so no adapter: its rows' ``motion_inputs`` are ``(None, {})`` (no steps, so nothing saved), they have no
+    ``evidence``, and their reports leave out the stepping model's ``deployment_sha256``, ``checkpoint_sha256``,
+    ``normalized_dynamics`` and ``step_lag``."""
     n = len(particles["left_q0"])
     sole_box = plan.world.model.sole_box
     with torch.no_grad():
@@ -178,6 +185,10 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         arms = [*joints[plan.world.model.left_arm], *joints[plan.world.model.right_arm]]
         move = torch.stack([(particles[name] - start)[:, arms].abs().amax(-1)
                             for name, start in plan.start_postures.items()], 1).amax(1)
+        # Each pick and place posture's human posture cost on its own stance, after the rollout's put-back.
+        stances = plan.stance_table(particles)
+        human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
+                 for name in plan.gap_of if plan._holds_hand(name)}
     stepping = plan.world.model.can_step
     adapter = StepStateAdapter(plan.predictor) if stepping else None
     rows = []
@@ -186,6 +197,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
     for i in torch.where(passed)[0].tolist():
         particle = {key: value[i].detach().clone() for key, value in particles.items()}
         margins = margin[i].tolist()
+        human_costs = {name: costs[i] for name, costs in human.items()}
         report = dict(
             com_margins_m=margins,
             com_center_distances_m=center[i].tolist(),
@@ -194,6 +206,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             forward_lean_rad=bow[i].tolist(),
             joint_efforts=efforts[i].tolist(),
             joint_effort=float(worst_effort[i]),
+            human_costs=human_costs,
+            human_cost=max(human_costs.values()),
             rank=float(rank[i]),
             score=float(published["score"][i]),
             cost=float(at_start[i]),

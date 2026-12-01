@@ -277,7 +277,8 @@ def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness,
     run, _, _ = harness
     clock = [alg.monotonic()]
     monkeypatch.setattr(alg, "monotonic", lambda: clock[0])
-    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "score": 0., "rank": 0., "joint_effort": 0.})
+    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "human_cost": 0., "score": 0., "rank": 0.,
+                              "joint_effort": 0.})
     calls = []
 
     def refine(proposal, *args, lift_cut=False, **kwargs):
