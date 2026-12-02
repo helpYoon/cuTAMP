@@ -42,6 +42,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.0.2",  # 9.2's monkeypatch undo deletes torch's allow_tf32 instead of restoring it
+    "pytest-xdist",  # the suite's files in three processes: about 4 minutes where one process takes over 10
     "ruff",
 ]
 
@@ -79,8 +80,13 @@ explicit = true
 # clones about 2 GB of unpinned Hugging Face repos unless GRASPGENX_CHECKPOINT_DIR and GRASPGENX_GRIPPER_CFG_DIR both
 # point at existing folders.
 testpaths = ["cutamp/tests"]
-# The eleven tests that take 12 s or more each (313 of the suite's 731 s, 2026-12-01). A run for one change leaves
-# them out with `-m "not slow"`; a bare `pytest`, the run before a merge, still runs every test.
+# The whole suite must take 5 minutes or less (the user's limit, 2026-12-01). In one process its 693 tests took over
+# 10 minutes, most of it real planner runs, so a bare `pytest` runs the test files in three processes at once
+# (pytest-xdist; a file's tests stay in one process, with its module's world): 3 min 42 s, about 10 GB of GPU memory
+# at the peak. `-n 0` runs in this process, for a debugger or one file.
+addopts = "-n 3 --dist loadfile"
+# The tests that take 12 s or more each. A run for one change leaves them out with `-m "not slow"`; a bare `pytest`,
+# the run before a merge, still runs every test.
 markers = ["slow: takes 12 s or more; left out of a per-change run by -m \"not slow\""]
 
 [tool.ruff]
