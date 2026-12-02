@@ -22,13 +22,13 @@ from cutamp.optimization.loop.plan_result import _take
 from cutamp.optimization.objective.balance import hand_poses
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.stepping.step_validation import (
-    HEAD_JOINTS,
     StepStateAdapter,
     boundary_errors,
     compatible_boundary,
     validate_step_geometry,
 )
 from cutamp.stepping.stance import planar, stance_joint_limits
+from cutamp.stepping.step_set import source_urdf
 from cutamp.utils.common import get_world_cfg
 
 
@@ -304,14 +304,14 @@ class PredictedSteppedMotion:
         angles = self.last_state.tensors[4][0, self.adapter.columns]
         cfg = deepcopy(self.charts)
         kin_cfg = cfg["robot_cfg"]["kinematics"]
-        kin_cfg["lock_joints"].update(dict(zip(HEAD_JOINTS, angles.tolist())))
+        kin_cfg["lock_joints"].update(dict(zip(world.model.head_joints, angles.tolist())))
         set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.
         physical_cfg = deepcopy(cfg)
         physical = physical_cfg["robot_cfg"]["kinematics"]
-        physical["urdf_path"] = str(world.model.asset_root / "t1_planner.urdf")
+        physical["urdf_path"] = str(source_urdf(world.model))
         physical["cspace"]["position_limit_clip"] = [0.0] * len(physical["cspace"]["joint_names"])
         kin = get_t1_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg)
         world.robot_container = replace(
@@ -332,7 +332,7 @@ class PredictedSteppedMotion:
         self.adapter.head = angles
 
     def check_supported_start(self):
-        check_deadline(self.deadline, "T1 step refinement exceeded the planner deadline")
+        check_deadline(self.deadline, "step refinement exceeded the planner deadline")
         if self.last_state is not None:
             rates = self.last_state.tensors[5][0, self.adapter.columns]
             if not (rates.abs() <= 0.05).all():
@@ -362,7 +362,7 @@ class PredictedSteppedMotion:
         """Step ``idx``'s segments from the hold and rollout of the loop's last refresh; the world model is
         not run again. A gap's first step starts with its stored hold, when it has one, once the stored start is
         checked to join ``last``, the state the arm motion arrives in."""
-        check_deadline(self.deadline, "T1 step refinement exceeded the planner deadline")
+        check_deadline(self.deadline, "step refinement exceeded the planner deadline")
         gap, j = self.by_op[idx]
         segments = []
         if j == 0:

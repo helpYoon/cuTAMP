@@ -209,7 +209,7 @@ class PlanOptimization:
         # Per pick or place, the scene's objects where that conf has them, for its IK projection (:meth:`project`).
         self._objects_at = [movable_spheres_fn(world, self.arm_skeleton, self.arm_skeleton.index(op))
                             for _, op in self.groups]
-        self.adapter = StepStateAdapter(predictor) if world.model.can_step else None
+        self.adapter = StepStateAdapter(predictor, world.model) if world.model.can_step else None
         empty = [None] * len(self.groups)
         self.standin = StandIn(self.orders, list(empty), list(empty), list(empty))
         self.last, self.start_postures = {}, {}
@@ -252,10 +252,11 @@ class PlanOptimization:
             if self._inputs.initial_state is not None:
                 full = self._inputs.initial_state
                 ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
-                observed = LandingState(ts, _batch(full.dynamics, n, (38,), like), full.history_source)
+                observed = LandingState(ts, _batch(full.dynamics, n, (self.predictor.context_dim,), like),
+                                        full.history_source)
                 d = observed.dynamics
         self._dynamics = d
-        check_deadline(deadline, "T1 step refinement exceeded the planner deadline")
+        check_deadline(deadline, "step refinement exceeded the planner deadline")
         self._first = None
         self.incoming = planar(world.stance_soles).expand(n, -1, -1).clone()
         if self.groups[0][0]:
@@ -277,7 +278,7 @@ class PlanOptimization:
             self.stats["draw"] = sampled.draw
         ok, head, before = torch.ones(n, dtype=torch.bool, device=like.device), None, self.incoming
         for j, (steps, op) in enumerate(self.groups):
-            check_deadline(deadline, "T1 step refinement exceeded the planner deadline")
+            check_deadline(deadline, "step refinement exceeded the planner deadline")
             seed = particles[self._start_of[j]]  # the posture the robot stands in here: the start, or its landing
             if steps:
                 passed, before, head, _ = self._run_gap(j, particles, head, before, objects[j], held_before[j])

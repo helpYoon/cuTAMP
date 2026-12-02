@@ -248,7 +248,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         lag = config.step_lag if config.step_lag is not None else model.step.lag
         context = nominal_landing_dynamics(predictor, 1, lag)
         state = predictor.standing_start(context)
-        q, _ = StepStateAdapter(predictor).planner(state.tensors[:6])
+        q, _ = StepStateAdapter(predictor, model).planner(state.tensors[:6])
         q_init = q[0].tolist()
         inputs = replace(inputs, initial_state=state)
     budget = config.max_loop_dur

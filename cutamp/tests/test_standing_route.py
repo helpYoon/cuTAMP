@@ -221,6 +221,6 @@ def test_the_no_step_route_stands_on_the_planners_sole_frames(real_world):
     motion = PredictedSteppedMotion(_pick_skeleton(real_world), {}, {}, None, no_step_world(real_world), None)
     assert motion.adapter is None
     assert torch.equal(motion.stance, planar(real_world.stance_soles))
-    adapter = StepStateAdapter(landing_predictor())
+    adapter = StepStateAdapter(landing_predictor(), real_world.model)
     model_feet = adapter.predictor.model.feet(adapter.physical(real_world.q_init[None]))[0][0]
     assert (motion.stance[:, :2] - model_feet[:, :2]).norm(dim=-1).max() < 5e-5     # the stepping model's sole: 0.05 mm

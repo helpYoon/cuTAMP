@@ -14,7 +14,7 @@ def test_demo_reports_why_no_motion_can_be_displayed(tmp_path, caplog, monkeypat
     metrics = {
         "time_limit_reached": True, "search_budget_s": 9.5,
         "motion_plan_failures": ["Controller history cannot be issued from the actual arriving configuration",
-                                 "T1 step refinement exceeded the planner deadline"],
+                                 "step refinement exceeded the planner deadline"],
     }
     monkeypatch.setattr(cli, "run_cutamp", lambda *args, **kwargs: (None, 0, metrics))
     config = TAMPConfiguration(curobo_plan=True, experiment_root=str(tmp_path))

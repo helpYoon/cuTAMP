@@ -190,7 +190,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
                  for name in plan.gap_of if plan._holds_hand(name)}
     stepping = plan.world.model.can_step
-    adapter = StepStateAdapter(plan.predictor) if stepping else None
+    adapter = StepStateAdapter(plan.predictor, plan.world.model) if stepping else None
     rows = []
     # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}

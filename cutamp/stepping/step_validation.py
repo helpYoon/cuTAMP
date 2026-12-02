@@ -1,18 +1,18 @@
-"""Map the T1 planner and frozen controller to one floor/world frame and check state handoffs."""
+"""Map a robot's planning model and its frozen step controller to one floor/world frame and check state handoffs."""
 
+import math
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import NamedTuple, Tuple
 
 import roma
 import torch
+from curobo.config_io import load_yaml
 from torch import Tensor
 
 from cutamp.motion.floor_wrench import base_axes
-from cutamp.robots.t1 import REAL_LEGS
 from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
-
-#: The controller's two head joints, which the planner's model does not have.
-HEAD_JOINTS = ("AAHead_yaw", "Head_pitch")
 
 
 @dataclass
@@ -52,12 +52,14 @@ def compatible_boundary(errors):
 
 
 class StepStateAdapter:
-    """BFM root = world_from_Trunk. Six planner base coordinates use intrinsic Y-X-Z.
+    """Between ``model``'s planner coordinates and the state of ``predictor``'s step controller. BFM root =
+    world_from_Trunk. Six planner base coordinates use intrinsic Y-X-Z.
 
-    Both URDFs use identically signed revolute joint angles (rad). The controller
-    actuates two additional head joints, the planner pins them at zero. Its two
-    sole offsets differ from the planner's rounded offsets by at most 0.05 mm.
-    No re-centering of the measured feet or base is applied.
+    The planner's and the controller's joints are matched by name (the controller's from
+    ``predictor.metadata["joint_names"]``), with identically signed revolute joint angles (rad). The controller
+    actuates the head joints (``model.head_joints``), which the planner pins at zero; any other joint either lacks
+    is refused. On the T1 the controller's two sole offsets differ from the planner's rounded offsets by at most
+    0.05 mm. No re-centering of the measured feet or base is applied.
 
     ``head`` (``[2]`` or ``[B, 2]``, None: zero) carries the two head angles an
     earlier step's rollout ended with into the next issue state, since the
@@ -66,22 +68,30 @@ class StepStateAdapter:
 
     head: Tensor | None = None
 
-    def __init__(self, predictor, model=REAL_LEGS):
+    def __init__(self, predictor, model):
         self.predictor = predictor
         self.robot = model
         self.names = tuple(predictor.metadata["joint_names"])
         base = tuple("base_j_" + n for n in ("x", "y", "z", "pitch", "roll", "yaw"))
-        if model.joint_names[:6] != base or len(self.names) != 29 or len(set(self.names)) != 29:
-            raise ValueError("Unsupported T1 base or joint set")
-        if set(self.names) - set(model.joint_names) != {"AAHead_yaw", "Head_pitch"}:
-            raise ValueError("Unsupported T1 head/actuator mapping")
+        if model.joint_names[:6] != base:
+            raise ValueError(f"The {model.name} model's first six joints are not the base's {list(base)}")
+        if len(set(self.names)) != len(self.names):
+            raise ValueError(f"The step controller names a joint twice: {list(self.names)}")
+        head, lacked = set(model.head_joints), set(self.names) - set(model.joint_names)
+        if lacked != head:
+            raise ValueError(f"The step controller's joints that the {model.name} model lacks are not its head joints "
+                             f"{list(model.head_joints)}: they differ by {sorted(lacked ^ head)}")
+        missing = [n for n in model.joint_names[6:] if n not in self.names]
+        if missing:
+            raise ValueError(f"The step controller lacks the {model.name} model's joints {missing}")
         self.bfm_columns = [self.names.index(n) for n in model.joint_names[6:]]
-        self.columns = [self.names.index(n) for n in HEAD_JOINTS]
+        self.columns = [self.names.index(n) for n in model.head_joints]
 
     def physical(self, q, qd=None):
-        """Convert (...,33) generalized coordinates and rates to p,R,v,w,q29,qd29."""
+        """Convert ``[..., dof]`` planner coordinates and rates to p, R, v, w and the controller's joints and rates."""
         if q.shape[-1] != len(self.robot.joint_names) or (qd is not None and qd.shape != q.shape):
-            raise ValueError("Expected T1 generalized coordinates and matching velocities")
+            raise ValueError(f"Expected the {self.robot.name} model's {len(self.robot.joint_names)} coordinates and "
+                             f"matching velocities")
         qd = torch.zeros_like(q) if qd is None else qd
         joint = q.new_zeros(*q.shape[:-1], len(self.names))
         joint_vel = torch.zeros_like(joint)
@@ -95,7 +105,7 @@ class StepStateAdapter:
         return q[..., :3], R, qd[..., :3], w, joint, joint_vel
 
     def planner(self, physical):
-        """Project physical states, including full-time traces, into the 33 named planner coordinates."""
+        """Project physical states, including full-time traces, into the model's named planner coordinates."""
         p, R, v, w, joint, joint_vel = physical
         # In the model's joint box |roll|<pi/2. atan2 avoids asin at the poles.
         roll = torch.atan2(-R[..., 1, 2], torch.linalg.vector_norm(R[..., 1, :2], dim=-1))
@@ -110,16 +120,10 @@ class StepStateAdapter:
         )
 
     def raw_context(self, dynamics):
-        """Invert the seed-3 XiLayout normalization. Delay units are 5 ms physics substeps."""
-        return torch.cat(
-            (
-                0.75 + 0.45 * dynamics[..., :1],
-                0.01 * dynamics[..., 1:30],
-                0.05 * dynamics[..., 30:33],
-                5.0 + 3.0 * dynamics[..., 33:],
-            ),
-            dim=-1,
-        )
+        """The dynamics context in the controller's raw units: ``center + scale * dynamics``, the predictor's
+        normalization inverted. Delay units are 5 ms physics substeps."""
+        return dynamics.new_tensor(self.predictor.context_center) + dynamics.new_tensor(
+            self.predictor.context_scale) * dynamics
 
     @prediction_precision()
     def initialize(self, q, dynamics, qd=None, *, observed=None, world=None, object_poses=None, held=None):
@@ -132,8 +136,9 @@ class StepStateAdapter:
         """
         q = q.reshape(-1, len(self.robot.joint_names))
         qd = torch.zeros_like(q) if qd is None else qd.reshape_as(q)
-        if dynamics.shape != (q.shape[0], 38):
-            raise ValueError("Expected normalized [B,38] seed-3 dynamics")
+        if dynamics.shape != (q.shape[0], self.predictor.context_dim):
+            raise ValueError(f"Expected normalized [{q.shape[0]}, {self.predictor.context_dim}] dynamics, not "
+                             f"{list(dynamics.shape)}")
         physical = self.physical(q, qd)
         preparation = None
         diagnostics = {}
@@ -194,7 +199,7 @@ class StepStateAdapter:
         diagnostics["sole_yaw_rad"] = torch.atan2(delta[..., 2].sin(), delta[..., 2].cos()).abs().amax(-1)
         phase = state.tensors[8]
         # The exported tick's observation feedback assumes unbiased joint encoders.
-        applicable = (dynamics[..., 1:30] == 0).all(-1)
+        applicable = (dynamics[..., self.predictor.context_slices["joint_offset"]] == 0).all(-1)
         usable = (
             compatible_boundary(diagnostics)
             & (diagnostics["sole_xy_m"] <= 0.005)
@@ -263,18 +268,123 @@ def object_box(obj, world_from_obj, local=None):
     return transform, half
 
 
-def _moving_head(spheres, p, R, joints, adapter, inds, offset):
-    """Replace the head centers in cuRobo's locked-head sphere model by their measured FK."""
-    # URDF Trunk -> H1 (yaw), H1 -> H2 (pitch). The head's two centers are taken
-    # from the exact locked FK, so the collision sphere model stays identical at q_head=0.
-    y = joints[..., adapter.names.index("AAHead_yaw")]
-    pitch = joints[..., adapter.names.index("Head_pitch")]
-    rot = roma.euler_to_rotmat("ZY", torch.stack((y, pitch), dim=-1))
-    origin = p + (R @ offset).squeeze(-1)
-    local = (spheres[:, inds, :3] - origin[:, None]) @ R
-    moving = (local @ (R @ rot).transpose(-1, -2)) + origin[:, None]
+class UrdfJoint(NamedTuple):
+    """A URDF joint: the link it hangs from, the link it moves, its origin in the parent link's frame (xyz m, rpy rad,
+    the URDF's fixed-axis roll, pitch, yaw) and its axis there."""
+    name: str
+    parent: str
+    child: str
+    xyz: Tuple[float, float, float]
+    rpy: Tuple[float, float, float]
+    axis: Tuple[float, float, float]
+
+
+@lru_cache(maxsize=8)
+def _urdf_joints(model) -> dict:
+    """``{name: UrdfJoint}``: the joints of the URDF ``model``'s cuRobo config names
+    (:func:`~cutamp.stepping.step_set.source_urdf`)."""
+    from cutamp.stepping.step_set import source_urdf
+
+    def floats(element, key, default):
+        return tuple(float(v) for v in (default if element is None else element.get(key, default)).split())
+
+    joints = {}
+    for j in ET.parse(str(source_urdf(model))).getroot().findall("joint"):
+        origin = j.find("origin")
+        joints[j.get("name")] = UrdfJoint(j.get("name"), j.find("parent").get("link"), j.find("child").get("link"),
+                                          floats(origin, "xyz", "0 0 0"), floats(origin, "rpy", "0 0 0"),
+                                          floats(j.find("axis"), "xyz", "1 0 0"))
+    return joints
+
+
+def _extra_links(model) -> dict:
+    """The extra links ``model``'s cuRobo config adds to its URDF (the floating base, the soles, the attachments)."""
+    return load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["extra_links"]
+
+
+@lru_cache(maxsize=8)
+def foot_links(model) -> Tuple[Tuple[str, ...], ...]:
+    """Per sole frame of ``model`` (``sole_frames``, left then right): the links its leg's knee and ankle joints move,
+    which that foot's check against the body leaves out: the child links of the last three joints of that leg in
+    ``model.joint_names[model.legs]``. A leg's joints are those on the URDF's path from its root to the sole frame
+    (an extra link of the cuRobo config, whose parent is a URDF link)."""
+    joints, extra = _urdf_joints(model), _extra_links(model)
+    by_child = {j.child: j for j in joints.values()}
+    feet = []
+    for frame in model.sole_frames:
+        link, path = extra[frame]["parent_link_name"] if frame in extra else frame, set()
+        while link in by_child:
+            path.add(by_child[link].name)
+            link = by_child[link].parent
+        leg = [n for n in model.joint_names[model.legs] if n in path]
+        feet.append(tuple(joints[n].child for n in leg[-3:]))
+    return tuple(feet)
+
+
+@lru_cache(maxsize=8)
+def head_chain(model) -> Tuple[UrdfJoint, UrdfJoint]:
+    """``model.head_joints``' URDF joints, yaw then pitch: the yaw joint turns its link on the trunk (the link the
+    floating base's yaw joint carries, whose pose the controller's root is), the pitch joint turns its link, the head,
+    on the yaw's. Raises ``ValueError`` unless they hang so."""
+    joints = _urdf_joints(model)
+    yaw, pitch = (joints[n] for n in model.head_joints)
+    trunk = next(link["child_link_name"] for link in _extra_links(model).values() if link["joint_name"] == "base_j_yaw")
+    if (yaw.parent, pitch.parent) != (trunk, yaw.child):
+        raise ValueError(f"The {model.name} model's head joints {list(model.head_joints)} do not hang from its trunk "
+                         f"{trunk}, the pitch from the yaw: their parents are {yaw.parent} and {pitch.parent}")
+    return yaw, pitch
+
+
+@lru_cache(maxsize=8)
+def _head_turns(model) -> tuple:
+    """Per head joint of ``model`` (:func:`head_chain`): its link, and 30 floats: ``A``, ``B``, ``C`` (``[3, 3]``
+    each, row-major) and its origin's translation, where its origin's rotation followed by a turn of ``t`` about its
+    axis is ``A + sin(t) B + (1 - cos(t)) C`` (Rodrigues' formula: ``A`` the origin's rotation, ``B = A K``,
+    ``C = A K K``, ``K`` the unit axis's cross-product matrix). Computed once, in float64."""
+    turns = []
+    for j in head_chain(model):
+        A = roma.euler_to_rotmat("xyz", torch.tensor(j.rpy, dtype=torch.float64))  # URDF rpy: Rz Ry Rx
+        x, y, z = (v / math.hypot(*j.axis) for v in j.axis)
+        K = torch.tensor([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], dtype=torch.float64)
+        turns.append((j.child, [*A.flatten().tolist(), *(A @ K).flatten().tolist(), *(A @ K @ K).flatten().tolist(),
+                                *j.xyz]))
+    return tuple(turns)
+
+
+def head_spheres(world) -> tuple:
+    """Per head joint of ``world.model`` (:func:`head_chain`, yaw then pitch): the ids of its link's spheres in the
+    world's sphere model (none where the link is no collision link or has none), its turn's ``A``, ``B``, ``C``
+    (:func:`_head_turns`) and its origin's translation ``[3]`` in its parent link's frame, as tensors like
+    ``world.q_init``."""
+    from cutamp.robots.t1 import t1_curobo_cfg
+
+    kp, like = world.kinematics.kinematics_config, world.q_init
+    collision_links = t1_curobo_cfg(world.model)["robot_cfg"]["kinematics"]["collision_link_names"]
+    turns = _head_turns(world.model)
+    constants = like.new_tensor([floats for _, floats in turns])  # one copy to the device
+    return tuple(
+        (kp.get_sphere_index_from_link_name(link).long() if link in collision_links
+         else torch.zeros(0, dtype=torch.long, device=like.device),
+         *(c[k:k + 9].view(3, 3) for k in (0, 9, 18)), c[27:])
+        for (link, _), c in zip(turns, constants)
+    )
+
+
+def _moving_head(spheres, p, R, angles, head):
+    """``spheres`` ``[N, S, 4]`` with the head's centres moved from cuRobo's sphere model, which locks the head joints
+    at zero, to the head angles ``angles`` ``[N, 2]`` (yaw, pitch) on trunks at ``p`` ``[N, 3]``, ``R``
+    ``[N, 3, 3]``. ``head``: :func:`head_spheres`. A link's spheres move with the head joints up to its own: the yaw
+    link's with the yaw, the pitch link's with both. Each centre goes into its link's frame at zero and back out at
+    the angles, so the sphere model stays identical at zero angles."""
     spheres = spheres.clone()
-    spheres[:, inds, :3] = moving
+    locked = turned = (R, p)  # world_from_link: the joints at zero, and at the angles
+    for (ids, A, B, C, xyz), angle in zip(head, angles.unbind(-1)):
+        s, c = angle.sin()[:, None, None], angle.cos()[:, None, None]
+        locked = (locked[0] @ A, locked[1] + locked[0] @ xyz)
+        turned = (turned[0] @ (A + s * B + (1 - c) * C), turned[1] + turned[0] @ xyz)
+        if ids.numel():
+            local = (spheres[:, ids, :3] - locked[1][:, None]) @ locked[0]
+            spheres[:, ids, :3] = local @ turned[0].transpose(-1, -2) + turned[1][:, None]
     return spheres
 
 
@@ -332,7 +442,6 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
 
     from cutamp.utils.collision import sphere_to_sphere_overlap
     from cutamp.optimization.ik.projection import collision_penetration
-    from cutamp.robots.t1 import t1_curobo_cfg
     from cutamp.utils.common import transform_spheres
 
     held = dict(held or {})
@@ -342,16 +451,12 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     B = len(prediction.tracking_ok)
     kp = world.kinematics.kinematics_config
 
-    foot_body_ids = {
-        arm: spheres_excluding(kp, (f"Shank_{arm.title()}", f"Ankle_Cross_{arm.title()}", f"{arm}_foot_link"))
-        for arm in ("left", "right")
-    }
+    foot_body_ids = {arm: spheres_excluding(kp, links)
+                     for arm, links in zip(("left", "right"), foot_links(world.model))}
     payload_ids = {arm: payload_body_ids(world, kp, arm) for arm in held}
-    head_ids = None
-    if "H2" in t1_curobo_cfg(world.model)["robot_cfg"]["kinematics"]["collision_link_names"]:
-        head_ids = kp.get_sphere_index_from_link_name("H2").long()
+    head = head_spheres(world)
+    head_moves = any(ids.numel() for ids, *_ in head)
     like = world.q_init
-    head_offset = like.new_tensor([0.0625, 0, 0.243 + 0.06185]).reshape(3, 1)
     physical_limits = like.new_tensor(_physical_joint_limits(adapter.robot, adapter.names))
     half = like.new_tensor(foot_half_extents(world.model))
     objects = world.movables + world.statics
@@ -390,9 +495,9 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
             spheres = fk.robot_spheres.reshape(len(qpart), -1, 4)
             sphere_poses, boxes = {}, {}
             actual_joints = step.trajectory[4].flatten(0, 1)[frames]
-            if head_ids is not None:
+            if head_moves:
                 p, R = (v.flatten(0, 1)[frames] for v in step.trajectory[:2])
-                spheres = _moving_head(spheres, p, R, actual_joints, adapter, head_ids, head_offset)
+                spheres = _moving_head(spheres, p, R, actual_joints[:, adapter.columns], head)
             pen = {"joint_hard_limit_rad": torch.maximum(
                 physical_limits[:, 0] - actual_joints, actual_joints - physical_limits[:, 1]
             ).amax(-1).clamp_min(0.)}

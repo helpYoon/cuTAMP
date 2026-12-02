@@ -111,7 +111,7 @@ def test_a_stored_step_must_start_where_the_arm_motion_ended():
     from cutamp.stepping.step_validation import StepStateAdapter
 
     adapter = StepStateAdapter(SimpleNamespace(metadata={"joint_names": ["AAHead_yaw", "Head_pitch",
-                                                                         *REAL_LEGS.joint_names[6:]]}))
+                                                                         *REAL_LEGS.joint_names[6:]]}), REAL_LEGS)
     q = torch.tensor(REAL_LEGS.home).double()[None]
     preview = object.__new__(step_preview.PredictedSteppedMotion)
     preview.adapter, preview.deadline, preview.by_op = adapter, None, {0: (0, 0)}

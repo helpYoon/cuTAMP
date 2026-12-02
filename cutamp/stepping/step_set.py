@@ -92,13 +92,18 @@ def load_step_set(model: RobotModel) -> StepSetGrid:
 
 
 @lru_cache(maxsize=4)
+def source_urdf(model: RobotModel) -> Path:
+    """The URDF the model's cuRobo config names (``kinematics.urdf_path``): the file itself, before any envelope cuts
+    it."""
+    return model.asset_root / load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["urdf_path"]
+
+
+@lru_cache(maxsize=4)
 def hard_joint_limits(model: RobotModel) -> dict:
-    """``{joint: (lower, upper)}``: the hard limits of the joints that have them in the URDF the model's cuRobo config
-    names (``kinematics.urdf_path``; the file itself, before any envelope cuts it)."""
-    urdf = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["urdf_path"]
+    """``{joint: (lower, upper)}``: the hard limits of the joints that have them in :func:`source_urdf`."""
     return {
         j.get("name"): (float(j.find("limit").get("lower")), float(j.find("limit").get("upper")))
-        for j in ET.parse(str(model.asset_root / urdf)).getroot().findall("joint")
+        for j in ET.parse(str(source_urdf(model))).getroot().findall("joint")
         if j.find("limit") is not None
     }
 
