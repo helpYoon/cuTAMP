@@ -401,19 +401,27 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
 def test_a_direct_path_outside_the_functional_region_goes_to_curobo(real_world, planner, monkeypatch):
     # A retract from home to the hips bowed 0.4 rad, at rest, the soles on the stance: there the mass centre is 3.58 cm
     # inside the gate's old region and 1.09 cm outside the functional one (measured 2026-12-01). The direct path fails
-    # the gate, so the motion stage asks cuRobo, as it does for a colliding one. cuRobo is stubbed: its success test
-    # would fail every attempt at this conf.
+    # the gate on its mass centre (no duration brings it in), so the motion stage asks cuRobo, as it does for a
+    # colliding one. cuRobo is stubbed: its success test would fail every attempt at this conf.
     from cutamp.motion import motion_solver as ms
-    asked = []
+    asked, rejected, gate = [], [], ms._supported_segment_gate
 
     def curobo(planner, conf, last_js, *, disable_obstacle, ground_op):
         asked.append(ground_op)
         raise RuntimeError("cuRobo stubbed")
 
+    def gate_seen(world, plan, stance):
+        try:
+            return gate(world, plan, stance)
+        except RuntimeError as e:
+            rejected.append(getattr(e, "check", None))
+            raise
+
     monkeypatch.setattr(ms, "_plan_arm_to_conf", curobo)
+    monkeypatch.setattr(ms, "_supported_segment_gate", gate_seen)
     with pytest.raises(RuntimeError, match="cuRobo stubbed"):
         _retract(real_world, planner, _hips_bowed(real_world, 0.0), _hips_bowed(real_world, 0.4), monkeypatch)
-    assert asked == ["Retract(right) retract"]
+    assert rejected == ["com"] and asked == ["Retract(right) retract"]
 
 
 @needs_cuda
@@ -432,6 +440,41 @@ def test_an_idle_arm_swap_that_breaks_balance_keeps_curobos_arm(real_world, plan
     monkeypatch.setattr(ms, "_direct_supported_path", lambda *args, **kwargs: lifted)
     monkeypatch.setattr(ms, "_plan_arm_to_conf",
                         lambda *args, **kwargs: SimpleNamespace(get_interpolated_plan=lambda: curobos))
+    (entry,), _ = _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
+    assert entry["motion_source"] == "curobo"
+    torch.testing.assert_close(entry["plan"].position, curobos.position, rtol=0, atol=0)
+
+
+@needs_cuda
+@pytest.mark.parametrize("curobos_fails", [False, True])
+def test_an_idle_arm_swap_failing_another_check_falls_back_to_curobos_arm(real_world, planner, monkeypatch,
+                                                                         curobos_fails):
+    # The idle-arm swap (stubbed: the same motion as cuRobo's path above, so balanced) fails a check other than
+    # balance (torque, stubbed). The motion stage then checks cuRobo's own arm motion in full: the segment passes on
+    # it, or, when it fails as well, the candidate fails on that check. The direct path fails the gate (soles lifted).
+    from cutamp.motion import motion_solver as ms
+    names = list(real_world.model.joint_names)
+    curobos = _there_and_back(real_world, {"Left_Hip_Pitch": -0.35, "Right_Hip_Pitch": -0.35,
+                                           "Left_Shoulder_Pitch": 0.75}, 6.0)
+    lifted, swapped = curobos.clone(), curobos.clone()
+    lifted.position[:, names.index("base_j_z")] += 0.05
+    monkeypatch.setattr(ms, "_direct_supported_path", lambda *args, **kwargs: lifted)
+    monkeypatch.setattr(ms, "_plan_arm_to_conf",
+                        lambda *args, **kwargs: SimpleNamespace(get_interpolated_plan=lambda: curobos))
+    monkeypatch.setattr(ms, "_select_idle_arm_route", lambda path, idle, dt, collides: (swapped, "curobo_nominal_arm"))
+    torques, failing = ms._check_torques, (swapped, curobos) if curobos_fails else (swapped,)
+
+    def check_torques(world, plan):
+        if any(plan is p for p in failing):
+            raise ms._gate_error("torque Left_Shoulder_Pitch", "stubbed")
+        return torques(world, plan)
+
+    monkeypatch.setattr(ms, "_check_torques", check_torques)
+    if curobos_fails:
+        with pytest.raises(RuntimeError) as failed:
+            _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
+        assert failed.value.check == "torque Left_Shoulder_Pitch"
+        return
     (entry,), _ = _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
     assert entry["motion_source"] == "curobo"
     torch.testing.assert_close(entry["plan"].position, curobos.position, rtol=0, atol=0)

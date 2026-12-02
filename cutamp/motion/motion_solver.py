@@ -44,7 +44,7 @@ from curobo.scene import Mesh, Obstacle
 from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
-from cutamp.optimization.objective.balance import functional_margins, hand_poses, soles_planted
+from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
@@ -596,11 +596,17 @@ def solve_curobo(
                             return (robot | scene).any()
 
                         swapped, swap = _select_idle_arm_route(path, world.model.joint_names[idle], dt, collides)
-                        # cuRobo's own arm motion stays where the swap leaves the functional stability region.
-                        com, zmp = functional_margins(world, _model_frames(world, swapped), stance)
-                        if bool(com.min() >= 0) and bool(zmp.min() >= 0):
-                            path, source = swapped, swap
-                    solved = checked(path)
+                        # cuRobo's own arm motion stays where the swap fails any check (balance, torque, speed, a
+                        # limit, a collision); it is then checked in full itself.
+                        try:
+                            solved = checked(swapped)
+                            source = swap
+                        except RuntimeError as exc:
+                            if not hasattr(exc, "check") and not str(exc).startswith("palm "):
+                                raise
+                            _log.debug("Idle-arm swap for %s rejected: %s", what, exc)
+                    if solved is None:
+                        solved = checked(path)
             plan, stats = solved
             entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
                      "motion_source": source}

@@ -152,12 +152,21 @@ def run_cutamp(
         # Only sampler construction overlaps world setup and search. Grasp generation itself
         # changes process-wide CUDA settings and runs synchronously for the selected objects.
         start_sampler_load()
+    raised = True
     try:
-        return _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
+        result = _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
+        raised = False
+        return result
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
-        free_cublas_workspaces()  # the run's planners are released
+        try:
+            free_cublas_workspaces()  # the run's planners are released
+        except Exception:
+            if not raised:
+                raise
+            # After a sticky CUDA error the clear's synchronize raises too: the run's own error is the one to surface.
+            _log.warning("Freeing cuBLAS workspaces failed after the run raised", exc_info=True)
 
 
 def free_cublas_workspaces() -> bool:

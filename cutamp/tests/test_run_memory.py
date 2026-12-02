@@ -80,6 +80,29 @@ def test_the_workspaces_stay_while_a_captured_graph_lives():
     torch.testing.assert_close(out, a @ b)
 
 
+def test_a_failed_run_raises_its_own_error_when_the_clear_fails(monkeypatch):
+    """The end-of-run clear runs in a ``finally`` and synchronises the GPU, which raises after a sticky CUDA error: a
+    run that raised surfaces its own error, and a run that returned surfaces the clear's."""
+    from types import SimpleNamespace
+
+    import cutamp.algorithm as alg
+
+    def sticky():
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    def failed_run(*args, **kwargs):
+        raise ValueError("the run's own")
+
+    monkeypatch.setattr(alg, "free_cublas_workspaces", sticky)
+    monkeypatch.setattr(alg, "_run_step_planner", failed_run)
+    config = SimpleNamespace(curobo_plan=False)
+    with pytest.raises(ValueError, match="the run's own"):
+        alg.run_cutamp(None, config, None, None, experiment_id="x")
+    monkeypatch.setattr(alg, "_run_step_planner", lambda *args, **kwargs: "plan")
+    with pytest.raises(RuntimeError, match="illegal memory access"):
+        alg.run_cutamp(None, config, None, None, experiment_id="x")
+
+
 @needs_cuda
 def test_the_graph_scan_warns_nothing():
     """The scan for a live graph reads each object's type: an ``isinstance`` reads ``__class__``, which on

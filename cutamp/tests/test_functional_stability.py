@@ -107,6 +107,31 @@ def test_the_region_shrinks_toward_the_toes_as_the_hips_drop():
     assert margins[0] > 0 and margins[-1] < 0 and margins[1] > margins[2] > margins[3] > margins[4]
 
 
+def test_the_region_is_not_empty_on_stepped_stances():
+    """Staggered, toed-out stances at random hip heights (the right foot up to 0.3 m ahead or behind, up to 0.25 m
+    further out, its toes out up to 0.6 rad): each stance's region holds some of 300 random points within 0.35 m of
+    the soles' centre, and over 5000 of the 120000 lie inside in all, the bounds of the stepped-stance test Task 4
+    removed with the old region. An empty region would make every stepped stance infeasible."""
+    from cutamp.optimization.objective.balance import (
+        functional_region_planes,
+        margin_from_support_planes,
+        physical_support_centroid,
+    )
+
+    g = torch.Generator().manual_seed(0)
+    n = 400
+    soles = HOME_SOLES.repeat(n, 1, 1)
+    soles[:, 1, 0] += (torch.rand(n, generator=g, dtype=torch.float64) - 0.5) * 0.6
+    soles[:, 1, 1] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.25
+    soles[:, 1, 2] -= torch.rand(n, generator=g, dtype=torch.float64) * 0.6
+    hip = torch.rand(n, generator=g, dtype=torch.float64) * 100
+    centre = physical_support_centroid(soles, SOLE_BOX)
+    points = centre[:, None] + (torch.rand(n, 300, 2, generator=g, dtype=torch.float64) - 0.5) * 0.7
+    region = (x[:, None] for x in functional_region_planes(soles, SOLE_BOX, hip))
+    inside = margin_from_support_planes(points, *region) >= 0
+    assert inside.any(1).all() and inside.sum() > 5000, (int(inside.any(1).sum()), int(inside.sum()))
+
+
 def test_the_region_moves_and_turns_with_the_stance():
     c, s, shift = math.cos(0.7), math.sin(0.7), torch.tensor([0.4, -0.3], dtype=torch.float64)
     turn = torch.tensor([[c, -s], [s, c]], dtype=torch.float64)
