@@ -58,7 +58,8 @@ _PINNED_SOURCES = {
     # centres it writes as link-local (motion_solver._attach_object); the kernel compile, which imports
     # cuda.core.Program on each call and compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up
     # runs, the executors an optimizer makes (none when eager), the executor reset, the optimizer's carried iteration
-    # state and the planner's and its RRT's seed resets (reset_planner).
+    # state and the planner's and its RRT's seed resets (reset_planner); the seed fit and the interval it needs, the
+    # solver's first interval and the judged one, and plan_cspace, which fits before every solve (time_moving_starts).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -86,6 +87,11 @@ _PINNED_SOURCES = {
     "curobo._src.collision.attachment_manager:AttachmentManager._obstacles_to_trimesh": "db3f10e800cf",
     "curobo._src.collision.attachment_manager:AttachmentManager.update": "70e3f1f9c584",
     "curobo._src.curobolib.backends.cuda_core_backend.kernel_cache:CudaCoreKernelCache._compile_kernel": "b7e2fc3d8b5f",
+    "curobo._src.trajectory.trajectory_seed_fitter:BSplineTimeOptimalSeedFitter.fit": "78d1e8060f8b",
+    "curobo._src.trajectory.trajectory_seed_fitter:BSplineTimeOptimalSeedFitter._fit_fixed_shape": "c2546d5ca902",
+    "curobo._src.solver.solver_trajopt:TrajOptSolver._solve_impl": "096e8b248271",
+    "curobo._src.solver.solver_trajopt:TrajOptSolver._process_optimization_result": "0dd0487620a0",
+    "curobo._src.motion.motion_planner:MotionPlanner.plan_cspace": "77951b145742",
 }
 
 _KERNEL_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cutamp", "nvrtc")
@@ -150,6 +156,49 @@ def add_success_constraint(planner, name: str, fn: Callable) -> None:
         return cc
 
     manager.compute_costs = with_constraint
+
+
+def time_moving_starts(planner) -> None:
+    """Time the ``plan_cspace`` trajectories of the MotionPlanner ``planner`` that start while the robot still moves (an
+    arm motion after a step) at their own interval, the start's speed and acceleration kept in the solve, its costs and
+    its success tests.
+
+    A B-spline's first knots stand off a moving start by its speed times the knot interval, four sample intervals.
+    cuRobo takes the sample interval at a wrong value in three places, which a start at rest never shows: 1.0 s where
+    it fits the seeds (``BSplineTimeOptimalSeedFitterCfg.trajectory_dt``) and where it first estimates their pace
+    (``_solve_impl``'s ``_seed_dt_buffer``), and the interval of the optimization where it re-times the result
+    (``_process_optimization_result``, which corrects that for a moving start only with timeopt on, and
+    get_t1_motion_planner turns that off). The trajectories' own sample interval is 0.045-0.14 s. So joint jerk,
+    acceleration and position limits failed near the start. The seeds are fitted from rest, whose first knots are the
+    same at any interval; each solve's first pace is estimated at the interval the fit needs (``plan_cspace`` fits
+    before every solve); and a result's interval is lengthened to what it needs at that interval's own first knots. On
+    2026-12-02, with joints at 0.05-0.15 rad/s and three attempts, 12 of 12 arm moves from home planned on the T2 (2
+    without the last part) and 11 of 12 on the T1 (5); of 19 pick approaches recorded right after a step on the T2, all
+    failing before, 12 plan."""
+    from curobo.types import JointState
+
+    fitter, solver = planner.graph_seed_fitter, planner.trajopt_solver
+    fit, judge, cfg = fitter.fit, solver._process_optimization_result, solver.config
+    solver._seed_dt_buffer = fitter.last_required_dt.view(1, -1)  # [1, lanes], written in place by every fit
+
+    def from_rest(target_position, start_state, goal_position):
+        return fit(target_position, JointState(position=start_state.position), goal_position)
+
+    def at_own_boundary(actions, batch_size, num_seeds, *, dt=None):
+        def needed():  # cuRobo's own call there; it returns one reused buffer
+            return solver.metrics_rollout.compute_time_scaled_dt_from_action(
+                actions.detach(), solver.transition_model.get_state_bounds(), epsilon=1e-3,
+                minimum_dt=cfg.minimum_trajectory_dt, maximum_dt=cfg.maximum_trajectory_dt,
+            ).view(batch_size, num_seeds).clone()
+
+        if dt is None:
+            dt = needed()
+            solver._update_trajectory_dt(dt)
+            dt = torch.maximum(dt, needed())
+        return judge(actions, batch_size, num_seeds, dt=dt)
+
+    fitter.fit = from_rest
+    solver._process_optimization_result = at_own_boundary
 
 
 def reset_planner(planner) -> None:

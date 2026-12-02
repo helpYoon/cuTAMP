@@ -2,8 +2,9 @@
 kernels' and never the PyTorch reference's; and on the T2 (the costs are one code for both robots, read through each
 robot's model) its ZMP and distance are the balance gate's; the slopes of that cost and of the torques (with the
 floor's push) through trajopt's B-spline knots match finite differences, and the kernels' slopes through the knots are
-the reference's; trajopt's success tests hold every frame to the functional region, replayed as computed; and the
-floor push's second Dynamics keeps the buffers its captured graphs read."""
+the reference's; trajopt's success tests hold every frame to the functional region, replayed as computed; an arm motion
+that starts while the robot still moves plans; and the floor push's second Dynamics keeps the buffers its captured
+graphs read."""
 
 import gc
 import math
@@ -55,17 +56,18 @@ def _planner(robot, use_cuda_graph):
     return model, soles, planner
 
 
-def _plan(planner, model, robot):
-    """plan_cspace's result from home at rest to home with ``MOVES[robot]``."""
+def _plan(planner, model, robot, speed=0.0):
+    """plan_cspace's result from home to home with ``MOVES[robot]``, whose joints already move that way at ``speed``
+    rad/s (0: home at rest)."""
     from curobo.types import JointState
 
     names = list(planner.trajopt_solver.joint_names)
-    start = torch.tensor(model.home, device=planner.trajopt_solver.optimizer_rollouts[0].device_cfg.device)[None]
-    goal = start.clone()
+    home = torch.tensor(model.home, device=planner.trajopt_solver.optimizer_rollouts[0].device_cfg.device)[None]
+    start, goal = (JointState.from_position(home.clone(), joint_names=names) for _ in range(2))
     for joint, delta in MOVES[robot].items():
-        goal[0, names.index(joint)] += delta
-    return planner.plan_cspace(JointState.from_position(goal, joint_names=names),
-                               JointState.from_position(start, joint_names=names), max_attempts=1)
+        goal.position[0, names.index(joint)] += delta
+        start.velocity[0, names.index(joint)] = math.copysign(1, delta) * speed
+    return planner.plan_cspace(goal, start, max_attempts=1)
 
 
 def _unbalanceable(model, soles, planner):
@@ -437,6 +439,23 @@ def test_only_the_interpolated_success_test_holds_balance(eager):
             assert bool((value == 0).all()) if balanced else bool((value > 0).all())
     finally:
         e.planner.set_support_stance(e.soles)
+
+
+@needs_cuda
+@pytest.mark.parametrize("graph", ["t2", "t1"], indirect=True)
+def test_a_segment_that_starts_while_moving_plans_at_the_first_attempt(graph):
+    # An arm motion after a step starts with the joints still moving, up to 0.16 rad/s on the T2's plans (2026-12-02).
+    # cuRobo times such a start at wrong intervals (_curobo_internals.time_moving_starts), so from this one every
+    # lane failed the joint limits, where the same move from rest plans at once. The T1's plan fails without any one of
+    # that function's three parts, the T2's without the last. The segment still starts at the given speed.
+    speed = 0.05
+    result = _plan(graph.planner, graph.model, graph.robot, speed=speed)
+    assert bool(result.success.any())
+    plan = result.get_interpolated_plan()
+    names = list(plan.joint_names)
+    first = plan.velocity.reshape(-1, len(names))[0, [names.index(joint) for joint in MOVES[graph.robot]]]
+    expected = [math.copysign(1, delta) * speed for delta in MOVES[graph.robot].values()]
+    assert first.tolist() == pytest.approx(expected, abs=1e-3)
 
 
 #: The T2's place approach on shelf_t1 (op 4, the left hand taking its block to the shelf), from home to this pre-place

@@ -373,6 +373,7 @@ def get_t1_motion_planner(
       terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
     - turns cuRobo's timeopt off (its RNEA has no floor push; trajopt's own timing is kept) and gives trajopt's first
       solve ``TRAJOPT_INITIAL_ITERS``;
+    - times a trajectory that starts while the robot still moves at its own interval (``time_moving_starts``);
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
@@ -430,7 +431,7 @@ def get_t1_motion_planner(
     })
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
-    from cutamp._curobo_internals import add_extra_cost, add_success_constraint
+    from cutamp._curobo_internals import add_extra_cost, add_success_constraint, time_moving_starts
     from cutamp.optimization.objective.balance import (
         ComOverAchievedStanceCost,
         ComOverStanceCostCfg,
@@ -455,6 +456,7 @@ def get_t1_motion_planner(
     add_extra_cost(planner, "zmp_polygon", zmp)
     # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.
     add_success_constraint(planner, "functional_balance", zmp.violation)
+    time_moving_starts(planner)
     return planner
 
 
