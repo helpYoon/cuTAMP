@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t2 import T2_STEP
 from cutamp.stepping.landing_predictor import (
     LandingPredictor,
     LandingState,
@@ -17,7 +18,7 @@ from cutamp.stepping.landing_predictor import (
 from cutamp.tests.conftest import needs_cuda
 
 LANDING_BUNDLE = REAL_LEGS.step.bundle  # the T1's
-T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt"
+T2_BUNDLE = T2_STEP.bundle
 
 
 def assert_same_prediction(a, b):
@@ -44,9 +45,8 @@ def t2():
     return LandingPredictor(T2_BUNDLE)
 
 
-# The T2 planner's actuator delay in physics steps: 10 ms, the delay bfm_wm's robot/t2_measured.py cites as measured on
-# a real T2 (the file's nominal_raw keeps bfm_wm's evaluation delay, 4)
-T2_LAG = 2
+# The T2 planner's actuator delay in physics steps (the file's nominal_raw keeps bfm_wm's evaluation delay, 4)
+T2_LAG = T2_STEP.lag
 
 
 @needs_cuda

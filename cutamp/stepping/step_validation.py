@@ -303,22 +303,30 @@ def _extra_links(model) -> dict:
 
 
 @lru_cache(maxsize=8)
-def foot_links(model) -> Tuple[Tuple[str, ...], ...]:
-    """Per sole frame of ``model`` (``sole_frames``, left then right): the links its leg's knee and ankle joints move,
-    which that foot's check against the body leaves out: the child links of the last three joints of that leg in
-    ``model.joint_names[model.legs]``. A leg's joints are those on the URDF's path from its root to the sole frame
-    (an extra link of the cuRobo config, whose parent is a URDF link)."""
+def leg_joints(model) -> Tuple[Tuple[str, ...], ...]:
+    """Per sole frame of ``model`` (``sole_frames``, left then right): its leg's joints, in
+    ``model.joint_names[model.legs]``'s order (on the T1 and the T2: hip pitch, roll and yaw, knee, ankle pitch and
+    roll). A leg's joints are those on the URDF's path from its root to the sole frame (an extra link of the cuRobo
+    config, whose parent is a URDF link)."""
     joints, extra = _urdf_joints(model), _extra_links(model)
     by_child = {j.child: j for j in joints.values()}
-    feet = []
+    legs = []
     for frame in model.sole_frames:
         link, path = extra[frame]["parent_link_name"] if frame in extra else frame, set()
         while link in by_child:
             path.add(by_child[link].name)
             link = by_child[link].parent
-        leg = [n for n in model.joint_names[model.legs] if n in path]
-        feet.append(tuple(joints[n].child for n in leg[-3:]))
-    return tuple(feet)
+        legs.append(tuple(n for n in model.joint_names[model.legs] if n in path))
+    return tuple(legs)
+
+
+@lru_cache(maxsize=8)
+def foot_links(model) -> Tuple[Tuple[str, ...], ...]:
+    """Per sole frame of ``model`` (``sole_frames``, left then right): the links its leg's knee and ankle joints move,
+    which that foot's check against the body leaves out: the child links of the last three joints of that leg
+    (:func:`leg_joints`)."""
+    joints = _urdf_joints(model)
+    return tuple(tuple(joints[n].child for n in leg[-3:]) for leg in leg_joints(model))
 
 
 @lru_cache(maxsize=8)

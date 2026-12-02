@@ -38,9 +38,10 @@ from cutamp.optimization.objective.balance import functional_region_planes, marg
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.model import RobotModel
-from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM, get_t1_kinematics, hip_height_percent
+from cutamp.robots.t1 import get_t1_kinematics, hip_height_percent
 from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
-from cutamp.utils.common import action_4dof_to_mat4x4, strict_fp32
+from cutamp.stepping.step_validation import leg_joints
+from cutamp.utils.common import action_4dof_to_mat4x4, sole_matrices, strict_fp32
 
 
 def rho(model: RobotModel) -> float:
@@ -136,9 +137,15 @@ def _stance_world(c, mid_x, lift=0.0):
 
 
 # ------------------------------------------------------------------------------------------------------ the solver
+#: The squat starts' knee angles, rad (:meth:`_Legs._squats`).
+_SQUATS = {"squat1": 0.6, "squat2": 1.0, "squat3": 1.4}
+#: Passes in which the ankles take up a squat start's sole tilt: on the T2 two leave under 1e-7 rad.
+_FLAT_PASSES = 3
+
+
 class _Legs:
-    """The builder's state: the planner's model with Jacobians, its limits and the start postures. Arms and Waist stay
-    at the model's home; the 6 base joints and the leg joints are solved."""
+    """The builder's state: the planner's model with Jacobians, its limits and the start postures. The arms and the
+    waist stay at the model's home; the 6 base joints and the leg joints are solved."""
 
     def __init__(self, model: RobotModel, kinematics: Kinematics):
         self.model, self.kin = model, kinematics
@@ -158,22 +165,44 @@ class _Legs:
         self.i = {n: i for i, n in enumerate(self.names)}
         tf = list(kinematics.tool_frames)
         self.sole_idx = tuple(tf.index(f) for f in model.sole_frames)
+        self.squats = self._squats()
 
     def fk(self, q):
         return self.kin.compute_kinematics(JointState.from_position(q.contiguous(), joint_names=self.names))
 
+    def _soles(self, q):
+        """``[N, 2, 4, 4]``: the world matrices of the soles (left, right) of confs ``q`` ``[N, dof]``."""
+        return sole_matrices(self.fk(q).tool_poses, self.model.sole_frames, len(q))
+
+    def _squats(self):
+        """``{kind: [dof]}``: a squat start per knee angle k of :data:`_SQUATS`, from home. Per leg
+        (:func:`leg_joints`: hip pitch first, knee fourth, ankle pitch fifth, ankle roll sixth): knee k, ankle pitch
+        -k/2 and hip pitch -k/2 minus home's base pitch, so that pitches about parallel axes sum to zero as at home.
+        Then, in :data:`_FLAT_PASSES` passes, the ankle pitch and roll take up the pitch and roll the sole still has by
+        forward kinematics (on the T2, whose hip pitch axis is turned 15 deg about x, a hip pitch also rolls the
+        sole). Last, the base is lowered until the soles stand at z = 0. A start past a joint limit is left to
+        :func:`_try`'s clamp."""
+        legs = [[self.i[n] for n in leg] for leg in leg_joints(self.model)]
+        if any(len(leg) != 6 for leg in legs):
+            raise ValueError(f"{self.model.name}: the squat starts need legs of six joints (hip pitch, roll, yaw, "
+                             f"knee, ankle pitch, roll); its legs are {leg_joints(self.model)}")
+        k = torch.tensor(list(_SQUATS.values()), dtype=self.home.dtype, device=self.dev)
+        q = self.home.repeat(len(k), 1)
+        for hip, _, _, knee, ankle, _ in legs:
+            q[:, hip], q[:, knee], q[:, ankle] = -k / 2 - self.home[self.i["base_j_pitch"]], k, -k / 2
+        for _ in range(_FLAT_PASSES):
+            R = self._soles(q)[..., :3, :3]
+            pitch = torch.atan2(-R[..., 2, 0], R[..., 2, 1:].norm(dim=-1))  # R = Rz(yaw) Ry(pitch) Rx(roll)
+            roll = torch.atan2(R[..., 2, 1], R[..., 2, 2])
+            for s, (*_, ankle_pitch, ankle_roll) in enumerate(legs):
+                q[:, ankle_pitch] -= pitch[:, s]
+                q[:, ankle_roll] -= roll[:, s]
+        q[:, self.i["base_j_z"]] -= self._soles(q)[..., 2, 3].mean(-1)
+        return dict(zip(_SQUATS, q))
+
     def seeds(self, N, kind):
-        """Start configurations [N, dof]: home, or squats of increasing depth (legs folded, trunk lowered)."""
-        q = self.home.repeat(N, 1).clone()
-        depth = {"home": None, "squat1": (0.6, 0.57), "squat2": (1.0, 0.46), "squat3": (1.4, 0.36)}[kind]
-        if depth is not None:
-            knee, z = depth
-            for s in ("Left", "Right"):
-                q[:, self.i[f"{s}_Knee_Pitch"]] = knee
-                q[:, self.i[f"{s}_Hip_Pitch"]] = -knee / 2
-                q[:, self.i[f"{s}_Ankle_Pitch"]] = -knee / 2
-            q[:, self.i["base_j_z"]] = z
-        return q
+        """Start configurations [N, dof]: home, or one of the squats (:meth:`_squats`)."""
+        return (self.home if kind == "home" else self.squats[kind]).repeat(N, 1)
 
 
 def _floor(spheres):
@@ -185,7 +214,7 @@ def _world(rb, lim):
     """What :func:`gn_project_balanced` reads of a planner world, for the builder: the model, its kinematics, the joint
     limits ``lim`` ``[2, dof]`` and an empty scene with a floor (:func:`_floor`)."""
     return SimpleNamespace(model=rb.model, kinematics=rb.kin, kinematics_jac=rb.kin, joint_limits=lim,
-                           collision_fn=_floor, tool_frame_for_arm=TOOL_FRAME_FOR_ARM.__getitem__)
+                           collision_fn=_floor, tool_frame_for_arm=rb.model.tool_frames.__getitem__)
 
 
 @torch.no_grad()

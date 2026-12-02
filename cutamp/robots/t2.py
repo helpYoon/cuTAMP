@@ -2,10 +2,11 @@
 block that ``assets/t2_31dof/build_planner_model.py`` writes into ``t2_31dof.yml``, the one place a T2 fact is
 written. Only its name, the files it is read from and the facts below are this module's own.
 
-The T2 plans standing: it has no step set, reach map or trained stepping model (``step`` None), and no policy's
+The T2 plans standing: its stepping facts (``T2_STEP``) are not on its model yet (``step`` None), and no policy's
 envelope cuts its limits.
 """
 
+import math
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -13,10 +14,25 @@ from pathlib import Path
 from curobo.config_io import load_yaml
 
 from cutamp.robots.envelope import Envelope
-from cutamp.robots.model import RobotModel, Support, _span, checked_posture_cut, read_human_posture
+from cutamp.robots.model import RobotModel, StepFacts, Support, _span, checked_posture_cut, read_human_posture
 
 T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
 SIDES = ("left", "right")
+
+#: The T2's stepping facts, not yet on its model: the step set's builder takes
+#: ``dataclasses.replace(load_t2(), step=T2_STEP)``. The command ranges are the box bfm_wm's T2 step controller was
+#: trained on (bfm_wm e5b476a).
+T2_STEP = StepFacts(
+    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt",  # its README
+    step_set=T2_31DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t2
+    reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",  # not built yet
+    x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x
+    y_range=(0.12, 0.58),  # bfm_wm robot/t2.py LANDING_OVERRIDES box_y
+    yaw_range=(math.radians(-20.0), math.radians(50.0)),  # bfm_wm src/landing.py LandingCfg box_yaw (no T2 override)
+    travel=(0.05, 0.80),  # bfm_wm robot/t2.py LANDING_OVERRIDES travel
+    sole_gap=0.02,  # bfm_wm src/landing.py LandingCfg sole_gap (no T2 override)
+    lag=2,  # 10 ms, measured on a real T2 (bfm_wm robot/t2_measured.py), in 5 ms physics steps (bfm_wm src/env.py)
+)
 
 
 @lru_cache(maxsize=None)
