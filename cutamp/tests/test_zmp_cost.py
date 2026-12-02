@@ -1,8 +1,9 @@
-"""The ZMP in cuRobo's trajopt: both robots' planners capture and plan with its cost on; and on the T2 (the costs
-are one code for both robots, read through each robot's model) its ZMP and distance
-are the balance gate's; the slopes of that cost and of the torques (with the floor's push) through trajopt's B-spline
-knots match finite differences; trajopt's success tests hold every frame to the functional region, replayed as
-computed; and the floor push's second Dynamics keeps the buffers its captured graphs read."""
+"""The ZMP in cuRobo's trajopt: both robots' planners capture and plan with its cost on, their balance code the Warp
+kernels' and never the PyTorch reference's; and on the T2 (the costs are one code for both robots, read through each
+robot's model) its ZMP and distance are the balance gate's; the slopes of that cost and of the torques (with the
+floor's push) through trajopt's B-spline knots match finite differences, and the kernels' slopes through the knots are
+the reference's; trajopt's success tests hold every frame to the functional region, replayed as computed; and the
+floor push's second Dynamics keeps the buffers its captured graphs read."""
 
 import gc
 import math
@@ -131,14 +132,34 @@ def _gate_world(model):
 @needs_cuda
 @pytest.mark.parametrize("robot", ["t2", "t1"])
 def test_planners_capture_and_plan_with_the_zmp_cost(robot, monkeypatch):
+    # Trajopt's balance code is the Warp kernels (wp_balance), captured into cuRobo's graphs: the first plan launches
+    # the floor's push with its gradient, both costs and the success test's constraint while a graph is being
+    # captured, and no plan runs the PyTorch reference (its pieces raise here if trajopt calls them).
     import cutamp._curobo_internals as internals
+    from cutamp.motion import floor_wrench, wp_balance
+    from cutamp.optimization.objective import balance
 
     added, add = [], internals.add_extra_cost
     monkeypatch.setattr(internals, "add_extra_cost", lambda p, name, cost: (added.append(name), add(p, name, cost)))
     model, _, planner = _planner(robot, use_cuda_graph=True)
     assert added == ["com_polygon", "zmp_polygon"]
+    captured, launch = set(), wp_balance._launch
+
+    def spy(kernel, frames, inputs, like):
+        if torch.cuda.is_current_stream_capturing():
+            captured.add(kernel.key)
+        launch(kernel, frames, inputs, like)
+
+    def reference(*args, **kwargs):
+        raise AssertionError("trajopt ran the PyTorch reference of its balance code")
+
+    monkeypatch.setattr(wp_balance, "_launch", spy)
+    monkeypatch.setattr(floor_wrench, "base_wrench", reference)
+    monkeypatch.setattr(floor_wrench, "split_between_soles", reference)
+    monkeypatch.setattr(balance, "functional_region_bounds", reference)
     for _ in range(2):  # the first call captures cuRobo's graphs, the second replays them
         assert bool(_plan(planner, model, robot).success.any())
+    assert captured == {"floor_wrench_kernel", "floor_wrench_backward_kernel", "com_cost_kernel", "zmp_cost_kernel"}
 
 
 @pytest.fixture(scope="module", params=["t2"])
@@ -286,6 +307,61 @@ def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager)
     # at 3e-4); at 1e-2 every direction on both robots agrees with autograd within 0.01 % on the T1.
     for d in _directions(e.knots, e.model.base):
         assert _slope(functional, e.knots, d) == pytest.approx(_difference(functional, e.knots, d, 1e-2), rel=1e-3)
+
+
+@needs_cuda
+def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
+    # On the planned segment's own rollout state (cuRobo's B-spline, FK and first RNEA pass, their gradients
+    # cuRobo's), the stance turned and moved ahead so that frames lie outside the region: each kernel's value and its
+    # gradient in the knots are its PyTorch reference's. Measured 2026-12-02, as a share of the largest entry: values
+    # within 2.7e-7 and gradients within 5.9e-7 (on the T1's segment 1.3e-6 and 5.9e-7).
+    from cutamp.motion.floor_wrench import make_floor_wrench_fn
+    from cutamp.motion.wp_balance import FloorWrench
+    from cutamp.optimization.objective.balance import (
+        ComOverAchievedStanceCost,
+        ComOverStanceCostCfg,
+        ZmpOverAchievedStanceCost,
+    )
+
+    e = eager
+    stance = e.soles.clone()
+    stance[:, 0] += 0.08
+    stance[:, 2] += 0.4
+    cfg = ComOverStanceCostCfg(weight=[5.0e5], device_cfg=e.rollout.device_cfg)
+    names, tools = list(e.planner.trajopt_solver.joint_names), list(e.planner.trajopt_solver.tool_frames)
+    com = ComOverAchievedStanceCost(cfg, stance, e.model)
+    zmp = ZmpOverAchievedStanceCost(cfg, stance, e.model, tools.index(e.model.support.link), names)
+    kp = e.rollout.transition_model.robot_dynamics.kinematics_config
+    hook = ([names.index(j) for j in e.model.joint_names[e.model.base]],
+            tuple(tools.index(f) for f in e.model.sole_frames),
+            tuple(kp.link_name_to_idx_map[f] for f in e.model.sole_frames), kp.num_links)
+
+    def push(fn):
+        return lambda state: fn(state.joint_state, state.cuda_robot_model_state, state.free_joint_torque)
+
+    pairs = {"floor": (push(FloorWrench(*hook)), push(make_floor_wrench_fn(*hook))),
+             "com": (com.forward, com.forward_reference), "zmp": (zmp.forward, zmp.forward_reference),
+             "violation": (zmp.violation, zmp.violation_reference)}
+    weights = {}
+
+    def evaluate(function, name):
+        x = e.knots.clone().requires_grad_(True)
+        value = function(e.rollout.evaluate_action(x).state)
+        if name not in weights:
+            gen = torch.Generator(x.device).manual_seed(3)
+            weights[name] = 0.5 + torch.rand(value.shape, device=x.device, generator=gen)
+        if name == "violation":
+            return value.detach().clone(), None
+        (grad,) = torch.autograd.grad((weights[name] * value).sum(), x)
+        return value.detach().clone(), grad.detach().clone()
+
+    for name, (kernel, reference) in pairs.items():
+        (value, grad), (want, want_grad) = evaluate(kernel, name), evaluate(reference, name)
+        assert bool((want != 0).any())
+        assert float((value - want).abs().max()) <= 1e-5 * float(want.abs().max()), name
+        if grad is not None:
+            assert bool((want_grad != 0).any())
+            assert float((grad - want_grad).abs().max()) <= 5e-5 * float(want_grad.abs().max()), name
 
 
 @needs_cuda

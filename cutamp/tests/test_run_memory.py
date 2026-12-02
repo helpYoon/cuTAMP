@@ -8,7 +8,6 @@ alive and nothing is freed. The workspaces then stop growing on their own: torch
 that multiplies on one gets one workspace for it. Two threads do (the caller's, and autograd's for the backward), so
 at most 2 x 32 x 8.125 = 520 MiB in a process."""
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -86,16 +85,6 @@ for k in range(3):
 print("BUILDS", len(builds), flush=True)
 assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
 print("T1_FILES", len(t1_files), t1_files[:3], flush=True)
-from torch._dynamo.eval_frame import _debug_get_cache_entry_list
-
-from cutamp.motion import floor_wrench
-from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
-
-push = next(c for c in floor_wrench.make_floor_wrench_fn.__code__.co_consts
-            if getattr(c, "co_name", None) == "floor_wrench")
-codes = [push, *(getattr(f, "_torchdynamo_orig_callable", f).__code__
-                 for f in (ComOverAchievedStanceCost.forward, ZmpOverAchievedStanceCost.violation))]
-print("COMPILED", sum(bool(_debug_get_cache_entry_list(code)) for code in codes), flush=True)
 """
 
 
@@ -104,20 +93,17 @@ print("COMPILED", sum(bool(_debug_get_cache_entry_list(code)) for code in codes)
 @pytest.mark.slow
 def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
     """Three T2 plans of a left-hand pick of a block from the 0.75 m table (the search's first plan only, 16
-    candidates), in a fresh process whose pooled streams all have their workspace,
-    with trajopt's balance code compiled as outside the tests (``CUTAMP_COMPILE_BALANCE``; the rest of the suite runs
-    it uncompiled). Each finds a plan; they share one cuRobo fallback planner, built by the first; the memory
-    allocated after the third equals the second's, within ``TOLERANCE_BYTES``; the run opens no T1 file; and
-    PyTorch's compiler holds an entry for each of the three compiled functions (cuRobo turns torch's
-    ``suppress_errors`` on, so one that failed to compile would run uncompiled without a word)."""
+    candidates), in a fresh process whose pooled streams all have their workspace. Each finds a plan; they share
+    one cuRobo fallback planner, built by the first; the memory allocated after the third equals the second's, within
+    ``TOLERANCE_BYTES``; and the run opens no T1 file."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
                          check=False,  # a failure's stderr goes into the assertion's message
-                         cwd=Path(__file__).resolve().parents[2], env={**os.environ, "CUTAMP_COMPILE_BALANCE": "1"})
+                         cwd=Path(__file__).resolve().parents[2])
     assert run.returncode == 0, run.stderr[-3000:]
     allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
     lines = run.stdout.splitlines()
-    assert "BUILDS 1" in lines and "COMPILED 3" in lines and "T1_FILES 0 []" in lines, run.stdout[-500:]
+    assert "BUILDS 1" in lines and "T1_FILES 0 []" in lines, run.stdout[-500:]
 
 
 @needs_cuda

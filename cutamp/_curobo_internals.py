@@ -8,8 +8,9 @@ v0.9.0 source they were written against, so an upgrade fails loudly instead of r
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
 ``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
-``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), and ``SceneCollision``,
-``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision).
+``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), ``SceneCollision``,
+``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision), and ``init_warp`` and ``get_warp_device_stream``
+(motion/wp_balance, whose Warp kernels are launched the way cuRobo's own cost kernels are).
 
 Documented public-API constraints (no helper needed; noted here so the next
 upgrade audit catches them):
@@ -369,40 +370,6 @@ def _check_curobo_sources() -> None:
                 f"cuTAMP patches NVlabs cuRobo v0.9.0 ({CUROBO_COMMIT[:7]}), and this cuRobo's {qualname} is not that "
                 f"version's (source sha1 {found}, expected {digest}). Install cuRobo v0.9.0, or re-audit "
                 "cutamp/_curobo_internals.py against this version and update _PINNED_SOURCES.")
-
-
-#: The switches of cuRobo's compile options that time candidate kernels on the GPU when a function is compiled.
-_KERNEL_TUNING = ("max_autotune", "coordinate_descent_tuning", "coordinate_descent_check_all_directions")
-
-
-def compiled(function: Callable) -> Callable:
-    """``function`` compiled by PyTorch's compiler as cuRobo compiles its own PyTorch costs
-    (``curobo._src.util.torch_util.get_torch_jit_decorator``: ``torch.compile`` on its ``get_torch_compile_options``,
-    shapes dynamic), with the kernel tuning off; ``function`` itself where cuRobo's runtime has compiling off.
-
-    For the balance code trajopt runs in every iteration (the floor's push, the CoM and ZMP costs, the success test's
-    balance constraint): uncompiled, the three are about 1,800 small GPU kernels an iteration, compiled about 130, and
-    a warm solve takes 55-58 ms on the T2 where it took 270 ms, and 48-49 ms on the T1 where it took 198 ms
-    (2026-12-01, 30 calls on each of three segments, each solved on its first attempt).
-
-    The tuning is off because it is redone in every process: with it a second process spent 63 s before its first
-    T2 plan where it spends 25 s without (7 s uncompiled), for 49-50 ms a solve, and two processes then planned up
-    to 4.6 mrad apart, each having picked its own kernels; without it they plan the same.
-
-    Compiling costs a process about 16 s before its first plan, so it pays only where a process plans several times.
-    ``CUTAMP_COMPILE_BALANCE=0`` in the environment leaves ``function`` uncompiled: the test suite's setting
-    (tests/conftest.py), whose many short planners would each pay that start-up. test_run_memory's child process
-    plans with the compile on.
-
-    cuRobo's options turn ``torch._dynamo.config.suppress_errors`` on for the process, so a function the compiler
-    fails on runs uncompiled without a word: that child process holds each of the three to a compiled entry."""
-    from curobo import runtime
-    from curobo._src.util.torch_util import get_torch_compile_options, is_torch_compile_available
-
-    if os.environ.get("CUTAMP_COMPILE_BALANCE") == "0" or not (runtime.torch_jit and is_torch_compile_available()):
-        return function
-    options = {key: False if key in _KERNEL_TUNING else value for key, value in get_torch_compile_options().items()}
-    return torch.compile(function, options=options, dynamic=True)
 
 
 def _keep_tuned_kernels() -> None:
