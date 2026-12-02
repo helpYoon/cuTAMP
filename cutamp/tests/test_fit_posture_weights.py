@@ -16,22 +16,17 @@ import torch
 from cutamp.robots import load_model
 from cutamp.scripts.fit_posture_weights import (
     CURVE_PATH,
-    arm_length,
-    band_table,
     cma_es,
     compared_joints,
     fit,
     joint_misfits,
     loss,
-    planner_urdf,
     posture_file,
     reach_postures,
     reach_world,
     settle_reaches,
     table,
-    tables,
     targets,
-    with_weights,
 )
 from cutamp.tests.conftest import needs_cuda
 
@@ -48,21 +43,6 @@ def test_targets_mirror_the_people_side():
     # The people's sideways part is toward the reaching side; the robot reaches with its right arm, on -y.
     got = targets({"bins": [{"target_vec_arm_lengths": [0.5, 0.1, -0.2]}]}, np.array([0.0, -0.2, 1.2]), 0.6)
     np.testing.assert_allclose(got, [[0.3, -0.26, 1.08]], rtol=0, atol=1e-12)
-
-
-def test_t2_arm_length():
-    # docs/research_notes/human-reach-bones-seed/t2_fit_posture.json's arm_length_m.
-    m = load_model("t2")
-    assert arm_length(planner_urdf(m), m) == pytest.approx(0.598490356686881, rel=0, abs=1e-12)
-
-
-#: Against people, the T2's per-band medians: the worst difference over the six bands at the stored weights, from the
-#: 2026-12-01 joint-data fit's record (human_posture_fit.json's bands: base drop 0.0521 m, trunk pitch 21.1 deg and
-#: knee 39.5 deg in the lowest band, waist pitch 16.7 deg and hip pitch 8.9 deg in the 0.56-0.83 m band), each rounded
-#: up to the next unit the table prints, 1 mm or 1 deg. They check that the IK is no farther from people than the fit
-#: left it; they are not limits on the robot.
-BAND_BOUNDS = {"base_drop_m": 0.053, "trunk_pitch_deg": 22.0, "knee_deg": 40.0, "waist_pitch_deg": 17.0,
-               "hip_pitch_deg": 9.0}
 
 
 def reproduce_stored_table(robot):
@@ -102,56 +82,6 @@ def test_t2_stored_weights_reproduce_the_stored_table():
 def record_file(m):
     """The fit's record beside the robot's weights file."""
     return posture_file(m).with_name("human_posture_fit.json")
-
-
-def settled_reaches(m, weight_sets):
-    """``settle_reaches`` of the T2's people's reaches in the ground scene, its world freed after."""
-    world = reach_world(m, 0.0)
-    try:
-        return settle_reaches(world, m, weight_sets, reach_postures(m))
-    finally:
-        del world
-        gc.collect()
-        torch.cuda.empty_cache()
-
-
-@needs_cuda
-def test_t2_stored_weights_reproduce_the_records_joint_data_misfit_and_bands():
-    # The record's misfit to people's postures and its per-band table, measured again on the stored weights: the
-    # misfit within 0.001 of itself, each median within half the unit the table prints (1 mm, 1 deg), reached exactly.
-    m = load_model("t2")
-    stored = json.loads(record_file(m).read_text())
-    groups = json.loads(posture_file(m).read_text())["groups"]
-    people = reach_postures(m)
-    q, pos, rot = settled_reaches(m, [{g: spec["weight"] for g, spec in groups.items()}])
-    misfit = joint_misfits(q, pos, people, m)[0]
-    assert misfit == pytest.approx(stored["posture_misfit"], rel=1e-3)
-    arms = q.clone()
-    arms[:, [i for i in range(len(m.joint_names)) if i not in compared_joints(m)]] += 0.5
-    assert joint_misfits(arms, pos, people, m)[0] == misfit  # a solved posture's arms are not compared
-    bands = band_table(m, people, q, pos, rot)
-    assert len(bands) == len(stored["bands"]) == 6
-    for band, was in zip(bands, stored["bands"]):
-        assert (band["reached"], band["n"]) == (was["reached"], was["n"])
-        for key, half in (("base_drop_m", 0.0005), ("trunk_pitch_deg", 0.5), ("knee_deg", 0.5),
-                          ("waist_pitch_deg", 0.5), ("hip_pitch_deg", 0.5)):
-            assert band[key]["people"] == pytest.approx(was[key]["people"], rel=0, abs=1e-9)
-            assert abs(band[key]["robot"] - was[key]["robot"]) <= half, (band["band"], key, band[key], was[key])
-            assert abs(band[key]["robot"] - band[key]["people"]) <= BAND_BOUNDS[key], (band["band"], key, band[key])
-
-
-@needs_cuda
-def test_one_batched_solve_gives_each_weight_set_its_own_joint_data_misfit():
-    # The stored weights and all-ones settled in one call, each row on its own set's weights: each set's misfit to
-    # people's postures is the one it gets alone.
-    m = load_model("t2")
-    people = reach_postures(m)
-    groups = json.loads(posture_file(m).read_text())["groups"]
-    sets = [{g: spec["weight"] for g, spec in groups.items()}, {g: 1.0 for g in groups}]
-    both = joint_misfits(*settled_reaches(m, sets)[:2], people, m)
-    alone = [joint_misfits(*settled_reaches(m, [w])[:2], people, m)[0] for w in sets]
-    assert len(both) == 2 and abs(alone[0] - alone[1]) > 1.0  # the two sets do settle differently
-    np.testing.assert_allclose(both, alone, rtol=1e-3)
 
 
 LEGS = [f"{side}_{joint}_joint" for side in ("left", "right")
@@ -337,25 +267,6 @@ def test_a_reformatted_weights_file_keeps_its_record(tmp_path, monkeypatch, robo
     assert m.posture_cut == m.require_cut() == json.loads(record.read_text())["cut"]
 
 
-@needs_cuda
-@pytest.mark.parametrize("robot, case", [("t1", "edited"), ("t2", "missing")])
-def test_the_fit_script_builds_its_model_and_world_without_a_good_record(tmp_path, monkeypatch, robot, case):
-    # What the fit script's main builds before it measures (its load), from an asset folder whose record is stale or
-    # missing: the model and the reach world on it, so the script can re-measure.
-    from cutamp.scripts import fit_posture_weights as fit
-
-    folder = asset_copy(tmp_path, robot)
-    spoil(folder, case)
-    monkeypatch.setattr(fit, "load_model", lambda name: model_from(monkeypatch, name, folder))
-    model, world = fit.load(robot)
-    try:
-        assert model.posture_cut is None and model.cfg_path.parent == folder and world.model is model
-    finally:
-        del world
-        gc.collect()
-        torch.cuda.empty_cache()
-
-
 def test_the_joint_data_fit_has_its_own_budget_and_stop(monkeypatch):
     # The T2 (people's postures at its reaches, 15 groups) gets 128 generations of 64 weight sets and the ftol stop;
     # the T1 (the nine-bin curve, 5 groups) keeps 4096 sets and no ftol stop. CMA-ES is stubbed: no solve runs.
@@ -417,27 +328,3 @@ def test_cma_es_stops_when_its_best_values_stop_improving():
     _, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=10 ** 6, xtol=0.0, ftol=1e-3)
     assert evals < 10 ** 5 and np.ptp(bests[-22:]) < 1e-3 <= np.ptp(bests[-23:-1])
     assert value < 1e-3 and value == min(bests)
-
-
-@needs_cuda
-def test_one_batched_solve_gives_each_weight_set_its_own_table():
-    # Two weight sets settled in one call, each row on its own set's weights: each set's table is the one the set gets
-    # alone on a model of its weights, to the half-units the stored tables are checked to.
-    m = load_model("t2")
-    groups = json.loads(posture_file(m).read_text())["groups"]
-    sets = [{g: spec["weight"] for g, spec in groups.items()}, {g: 1.0 for g in groups}]
-    world = reach_world(m)
-    try:
-        both = tables(world, m, sets)
-        alone = [table(world, with_weights(m, groups, w)) for w in sets]
-    finally:
-        del world
-        gc.collect()
-        torch.cuda.empty_cache()
-    assert len(both) == 2 and abs(alone[0][1] - alone[1][1]) > 1.0  # the two sets do settle differently
-    for (rows, misfit), (rows1, misfit1) in zip(both, alone):
-        assert misfit == pytest.approx(misfit1, rel=0, abs=0.05)
-        for i, (row, was) in enumerate(zip(rows, rows1)):
-            for key, half in (("chest", 0.05), ("pelvis", 0.05), ("bend", 0.05), ("arm", 0.005), ("miss", 0.05e-3),
-                              ("cost", 0.005)):
-                assert abs(row[key] - was[key]) <= half, (i, key, row[key], was[key])

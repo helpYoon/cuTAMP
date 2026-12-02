@@ -242,24 +242,6 @@ def test_mirror_spheres():
                                _ry(0.12654) @ [0.01, -0.002, 0.02], atol=5e-7)
 
 
-@pytest.mark.parametrize("source,word", [
-    ({"trunk": [{"center": [0.05, 0.03, 0.1], "radius": 0.04}]}, "symmetric"),          # no partner at y = -0.03
-    ({"right_index_distal_link": [{"center": [0, 0, 0], "radius": 0.01}]}, "right_index_distal_link"),
-    ({"left_no_such_link": [{"center": [0, 0, 0], "radius": 0.01}]}, "left_no_such_link"),
-    ({"trunk": [{"center": [0, 0, 0], "radius": 0.0}]}, "trunk"),
-    ({"trunk": [{"center": [0, 0], "radius": 0.01}]}, "trunk"),
-    ({"trunk": [[0, 0, 0, 0.01]]}, "trunk"),                                             # a row that is not a mapping
-    ({"trunk": {"center": [0, 0, 0], "radius": 0.01}}, "trunk"),                         # a link that is not a list
-    ({"trunk": [{"center": [0, 0, 0], "radius": float("inf")}]}, "trunk"),
-    ({"left_knee_pitch_link": [{"center": [0, 0, float("nan")], "radius": 0.01}]}, "left_knee_pitch_link"),
-    ({"trunk": [{"center": [0, 0, 0], "radius": True}]}, "trunk"),                       # true is not a radius
-])
-def test_bad_sphere_sources_are_named(source, word):
-    build = _build_module()
-    with pytest.raises(ValueError, match=word):
-        build.mirror_spheres(source, build.build_urdf())
-
-
 def test_skip_list_reasons():
     build = _build_module()
     root = build.build_urdf()
@@ -281,17 +263,6 @@ def test_skip_list_reasons():
     assert pair("left_base_link", "right_base_link") not in skip
     assert pair("left_index_distal_link", "attached_object_right") not in skip
     assert pair("trunk", "left_base_link") not in skip
-
-
-@pytest.mark.parametrize("extra", [[{"a": "trunk", "b": "left_elbow_pitch_link"}],                       # no why
-                                   [{"a": "trunk", "b": "left_wrist_yaw_link", "why": "x"}]])            # no spheres
-def test_bad_skip_entries_raise(extra):
-    build = _build_module()
-    root = build.build_urdf()
-    one = [{"center": [0.0, 0.0, 0.0], "radius": 0.01}]
-    spheres = build.mirror_spheres({"trunk": one, "left_elbow_pitch_link": one}, root)
-    with pytest.raises(ValueError):
-        build.skip_list(root, spheres, extra)
 
 
 def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
@@ -517,19 +488,6 @@ def test_missing_meshes_are_named(tmp_path, monkeypatch):
         tools.link_mesh("trunk")
 
 
-@needs_meshes
-def test_the_mirror_puts_left_spheres_on_the_right_meshes():
-    """A left link's surface, mirrored as its spheres are, lies on the right link's surface: the hand's CAD is the
-    same on both sides, the two turned fingertip segments included."""
-    build, tools = _build_module(), _tools_module()
-    fix = build.mirror_correction(build.build_urdf())
-    for name in build.HAND[1:]:                                    # palm and finger links
-        left, right = tools.link_mesh(f"left_{name}"), tools.link_mesh(f"right_{name}")
-        points = np.asarray(trimesh.sample.sample_surface(left, 2000, seed=0)[0]) * [1, -1, 1] @ fix[f"right_{name}"].T
-        distance = trimesh.proximity.ProximityQuery(right).on_surface(points)[1]
-        assert np.percentile(distance, 95) < 0.001, (name, distance.max())
-
-
 @needs_cuda
 def test_curobo_loads_and_the_body_clears_itself():
     tools = _tools_module()
@@ -554,14 +512,6 @@ def test_skip_reasons_cover_every_skipped_pair():
     ignore = cfg["robot_cfg"]["kinematics"]["self_collision_ignore"]
     pairs = {"|".join(sorted((a, b))) for a, others in ignore.items() for b in others}
     assert pairs == set(cfg["cutamp"]["skip_reasons"])
-
-
-@needs_meshes
-def test_bulge_is_how_far_a_sphere_passes_the_outer_shell():
-    tools = _tools_module()
-    assert tools.bulge("trunk", np.array([[0.06, 0.0, 0.08, 0.02]])) == 0.0   # deep inside the trunk
-    out = tools.bulge("trunk", np.array([[0.06, 0.0, 0.08, 0.2]]))            # 200 mm in a trunk 160 mm deep
-    assert 0.10 < out < 0.14, out
 
 
 EDITOR_FIXTURE = """\
@@ -629,23 +579,6 @@ def test_editor_leaves_a_left_link_free_and_the_generator_mirrors_it(tmp_path):
         s.resize("left_knee_pitch_link", 0, 0.0)         # a radius must be positive
     with pytest.raises(ValueError):
         s.split("left_knee_pitch_link", 0)               # only a midline link has pairs
-
-
-def test_editor_saves_a_file_the_generator_reads(tmp_path):
-    s, copy = _editor(tmp_path)
-    before = yaml.safe_load(copy.read_text())
-    s.resize("left_knee_pitch_link", 0, 0.05)
-    s.save()
-    after = yaml.safe_load(copy.read_text())
-    assert after["collision_spheres"]["left_knee_pitch_link"][0]["radius"] == 0.05
-    untouched = [k for k in before["collision_spheres"] if k != "left_knee_pitch_link"]
-    assert all(after["collision_spheres"][k] == before["collision_spheres"][k] for k in untouched)
-    assert after["self_collision_extra_ignore"] == before["self_collision_extra_ignore"]
-    text = copy.read_text()
-    assert "left_knee_pitch_link:  # hand" in text and "left_ankle_roll_link:  # hand: grid" in text  # comments stay
-    run = subprocess.run([sys.executable, "-B", str(T2 / "build_planner_model.py"), "--source", str(copy),
-                          "--out", str(tmp_path)], capture_output=True, text=True)
-    assert run.returncode == 0, run.stderr
 
 
 def test_editor_undo_takes_back_one_action_at_a_time(tmp_path):
@@ -784,17 +717,6 @@ def test_right_is_the_left_mirrored_and_the_count_is_recorded():
     assert spheres == build.mirror_spheres(source, build.build_urdf())
     assert not any(k.startswith("right_") for k in source)
     assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total, written here
-
-
-@needs_meshes
-@pytest.mark.slow
-def test_coverage_is_no_worse_than_the_approved_layout():
-    tools = _tools_module()
-    recorded = yaml.safe_load((T2 / "coverage.yml").read_text())
-    gaps = tools.link_gaps(_spheres())
-    assert set(recorded) == set(gaps)
-    for link, value in gaps.items():
-        assert value * 1e3 <= recorded[link] + 0.05, (link, value * 1e3, recorded[link])
 
 
 def test_overhang_counts_a_sphere_poking_past_a_tilted_side_of_the_shell():

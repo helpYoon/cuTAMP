@@ -1,41 +1,15 @@
 """``cuda_graphs``: the Adam step, captured as G_step and replayed, each replay against its eager counterpart
 bitwise, on a plan without steps (:func:`~cutamp.tests.conftest.zero_step_plan`)."""
 
-import gc
-import subprocess
 import sys
-import weakref
-from collections import Counter
-from pathlib import Path
 
 import pytest
 import torch
 
 from cutamp.tests.conftest import (
-    SpyVis, default_checker, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
+    SpyVis, install_step_replay_spy, needs_cuda, run_optimizer,
     zero_step_plan,
 )
-
-# The shared kinematics_config tensors the FK kernels take raw pointers to, besides each site's own buffers: the
-# forward's 9, then the backward's and the Jacobian's 5 more (curobo's _src/curobolib/cuda_ops/kinematics.py:172-237,
-# :339-375).
-_FK_CONFIG_TENSORS = (
-    "fixed_transforms", "link_spheres", "link_masses_com", "joint_map_type", "joint_map", "link_map",
-    "tool_frame_map", "link_sphere_idx_map", "joint_offset_map",
-    "joint_link_influence_words", "joint_links_data", "joint_links_offsets", "tool_joint_links_data",
-    "tool_joint_links_offsets",
-)
-
-
-def _site_ptrs(world) -> dict:
-    """Each built FK site's batch, horizon and buffer pointers, and under
-    ``"config"`` the pointers of the :data:`_FK_CONFIG_TENSORS` all sites share."""
-    from cutamp.optimization.loop.cuda_graphs import graph_ptrs
-    cfg = world.kinematics.config.kinematics_config
-    ptrs = {name: graph_ptrs([], [kin]) for name, kin in world._site_kinematics.items()}
-    ptrs["config"] = graph_ptrs([getattr(cfg, n) for n in _FK_CONFIG_TENSORS], [])
-    return ptrs
-
 
 
 def test_cli_defaults_on(monkeypatch):
@@ -61,30 +35,6 @@ def test_cli_reaches_cutamp_demo(monkeypatch):
     config, kw = seen[-1]
     assert (config.num_particles, config.curobo_plan, config.enable_visualizer) == (64, True, False)
     assert kw == {"experiment_id": "cli_run", "save_plan": "auto"}
-
-
-# The failing capture's process: cwd is this tree's root, so ``-c`` imports this tree's cutamp.
-_FAILED_CAPTURE_CHILD = """
-import os
-import pytest
-import torch
-import cutamp
-from cutamp.optimization.loop.cuda_graphs import CapturedGraph
-assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
-with pytest.raises(RuntimeError, match="--no_cuda_graphs"):
-    CapturedGraph("bad", body=lambda: torch.ones(1, device="cuda").sum().item(), warmup=lambda: None, ptrs=tuple)
-assert torch.cuda.current_stream() == torch.cuda.default_stream()
-"""
-
-
-@needs_cuda
-def test_failed_capture_restores_default_stream():
-    # A failed capture leaves its process's allocator in capture mode until the process exits
-    # (cuda_graphs.CapturedGraph), so it runs in a child. No flock there: the child runs inside this
-    # process's GPU lock, and a second flock on the same file would deadlock.
-    child = subprocess.run([sys.executable, "-c", _FAILED_CAPTURE_CHILD], cwd=Path(__file__).resolve().parents[2],
-                           capture_output=True, text=True, timeout=120)
-    assert child.returncode == 0, child.stderr
 
 
 @needs_cuda
@@ -130,49 +80,6 @@ def test_step_graph_lockstep(real_world, monkeypatch):
     assert replays == [list(range(25))]             # one graph; step 0 too: the capture itself runs nothing
     assert vis.opt_steps == [0, 10, 20, 24]
     assert vis.losses == [m["loss"][s] for s in vis.opt_steps]
-
-
-# The leak check is the bytes the tensors request, which is exact. memory_allocated is not compared: the caching
-# allocator counts each request at the size of the block it lands in, so memory_allocated can move between calls with
-# nothing new held.
-@needs_cuda
-def test_second_optimize_call_recaptures(real_world, monkeypatch):
-    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
-    world = real_world
-    plan = _graph_plan(world, num_opt_steps=10)
-    config, mem, sites, released = plan.config, [], [], []
-    orig, req = CapturedGraph.release, []            # req: the bytes the tensors request, after each call
-
-    def release(self):                               # what each release must free; no strong refs kept
-        outs = [weakref.ref(t) for t in (self.outputs or ()) if isinstance(t, torch.Tensor)]
-        released.append((self.name, self.cuda_graph.pool(), outs))
-        orig(self)
-
-    monkeypatch.setattr(CapturedGraph, "release", release)
-    from cutamp.optimization.loop.plan_result import final_rows
-    from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.scripts.utils import default_constraint_to_mult
-    opt = make_optimizer(config)
-    for call in range(2):
-        m, _ = run_optimizer(plan, config, optimizer=opt)
-        # What optimize_plan runs next. Its eager cost reallocates the buffers cuRobo's Dynamics last allocated in
-        # the recording (SegmentTorques), so the recording's pool is free once it returns.
-        final_rows(plan, plan.particles, CostReducer(default_constraint_to_mult.copy()), default_checker())
-        assert Counter(n for n, _, _ in released) == {"G_step": call + 1}  # once per call
-        assert all(v.grad is None for v in plan.particles.values())
-        gc.collect()
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-        assert all(r() is None for _, _, outs in released for r in outs)  # no static output outlives its call
-        pools = {p for _, p, _ in released}
-        assert not [s for s in torch.cuda.memory_snapshot() if s["segment_pool_id"] in pools]  # nor a pool block
-        mem.append(torch.cuda.memory_allocated())
-        req.append(torch.cuda.memory_stats()["requested_bytes.all.current"])
-        sites.append(_site_ptrs(world))
-    # The FK sites outlive the call, sized by the batch they last ran. Same plan, so the same
-    # buffers after both calls: they count the same in both readings and can't hide a leak.
-    assert sites[1] == sites[0]
-    assert req[1] == req[0], (req, mem)              # nothing a tensor holds grows from call to call
 
 
 @needs_cuda

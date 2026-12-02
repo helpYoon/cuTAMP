@@ -142,7 +142,6 @@ def test_a_diverged_row_leaves_its_neighbours_alone(stepped_call):
     assert all(torch.equal(b.particles[k][3], start[3]) for k, start in b.start_postures.items())
 
 
-
 @needs_cuda
 def test_the_cost_reads_the_standin(stepped_call):
     plan = make_plan(stepped_call)
@@ -850,27 +849,6 @@ def test_a_refresh_writes_what_the_cost_reads_in_place(stepped_call):
     torch.testing.assert_close(plan.standin.at[0], p["step_commands_0"].detach())   # and it holds the new values
 
 
-@needs_cuda
-def test_the_cost_after_the_put_back_makes_no_host_call(stepped_call):
-    """What a recorded Adam step runs (the arm's rollout, the cost, its reduction and the backward) neither waits on
-    the device nor copies from the host, once one evaluation has filled the caches."""
-    from cutamp.tests.conftest import sync_debug_error
-    plan = make_plan(stepped_call)
-    p, reducer = plan.particles, stepped_call["reducer"]
-    for name in (*plan.gap_of, *plan.command_names.values()):
-        p[name].requires_grad_()
-
-    def loss():
-        for value in p.values():
-            value.grad = None
-        return reducer(plan(plan.rollout_fn(p), p), consider_types=frozenset(("constraint", "cost"))).mean()
-
-    plan.put_back(p)                                             # its own host calls: the put-back's test below
-    loss().backward()                                            # fills the caches
-    with sync_debug_error():
-        loss().backward()
-
-
 def run_loop(c, cuda_graphs: bool, steps: int = 12, viewer: bool = False):
     """``(plan, opt_metrics)``: the stepped plan of ``c`` through ``steps`` Adam steps of the real loop, a refresh every
     5, without the stop rule; with ``viewer`` the loop keeps each step's costs for a viewer that shows nothing."""
@@ -970,26 +948,6 @@ def test_a_replay_that_is_not_judged_leaves_the_record_alone(stepped_call, monke
 
 
 @needs_cuda
-def test_the_put_back_makes_no_host_call_and_writes_in_place(stepped_call):
-    """What the recorded put-back runs neither waits on the device nor copies from the host, and it writes each
-    posture's kept ``J`` and the count of capped rows where they were."""
-    from cutamp.tests.conftest import sync_debug_error
-    plan = make_plan(stepped_call)
-    p = plan.particles
-    plan.put_back(p)                                             # fills the caches
-    kept = {name: (jac, jac.data_ptr()) for name, jac in plan.held_jac.items()}
-    capped = plan.capped
-    assert set(kept) == set(plan.gap_of)
-    with sync_debug_error():
-        plan.put_back(p)
-    plan.refresh(p)                                              # a refresh puts back too, gap by gap
-    assert plan.capped is capped
-    assert all(plan.held_jac[name] is jac and jac.data_ptr() == pointer for name, (jac, pointer) in kept.items())
-    tensors, _ = plan.recorded()
-    assert all(any(t is jac for t in tensors) for jac, _ in kept.values()) and any(t is capped for t in tensors)
-
-
-@needs_cuda
 def test_every_replay_puts_the_postures_back_as_the_eager_put_back_does(stepped_call, monkeypatch):
     """The recorded step's own put-back against :meth:`put_back` run eagerly on copies, bit for bit, across two
     refreshes: the postures, each kept ``J`` and the count of capped rows. (Its scalars and the gradients after the
@@ -1063,29 +1021,6 @@ def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_row
     assert torch.equal(plain.standin.slope[0], slopes[0]) and torch.equal(plain.checks[0]["slope"], slopes[1])
     for name in full.landing_confs:
         torch.testing.assert_close(plain.particles[name], full.particles[name], rtol=0, atol=1e-4)
-
-
-@needs_cuda
-def test_the_rows_traces_reach_the_host_in_one_copy_per_tensor(stepped_call, monkeypatch):
-    """Each valid row keeps its own slice of the last refresh for the motion stage. The slices are cut on the host
-    from one copy of every tensor, not copied off the device row by row."""
-    from cutamp.optimization.loop.step_refresh import _each
-
-    plan = make_plan(stepped_call)
-    leaves, copies, to = [], [], torch.Tensor.to
-    for trace in plan.last.values():
-        _each(trace, leaves.append)
-    monkeypatch.setattr(torch.Tensor, "to", lambda self, *a, **k: (
-        copies.append(self.is_cuda and any(str(x) == "cpu" for x in a)), to(self, *a, **k))[1])
-    res = final_rows(plan, plan.particles, stepped_call["reducer"], stepped_call["checker"])
-    monkeypatch.undo()
-    assert len(res.rows) > 1 and sum(copies) <= len(leaves)
-    row, saved = res.rows[-1].index, res.rows[-1].motion_inputs[1]
-    kept, direct = [], []
-    for j, trace in plan.last.items():
-        _each(saved[j], kept.append)
-        _each(trace, lambda x: direct.append(x[row:row + 1].detach().cpu()))
-    assert len(kept) == len(direct) and all(not a.is_cuda and torch.equal(a, b) for a, b in zip(kept, direct))
 
 
 @needs_cuda

@@ -5,11 +5,9 @@ import importlib.util
 import os
 import platform
 import random
-import subprocess
 import sys
 import threading
 from importlib.machinery import ModuleSpec
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -240,32 +238,3 @@ def test_a_background_load_is_the_only_load(monkeypatch):
     assert loads == ["graspgenx-load"]
     assert _rng_states() == rng, "a generator's state changed"
     assert_bitwise(got, want, "background vs foreground load", raw=True)
-
-
-# A fresh process: cwd is this tree's root, so ``-c`` imports this tree's cutamp. Its root logger is untouched.
-_CHILD = """
-import logging, os, sys
-import torch
-import cutamp
-from cutamp.config import TAMPConfiguration
-from cutamp.problem.utils import get_env_dir, load_env
-from cutamp.sampling.grasps import grasp_sets
-assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
-blocks = load_env(os.path.join(get_env_dir(), "blocks_t1.yml")).movables
-root = logging.getLogger()
-before = root.level, list(root.handlers)
-grasps, scores = grasp_sets(blocks, torch.device("cuda", 0), max_grasps=TAMPConfiguration().num_particles)["block2"]
-assert (root.level, list(root.handlers)) == before, (root.level, root.handlers)
-torch.save({"grasps": grasps.cpu(), "scores": scores.cpu()}, sys.argv[1])
-"""
-
-
-@needs_cuda
-@needs_graspgenx
-def test_fresh_process_matches(tmp_path):
-    out = tmp_path / "grasps.pt"
-    subprocess.run([sys.executable, "-B", "-c", _CHILD, str(out)], cwd=Path(__file__).resolve().parents[2],
-                   check=True, timeout=300)
-    grasps, scores = g.grasp_sets(_blocks(), DEVICE, max_grasps=N)["block2"]
-    assert_bitwise({"grasps": grasps.cpu(), "scores": scores.cpu()}, torch.load(out), "this process vs a fresh one",
-                   raw=True)

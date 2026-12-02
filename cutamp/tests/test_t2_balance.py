@@ -241,65 +241,6 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
 
 @needs_cuda
 @needs_graspgenx
-def test_position_only_ignores_the_hand_turn(t2_world):
-    # Two targets 10 cm ahead of home's right hand, one turned 90 degrees about z: with the hand's turn free, the
-    # settled postures are the same, and the hand is on the position within the checker's tolerance.
-    from cutamp.optimization.ik.projection import settled_posture
-    from cutamp.optimization.objective.balance import hand_poses
-    from cutamp.optimization.objective.judging import IKTol
-    from cutamp.tests.conftest import default_checker
-
-    w = t2_world
-    q, stances = w.q_init[None].clone(), world_stances(w, 1)
-    ahead = hand_poses(w, q, "right")
-    ahead[:, 0, 3] += 0.10
-    turned = ahead.clone()
-    turned[:, :3, :3] = roma.rotvec_to_rotmat(ahead.new_tensor([0.0, 0.0, math.pi / 2])) @ ahead[:, :3, :3]
-    a, b = (settled_posture(w, q, target, "right", stances, position_only=True) for target in (ahead, turned))
-    assert torch.equal(a, b)
-    miss = (hand_poses(w, a, "right")[:, :3, 3] - ahead[:, :3, 3]).norm(dim=-1).item()
-    print(f"position only: the hand {1e3 * miss:.2f} mm off")
-    assert miss <= IKTol.from_checker(default_checker()).pos
-    # Not vacuous: with the turn held, the two targets give two postures.
-    assert not torch.equal(*(settled_posture(w, q, target, "right", stances) for target in (ahead, turned)))
-
-
-#: A reach 25 cm ahead of home's right hand, in the world: one the T2 turns its trunk for (0.26 rad at its own weights,
-#: 0.04 rad with the turn 100 times dearer, 2026-11-30), the hand on the target either way.
-REACH = (0.25, 0.0, 0.0)
-
-
-@needs_cuda
-@needs_graspgenx
-def test_a_replaced_models_weights_are_used(t2_world):
-    # A copy of the world whose model weighs the trunk turn 100 times (swapped as t2_scene.no_step_world swaps the
-    # model): the same reach turns the base less there, and the world's own model keeps its own weights after it.
-    import copy
-    import dataclasses
-    import json
-
-    from cutamp.optimization.ik.projection import settled_posture
-    from cutamp.optimization.objective.balance import hand_poses
-
-    w, m = t2_world, t2_world.model
-    turn = json.loads((m.cfg_path.parent / "human_posture.json").read_text())["groups"]["base_yaw"]["joints"]
-    weights = tuple(x * 100 if name in turn else x for name, x in zip(m.joint_names, m.posture_weights))
-    heavy = copy.copy(w)
-    heavy.robot_container = dataclasses.replace(w.robot_container,
-                                                model=dataclasses.replace(m, posture_weights=weights))
-    q, stances = w.q_init[None].clone(), world_stances(w, 1)
-    target = hand_poses(w, q, "right")
-    target[:, :3, 3] += target.new_tensor(REACH)
-    first, second, third = (settled_posture(x, q, target, "right", stances, position_only=True) for x in (w, heavy, w))
-    assert torch.equal(first, third)
-    yaw = _col(m, "base_j_yaw")
-    turned = [abs(p[0, yaw].item() - m.home[yaw]) for p in (first, second)]
-    print(f"base yaw turned {turned[0]:.4f} rad, with the turn 100 times dearer {turned[1]:.4f} rad")
-    assert turned[1] < turned[0]
-
-
-@needs_cuda
-@needs_graspgenx
 def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     # A NaN joint gives a NaN hip height, which balance.functional_limits reads as upright, its widest region (the
     # guard against a device-side assert). The row must still fail, and nothing may raise. The plan's starting

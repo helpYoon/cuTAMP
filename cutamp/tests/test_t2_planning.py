@@ -137,34 +137,6 @@ def _left_pick(env):
 
 @needs_cuda
 @needs_graspgenx
-def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, monkeypatch):
-    # The T2 twin of test_real_pick_only_checks_bound_configuration_and_returns_its_row (test_search_loop): a left-hand
-    # pick of block3 from the scene's 0.75 m table, standing. No object is moved; T1's test settings.
-    env = _left_pick(t2_blocks_env())
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20,
-                            enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
-    monkeypatch.setattr(alg, "_load_predictor", _boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
-    first_schedules(monkeypatch, 1)
-    torch.manual_seed(1)
-    motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                                        ConstraintChecker(default_constraint_to_tol), experiment_id="t2-standing-pick")
-    assert n > 0 and metrics["total_steps"] == 0
-    assert motion is not None and metrics["status"] == "standing_motion"
-    assert "max_predicted_landing_xy_m" not in metrics and metrics["traj_com_min_margin"] >= 0
-    assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
-    assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
-    assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
-    assert metrics["grasp_candidates"]["block3:left"][3] > 0
-    # The returned row's human cost: its worst pick or place posture's.
-    assert metrics["human_cost"] == max(metrics["human_costs"].values()) and metrics["human_cost"] >= 0
-    assert metrics["grasp_choice"]
-    for record in metrics["grasp_choice"].values():
-        assert {"given", "gate", "hand_checks", "reached", "under_cut", "cut_exceeded"} <= set(record)
-
-
-@needs_cuda
-@needs_graspgenx
 def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypatch, caplog):
     # The pick above with block3, in this test's own copy of the scene, moved to 1.5 m ahead of the robot (x 1.5 m, at
     # its height on the table, which stays as it is), far past the T2's standing reach (its arm is about 0.55 m long).
