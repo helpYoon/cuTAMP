@@ -14,12 +14,7 @@ from contextlib import contextmanager
 import pytest
 import torch
 
-# The suite's planners plan a handful of motions each: compiling trajopt's balance code would cost each process more
-# than it saves (_curobo_internals.compiled). Set before cutamp is imported; child processes inherit it, and
-# test_run_memory's turns it back on.
-os.environ.setdefault("CUTAMP_COMPILE_BALANCE", "0")
-
-from cutamp.config import TAMPConfiguration  # noqa: E402
+from cutamp.config import TAMPConfiguration
 from cutamp.robots.t1 import REAL_LEGS
 
 _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")

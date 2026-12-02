@@ -8,7 +8,6 @@ alive and nothing is freed. The workspaces then stop growing on their own: torch
 that multiplies on one gets one workspace for it. Two threads do (the caller's, and autograd's for the backward), so
 at most 2 x 32 x 8.125 = 520 MiB in a process."""
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -99,7 +98,7 @@ def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
     ``TOLERANCE_BYTES``; and the run opens no T1 file."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
                          check=False,  # a failure's stderr goes into the assertion's message
-                         cwd=Path(__file__).resolve().parents[2], env={**os.environ, "CUTAMP_COMPILE_BALANCE": "1"})
+                         cwd=Path(__file__).resolve().parents[2])
     assert run.returncode == 0, run.stderr[-3000:]
     allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
