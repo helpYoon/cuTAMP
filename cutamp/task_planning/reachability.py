@@ -1,4 +1,4 @@
-"""Sparse T1 hand reach map and the stance geometry the landing options use. Meters and radians."""
+"""Sparse hand reach map and the stance geometry the landing options use. Meters and radians."""
 
 from __future__ import annotations
 

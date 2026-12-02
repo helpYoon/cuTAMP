@@ -46,9 +46,9 @@ def test_hip_height_percent_runs_from_the_deepest_squat_to_upright():
 
 @needs_cuda
 def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
-    from cutamp.utils.reachability_fk import PostureSeed, T1MapSampler, _sole_transforms
+    from cutamp.utils.reachability_fk import HandMapSampler, PostureSeed, _sole_transforms
 
-    sampler = T1MapSampler(samples=1)
+    sampler = HandMapSampler(REAL_LEGS, samples=1)
     names = sampler.joint_names
     knee = float(sampler.limits[1, names.index("Left_Knee_Pitch")])
     lo, hi = sampler.limits[:, names.index("Left_Ankle_Pitch")]

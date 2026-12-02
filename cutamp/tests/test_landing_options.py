@@ -101,14 +101,14 @@ def test_nominal_build_samples_one_stance_for_both_arms_and_crouch(tmp_path, mon
     import sys
     from types import SimpleNamespace
 
-    from cutamp.scripts.t1_reachability import build_map
+    from cutamp.scripts.build_reach_map import build_map
 
     sampled = []
 
     class Sampler:
         home_soles = HOME
 
-        def __init__(self, **kwargs):
+        def __init__(self, model, **kwargs):
             self.metadata = {"sole_box_m": [0.20, 0.08]}
 
         def map_stance(self, soles):
@@ -119,9 +119,9 @@ def test_nominal_build_samples_one_stance_for_both_arms_and_crouch(tmp_path, mon
                 for posture in ("standing", "crouch")
             ]
 
-    monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk", SimpleNamespace(T1MapSampler=Sampler))
+    monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk", SimpleNamespace(HandMapSampler=Sampler))
     path = tmp_path / "nominal.npz"
-    build_map(path, 10, 7, 0.015, "cuda")
+    build_map(path, REAL_LEGS, 10, 7, 0.015, "cuda")
     assert len(sampled) == 1
     saved = ReachMap.load(path)
     assert [r["posture"] for r in saved.layers(HOME, "right")] == ["standing", "crouch"]

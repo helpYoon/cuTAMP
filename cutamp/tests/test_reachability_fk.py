@@ -1,13 +1,15 @@
 import numpy as np
+import pytest
 
 from cutamp.tests.conftest import needs_cuda
 
 
 @needs_cuda
 def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
-    from cutamp.utils.reachability_fk import T1MapSampler
+    from cutamp.robots import REAL_LEGS
+    from cutamp.utils.reachability_fk import HandMapSampler
 
-    sampler = T1MapSampler(samples=128, seed=3)
+    sampler = HandMapSampler(REAL_LEGS, samples=128, seed=3)
     soles = sampler.home_soles.copy()
     soles[:, :2] -= soles[:, :2].mean(0)
     batches = sampler.map_stance(soles)
@@ -27,9 +29,10 @@ def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
 
 @needs_cuda
 def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
-    from cutamp.utils.reachability_fk import T1MapSampler, _sole_transforms
+    from cutamp.robots import REAL_LEGS
+    from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
 
-    sampler = T1MapSampler(samples=16384, seed=7)
+    sampler = HandMapSampler(REAL_LEGS, samples=16384, seed=7)
     center = np.array([.30, .18, .025])
     goals = _sole_transforms(sampler.home_soles)
     for batch in sampler.map_stance(sampler.home_soles):
@@ -54,9 +57,10 @@ def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
 def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(monkeypatch):
     import torch
 
-    from cutamp.utils.reachability_fk import T1MapSampler
+    from cutamp.robots import REAL_LEGS
+    from cutamp.utils.reachability_fk import HandMapSampler
 
-    sampler = T1MapSampler(samples=2, seed=7)
+    sampler = HandMapSampler(REAL_LEGS, samples=2, seed=7)
     q = sampler.home.copy()
     q[:6] = [-.14233524, .02253928, .45684937, .85, 0, -.36894161]
     q[sampler.model.left_arm] = [-.01790193, -.88036394, .35706404, -.56899089, -2.20802355, .10484624, .39322078]
@@ -77,3 +81,66 @@ def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(mon
     batches = sampler.map_stance(soles)
     assert {b["arm"] for b in batches if len(b["q"])} == {"left", "right"}
     assert all(not np.any(np.all(b["q"] == q.cpu().numpy(), axis=1)) for b in batches)
+
+
+@needs_cuda
+def test_the_general_base_solve_equals_the_t1s_closed_form():
+    """On the T1, whose one waist joint is a yaw about a vertical axis through the hip point, the base solve that
+    keeps the soles where the posture put them gives the base of the closed-form counter-rotation it replaced: 64
+    draws at the deep squat's hinge (trunk pitch 0.6), to 1e-6 m and 1e-6 rad, against that method's recorded
+    values (fixtures/t1_waist_counter_rotation.json; before its removal every posture matched to 2.4e-7)."""
+    import json
+    from pathlib import Path
+
+    from cutamp.robots import REAL_LEGS
+    from cutamp.utils.reachability_fk import POSTURES, HandMapSampler, _sole_transforms
+
+    recorded = json.loads((Path(__file__).parent / "fixtures" / "t1_waist_counter_rotation.json").read_text())
+    sampler = HandMapSampler(REAL_LEGS, samples=recorded["samples"], seed=recorded["seed"])
+    goals = sampler.cfg.to_device(_sole_transforms(sampler.home_soles))
+    posture_q = sampler._planted_pose(goals, POSTURES[recorded["posture"]])
+    for arm in ("left", "right"):
+        q = sampler._arm_samples(posture_q, arm).double().cpu()
+        offset = (q[:, :6] - posture_q[:6].double().cpu()).numpy()
+        expected = np.asarray(recorded["base_minus_posture"])
+        np.testing.assert_allclose(offset[:, :3], expected[:, :3], rtol=0, atol=1e-6)
+        np.testing.assert_allclose(offset[:, 3:], expected[:, 3:], rtol=0, atol=1e-6)
+
+
+@needs_cuda
+def test_t2_samples_keep_their_soles():
+    """On the T2, whose waist pitches, rolls and turns, every drawn sample keeps both soles where its posture planted
+    them (the base solve), and every accepted one has them within the map's tolerances of the stance's goals."""
+    from cutamp.robots import load_t2
+    from cutamp.utils.reachability_fk import (POSTURES, SOLE_ANGLE_TOL_RAD, SOLE_POS_TOL_M, HandMapSampler,
+                                              _sole_transforms)
+
+    model = load_t2()
+    if not (model.mesh_root / "meshes").is_dir():
+        pytest.skip("needs booster_assets' T2 meshes (the hands' hulls)")
+    sampler = HandMapSampler(model, samples=256, seed=3)
+    goals = sampler.cfg.to_device(_sole_transforms(sampler.home_soles))
+
+    def sole_errors(q):
+        """Each conf's largest sole position error (m) and turn (rad) from the goals."""
+        feet = sampler._feet(sampler._fk(sampler.kin, sampler.cfg.to_device(q))).double()
+        position = (feet[..., :3, 3] - goals.double()[:, :3, 3]).norm(dim=-1).amax(-1)
+        # The Frobenius distance of rotations is 2 sqrt(2) sin(angle/2).
+        frobenius = (feet[..., :3, :3] - goals.double()[:, :3, :3]).norm(dim=(-2, -1)).amax(-1)
+        return position, 2 * (frobenius / (2 * np.sqrt(2))).clamp(max=1).asin()
+
+    for name, seed in POSTURES.items():
+        posture_q = sampler._planted_pose(goals, seed)
+        assert posture_q is not None, f"{name}: the refit does not close"
+        planted = sampler._feet(sampler._fk(sampler.kin, posture_q))[0]
+        for arm in ("left", "right"):
+            feet = sampler._feet(sampler._fk(sampler.kin, sampler._arm_samples(posture_q, arm)))
+            np.testing.assert_allclose(feet.cpu(), planted.expand_as(feet).cpu(), rtol=0, atol=1e-5, err_msg=name)
+    accepted = {}
+    for batch in sampler.map_stance(sampler.home_soles):
+        accepted[batch["arm"], batch["posture"]] = len(batch["q"])
+        if len(batch["q"]):
+            position, angle = sole_errors(batch["q"])
+            assert position.max() <= SOLE_POS_TOL_M and angle.max() <= SOLE_ANGLE_TOL_RAD
+    for arm in ("left", "right"):
+        assert accepted.get((arm, "standing"), 0) > 0, accepted

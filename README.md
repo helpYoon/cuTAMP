@@ -413,7 +413,7 @@ provenance.
   `write_mujoco_fixture.py` writes `mujoco_fixture.npz` (MuJoCo's FK, masses,
   inertias and soft limits on bfm_wm's `t1.xml`), which the tests check the
   model against. `t1-nominal-hand-map.npz` is the hand reach map from the
-  home stance that the landing options read (`python -m cutamp.scripts.t1_reachability
+  home stance that the landing options read (`python -m cutamp.scripts.build_reach_map
   build` rebuilds it under `data/`).
 - **[`assets/t1_description/`](cutamp/robots/assets/t1_description/)** —
   cuTAMP's gripper: `gripper.urdf` (the links and joints the builder appends
