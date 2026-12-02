@@ -1,6 +1,6 @@
 """The T2 end to end: the viewer shows the run's robot, the saved plan carries its hand's shapes, and through
-``run_cutamp`` the T2 picks a block standing, opens no T1 file, has no plan for a target out of standing reach, and
-plans the blocks scene's own two-block, two-hand task from the command line.
+``run_cutamp`` the T2 picks a block from the floor, without its stepping facts has no plan for a target out of
+standing reach, and plans the blocks scene's own two-block, two-hand task from the command line.
 Each ``run_cutamp`` call builds its own planning world, so no test here holds a module-scoped world: two at once run a
 24 GiB card out of memory."""
 
@@ -25,7 +25,6 @@ from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_
 from cutamp.task_planning import landing_options
 from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
 from cutamp.tests.t2_scene import _boom, t2_blocks_env
-from cutamp.tests.test_motion_anchor import _sole_errors
 from cutamp.tests.test_real_legs_motion import _actuated
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
@@ -135,16 +134,47 @@ def _left_pick(env):
     return env
 
 
+def _arm_segments(world, plan):
+    """Yields ``(k, entry, q, pos, rot)`` per arm segment of ``plan``: its index and entry, its confs ``q`` ``[T, dof]``
+    and each sole's pose error ``[T, 2]`` (m, rad) against the stance it stands on, which is the world's start stance
+    until a step, and after one the soles where the step ended, put flat on the floor (z 0, their heading kept). A
+    step's own segments (an entry with ``"step"``) are the step model's motion, which the motion stage's step checks
+    passed: they are not yielded."""
+    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.utils.common import curobo_pose_error
+
+    def soles(q):
+        state = _fk_state(world, q)
+        return torch.stack([state.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
+                            for f in world.model.sole_frames], dim=1)  # [T, 2, 4, 4]
+
+    stance = world.stance_soles
+    for k, entry in enumerate(plan):
+        q = ms._full_positions(world, entry["plan"])
+        if "step" in entry:
+            end = soles(q[-1:])[0]
+            yaw = torch.atan2(end[:, 1, 0], end[:, 0, 0])
+            stance = torch.eye(4, dtype=end.dtype, device=end.device).repeat(2, 1, 1)
+            stance[:, :2, :2] = torch.stack((torch.stack((yaw.cos(), -yaw.sin()), -1),
+                                             torch.stack((yaw.sin(), yaw.cos()), -1)), -2)
+            stance[:, :2, 3] = end[:, :2, 3]
+            continue
+        at = soles(q)
+        yield (k, entry, q, *curobo_pose_error(at, stance.expand_as(at)))
+
+
 @needs_cuda
 @needs_graspgenx
-def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypatch, caplog):
+def test_a_target_out_of_standing_reach_has_no_plan_on_a_t2_that_cannot_step(tmp_path, monkeypatch):
     # The pick above with block3, in this test's own copy of the scene, moved to 1.5 m ahead of the robot (x 1.5 m, at
-    # its height on the table, which stays as it is), far past the T2's standing reach (its arm is about 0.55 m long).
-    # The run ends with no plan, no particle's hand on its target, never asks for the stepping model or a reach map,
-    # and says that the t2 plans standing only. The search would offer every standing plan (four), each optimized
-    # before the run ends: its first only (first_schedules) bounds the test.
+    # its height on the table, which stays as it is), far past the T2's standing reach (its arm is about 0.55 m long),
+    # on the T2 without its stepping facts (``step`` None). The run ends with no plan, no particle's hand on its target,
+    # and never asks for the stepping model or a reach map. The search would offer every standing plan (four), each
+    # optimized before the run ends: its first only (first_schedules) bounds the test.
     import cutamp.scripts.run_cutamp as rc
 
+    model, load = dataclasses.replace(alg.load_model("t2"), step=None), alg.load_model
+    monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t2" else load(name))
     env = _left_pick(t2_blocks_env())
     block = next(obj for obj in env.movables if obj.name == "block3")
     block.pose[0] = 1.5
@@ -163,21 +193,21 @@ def test_a_target_out_of_standing_reach_has_no_plan_on_the_t2(tmp_path, monkeypa
     assert metrics["step_search"]["map"] is None
     (attempt,) = metrics["step_attempts"]
     assert attempt["diagnostics"]["failure_counts"]["KinematicConstraint.pos_err"] == cfg.num_particles
-    assert "The t2 plans standing only: a target out of standing reach has no plan." in caplog.text
 
 
 @needs_cuda
 @needs_graspgenx
 def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     # The left-hand pick of block3 above, in blocks_t1 as the scene ships it (`--env blocks_t1`): the block on the
-    # floor, no table. The T2 plans it standing, with the motion check, within the 120 s the scene runs allow. Its two
-    # motion defects made this fail: the direct path's leg closure pushed a leg joint on its limit past it, so the
-    # limit check rejected the floor insert, and cuRobo's fallback held the soles too softly on a plan without steps,
-    # so they drifted past the balance gate's tolerance on the long motions to the floor. 64 particles at seed 0 (the
-    # optimizer's own step count) is the smallest of the settings tried on which the code before the two fixes found
-    # no plan (2026-12-01: all four candidates left the stance; 16 particles at T1's test settings planned). Then
-    # test_t2_plans_the_blocks_scene_from_the_command_line's checks of every segment, and every frame inside the
-    # planner's joint limits at the motion stage's tolerance.
+    # floor, no table. The T2 plans it, with the motion check, within the 120 s the scene runs allow; since the T2
+    # steps, the search's first plan steps once before the pick (2026-12-02). Standing, two motion defects made this
+    # fail: the direct path's leg closure pushed a leg joint on its limit past it, so the limit check rejected the
+    # floor insert, and cuRobo's fallback held the soles too softly on a plan without steps, so they drifted past the
+    # balance gate's tolerance on the long motions to the floor (test_robot_model tests both fixes on the T2). 64
+    # particles at seed 0 (the optimizer's own step count) is the smallest of the settings tried on which the code
+    # before the two fixes found no plan (2026-12-01: all four candidates left the stance). Then
+    # test_t2_plans_the_blocks_scene_from_the_command_line's checks of every arm segment, each on the stance it stands
+    # on (_arm_segments), and every frame inside the motion stage's joint limits at its tolerance.
     from cutamp.problem.utils import get_env_dir, load_env
     seen, solve = {}, ms.solve_curobo
 
@@ -190,14 +220,13 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     assert all(obj.pose[2] < 0.1 for obj in env.movables)  # on the floor
     cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=64, max_loop_dur=120, enable_visualizer=False,
                             cuda_graphs=False, experiment_root=str(tmp_path))
-    monkeypatch.setattr(alg, "_load_predictor", _boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
     first_schedules(monkeypatch, 1)
     torch.manual_seed(0)
     plan, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
                                       ConstraintChecker(default_constraint_to_tol), experiment_id="t2-floor-pick")
-    assert plan is not None and metrics["status"] == "standing_motion", metrics.get("motion_plan_failures")
-    assert n > 0 and metrics["total_steps"] == 0
+    assert plan is not None and metrics["status"] == "model_predicted_motion", metrics.get("motion_plan_failures")
+    assert n > 0
+    print(f"T2 floor pick: {metrics['total_steps']} step(s), skeleton {metrics['final_plan_skeleton']}")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
     # No posture of the plan leans back more than 30 degrees (step_costs.forward_lean; positive is a bow). With the
     # weights before the 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it
@@ -207,9 +236,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     world = seen["world"]
     torques = world.segment_torques
     lower, upper = world.kinematics.get_joint_limits().position
-    for k, entry in enumerate(plan):
-        q = ms._full_positions(world, entry["plan"])
-        pos, rot = _sole_errors(world, q)
+    for k, entry, q, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
         excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
@@ -245,7 +272,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     rc.entrypoint()                                          # the scene's own goal: no test edits it
     plan, _, metrics = seen["run"]
     assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
-    assert metrics["status"] == "standing_motion" and metrics["total_steps"] == 0
+    assert metrics["status"] == "model_predicted_motion" and metrics["total_steps"] == 0
     skeleton = metrics["final_plan_skeleton"]
     picks = sorted(op.split("(")[0] + ":" + op.split("(")[1].split(",")[0] for op in skeleton if "Pick" in op)
     assert [p.split(":")[0] for p in picks] == ["LeftPick", "RightPick"], picks  # one pick by each hand,
@@ -254,8 +281,8 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
     world = seen["world"]
     torques = world.segment_torques
-    for k, entry in enumerate(plan):  # both soles planted, every torque within its effort, every speed within its limit
-        pos, rot = _sole_errors(world, ms._full_positions(world, entry["plan"]))
+    # Every arm segment: both soles planted, every torque within its effort, every speed within its limit.
+    for k, entry, _, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))

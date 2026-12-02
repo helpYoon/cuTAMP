@@ -10,6 +10,7 @@ import struct
 import sys
 import weakref
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 import torch
@@ -204,18 +205,23 @@ def real_world(_real_world_slot):
     return _real_world_slot[0]
 
 
+def landing_predictor(bundle=REAL_LEGS.step.bundle):
+    """The trained landing predictor of the step model ``bundle``, the one the planner loads (a model's
+    ``step.bundle``; by default the T1's, ``REAL_LEGS.step.bundle``), loaded once per process and bundle."""
+    return _loaded_predictor(Path(bundle))
+
+
 @functools.cache
-def landing_predictor():
-    """The T1's trained landing predictor, the one the planner loads (``REAL_LEGS.step.bundle``), loaded once per
-    process."""
+def _loaded_predictor(bundle: Path):
     from cutamp.stepping.landing_predictor import LandingPredictor
-    return LandingPredictor(REAL_LEGS.step.bundle)
+    return LandingPredictor(bundle)
 
 
 def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, seed: int = 0, **config):
     """The planner's plan without steps on ``world``, as ``optimize_plan`` builds it: a ``PlanOptimization`` on the
     task plan through ``actions`` (:func:`skeleton_through`), standing where the robot stands, its starting particles
-    drawn after ``torch.manual_seed(seed)``, on a ``TAMPConfiguration`` of ``num_particles`` and ``config``."""
+    drawn after ``torch.manual_seed(seed)``, on a ``TAMPConfiguration`` of ``num_particles`` and ``config``, with the
+    world's robot's own landing predictor."""
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult
     from cutamp.optimization.loop.plan_optimization import start_optimization
@@ -227,7 +233,7 @@ def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, se
     proposal = RankedPlan(skeleton, ("none",) * len(actions), 0.0)
     cfg = TAMPConfiguration(num_particles=num_particles, **config)
     torch.manual_seed(seed)
-    return start_optimization(proposal, world, cfg, landing_predictor(), PlanInputs(),
+    return start_optimization(proposal, world, cfg, landing_predictor(world.model.step.bundle), PlanInputs(),
                       default_checker(), reducer=CostReducer(default_constraint_to_mult.copy()))
 
 

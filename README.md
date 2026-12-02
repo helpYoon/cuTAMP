@@ -1,8 +1,8 @@
 # cuTAMP with Booster T1
 
 cuTAMP plans on two robots, chosen with `--robot`: the real-legs T1 (`t1`, the
-default), bfm_wm's T1 on its home stance, and the Booster T2 (`t2`), which
-plans standing only ([Booster T2](#booster-t2-standing-only)).
+default), bfm_wm's T1 on its home stance, and the Booster T2 (`t2`)
+([Booster T2](#booster-t2)). Both step.
 The simplified 21-DOF model and the paper's ablation reproduce from branch
 `ablation-baseline` (cuTAMP f29516b with fork f4e4ff2), and the G1-era code
 from tag `paper-g1-comfix`. Both need the cuRobo fork helpYoon/curobo (with
@@ -458,8 +458,8 @@ provenance.
   (`tool_link_spheres`).
 
 - [`t2.py`](cutamp/robots/t2.py) — `load_t2()`, the T2's `RobotModel`, read
-  from the `cutamp:` block of `t2_31dof.yml`: it cannot step (`can_step`
-  False) and no envelope cuts its limits.
+  from the `cutamp:` block of `t2_31dof.yml`, with its stepping facts
+  (`T2_STEP`); no envelope cuts its limits.
 
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
   - `T1Model`, the planning model as data, and its one instance `REAL_LEGS`:
@@ -774,8 +774,7 @@ strict order once returned a posture folded 117° backward because it was
 successful skeleton. If optimization or motion planning fails, the plan search
 supplies the next skeleton; when it runs out, the planner reports failure. Use
 `--max_duration` to bound this search.
-A connected prediction carries the status `model_predicted_motion`; on the T2,
-which cannot step, a connected motion carries `standing_motion`.
+A connected prediction carries the status `model_predicted_motion`.
 
 The `two_steps_floor_transfer` demo starts the learned-step planner from a
 synthetic standing start: the landing model's home pose with a settled controller
@@ -822,7 +821,7 @@ the CoM nearer the support's centre (weighted by `--com_center_weight`),
 less forward lean and less joint effort; the hand and the feet are held by the
 IK projection every `reik_interval` steps, not costed.
 
-### Booster T2 (standing only)
+### Booster T2
 
 `--robot t2` plans on the Booster T2 with Revo2 hands:
 
@@ -830,20 +829,22 @@ IK projection every `reik_interval` steps, not costed.
 uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks_t1 --surface_height 0.75
 ```
 
-The T2 plans standing only: it has no step set, no reach map and no trained
-stepping model, so the plan search offers no steps and the motion check
-stands the robot on its own sole frames. A target out of its standing reach
-has no plan, and a run that finds no motion says the T2 plans standing only.
+The T2 steps through the T1's code path, on its own stepping files
+(`T2_STEP` in `cutamp/robots/t2.py`, with the source of each number):
+the learned step model `models/t2_landing/landing-t2hk-h4.pt`, exported
+from bfm_wm (its README gives the provenance and the sha256), the step set
+`cutamp/robots/assets/t2_31dof/step_set.npz` and the hand reach map
+`cutamp/robots/assets/t2_31dof/t2-nominal-hand-map.npz`. The step set is
+rebuilt with `python -B -m cutamp.scripts.build_step_set --robot t2` (about
+8 minutes), the reach map with `python -m cutamp.scripts.build_reach_map
+build --robot t2`, which writes under `data/t2-reachability/` and reads the
+hands' meshes from booster_assets (below).
 Planning reads none of Booster's meshes. The viewer reads them from a
 booster_assets checkout at `$BOOSTER_ASSETS`, else `~/booster_assets`, and
 without them shows the robot's frames, with one warning;
 `write_sweep_volume.py` reads them too.
 
-A T2 run's `overall_metrics.json` has `step_search.map` null and, on every
-attempt, `map_reaches` all false and `missing_reach_evidence` true, by
-design: the T2 has no reach map. A T2 run that finds a plan has the status
-`standing_motion` (`model_feasible` with `--no-motion_plan`). A run on
-either robot records `robot` in its `config.yml`; its metrics'
+A run on either robot records `robot` in its `config.yml`; its metrics'
 `grasp_candidates` give, per object and hand it drew grasps for, four counts:
 the grasps GraspGenX gave, those scoring at least 0.7, those the hand's
 spheres also kept and those kept in the end (on the T2, only grasps whose

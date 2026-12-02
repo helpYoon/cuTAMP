@@ -2,8 +2,7 @@
 block that ``assets/t2_31dof/build_planner_model.py`` writes into ``t2_31dof.yml``, the one place a T2 fact is
 written. Only its name, the files it is read from and the facts below are this module's own.
 
-The T2 plans standing: its stepping facts (``T2_STEP``) are not on its model yet (``step`` None), and no policy's
-envelope cuts its limits.
+The T2 steps as the T1 does: its model carries its stepping facts (``T2_STEP``). No policy's envelope cuts its limits.
 """
 
 import math
@@ -19,11 +18,11 @@ from cutamp.robots.model import RobotModel, StepFacts, Support, _span, checked_p
 T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
 SIDES = ("left", "right")
 
-#: The T2's stepping facts, not yet on its model: the step set's builder takes
-#: ``dataclasses.replace(load_t2(), step=T2_STEP)``. The command ranges are the box bfm_wm's T2 step controller was
+#: The T2's stepping facts (its model's ``step``). The command ranges are the box bfm_wm's T2 step controller was
 #: trained on (bfm_wm e5b476a).
 T2_STEP = StepFacts(
-    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt",  # its README
+    # experiments/export_landing.py --robot t2, of bfm_wm logs/t2hk_land_h4/ckpt_004000.pt (models/t2_landing/README.md)
+    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt",
     step_set=T2_31DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t2
     reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build --robot t2
     x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x
@@ -67,7 +66,7 @@ def load_t2() -> RobotModel:
         sole_box=tuple(block["sole_box"]),
         envelope=Envelope("none", {}),
         robot="t2",
-        step=None,
+        step=T2_STEP,
         tool_frames=dict(block["tool_frames"]),
         hand_links=hand_links,
         hand_sphere_links=hand_links,  # the fingers are locked, so every hand link is rigid in the tool frame

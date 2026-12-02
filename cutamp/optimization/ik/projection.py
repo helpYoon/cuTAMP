@@ -20,6 +20,7 @@ postures (``stepping.step_set``, no hand target). Its solves are the unchecked `
 (the Adam loop is host-launch-bound). Strictly local: a row that doesn't converge resumes at the next refresh.
 """
 
+import math
 from functools import lru_cache
 from typing import Optional, Sequence, Tuple
 
@@ -354,15 +355,16 @@ def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     """``(rows [B, 1, dof], target [B, 1])``, float64: the side lean a stepped plan's preferences read
     (:func:`cutamp.optimization.objective.step_costs.side_lean`, the trunk's up axis along the left of the stance heading ``heading`` ``[B]``),
     linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus its
-    value there. The angles are measured from ``home``'s pitch and roll (the model's ``home_lean``), as the plan's
-    are. The forward bow has no row: those preferences leave it free."""
+    value there. The lean is measured from home's up axis turned to ``heading``, as the plan's is: ``home`` is home's
+    pitch and roll (the model's ``home_lean``), and its roll's part is a constant. The forward bow has no row: those
+    preferences leave it free."""
     f64 = torch.float64
     pitch, roll = cols
-    p, r, h = q[:, pitch].to(f64) - home[0], q[:, roll].to(f64) - home[1], heading.to(f64)
+    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
     rows = torch.zeros(free.shape[0], 1, free.shape[1], device=free.device, dtype=f64)
     rows[:, 0, pitch] = -h.sin() * r.cos() * p.cos() * free[:, pitch].to(f64)
     rows[:, 0, roll] = (h.sin() * r.sin() * p.sin() - h.cos() * r.cos()) * free[:, roll].to(f64)
-    return rows, (h.sin() * r.cos() * p.sin() + h.cos() * r.sin()).unsqueeze(-1)
+    return rows, (h.sin() * r.cos() * p.sin() + h.cos() * r.sin() - math.sin(home[1])).unsqueeze(-1)
 
 
 def _fraction_that_fits(base, extra):

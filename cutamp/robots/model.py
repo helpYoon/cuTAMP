@@ -101,12 +101,11 @@ class RobotModel:
 
     @property
     def home_lean(self) -> Tuple[float, float]:
-        """Home's base pitch and roll, rad. The leans subtract them from a posture's own (``_trunk_angles`` in
-        ``cutamp.optimization.objective.step_costs``), which measures the lean from home's exactly only while the
-        stance's heading is 0 and home's roll is 0 (R = Ry(pitch) Rx(roll) Rz(yaw), :func:`trunk_pose_from_q`: the
-        pitch and roll turn before the yaw, so they do not turn with the heading, and turns about two different axes
-        do not subtract angle by angle). Every model meets that: T1's home lean is zero, and the T2 cannot step and
-        stands on its home stance, heading 0, with home's roll 0."""
+        """Home's base pitch and roll, rad (zero on the T1; the T2's trunk stands 0.05 rad back). The leans are
+        measured from home's up axis turned to the stance's heading (``side_lean`` and ``forward_lean`` in
+        ``cutamp.optimization.objective.step_costs``): with R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`)
+        the pitch and roll are about world axes, so a turned home's pitch and roll mix and cannot be subtracted from a
+        posture's angle by angle; its up axis's parts in the heading's frame are home's own."""
         return tuple(self.home[self.joint_names.index(f"base_j_{a}")] for a in ("pitch", "roll"))
 
 

@@ -271,7 +271,7 @@ def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness,
 @needs_cuda
 @needs_graspgenx
 def test_with_a_cut_of_zero_every_candidate_takes_the_cheapest(tmp_path, monkeypatch):
-    # The T2's left-hand pick of block3, standing (test_t2_planning's pick-only run, its settings), on a model whose
+    # The T2's left-hand pick of block3 (test_t2_planning's pick-only run, its settings), on a model whose
     # cut is 0 (replaced as test_t2_balance's test_a_replaced_models_weights_are_used replaces the weights): no grasp
     # is under it, so every candidate holds the cheapest grasp reached, and the plan's metrics say the cut was
     # exceeded. The grasps are made at the planner's default particle count (128), as t2_scene makes them: at 16 the
@@ -283,7 +283,6 @@ def test_with_a_cut_of_zero_every_candidate_takes_the_cheapest(tmp_path, monkeyp
     from cutamp.optimization.loop import plan_optimization
     from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.task_planning import landing_options
     from cutamp.tests.conftest import first_schedules
     from cutamp.tests.test_t2_planning import _left_pick
 
@@ -297,8 +296,6 @@ def test_with_a_cut_of_zero_every_candidate_takes_the_cheapest(tmp_path, monkeyp
         return sampled[-1][-1]
 
     monkeypatch.setattr(plan_optimization, "sample_plan", spy)
-    monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)
     first_schedules(monkeypatch, 1)
     env = _left_pick(t2_scene.t2_blocks_env())
     cfg = TAMPConfiguration(robot="t2", curobo_plan=False, num_particles=16, num_opt_steps=20,

@@ -1,6 +1,7 @@
 """A robot that cannot step plans standing: the search offers no step and asks no reach map, and the run loads no
-stepping model."""
+stepping model. Both robots step; the robot here is the T2 without its stepping facts (``step`` None)."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -39,13 +40,20 @@ harness = test_search_loop.harness  # taken by assignment, as t2_scene's fixture
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 
 
+def _t2_that_cannot_step(monkeypatch):
+    """The run's T2 (``alg.load_model("t2")``) without its stepping facts, for the rest of the test."""
+    model, load = dataclasses.replace(load_model("t2"), step=None), alg.load_model
+    monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t2" else load(name))
+
+
 def test_a_robot_that_cannot_step_loads_no_stepping_model_or_reach_map_and_is_offered_no_step(harness, monkeypatch):
     run, _, _ = harness
+    _t2_that_cannot_step(monkeypatch)
     monkeypatch.setattr(alg, "_load_predictor", _boom)
     monkeypatch.setattr(landing_options, "load_landing_options", _boom)
     monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([], None, "unresolved"))
     torch.manual_seed(7)
-    _, n, m = run(robot="t2")  # the T2's model on the harness's world, block and left-hand operators
+    _, n, m = run(robot="t2")  # the T2's model, stepping facts removed, on the harness's world, block and left hand
     assert n == 0 and not m["found_solution"] and m["status"] == "unresolved"
     assert m["step_search"] == {"map": None, "seed": 7}
     (attempt,) = m["step_attempts"]  # one pick and one place, standing; then the search runs out
@@ -55,8 +63,9 @@ def test_a_robot_that_cannot_step_loads_no_stepping_model_or_reach_map_and_is_of
     assert attempt["reach_pairs"] == [1, 1]  # the standing pair, kept by the pick and by the place
 
 
-def test_a_standing_start_scene_is_refused_on_the_t2(harness, monkeypatch, tmp_path):                 # Review Focus 1
+def test_a_standing_start_scene_is_refused_on_a_robot_that_cannot_step(harness, monkeypatch, tmp_path):
     # The harness stubs the sampler load and leaves the landing bundle missing.
+    _t2_that_cannot_step(monkeypatch)
     monkeypatch.setattr(alg, "setup_cutamp", lambda *a, **kw: pytest.fail("set up a scene it refuses"))
     scene = SimpleNamespace(robot_start="synthetic_standing", name="standing-start")
     cfg = TAMPConfiguration(robot="t2", enable_visualizer=False, experiment_root=str(tmp_path))
@@ -94,20 +103,9 @@ def test_the_search_still_refuses_a_pick_under_a_foot():
     assert all(p.g == 0 and p.foot_orders() == ("none", "none") and p.reach_counts() == (1, 1) for p in plans)
 
 
-@pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_run_says_the_t2_plans_standing_only(monkeypatch, caplog, tmp_path, robot):             # Review Focus 1
-    import cutamp.scripts.run_cutamp as rc
-
-    monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: (None, 0, {}))
-    cfg = TAMPConfiguration(robot=robot, enable_visualizer=False, experiment_root=str(tmp_path))
-    rc.cutamp_demo(SimpleNamespace(name="blocks_t1"), cfg, experiment_id="no-plan")
-    assert "No complete motion was found." in caplog.text
-    says = "The t2 plans standing only: a target out of standing reach has no plan." in caplog.text
-    assert says == (robot == "t2")
-
-
 def test_a_standing_plan_with_motion_is_standing_motion(harness, monkeypatch):
     run, _, _ = harness
+    _t2_that_cannot_step(monkeypatch)
     monkeypatch.setattr(alg, "_load_predictor", _boom)
     monkeypatch.setattr(landing_options, "load_landing_options", _boom)
     monkeypatch.setattr(alg, "play_curobo_motion", lambda *a: None)

@@ -72,11 +72,23 @@ def test_the_t1_carries_its_stepping_facts():
     assert all(p.is_file() for p in (f.bundle, f.step_set, f.reach_map))
 
 
+def test_the_t2_carries_its_stepping_facts():
+    from cutamp.robots import load_t2
+    from cutamp.robots.model import StepFacts
+    from cutamp.robots.t2 import T2_31DOF_DIR
+    f, root = load_t2().step, Path(__file__).resolve().parents[2]
+    assert isinstance(f, StepFacts) and load_t2().can_step
+    assert f.bundle == root / "models" / "t2_landing" / "landing-t2hk-h4.pt"
+    assert (f.step_set, f.reach_map) == (T2_31DOF_DIR / "step_set.npz", T2_31DOF_DIR / "t2-nominal-hand-map.npz")
+    assert (f.x_max, f.y_range, f.travel, f.sole_gap, f.lag) == (0.43, (0.12, 0.58), (0.05, 0.80), 0.02, 2)
+    assert f.yaw_range == (math.radians(-20.0), math.radians(50.0))
+    assert all(p.is_file() for p in (f.bundle, f.step_set, f.reach_map))
+
+
 def test_a_model_without_stepping_facts_cannot_step():
     from cutamp.robots import load_t2
     from cutamp.robots.t1 import REAL_LEGS
-    assert load_t2().step is None and not load_t2().can_step
-    assert dataclasses.replace(REAL_LEGS, step=None).can_step is False
+    assert all(dataclasses.replace(m, step=None).can_step is False for m in (load_t2(), REAL_LEGS))
 
 
 def _t1_tool_from_ee_as_it_was(device_cfg: DeviceCfg) -> dict:
@@ -115,7 +127,7 @@ def test_t2_model_is_the_generators_block():
     from cutamp.robots import load_model, t1
     m, block = load_model("t2"), _robot_yaml()["cutamp"]
     assert ROBOTS == ("t1", "t2") and load_model("t1") is t1.REAL_LEGS
-    assert (m.robot, m.name, m.can_step) == ("t2", "t2_31dof", False) and load_model("t2") is m
+    assert (m.robot, m.name, m.can_step) == ("t2", "t2_31dof", True) and load_model("t2") is m
     assert (m.cfg_path, m.asset_root) == (T2 / "t2_31dof.yml", T2)
     assert m.joint_names == tuple(block["joint_order"]) and len(m.home) == 35 and m.home == tuple(block["home"])
     assert (m.base, m.left_arm, m.right_arm, m.body, m.legs) == (
@@ -207,7 +219,7 @@ def test_t2_grasp_candidates_keep_the_thumb_rule(t2_world):
 @needs_cuda
 def test_no_step_world_is_a_copy_that_cannot_step(t2_world):
     w = t2_scene.no_step_world(t2_world)
-    assert w is not t2_world and w.model is not t2_world.model and not w.model.can_step
+    assert w is not t2_world and w.model is not t2_world.model and not w.model.can_step and t2_world.model.can_step
     assert w.model.joint_names == t2_world.model.joint_names and w.model.tool_frames == t2_world.model.tool_frames
     assert w.kinematics is t2_world.kinematics and w.grasps is t2_world.grasps
     assert t2_world.robot_container.model is t2_world.model  # the world it copies keeps its own model
@@ -280,15 +292,16 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(t2_world, t2_planner):
 
 @needs_cuda
 def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
-    # The T2 never steps: the motion stage's cuRobo fallback holds its soles on the one stance it plans on as firmly as
-    # it holds the T1's on a stance a step reaches holding nothing (step_preview.sole_tracking_scale, which
-    # configure_stance gives that stance; test_approach_segments checks the T1's two alike). At the planner factory's
-    # scale 1 the T2's soles drifted 2-14 mm on its floor motions, past the balance gate's 5 mm.
+    # The motion stage's cuRobo fallback holds the T2's soles on the stance a plan starts on as firmly as it holds the
+    # T1's on a stance a step reaches holding nothing (step_preview.sole_tracking_scale, which configure_stance gives
+    # that stance; test_approach_segments checks the T1's two alike). At the planner factory's scale 1 the T2's soles
+    # drifted 2-14 mm on its floor motions, past the balance gate's 5 mm. The start's hold is the same with or without
+    # stepping facts; without them the motion needs no stepping model (adapter None).
     from curobo.types import ToolPoseCriteria
 
     from cutamp.motion.step_preview import PredictedSteppedMotion, sole_tracking_scale
     from cutamp.tests.test_approach_segments import _criteria_rows, _row_is
-    motion = PredictedSteppedMotion([], {}, {}, None, t2_world, None)
+    motion = PredictedSteppedMotion([], {}, {}, None, t2_scene.no_step_world(t2_world), None)
     motion.get_planner()
     planner = motion.fallback_planner({}, {})
     held = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=sole_tracking_scale({}),

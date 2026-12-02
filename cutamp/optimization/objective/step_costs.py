@@ -1,6 +1,8 @@
 """The weights of the requirements a stepped plan keeps as costs, the straight lines that
 carry a step's checks between refreshes, and the plan's preferences."""
 
+import math
+
 import torch
 from curobo.types import JointState
 from torch import Tensor
@@ -14,32 +16,39 @@ RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off cent
 
 
 def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
-    """The base's pitch and roll in postures ``q``, each less home's (``model.home_lean``: zero on the T1, the T2's
-    trunk 0.05 rad back), and the mean heading of ``stance`` (:func:`stance_heading`). The difference is the lean
-    from home's exactly only while the stance's heading is 0 and home's roll is 0, as on every model today
-    (``RobotModel.home_lean`` says why)."""
-    home_pitch, home_roll = model.home_lean
-    p = q[..., model.joint_names.index("base_j_pitch")] - home_pitch
-    r = q[..., model.joint_names.index("base_j_roll")] - home_roll
+    """The base's own pitch and roll in postures ``q`` and the mean heading of ``stance`` (:func:`stance_heading`).
+
+    With R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`~cutamp.robots.model.trunk_pose_from_q`) the trunk's up axis in the
+    world is R e_z = (sin p cos r, -sin r, cos p cos r): the base's yaw does not turn it, and its pitch and roll are
+    about world axes, not the heading's. Home standing on a stance turned to heading h has its up axis turned by
+    Rz(h), so in that heading's frame it keeps home's own parts: sin p0 cos r0 forward, -sin r0 to the left, cos p0
+    cos r0 up (p0, r0: ``model.home_lean``). The leans are measured from it (:func:`side_lean`,
+    :func:`forward_lean`)."""
+    p = q[..., model.joint_names.index("base_j_pitch")]
+    r = q[..., model.joint_names.index("base_j_roll")]
     return p, r, stance_heading(stance[..., 2].to(q))
 
 
 def side_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The sine of the side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's
-    x, y, yaw), measured from home's: the trunk's own up axis (``base_j_pitch``, ``base_j_roll``, less home's) along the
-    left of the two soles' mean heading. Positive toward the robot's left."""
+    """The side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's x, y, yaw),
+    measured from home's: the part of the trunk's up axis along the left of the two soles' mean heading, less the part
+    of home's up axis turned to that heading (+ sin of home's roll; :func:`_trunk_angles`). A sine where home stands
+    upright; 0 at home on a stance of any heading. Positive toward the robot's left."""
     p, r, h = _trunk_angles(q, stance, model)
-    return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin()
+    _, home_roll = model.home_lean
+    return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin() + math.sin(home_roll)
 
 
 def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The forward lean ``[...]`` in radians, measured from home's: the trunk's up axis (the base's pitch and roll less
-    home's) tipped along the two soles' mean heading, the angle of its part along the heading over its vertical part.
+    """The forward lean ``[...]`` in radians, measured from home's: the trunk's up axis tipped along the two soles'
+    mean heading, the angle of its part along the heading over its vertical part, less that angle of home's up axis
+    turned to that heading, which is home's pitch (:func:`_trunk_angles`). 0 at home on a stance of any heading.
     Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
     with the trunk upside down, and past 90 degrees its slope points there (blocks_t1 folded a place 120 degrees back
     on it, 2026-11-25)."""
     p, r, h = _trunk_angles(q, stance, model)
-    return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos())
+    home_pitch, _ = model.home_lean
+    return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()) - home_pitch
 
 
 def joint_effort(world, q: Tensor) -> Tensor:

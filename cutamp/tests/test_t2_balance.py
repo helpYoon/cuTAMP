@@ -3,6 +3,7 @@ trunk pitched 0.05 rad back), and the hip height is the pelvis's hip point carri
 (``RobotModel.hip_chain``). On the T1, home's lean is zero and the chain is empty, so its numbers are what they were,
 bit for bit."""
 
+import dataclasses
 import math
 
 import numpy as np
@@ -99,17 +100,102 @@ def test_t1s_lean_and_hip_height_are_bit_for_bit_what_they_were():
 
 
 def test_lean_rows_measure_from_home():
-    m, n, home = REAL_LEGS, 64, (-0.05, 0.02)
+    # The IK's side lean row is the plan's side lean (step_costs.side_lean) linearized in the base's pitch and roll, on
+    # a model whose home leans 0.05 rad back and 0.02 rad to the right, at stances of any heading: its target is minus
+    # the lean, its rows the lean's slope on the columns ``free`` leaves.
+    m, n = REAL_LEGS, 64
+    home = list(m.home)
+    home[_col(m, "base_j_pitch")], home[_col(m, "base_j_roll")] = -0.05, 0.02
+    leaning = dataclasses.replace(m, home=tuple(home))
     g = torch.Generator().manual_seed(0)
     cols = (_col(m, "base_j_pitch"), _col(m, "base_j_roll"))
     q = (torch.rand(n, len(m.joint_names), generator=g, dtype=torch.float64) * 2 - 1) * math.pi / 2
     free = (torch.rand(q.shape, generator=g) > 0.2).double()
-    heading = (torch.rand(n, generator=g, dtype=torch.float64) * 2 - 1) * math.pi
-    moved = q.clone()
-    moved[:, cols[0]] -= home[0]
-    moved[:, cols[1]] -= home[1]
-    for got, want in zip(_side_lean_row(q, cols, free, heading, home=home), _side_lean_row(moved, cols, free, heading)):
-        torch.testing.assert_close(got, want, atol=1e-12, rtol=0)
+    stance = torch.zeros(n, 2, 3, dtype=torch.float64)
+    stance[..., 2] = ((torch.rand(n, generator=g, dtype=torch.float64) * 2 - 1) * math.pi)[:, None]
+    rows, target = _side_lean_row(q, cols, free, stance_heading(stance[..., 2]), home=leaning.home_lean)
+    x = q.clone().requires_grad_()
+    lean = side_lean(x, stance, leaning)
+    (slope,) = torch.autograd.grad(lean.sum(), x)
+    torch.testing.assert_close(target[:, 0], -lean.detach(), atol=1e-12, rtol=0)
+    torch.testing.assert_close(rows[:, 0], slope * free, atol=1e-12, rtol=0)
+
+
+#: The headings the home stance is turned to (rad) in test_home_turned_to_any_heading_has_no_lean.
+HEADINGS = (0.0, 0.5, -1.2)
+
+
+@needs_cuda
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_home_turned_to_any_heading_has_no_lean(robot):
+    # Home on its own stance turned by each heading about the vertical through the stance's centre: the whole base
+    # pose turned (not base_j_yaw alone), its six coordinates read back by the planner's convention
+    # (R = Ry(pitch) Rx(roll) Rz(yaw), trunk_pose_from_q). On the T2, whose home trunk is pitched 0.05 rad back, the
+    # turned pose's pitch and roll mix. Its soles, by cuRobo's forward kinematics, stand on the turned stance; there
+    # both leans read zero, and so does the IK's side lean row (its target is minus the lean).
+    from curobo.types import JointState
+
+    from cutamp.robots import get_kinematics
+    from cutamp.utils.common import sole_matrices
+
+    m = load_model(robot)
+    kin = get_kinematics(m)
+    names = list(kin.joint_names)
+
+    def soles(q):
+        """``[B, 2, 4, 4]`` float64: world_from_sole of confs ``q`` ``[B, dof]``, by cuRobo in float32."""
+        state = kin.compute_kinematics(JointState.from_position(q.float().to(kin.device_cfg.device), joint_names=names))
+        return sole_matrices(state.tool_poses, m.sole_frames, len(q)).double().cpu()
+
+    home = torch.tensor(m.home, dtype=torch.float64)
+    at_home = soles(home[None])[0]
+    centre = at_home[:, :2, 3].mean(0)
+    base = [_col(m, f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]
+    confs, want = [], []
+    for h in HEADINGS:
+        turn = torch.eye(4, dtype=torch.float64)
+        turn[:3, :3] = roma.rotvec_to_rotmat(torch.tensor([0.0, 0.0, h], dtype=torch.float64))
+        turn[:2, 3] = centre - turn[:2, :2] @ centre
+        pose = turn @ trunk_pose_from_q(m, home)
+        q = home.clone()
+        q[base[:3]], q[base[3:]] = pose[:3, 3], roma.rotmat_to_euler("YXZ", pose[:3, :3])
+        confs.append(q)
+        want.append(turn @ at_home)
+    q, want = torch.stack(confs), torch.stack(want)
+    torch.testing.assert_close(soles(q), want, atol=1e-5, rtol=0)  # float32 FK
+    assert (want[..., 2, 3].abs().max() < 1e-5 and (want[..., :3, 2] - want.new_tensor([0, 0, 1])).abs().max() < 1e-5)
+    if robot == "t2":
+        assert q[1, base[4]].abs() > 0.01  # turned 0.5 rad, the 0.05 rad back is partly a roll
+    stance = torch.cat((want[..., :2, 3], torch.atan2(want[..., 1, 0], want[..., 0, 0]).unsqueeze(-1)), -1)
+    heading = stance_heading(stance[..., 2])
+    torch.testing.assert_close(heading, torch.tensor(HEADINGS, dtype=torch.float64), atol=1e-6, rtol=0)
+    assert side_lean(q, stance, m).abs().max() < 1e-6 and forward_lean(q, stance, m).abs().max() < 1e-6
+    _, target = _side_lean_row(q, (base[3], base[4]), torch.ones_like(q), heading, home=m.home_lean)
+    assert target.abs().max() < 1e-6
+
+
+#: step_costs.side_lean and forward_lean on test_the_t1s_leans_are_unchanged's 16 T1 postures and stances, in float32
+#: (the planner's confs), recorded from the functions on fa6ddf1, before the leans were measured from a home turned to
+#: the stance's heading.
+T1_SIDE_LEAN = (
+    -0.6631473302841187, 0.22278141975402832, -0.7486916184425354, 0.8441818356513977, 0.18658381700515747,
+    -0.07315566390752792, 0.8580548763275146, -0.31119486689567566, -0.005553513765335083, 0.9286675453186035,
+    -0.12472863495349884, -0.9115259647369385, -0.08592034876346588, 0.7729358077049255, -0.689460277557373,
+    0.48207616806030273)
+T1_FORWARD_LEAN = (
+    -2.3735568523406982, -0.41331198811531067, -1.4367414712905884, -0.7069413065910339, -1.412026047706604,
+    -3.033158302307129, -2.9375815391540527, -1.5397818088531494, 0.23517931997776031, 1.5833817720413208,
+    1.6803067922592163, 0.9593958258628845, 1.684962511062622, -2.2449471950531006, -0.6693490147590637,
+    1.565316915512085)
+
+
+def test_the_t1s_leans_are_unchanged():
+    m, n = REAL_LEGS, 16
+    g = torch.Generator().manual_seed(0)
+    q = ((torch.rand(n, len(m.joint_names), generator=g, dtype=torch.float64) * 2 - 1) * math.pi).float()
+    stance = ((torch.rand(n, 2, 3, generator=g, dtype=torch.float64) * 2 - 1) * math.pi).float()
+    assert torch.equal(side_lean(q, stance, m), torch.tensor(T1_SIDE_LEAN, dtype=torch.float32))
+    assert torch.equal(forward_lean(q, stance, m), torch.tensor(T1_FORWARD_LEAN, dtype=torch.float32))
 
 
 def test_the_t2s_hip_height_goes_through_the_waist():
