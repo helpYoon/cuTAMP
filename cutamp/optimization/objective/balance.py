@@ -30,6 +30,7 @@ from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
+from cutamp._curobo_internals import compiled
 from cutamp.stepping.stance import stance_heading
 
 
@@ -75,6 +76,8 @@ class ComOverAchievedStanceCost(BaseCost):
         super().__init__(cfg)
         self.model = model
         self.sides = functional_region_sides(initial_soles, model.sole_box)
+        for dtype in {self.sides[0].dtype, cfg.device_cfg.dtype}:  # made before the compiled forward reads it
+            _functional_table(self.sides[0].device, dtype)
 
     def set_stance(self, soles):
         # An already captured cuRobo CUDA graph reads these same tensor addresses.
@@ -92,6 +95,7 @@ class ComOverAchievedStanceCost(BaseCost):
         bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
         return (xy @ self.sides[0].T - bounds).amax(-1)
 
+    @compiled
     def forward(self, state):
         return com_barrier(self.outside(state)).unsqueeze(-1) * self._weight
 
@@ -157,6 +161,7 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
 
+    @compiled
     def violation(self, state) -> torch.Tensor:
         """``[B, H]``: trajopt's success test's balance constraint (``_curobo_internals.add_success_constraint``):
         zero while both the CoM and the ZMP are inside the region, else the distance, in metres, of whichever lies
@@ -403,13 +408,23 @@ FUNCTIONAL_LIMIT_SIDEWAYS = (0.4485, 0.5195, 0.4965, 0.4935, 0.4995, 0.521, 0.56
 FUNCTIONAL_LIMIT_BACKWARD = (0.595, 0.565, 0.571, 0.599, 0.572, 0.570, 0.616, 0.650, 0.621, 0.628, 0.610)
 
 
-@lru_cache(maxsize=None)
+_FUNCTIONAL_TABLES: dict = {}
+
+
 def _functional_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     """``[11, 3]``: the limits forward, sideways and backward at 0, 10, ..., 100% hip height, made once per device and
     dtype (a tensor from Python numbers is a host-to-device copy). Shared; never mutate or evict it: a captured CUDA
-    graph keeps reading its address."""
-    return torch.tensor([FUNCTIONAL_LIMIT_FORWARD, FUNCTIONAL_LIMIT_SIDEWAYS, FUNCTIONAL_LIMIT_BACKWARD], device=device,
-                        dtype=dtype).T.contiguous()
+    graph keeps reading its address.
+
+    Kept in a plain dict, and made before a compiled function first reads it (``ComOverAchievedStanceCost``'s
+    constructor does): PyTorch's compiler does not see through ``functools.lru_cache``, so behind one it traced the
+    making of the tensor into the compiled function, a host-to-device copy that a CUDA graph capture refuses."""
+    key = (device, dtype)
+    if key not in _FUNCTIONAL_TABLES:
+        _FUNCTIONAL_TABLES[key] = torch.tensor(
+            [FUNCTIONAL_LIMIT_FORWARD, FUNCTIONAL_LIMIT_SIDEWAYS, FUNCTIONAL_LIMIT_BACKWARD], device=device,
+            dtype=dtype).T.contiguous()
+    return _FUNCTIONAL_TABLES[key]
 
 
 def functional_limits(hip_percent: torch.Tensor) -> torch.Tensor:

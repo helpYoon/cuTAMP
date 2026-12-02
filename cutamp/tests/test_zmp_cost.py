@@ -460,6 +460,33 @@ def test_captured_success_tests_replay_what_they_compute_eagerly(graph):
     compare(True)
 
 
+def _compiled_entries(function) -> list:
+    """The entries PyTorch's compiler holds for ``function`` (a code object, or a function, compiled or not)."""
+    from torch._dynamo.eval_frame import _debug_get_cache_entry_list
+
+    code = function if hasattr(function, "co_code") else getattr(function, "_torchdynamo_orig_callable",
+                                                                   function).__code__
+    return _debug_get_cache_entry_list(code)
+
+
+@needs_cuda
+def test_the_balance_functions_run_compiled(graph):
+    # cuRobo turns torch's suppress_errors on for the whole process, so a function PyTorch's compiler fails on runs
+    # uncompiled without a word, and a T2 solve then takes 270 ms where it takes 55 (2026-12-01). After a plan the
+    # compiler holds an entry for each of the three: the floor's push in trajopt's transitions, the cost on the mass
+    # centre and on the ZMP, and the success test's balance constraint.
+    from cutamp.motion import floor_wrench
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
+
+    g = graph
+    assert bool(_plan(g.planner, g.model, g.robot).success.any())
+    push = next(c for c in floor_wrench.make_floor_wrench_fn.__code__.co_consts
+                if getattr(c, "co_name", None) == "floor_wrench")
+    for what, function in (("the floor's push", push), ("the cost", ComOverAchievedStanceCost.forward),
+                           ("the balance constraint", ZmpOverAchievedStanceCost.violation)):
+        assert _compiled_entries(function), f"{what} is not compiled"
+
+
 def _floor_buffers(planner) -> dict:
     return {(i, b): getattr(tm.floor_dynamics, b).data_ptr() for i, tm in enumerate(_hooked(planner))
             for b in FLOOR_BUFFERS}

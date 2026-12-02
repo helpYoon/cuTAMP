@@ -99,7 +99,7 @@ def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str]
     does the planner's CoM cost). The IK solver keeps RNEA's single pass (7.4a) and no CoM; the RRT runs no RNEA.
     Raises ``ValueError`` if a transition has no dynamics.
     """
-    from cutamp._curobo_internals import set_external_wrench_fn
+    from cutamp._curobo_internals import compiled, set_external_wrench_fn
 
     solver = planner.trajopt_solver
     rollouts = list(solver.get_all_rollout_instances()) + list(solver.additional_metrics_rollouts.values())
@@ -110,9 +110,10 @@ def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str]
         tm.robot_model.compute_com = True  # read on every FK call; its CoM buffer is always allocated
     names, tools = solver.joint_names, solver.tool_frames
     kp = transitions[0].robot_dynamics.kinematics_config
-    fn = make_floor_wrench_fn([names.index(j) for j in base_joint_names],
-                              tuple(tools.index(f) for f in sole_frames),
-                              tuple(kp.link_name_to_idx_map[f] for f in sole_frames), kp.num_links)
+    # Compiled for trajopt, which runs it in every iteration; the balance gate's (SegmentTorques) stays as written.
+    fn = compiled(make_floor_wrench_fn([names.index(j) for j in base_joint_names],
+                                       tuple(tools.index(f) for f in sole_frames),
+                                       tuple(kp.link_name_to_idx_map[f] for f in sole_frames), kp.num_links))
     for tm in transitions:
         set_external_wrench_fn(tm, fn)
 
