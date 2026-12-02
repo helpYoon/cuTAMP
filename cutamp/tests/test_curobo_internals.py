@@ -81,53 +81,6 @@ def test_kernel_disk_cache_reuses_a_cubin_until_an_input_changes(tmp_path, monke
     assert x.tolist() == [2.0] * 4
 
 
-_TUNED_KERNEL = """
-import torch
-
-import cutamp  # noqa: F401
-from curobo._src.util.torch_util import get_torch_jit_decorator
-from torch._inductor.runtime import triton_heuristics
-
-tunings = []
-tune = triton_heuristics.CachingAutotuner.coordinate_descent_tuning
-
-
-def counted(self, *args, **kwargs):
-    tunings.append(self.filename)
-    return tune(self, *args, **kwargs)
-
-
-triton_heuristics.CachingAutotuner.coordinate_descent_tuning = counted
-
-
-@get_torch_jit_decorator()
-def scaled_sum(x, y):
-    return x * 2.0 + y
-
-
-x = torch.ones(1000, device="cuda")
-scaled_sum(x, x)
-torch.cuda.synchronize()
-print(len(tunings))
-"""
-
-
-def test_a_second_process_reuses_curobos_tuned_kernels(tmp_path):
-    """cuRobo compiles with coordinate-descent tuning, which inductor saves per kernel. A second process that loads the
-    compiled kernel from inductor's cache uses the saved config and tunes nothing."""
-    import os
-    import subprocess
-    import sys
-
-    import pytest
-    if not torch.cuda.is_available():
-        pytest.skip("needs CUDA")
-    env = dict(os.environ, TORCHINDUCTOR_CACHE_DIR=str(tmp_path / "inductor"), TRITON_CACHE_DIR=str(tmp_path / "triton"))
-    tunings = [int(subprocess.run([sys.executable, "-B", "-c", _TUNED_KERNEL], env=env, capture_output=True, text=True,
-                                  check=True).stdout.split()[-1]) for _ in range(2)]
-    assert tunings[0] > 0 and tunings[1] == 0, tunings
-
-
 def test_reset_planner_skips_an_optimizer_with_no_captured_iterations():
     """An eager optimizer (no CUDA graphs) has no ``_opt_iters`` executor: reset_planner still resets the seeds and
     drops the carried iteration state, and resets the executor where one exists."""

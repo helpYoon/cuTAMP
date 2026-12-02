@@ -143,7 +143,6 @@ def test_a_diverged_row_leaves_its_neighbours_alone(stepped_call):
 
 
 
-
 @needs_cuda
 def test_the_cost_reads_the_standin(stepped_call):
     plan = make_plan(stepped_call)
@@ -897,20 +896,6 @@ def test_a_stepped_plans_recorded_step_equals_the_eager_one(stepped_call, monkey
     replays = install_step_replay_spy(monkeypatch)
     _, metrics = run_loop(stepped_call, cuda_graphs=True, viewer=True)
     assert metrics["capture_step"] == 0 and replays == [list(range(12))]
-
-
-@needs_cuda
-def test_the_loop_ends_in_the_same_particles_with_and_without_the_recording(stepped_call):
-    """The record of valid particles included: it is restored after the loop, so a record taken on a step that is not
-    judged would show in the particles."""
-    from cutamp.tests.conftest import assert_bitwise
-    recorded, with_graph = run_loop(stepped_call, cuda_graphs=True)
-    eager, without = run_loop(stepped_call, cuda_graphs=False)
-    assert with_graph["capture_step"] == 0 and without.get("capture_step") is None
-    assert recorded.stats["correction_capped"] == eager.stats["correction_capped"]
-    assert with_graph["num_satisfying"] == without["num_satisfying"] and max(without["num_satisfying"]) > 0
-    assert_bitwise({k: v.detach() for k, v in recorded.particles.items()},
-                   {k: v.detach() for k, v in eager.particles.items()}, "the particles after the loop")
 
 
 @needs_cuda

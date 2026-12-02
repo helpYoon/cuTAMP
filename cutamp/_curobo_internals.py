@@ -389,13 +389,17 @@ def compiled(function: Callable) -> Callable:
     T2 plan where it spends 25 s without (7 s uncompiled), for 49-50 ms a solve, and two processes then planned up
     to 4.6 mrad apart, each having picked its own kernels; without it they plan the same.
 
+    Compiling costs a process about 16 s before its first plan, so it pays only where a process plans several times.
+    ``CUTAMP_COMPILE_BALANCE=0`` in the environment leaves ``function`` uncompiled: the test suite's setting
+    (tests/conftest.py), whose many short planners would each pay that start-up. test_run_memory's child process
+    plans with the compile on.
+
     cuRobo's options turn ``torch._dynamo.config.suppress_errors`` on for the process, so a function the compiler
-    fails on runs uncompiled without a word: test_zmp_cost's test_the_balance_functions_run_compiled holds each to a
-    compiled entry."""
+    fails on runs uncompiled without a word: that child process holds each of the three to a compiled entry."""
     from curobo import runtime
     from curobo._src.util.torch_util import get_torch_compile_options, is_torch_compile_available
 
-    if not (runtime.torch_jit and is_torch_compile_available()):
+    if os.environ.get("CUTAMP_COMPILE_BALANCE") == "0" or not (runtime.torch_jit and is_torch_compile_available()):
         return function
     options = {key: False if key in _KERNEL_TUNING else value for key, value in get_torch_compile_options().items()}
     return torch.compile(function, options=options, dynamic=True)

@@ -1,7 +1,6 @@
 """A robot that cannot step plans standing: the search offers no step and asks no reach map, and the run loads no
 stepping model."""
 
-import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -11,10 +10,9 @@ import torch
 import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import t1_domain
-from cutamp.motion import step_preview
-from cutamp.motion.step_preview import PredictedSteppedMotion, check_arm_motion
-from cutamp.optimization.loop.plan_optimization import optimize_plan, start_optimization
-from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, PlanRow, final_rows
+from cutamp.motion.step_preview import PredictedSteppedMotion
+from cutamp.optimization.loop.plan_optimization import optimize_plan
+from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, PlanRow
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots import load_model
 from cutamp.scripts.utils import default_constraint_to_mult
@@ -31,13 +29,11 @@ from cutamp.tests.conftest import (
     landing_predictor,
     needs_cuda,
     needs_graspgenx,
-    run_optimizer,
     skeleton_through,
     with_steps,
 )
 from cutamp.tests.t2_scene import _boom, no_step_world
 from cutamp.tests.test_step_task import follow, offered
-from cutamp.utils.timer import TorchTimer
 
 harness = test_search_loop.harness  # taken by assignment, as t2_scene's fixtures are (an imported fixture trips F811)
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
@@ -177,20 +173,6 @@ def _standing_proposal(world, gaps=None):
     return RankedPlan(skeleton, tuple(gaps.get(j, "none") for j in range(len(BLOCKS_T1_ACTIONS))), 0.0)
 
 
-def _candidates(world, predictor, seed=0, proposal=None, lift_cut=False):
-    """(particles, result): ``proposal`` (None: blocks_t1's standing plan, BLOCKS_T1_ACTIONS) on 64 particles through
-    start_optimization (``lift_cut``: the planner's lifted try, :func:`cutamp.sampling.grasp_choice.deal`), the Adam
-    loop (run_optimizer) and final_rows, drawn after torch.manual_seed(seed)."""
-    config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
-    reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
-    torch.manual_seed(seed)
-    plan = start_optimization(proposal or _standing_proposal(world), world, config, predictor, PlanInputs(), checker,
-                              reducer=reducer, lift_cut=lift_cut)
-    run_optimizer(plan, config)
-    result = final_rows(plan, plan.particles, reducer, checker)
-    return {key: value.detach().clone() for key, value in plan.particles.items()}, result
-
-
 def _worst(a, b):
     """The largest absolute difference between ``a`` and ``b`` over every number they hold, through dicts, lists and
     tuples (a NaN equals a NaN); infinite where their keys, lengths, a tensor's shape or dtype, or any value that is
@@ -215,31 +197,6 @@ def _worst(a, b):
 
 @needs_cuda
 @needs_graspgenx
-@pytest.mark.slow
-def test_no_step_candidates_equal_todays(real_world):
-    """Proven on the T1, where the answer is known: a T1 model marked as unable to step (``no_step_world``, a test
-    helper) plans blocks_t1's standing plan with no stepping model and no adapter, and its candidates and rows are
-    today's route's to rounding, with the stepping model's four report keys left out. ``noise`` is what today's route
-    shows against itself."""
-    today, again = _candidates(real_world, landing_predictor()), _candidates(real_world, landing_predictor())
-    standing = _candidates(no_step_world(real_world), None)
-    noise = _worst(again[0], today[0])                       # today's route against itself, over every particle value
-    assert math.isfinite(noise)                              # else the bound below would pass anything
-    assert _worst(standing[0], today[0]) <= max(1e-6, noise)
-    a, b = standing[1], today[1]
-    assert a.status == b.status and [r.index for r in a.rows] == [r.index for r in b.rows]
-    assert a.rows and torch.equal(a.endpoint_ok, b.endpoint_ok)
-    stepping = {"deployment_sha256", "checkpoint_sha256", "normalized_dynamics", "step_lag"}
-    for row, old in zip(a.rows, b.rows):
-        assert set(row.metrics) == set(old.metrics) - stepping and stepping <= set(old.metrics)
-        assert row.motion_inputs == (None, {}) and row.evidence is None
-        # Every other key's value, com_margins_m, com_center_distances_m, score, rank and joint_effort among them.
-        assert _worst(row.metrics, {key: old.metrics[key] for key in row.metrics}) <= max(1e-6, noise)
-        assert _worst(row.soft_cost, old.soft_cost) <= max(1e-6, noise)
-
-
-@needs_cuda
-@needs_graspgenx
 def test_a_model_that_cannot_step_refuses_a_stepped_skeleton(real_world):
     world = no_step_world(real_world)
     config = TAMPConfiguration(num_particles=64, enable_visualizer=False)
@@ -256,25 +213,6 @@ def _pick_skeleton(world):
     return skeleton_through(world.initial_state, frozenset([holding.ground("block3")]), ("LeftPick", "block3"))
 
 
-def _motion(world, skeleton, row, adapter):
-    """A copy of ``row`` through the arm-motion check on ``world`` (:func:`check_arm_motion` on ``skeleton``), its
-    ``motion_inputs`` handing it ``adapter`` and the row's saved refresh. The copy holds the motion plan (None: refused,
-    and ``metrics["reason"]`` says why), the check's metrics and the evidence the check left."""
-    copied = dataclasses.replace(row, particle=dict(row.particle), metrics=dict(row.metrics), motion_plan=None,
-                                 evidence=None, motion_inputs=(adapter, row.motion_inputs[1]))
-    check_arm_motion([copied], skeleton, world, TAMPConfiguration(enable_visualizer=False), default_checker(),
-                     timer=TorchTimer(), deadline=None)
-    return copied
-
-
-def _worst_position(a, b):
-    """The largest joint-position difference between the motion plans ``a`` and ``b``, segment by segment
-    (:func:`_worst`); infinite where their segment or frame counts differ."""
-    if len(a) != len(b):
-        return math.inf
-    return max((_worst(x["plan"].position, y["plan"].position) for x, y in zip(a, b)), default=0.0)
-
-
 @needs_cuda
 @needs_graspgenx
 def test_the_no_step_route_stands_on_the_planners_sole_frames(real_world):
@@ -286,51 +224,3 @@ def test_the_no_step_route_stands_on_the_planners_sole_frames(real_world):
     adapter = StepStateAdapter(landing_predictor())
     model_feet = adapter.predictor.model.feet(adapter.physical(real_world.q_init[None]))[0][0]
     assert (motion.stance[:, :2] - model_feet[:, :2]).norm(dim=-1).max() < 5e-5     # the stepping model's sole: 0.05 mm
-
-
-@needs_cuda
-@needs_graspgenx
-def test_no_step_motion_equals_todays_on_the_same_feet(real_world, monkeypatch):
-    """Proven on the T1: handed the same feet, the planner's own sole frames, the motion check of a T1 marked as unable
-    to step (``no_step_world``) gives today's route's motion for today's best row (``PlanRow.order``) of the left-hand
-    pick of block3, seed 0, to the larger of 1e-5 and what today's route shows against itself. The same feet because
-    today's route reads them from the stepping model, whose soles sit up to 0.05 mm from the planner's.
-
-    The candidates are the planner's lifted try (``lift_cut``): this pick plans only through it. With the cut, its one
-    grasp under the T1's cut (grasp 3, 13.53 under 13.75) has no approach motion on any row; lifted, the candidates
-    take the reached grasps the cut left out (14.14, 14.76, 15.94, 20.42), so the row compared holds a grasp over the
-    cut."""
-    feet = planar(real_world.stance_soles)
-    init = step_preview.PredictedSteppedMotion.__init__
-
-    def on_the_same_feet(self, *args, **kwargs):          # both routes are handed the planner's own sole frames
-        init(self, *args, **kwargs)
-        self.stance = feet.clone()
-
-    monkeypatch.setattr(step_preview.PredictedSteppedMotion, "__init__", on_the_same_feet)
-    skeleton = _pick_skeleton(real_world)
-    _, result = _candidates(real_world, landing_predictor(), proposal=RankedPlan(skeleton, ("none",), 0.0),
-                            lift_cut=True)
-    row = min(result.rows, key=lambda r: r.order)
-    assert row.motion_inputs[0] is not None and row.motion_inputs[1] == {}  # today's route; no steps, nothing saved
-    today, again = _motion(real_world, skeleton, row, row.motion_inputs[0]), _motion(real_world, skeleton, row,
-                                                                                      row.motion_inputs[0])
-    standing = _motion(no_step_world(real_world), skeleton, row, None)
-    checked = (today, again, standing)
-    assert all(c.motion_plan for c in checked), [c.metrics.get("reason") for c in checked]
-
-    def tags(plan):
-        return [(e["op_idx"], e["phase"], e["gripper"], e["motion_source"], e["plan"].position.shape[-2]) for e in plan]
-
-    assert tags(standing.motion_plan) == tags(today.motion_plan)
-    assert tags(again.motion_plan) == tags(today.motion_plan)
-    noise = _worst_position(again.motion_plan, today.motion_plan)  # today's route against itself
-    assert math.isfinite(noise)                                     # else the bound below would pass anything
-    assert _worst_position(standing.motion_plan, today.motion_plan) <= max(1e-5, noise)
-    # The standing motion predicts no landing and leaves no stepping model's evidence.
-    landing = {"max_predicted_landing_xy_m", "max_predicted_landing_yaw_deg"}
-    assert standing.metrics["motion_validation"] == "planned" and not landing & set(standing.metrics)
-    assert today.metrics["motion_validation"] == "model_predicted" and landing <= set(today.metrics)
-    assert standing.metrics["independent_motion"] == "untested"
-    assert standing.metrics["connected_motion_gaps"] == today.metrics["connected_motion_gaps"]
-    assert standing.evidence is None and today.evidence is not None

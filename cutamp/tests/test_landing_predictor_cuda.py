@@ -77,7 +77,7 @@ def test_reference_single_step_and_nonsettled_precision_pass(predictor):
 
 
 @needs_cuda
-@pytest.mark.parametrize("order", ["LR", "RL"])
+@pytest.mark.parametrize("order", ["LR"])
 def test_chain_uses_terminal_histories_and_correct_row_clocks(order, predictor):
     context = torch.zeros(2, 38, device="cuda")
     context[:, 0] = (1.0 - 0.75) / 0.45

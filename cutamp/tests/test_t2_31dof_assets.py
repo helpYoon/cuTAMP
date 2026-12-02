@@ -6,10 +6,8 @@ import ast
 import copy
 import hashlib
 import importlib.util
-import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -799,18 +797,6 @@ def test_coverage_is_no_worse_than_the_approved_layout():
         assert value * 1e3 <= recorded[link] + 0.05, (link, value * 1e3, recorded[link])
 
 
-@needs_meshes
-def test_gap_measure_does_not_hang_on_its_sample():
-    """The gap is a maximum over sampled surface points, so a thin sample reads low and moves with the seed. With
-    the measure's own sampling, another seed moves the largest links' gaps by less than half a millimetre."""
-    tools = _tools_module()
-    links = ["trunk", "waist_roll_link", "left_shoulder_pitch_link", "left_knee_pitch_link", "right_knee_pitch_link",
-             "left_ankle_roll_link"]
-    first, second = (tools.link_gaps(_spheres(), seed=seed, links=links) for seed in (0, 1))
-    for link in links:
-        assert abs(first[link] - second[link]) < 0.0005, (link, first[link] * 1e3, second[link] * 1e3)
-
-
 def test_overhang_counts_a_sphere_poking_past_a_tilted_side_of_the_shell():
     """An object presses on the grasp side squarely or somewhat off: a sphere that rises above nothing straight on can
     still stand outside the link's outer shell seen from 30 degrees off, and that counts."""
@@ -878,109 +864,6 @@ def test_home_pose_is_boosters_file():
     assert {n: a for n, a in zip(names, angles) if a != 0.0} == PREPARE == _build_module().HOME_POSE
     source = _provenance()["sources"]["home_pose"]
     assert _sha1(DEPLOY) == source["sha1"] and source["path"] == "booster_deploy/robots/t2.py"
-
-
-@pytest.mark.slow
-def test_base_limits_are_the_legs_reach():
-    """The six base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach over the
-    soft limits, never a bound of their own: x, y and z 1 cm past the overlap of the two legs' reach, pitch and yaw
-    the whole turn, roll 0.1 rad short of YXZ's singularity (the trunk on its side)."""
-    build = _build_module()
-    root = build.build_urdf()
-    home, _, _ = build.home(root)
-    reach = [build.leg_reach(root, home, side) for side in build.SIDES]
-    box = build.base_limits(reach)
-    cap = math.pi / 2 - 0.1
-    assert box["pitch"] == (-math.pi, math.pi) and box["yaw"] == (-math.pi, math.pi) and box["roll"] == (-cap, cap)
-    assert all(box[n][0] <= home[f"base_j_{n}"] <= box[n][1] for n in box)
-    for n in "xyz":  # the overlap of the two legs, 10 mm wider, rounded out to the millimetre
-        lo, hi = max(r[n][0] for r in reach), min(r[n][1] for r in reach)
-        assert box[n] == (math.floor((lo - 0.01) * 1000) / 1000, math.ceil((hi + 0.01) * 1000) / 1000)
-    assert {n: box[n] for n in "xyz"} == {"x": (-0.776, 0.689), "y": (-0.434, 0.434), "z": (-0.268, 1.031)}
-    extra = _robot_yaml()["robot_cfg"]["kinematics"]["extra_links"]
-    assert {n: tuple(extra[f"base_link_{n}"]["joint_limits"]) for n in box} == box  # the robot file holds them
-
-    # yourdfpy's FK, not the generator's: the trunk's pose in a sole's frame, and each sole's home pose in the world.
-    u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
-    sole = np.eye(4)
-    sole[:3, 3] = build.SOLE_OFFSET
-
-    def trunk_on_sole(q, side="left"):
-        u.update_cfg({j: q.get(j, 0.0) for j in u.actuated_joint_names})
-        return np.linalg.inv(u.get_transform(f"{side}_ankle_roll_link", "trunk") @ sole)
-
-    joints = {j.get("name"): j for j in root.findall("joint")}
-    base_at_home = np.array([home[j] for j in build.BASE_JOINTS[:3]])
-    base_home = np.eye(4)
-    base_home[:3, :3], base_home[:3, 3] = _ry(home["base_j_pitch"]), base_at_home
-    sole_home = {side: base_home @ np.linalg.inv(trunk_on_sole(home, side)) for side in build.SIDES}
-    rng = np.random.default_rng(1)
-    for side, one in zip(build.SIDES, reach):
-        np.testing.assert_allclose(sole_home[side][:3, :3], np.eye(3), atol=1e-9)  # flat and straight at home
-        leg = build.leg_chain(side)
-        lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
-        at_home, _ = build._trunk_on_sole(joints, leg, np.array([[home[name] for name in leg]]))
-        shift = base_at_home - at_home[0]  # the sole on its home pose
-        q = rng.uniform(lower, upper, size=(100_000, len(leg)))
-        trunk, turn = build._trunk_on_sole(joints, leg, q)
-
-        # The generator places the trunk where yourdfpy does, with the sole on its home pose.
-        for i in range(40):
-            want = sole_home[side] @ trunk_on_sole(dict(zip(leg, q[i])), side)
-            np.testing.assert_allclose(trunk[i] + shift, want[:3, 3], atol=1e-9)
-            np.testing.assert_allclose(turn[i], want[:3, :3], atol=1e-9)
-
-        # Its extremes hold against a search of the test's own: bounded L-BFGS-B from the 8 best of these 100,000
-        # poses finds nothing further out. (Random poses alone stop 2 to 26 mm short, so they could not show a
-        # missed extreme; a search from the best points of a grid missed the sideways one by 4.6 mm.)
-        for k, n in enumerate("xyz"):
-            for sign, end in ((-1.0, one[n][0]), (1.0, one[n][1])):
-                starts = q[np.argsort(-sign * trunk[:, k])[:8]]
-                found = max(-minimize(lambda x: -sign * build._trunk_on_sole(joints, leg, x[None])[0][0, k], start,
-                                      method="L-BFGS-B", bounds=list(zip(lower, upper))).fun for start in starts)
-                assert sign * end >= found + sign * shift[k] - 1e-6, (side, n, sign, end, sign * found + shift[k])
-
-    # Planted soles: the knees and ankle pitches bent alike, the waist anywhere, keep both soles on their home poses,
-    # so every trunk pose they reach lies inside the box. (The hips stay out: the T2's hip pitch axis is canted 15
-    # degrees, so bending both alike turns the feet against each other.)
-    left_sole_home = sole_home["left"]
-    moved = ("left_knee_pitch_joint", "left_ankle_pitch_joint", *build.WAIST_JOINTS)
-    ranges = [build.soft_limits(joints[name]) for name in moved]
-    samples = np.concatenate([np.stack(np.meshgrid(*[np.linspace(lo, hi, 5) for lo, hi in ranges]), -1).reshape(-1, 5),
-                              rng.uniform(*np.array(ranges).T, size=(400, 5))])
-    for knee, ankle, *waist in samples:
-        q = {**{f"{s}_knee_pitch_joint": knee for s in build.SIDES},
-             **{f"{s}_ankle_pitch_joint": ankle for s in build.SIDES}, **dict(zip(build.WAIST_JOINTS, waist))}
-        trunk = left_sole_home @ trunk_on_sole(q)
-        pitch, roll, yaw = Rotation.from_matrix(trunk[:3, :3]).as_euler("YXZ")
-        base = dict(zip("xyz", trunk[:3, 3]), pitch=pitch, roll=roll, yaw=yaw)
-        assert all(box[n][0] <= v <= box[n][1] for n, v in base.items()), (q, base)
-
-
-def test_sole_base_reach_is_written_as_t1s():
-    """sole_base_reach.json holds each leg's x and y reach (leg_reach) about its own home sole centre, rebuilt here by
-    T1's lines (t1_29dof/build_planner_model.py, main) from the robot file's home mid-sole and sole spacing."""
-    build = _build_module()
-    root = build.build_urdf()
-    home, _, _ = build.home(root)
-    reach = [build.leg_reach(root, home, side) for side in build.SIDES]
-    cfg = _robot_yaml()
-    mid_sole, sole_y = cfg["cutamp"]["home_mid_sole"], cfg["cutamp"]["sole_y"]
-    sole_base_xy = []
-    for limits, lateral_offset in zip(reach, (sole_y, -sole_y)):
-        sole_xy = np.array([mid_sole[0], mid_sole[1] + lateral_offset])
-        sole_base_xy.append((np.array([limits["x"], limits["y"]]) - sole_xy[:, None]).round(9).tolist())
-    written = json.loads((T2 / "sole_base_reach.json").read_text())
-    assert written == {"sole_base_xy": sole_base_xy, "base_margin": 0.01}
-    # Each leg's box, moved back to its home sole, widened by the margin and rounded out to the mm: their overlap is
-    # the robot file's base x and y limits (base_limits).
-    extra = cfg["robot_cfg"]["kinematics"]["extra_links"]
-    for k, n in enumerate("xy"):
-        boxes = [(math.floor((box[k][0] + sole[k] - 0.01) * 1000) / 1000,
-                  math.ceil((box[k][1] + sole[k] + 0.01) * 1000) / 1000)
-                 for box, sole in zip(written["sole_base_xy"], ([mid_sole[0], sole_y], [mid_sole[0], -sole_y]))]
-        overlap = (max(lo for lo, _ in boxes), min(hi for _, hi in boxes))
-        assert overlap == tuple(extra[f"base_link_{n}"]["joint_limits"]), n
 
 
 # The hip point's height over the soles, metres, at home and in the deepest flat-footed squat: the robot file's

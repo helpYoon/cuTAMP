@@ -7,9 +7,6 @@ from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda, world_stance
 #: the whole body 30 cm ahead of the stance its support region stays on.
 EXTREME_LEAN = {"base_j_x": 0.3}
 
-#: The spread test_mask_matches_penalty_gate adds to home ({joint: sigma}, m), so that its rows straddle the keyframe
-#: rectangle's edge: the trunk rides the floating base, whose x and y carry the CoM across the stance's edges.
-EDGE_SPREAD = {"base_j_x": 0.1, "base_j_y": 0.1}
 
 def _moved(world, moves: dict):
     """``world``'s home with each joint in ``moves`` ({name: delta}) moved."""

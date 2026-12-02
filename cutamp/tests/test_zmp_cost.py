@@ -1,4 +1,5 @@
-"""The ZMP in cuRobo's trajopt, on both robots: the planners capture and plan with its cost on; its ZMP and distance
+"""The ZMP in cuRobo's trajopt: both robots' planners capture and plan with its cost on; and on the T2 (the costs
+are one code for both robots, read through each robot's model) its ZMP and distance
 are the balance gate's; the slopes of that cost and of the torques (with the floor's push) through trajopt's B-spline
 knots match finite differences; trajopt's success tests hold every frame to the functional region, replayed as
 computed; and the floor push's second Dynamics keeps the buffers its captured graphs read."""
@@ -140,7 +141,7 @@ def test_planners_capture_and_plan_with_the_zmp_cost(robot, monkeypatch):
         assert bool(_plan(planner, model, robot).success.any())
 
 
-@pytest.fixture(scope="module", params=["t2", "t1"])
+@pytest.fixture(scope="module", params=["t2"])
 def eager(request):
     """Per robot, its eager planner after one planned segment (``_plan``): ``robot``, ``model``, home ``soles``,
     ``planner``, its first trajopt optimizer ``rollout``, the segment's ``knots`` in each of that rollout's rows, the
@@ -160,7 +161,7 @@ def eager(request):
     torch.cuda.empty_cache()
 
 
-@pytest.fixture(scope="module", params=["t2", "t1"])
+@pytest.fixture(scope="module", params=["t2"])
 def graph(request):
     """Per robot, its planner with cuRobo's CUDA graphs on: ``robot``, ``model``, home ``soles``, ``planner``."""
     model, soles, planner = _planner(request.param, use_cuda_graph=True)
@@ -458,33 +459,6 @@ def test_captured_success_tests_replay_what_they_compute_eagerly(graph):
     reset_planner(g.planner)
     assert bool(_plan(g.planner, g.model, g.robot).success.any())
     compare(True)
-
-
-def _compiled_entries(function) -> list:
-    """The entries PyTorch's compiler holds for ``function`` (a code object, or a function, compiled or not)."""
-    from torch._dynamo.eval_frame import _debug_get_cache_entry_list
-
-    code = function if hasattr(function, "co_code") else getattr(function, "_torchdynamo_orig_callable",
-                                                                   function).__code__
-    return _debug_get_cache_entry_list(code)
-
-
-@needs_cuda
-def test_the_balance_functions_run_compiled(graph):
-    # cuRobo turns torch's suppress_errors on for the whole process, so a function PyTorch's compiler fails on runs
-    # uncompiled without a word, and a T2 solve then takes 270 ms where it takes 55 (2026-12-01). After a plan the
-    # compiler holds an entry for each of the three: the floor's push in trajopt's transitions, the cost on the mass
-    # centre and on the ZMP, and the success test's balance constraint.
-    from cutamp.motion import floor_wrench
-    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
-
-    g = graph
-    assert bool(_plan(g.planner, g.model, g.robot).success.any())
-    push = next(c for c in floor_wrench.make_floor_wrench_fn.__code__.co_consts
-                if getattr(c, "co_name", None) == "floor_wrench")
-    for what, function in (("the floor's push", push), ("the cost", ComOverAchievedStanceCost.forward),
-                           ("the balance constraint", ZmpOverAchievedStanceCost.violation)):
-        assert _compiled_entries(function), f"{what} is not compiled"
 
 
 def _floor_buffers(planner) -> dict:

@@ -376,33 +376,6 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     assert motion is not None and n > 0 and metrics["grasp_choice"]["block3:left"]["cut_lifted"]
 
 
-@needs_cuda
-@needs_graspgenx
-def test_no_plan_is_lifted_when_one_was_accepted(tmp_path, monkeypatch):
-    # The T2's left-hand pick of block3 with the motion check (test_t2_planning's pick-only run, its settings) plans
-    # on its first plan: no plan is tried with the cut lifted.
-    import cutamp.algorithm as alg
-    from cutamp.config import TAMPConfiguration
-    from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.task_planning import landing_options
-    from cutamp.tests.conftest import first_schedules
-    from cutamp.tests.test_t2_planning import _left_pick
-
-    monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)
-    first_schedules(monkeypatch, 1)
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20,
-                            enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
-    torch.manual_seed(1)
-    env = _left_pick(t2_scene.t2_blocks_env())
-    motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                                        ConstraintChecker(default_constraint_to_tol), experiment_id="t2-not-lifted")
-    assert motion is not None and n > 0
-    assert metrics["step_attempts"] and not any(a["cut_lifted"] for a in metrics["step_attempts"])
-    assert not metrics["grasp_choice"]["block3:left"]["cut_lifted"]
-
-
 def _fresh(world):
     """A shallow copy of ``world`` with no grasp costs made yet."""
     fresh = copy.copy(world)

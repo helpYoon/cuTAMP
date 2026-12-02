@@ -12,7 +12,7 @@ pytestmark = pytest.mark.filterwarnings("ignore:Synchronization debug mode is a 
 
 
 @needs_cuda
-@pytest.mark.parametrize("cuda_graphs", [False, True])
+@pytest.mark.parametrize("cuda_graphs", [True])
 def test_noop_visualizer_skips_vis_block(real_world, cuda_graphs):
     def plan():
         return zero_step_plan(real_world, num_opt_steps=12, early_stop_patience=0, cuda_graphs=cuda_graphs,

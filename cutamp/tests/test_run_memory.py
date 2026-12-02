@@ -8,8 +8,10 @@ alive and nothing is freed. The workspaces then stop growing on their own: torch
 that multiplies on one gets one workspace for it. Two threads do (the caller's, and autograd's for the backward), so
 at most 2 x 32 x 8.125 = 520 MiB in a process."""
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -21,17 +23,38 @@ TOLERANCE_BYTES = 2**20
 
 _THREE_PLANS = """
 import gc
+import os
 import sys
 
 import torch
 
+import cutamp
 from cutamp.algorithm import run_cutamp
+import pytest
+
 from cutamp.config import TAMPConfiguration, validate_tamp_config
+from cutamp.domain.t1_domain import all_t1_fluents
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
+from cutamp.tests.conftest import first_schedules
+from cutamp.tests.t2_scene import t2_blocks_env
 
 from cutamp.motion import motion_solver as ms
+
+T1_FOLDERS = ("/t1_29dof/", "/t1_description/", "/t1_landing/")
+t1_files = []
+
+
+def record(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        path = os.fsdecode(args[0])
+        if any(folder in path for folder in T1_FOLDERS):
+            t1_files.append(path)
+
+
+sys.addaudithook(record)  # after the imports, which read the T1's files: every file the runs open is seen
+jit_load = torch.jit.load
+torch.jit.load = lambda f, *args, **kwargs: (record("open", (f,)), jit_load(f, *args, **kwargs))[1]
 
 # Every stream of torch's pool gets its cuBLAS workspaces first, this thread's and autograd's (twice round, the
 # pool's counter is shared), so what the plans are compared on is what a plan keeps beyond them.
@@ -45,13 +68,14 @@ for _ in range(64):
 del a, b, side
 builds, build = [], ms.build_motion_planner
 ms.build_motion_planner = lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs)
-config = TAMPConfiguration(robot="t2", num_particles=128, max_loop_dur=300.0, curobo_plan=True,
+config = TAMPConfiguration(robot="t2", num_particles=16, num_opt_steps=20, curobo_plan=True,
                            enable_visualizer=False, experiment_root=sys.argv[1])
 validate_tamp_config(config)
+first_schedules(pytest.MonkeyPatch(), 1)
 for k in range(3):
-    env = load_env(resolve_env_path("blocks_t1"))
-    raise_surface_height(env, 0.75)
-    torch.manual_seed(2)
+    env = t2_blocks_env()
+    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+    torch.manual_seed(1)
     plan, _, _ = run_cutamp(env, config, CostReducer(default_constraint_to_mult.copy()),
                             ConstraintChecker(default_constraint_to_tol.copy()), experiment_id=f"t2_{k}")
     assert plan is not None
@@ -60,22 +84,40 @@ for k in range(3):
     torch.cuda.synchronize()
     print("ALLOCATED", torch.cuda.memory_allocated(), flush=True)
 print("BUILDS", len(builds), flush=True)
+assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
+print("T1_FILES", len(t1_files), t1_files[:3], flush=True)
+from torch._dynamo.eval_frame import _debug_get_cache_entry_list
+
+from cutamp.motion import floor_wrench
+from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
+
+push = next(c for c in floor_wrench.make_floor_wrench_fn.__code__.co_consts
+            if getattr(c, "co_name", None) == "floor_wrench")
+codes = [push, *(getattr(f, "_torchdynamo_orig_callable", f).__code__
+                 for f in (ComOverAchievedStanceCost.forward, ZmpOverAchievedStanceCost.violation))]
+print("COMPILED", sum(bool(_debug_get_cache_entry_list(code)) for code in codes), flush=True)
 """
 
 
 @needs_cuda
 @needs_graspgenx
 @pytest.mark.slow
-def test_a_third_plan_keeps_no_more_gpu_memory_than_the_second(tmp_path):
-    """Three T2 plans of blocks at 0.75 m, seed 2, in a fresh process whose pooled streams all have their workspace:
-    the plans share one cuRobo fallback planner, built by the first, and the memory allocated after the third equals
-    the second's, within ``TOLERANCE_BYTES``."""
+def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
+    """Three T2 plans of a left-hand pick of a block from the 0.75 m table (the search's first plan only, 16
+    candidates), in a fresh process whose pooled streams all have their workspace,
+    with trajopt's balance code compiled as outside the tests (``CUTAMP_COMPILE_BALANCE``; the rest of the suite runs
+    it uncompiled). Each finds a plan; they share one cuRobo fallback planner, built by the first; the memory
+    allocated after the third equals the second's, within ``TOLERANCE_BYTES``; the run opens no T1 file; and
+    PyTorch's compiler holds an entry for each of the three compiled functions (cuRobo turns torch's
+    ``suppress_errors`` on, so one that failed to compile would run uncompiled without a word)."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
-                         check=False)  # a failure's stderr goes into the assertion's message
+                         check=False,  # a failure's stderr goes into the assertion's message
+                         cwd=Path(__file__).resolve().parents[2], env={**os.environ, "CUTAMP_COMPILE_BALANCE": "1"})
     assert run.returncode == 0, run.stderr[-3000:]
     allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
-    assert "BUILDS 1" in run.stdout.splitlines(), run.stdout[-500:]
+    lines = run.stdout.splitlines()
+    assert "BUILDS 1" in lines and "COMPILED 3" in lines and "T1_FILES 0 []" in lines, run.stdout[-500:]
 
 
 @needs_cuda

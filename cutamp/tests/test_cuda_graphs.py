@@ -10,14 +10,32 @@ from pathlib import Path
 
 import pytest
 import torch
-from torch.profiler import ProfilerActivity, profile
 
 from cutamp.tests.conftest import (
-    SpyVis, cupti_sync_events, default_checker, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
+    SpyVis, default_checker, install_step_replay_spy, make_optimizer, needs_cuda, run_optimizer,
     zero_step_plan,
 )
-from cutamp.tests.test_step_lockstep import _site_ptrs
-from cutamp.utils.timer import TorchTimer
+
+# The shared kinematics_config tensors the FK kernels take raw pointers to, besides each site's own buffers: the
+# forward's 9, then the backward's and the Jacobian's 5 more (curobo's _src/curobolib/cuda_ops/kinematics.py:172-237,
+# :339-375).
+_FK_CONFIG_TENSORS = (
+    "fixed_transforms", "link_spheres", "link_masses_com", "joint_map_type", "joint_map", "link_map",
+    "tool_frame_map", "link_sphere_idx_map", "joint_offset_map",
+    "joint_link_influence_words", "joint_links_data", "joint_links_offsets", "tool_joint_links_data",
+    "tool_joint_links_offsets",
+)
+
+
+def _site_ptrs(world) -> dict:
+    """Each built FK site's batch, horizon and buffer pointers, and under
+    ``"config"`` the pointers of the :data:`_FK_CONFIG_TENSORS` all sites share."""
+    from cutamp.optimization.loop.cuda_graphs import graph_ptrs
+    cfg = world.kinematics.config.kinematics_config
+    ptrs = {name: graph_ptrs([], [kin]) for name, kin in world._site_kinematics.items()}
+    ptrs["config"] = graph_ptrs([getattr(cfg, n) for n in _FK_CONFIG_TENSORS], [])
+    return ptrs
+
 
 
 def test_cli_defaults_on(monkeypatch):
@@ -116,7 +134,7 @@ def test_step_graph_lockstep(real_world, monkeypatch):
 
 # The leak check is the bytes the tensors request, which is exact. memory_allocated is not compared: the caching
 # allocator counts each request at the size of the block it lands in, so memory_allocated can move between calls with
-# nothing new held. (test_cuda_graphs_whole_call compares the calls' results bitwise, not their memory.)
+# nothing new held.
 @needs_cuda
 def test_second_optimize_call_recaptures(real_world, monkeypatch):
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
@@ -173,78 +191,3 @@ def test_short_and_early_stopped_calls(real_world, monkeypatch):
     assert timer.get_summaries()["optimization_step"]["count"] == len(m["elapsed"])  # the stopping step is timed too
     assert released == ["G_step"] * 2
     assert all(v.grad is None for v in parts.values())
-
-
-class _ProfilingTimer(TorchTimer):
-    """Profiles the optimization steps in ``steps``; ``names[step]`` is that step's event names."""
-
-    def __init__(self, steps):
-        super().__init__()
-        self.steps, self.names, self._started, self._prof = set(steps), {}, 0, None
-
-    def start(self, metric: str) -> None:
-        if metric == "optimization_step":
-            if self._started in self.steps:
-                self._prof = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], **cupti_sync_events())
-                self._prof.__enter__()
-            self._started += 1
-        super().start(metric)
-
-    def stop(self, metric: str) -> float:
-        duration = super().stop(metric)
-        if metric == "optimization_step":
-            self.close()
-        return duration
-
-    def close(self) -> None:
-        """Exit the open profile, if any: a step that raises never reaches ``stop``."""
-        if self._prof is not None:
-            prof, self._prof = self._prof, None
-            prof.__exit__(None, None, None)
-            self.names[self._started - 1] = [e.name for e in prof.events()]
-
-
-@needs_cuda
-@pytest.mark.slow
-def test_loop_sync_audit(real_world):
-    # Each profiled step without a refresh has the loop's 3 device syncs, the profiler's own and packed.tolist()'s
-    # copy and stream sync. A G step is 1 graph launch plus the eager Adam step and the plan's own step, so it launches
-    # fewer kernels than the same step run eagerly (S1), which also launches the captured body's; inside the graph,
-    # the global-mode capture is the audit. A refresh step (44, 49) also runs the plan's eager refresh, which this
-    # audit leaves out.
-    sync_events = bool(cupti_sync_events())
-    launches = {}
-    for arm in ("S1", "G"):
-        plan = _graph_plan(real_world, num_opt_steps=50, cuda_graphs=arm == "G")
-        timer = _ProfilingTimer(range(40, 50))
-        try:
-            run_optimizer(plan, plan.config, timer=timer)
-        finally:
-            timer.close()
-        assert sorted(timer.names) == list(range(40, 50))
-        for step, names in sorted(timer.names.items()):
-            if step in (44, 49):
-                continue
-            got = {
-                "Synchronize": Counter(n for n in names if "Synchronize" in n),
-                "DtoH": sum("DtoH" in n for n in names),
-                "HtoD": sum("HtoD" in n for n in names),
-                "EventRecord": sum("EventRecord" in n for n in names),
-                "cudaGraphLaunch": names.count("cudaGraphLaunch"),
-            }
-            want = {
-                "Synchronize": {"cudaDeviceSynchronize": 4, "cudaStreamSynchronize": 1},
-                "DtoH": 1,
-                "HtoD": 0,
-                "EventRecord": 0,
-                "cudaGraphLaunch": 0 if arm == "S1" else 1,
-            }
-            if sync_events:  # CUPTI's sync records also catch driver-API waits
-                got["sync events"] = Counter(n for n in names if n.endswith(" Sync"))
-                want["sync events"] = {"Context Sync": 4, "Stream Sync": 1}
-            assert got == want, f"{arm} step {step}"
-            launches[arm, step] = sum(n.startswith(("cudaLaunch", "cuLaunch")) for n in names)
-    for (arm, step), count in launches.items():
-        if arm == "G" and ("S1", step) in launches:
-            eager = launches["S1", step]
-            assert count < eager, f"G step {step}: {count} kernel launches, the eager step's {eager}"

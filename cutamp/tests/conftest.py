@@ -14,7 +14,12 @@ from contextlib import contextmanager
 import pytest
 import torch
 
-from cutamp.config import TAMPConfiguration
+# The suite's planners plan a handful of motions each: compiling trajopt's balance code would cost each process more
+# than it saves (_curobo_internals.compiled). Set before cutamp is imported; child processes inherit it, and
+# test_run_memory's turns it back on.
+os.environ.setdefault("CUTAMP_COMPILE_BALANCE", "0")
+
+from cutamp.config import TAMPConfiguration  # noqa: E402
 from cutamp.robots.t1 import REAL_LEGS
 
 _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -165,11 +170,21 @@ def _free_cuda_between_tests():
     """Release GPU memory after heavy tests. Integration tests build full
     TAMPWorld stacks (several GiB each); without reclaiming between tests,
     two heavy tests in one process OOM a 24 GiB card. Gated on reserved
-    memory so the dozens of CPU/light tests skip the gc.collect() tax. A
+    memory, and on the test having grown it, so the light tests skip the
+    gc.collect() tax, also while a module's world is alive (376 teardowns
+    took 133 s when only the level was read, 2026-12-01). A
     failed test's exception, which pytest keeps in ``sys.last_*``, is
     dropped first: its traceback holds the test's locals."""
+    cuda = torch.cuda.is_available()
+    before = torch.cuda.memory_reserved() if cuda else 0
     yield
-    if torch.cuda.is_available() and torch.cuda.memory_reserved() > (1 << 30):
+    # A worker keeps its cuRobo fallback planner between plans (step_preview.run_planners). A test's is not carried
+    # into the next test: kept, its memory would hold every later test over the gate below, and each would pay the
+    # collection (733 teardowns took 247 s, 2026-12-01).
+    preview = sys.modules.get("cutamp.motion.step_preview")
+    if preview is not None:
+        getattr(preview._PLANNERS, "cache", {}).clear()
+    if cuda and torch.cuda.memory_reserved() > max(before, 1 << 30):
         sys.last_type = sys.last_value = sys.last_traceback = None
         gc.collect()
         torch.cuda.empty_cache()

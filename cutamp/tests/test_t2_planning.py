@@ -6,10 +6,8 @@ Each ``run_cutamp`` call builds its own planning world, so no test here holds a 
 
 import copy
 import dataclasses
-import gc
 import math
 import pickle
-import subprocess
 import sys
 from pathlib import Path
 
@@ -139,12 +137,11 @@ def _left_pick(env):
 
 @needs_cuda
 @needs_graspgenx
-@pytest.mark.parametrize("with_motion", [False, True])
-def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, monkeypatch, with_motion):
+def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, monkeypatch):
     # The T2 twin of test_real_pick_only_checks_bound_configuration_and_returns_its_row (test_search_loop): a left-hand
     # pick of block3 from the scene's 0.75 m table, standing. No object is moved; T1's test settings.
     env = _left_pick(t2_blocks_env())
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=with_motion, num_particles=16, num_opt_steps=20,
+    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20,
                             enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
     monkeypatch.setattr(alg, "_load_predictor", _boom)
     monkeypatch.setattr(landing_options, "load_landing_options", _boom)
@@ -153,11 +150,8 @@ def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, m
     motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
                                         ConstraintChecker(default_constraint_to_tol), experiment_id="t2-standing-pick")
     assert n > 0 and metrics["total_steps"] == 0
-    if with_motion:
-        assert motion is not None and metrics["status"] == "standing_motion"
-        assert "max_predicted_landing_xy_m" not in metrics and metrics["traj_com_min_margin"] >= 0
-    else:
-        assert motion is None and metrics["status"] == "model_feasible"
+    assert motion is not None and metrics["status"] == "standing_motion"
+    assert "max_predicted_landing_xy_m" not in metrics and metrics["traj_com_min_margin"] >= 0
     assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
     assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
     assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
@@ -167,64 +161,6 @@ def test_t2_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, m
     assert metrics["grasp_choice"]
     for record in metrics["grasp_choice"].values():
         assert {"given", "gate", "hand_checks", "reached", "under_cut", "cut_exceeded"} <= set(record)
-
-
-# A fresh process, cwd this tree's root, so ``-c`` imports this tree's cutamp. After cutamp.algorithm's own imports,
-# an audit hook records every file opened under one of the T1's asset folders (its robot files, its URDF and meshes,
-# its grasp description, its reach map, its stepping model), and the child runs the pick above with the motion check
-# (the run's default). A file opened by compiled code raises no audit event: TorchScript's loader, which reads the
-# stepping model, opens its file in C++, so torch.jit.load reports its path to the same record. The hook cannot see
-# files read at import time (it is installed after ``import cutamp.algorithm``, and importing ``cutamp.robots.t1``
-# builds T1's model and parses T1's URDF) nor files opened from C code other than torch.jit.load's.
-_NO_T1_FILE = """
-import os, sys
-import cutamp.algorithm as alg
-T1_FOLDERS = ("/t1_29dof/", "/t1_description/", "/t1_landing/")
-opened = []
-def record(event, args):
-    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
-        path = os.fsdecode(args[0])
-        if any(folder in path for folder in T1_FOLDERS):
-            opened.append(path)
-sys.addaudithook(record)
-import torch
-jit_load = torch.jit.load
-def recorded_jit_load(f, *args, **kwargs):
-    record("open", (f,))
-    return jit_load(f, *args, **kwargs)
-torch.jit.load = recorded_jit_load
-import pytest
-import cutamp
-from cutamp.config import TAMPConfiguration
-from cutamp.domain.t1_domain import all_t1_fluents
-from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.tests.conftest import first_schedules
-from cutamp.tests.t2_scene import t2_blocks_env
-assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
-env = t2_blocks_env()
-env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
-cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20, enable_visualizer=False,
-                        cuda_graphs=False, experiment_root=sys.argv[1])
-first_schedules(pytest.MonkeyPatch(), 1)
-torch.manual_seed(1)
-motion, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                                    ConstraintChecker(default_constraint_to_tol), experiment_id="t2-no-t1-file")
-assert n > 0 and motion is not None, metrics["step_attempts"]  # the whole standing path ran, through its motion
-assert not opened, opened
-print("no T1 file")
-"""
-
-
-@needs_cuda
-@needs_graspgenx
-@pytest.mark.slow
-def test_a_t2_run_opens_no_t1_file(tmp_path):
-    gc.collect()
-    torch.cuda.empty_cache()  # the child plans on the same card: hand it what this process holds cached
-    child = subprocess.run([sys.executable, "-B", "-c", _NO_T1_FILE, str(tmp_path)], capture_output=True, text=True,
-                           cwd=Path(__file__).resolve().parents[2], timeout=900, check=False)
-    assert child.returncode == 0 and "no T1 file" in child.stdout, child.stderr[-2000:]
 
 
 @needs_cuda

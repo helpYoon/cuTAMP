@@ -129,7 +129,8 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     from curobo.types import DeviceCfg, ToolPoseCriteria
     cpu = DeviceCfg(device=torch.device("cpu"))
     preview.stance = object()
-    preview.world = SimpleNamespace(model=SimpleNamespace(sole_frames=("left", "right")), device_cfg=cpu)
+    preview.world = SimpleNamespace(model=SimpleNamespace(sole_frames=("left", "right")), device_cfg=cpu,
+                                    env=SimpleNamespace(movables=[], statics=[]))
     preview.physical_cfg = preview._fallback = None
     preview.planners = {}
     preview.sole_tracking_scale = 3.0

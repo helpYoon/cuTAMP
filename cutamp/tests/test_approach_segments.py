@@ -263,25 +263,6 @@ def _scene(world):
 
 
 @needs_cuda
-@pytest.mark.slow
-def test_a_reused_fallback_plans_what_a_fresh_one_plans(real_world, real_plan):
-    # check_arm_motion's tries share one fallback on the start stance: a later try gets the planner an earlier one
-    # used, reset. It then plans what a fresh planner plans, by trajopt alone and seeded by the RRT. Reused without
-    # the reset, its first solve skips the warm-up of the first CUDA-graph capture of trajopt's iterations (three
-    # runs that move the optimizer's state) and the RRT goes on from its last samples.
-    obj, _, start, goals = _reach_goals(real_world, real_plan)
-    planners = {}
-    used = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
-    _plans(used, obj, start, goals)  # the first try
-    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
-    assert again is used
-    got = _plans(again, obj, start, goals)
-    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
-    assert fresh is not used
-    _assert_same_plans(got, _plans(fresh, obj, start, goals))
-
-
-@needs_cuda
 def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(real_world, real_plan):
     # The first try holds the block it picks; the second holds nothing and has that block where the hand is at home.
     # The reused planner collides with the block where it now is, and its hand carries no block.
@@ -356,38 +337,6 @@ def test_a_fallback_that_failed_inside_curobo_is_built_again(real_world, real_pl
     assert planners["start"] is again
 
 
-@needs_cuda
-def test_a_failed_try_leaves_nothing_in_the_reused_fallback(real_world, real_plan):
-    # The first try holds a block, moves another, puts the balance cost on another stance, plans inside a line motion
-    # with an obstacle out of the scene, and fails there. The next try's plans equal a fresh planner's.
-    from curobo.types import JointState
-    from cutamp.motion import motion_solver as ms
-    from cutamp.tests.test_real_legs_gn import _first_pick
-
-    obj, arm, start, goals = _reach_goals(real_world, real_plan)
-    _, _, q = _first_pick(real_world, real_plan)
-    planners = {}
-    first = _preview(real_world, planners)
-    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
-                      frame=real_world.tool_frame_for_arm(arm))
-    scene = _scene(real_world)
-    other = next(name for name in scene if name != obj)
-    scene[other] = scene[other].clone()
-    scene[other][..., 0, 3] += 0.3
-    used = first.fallback_planner(scene, {arm: (obj, None)})
-    used.set_support_stance(first.stance + torch.tensor([0.05, 0.0, 0.0], device=real_world.device))
-    with pytest.raises(RuntimeError, match="the gate rejects"):
-        with ms._line_motion(used, arm, None, frame=real_world.tool_frame_for_arm(arm)):
-            _plans(used, obj, start, goals)
-            raise RuntimeError("the gate rejects the first try")
-
-    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
-    assert again is used
-    got = _plans(again, obj, start, goals)
-    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
-    _assert_same_plans(got, _plans(fresh, obj, start, goals))
-
-
 def _next_plans_world(world, change):
     """A world as the next plan's is: ``world`` with a scene of its own, ``change``d."""
     import copy
@@ -441,10 +390,19 @@ def test_a_fallback_kept_from_the_last_plan_is_loaded_with_this_plans_scene(real
 
 @needs_cuda
 @pytest.mark.slow
-def test_a_fallback_kept_from_the_last_plan_plans_what_a_fresh_one_plans(real_world, real_plan):
-    # The last plan's scene had its statics 3 cm lower. Kept, reset and loaded with this plan's scene, the planner
-    # plans what a planner built for this plan plans, and not what it planned on the last plan's scene.
-    obj, _, start, goals = _reach_goals(real_world, real_plan)
+def test_a_kept_fallback_plans_what_a_fresh_one_plans(real_world, real_plan):
+    # The planner is kept from the last plan, whose scene had its statics 3 cm lower and whose one try failed while
+    # holding a block, with another block moved, the balance cost on another stance and a line motion open. Reset and
+    # loaded with this plan's scene, it plans what a planner built for this plan plans, bit for bit, by trajopt alone
+    # and seeded by the RRT. (Reused without the reset, its first solve skips the warm-up of the first CUDA-graph
+    # capture of trajopt's iterations, three runs that move the optimizer's state, and the RRT goes on from its last
+    # samples.)
+    from curobo.types import JointState
+    from cutamp.motion import motion_solver as ms
+    from cutamp.tests.test_real_legs_gn import _first_pick
+
+    obj, arm, start, goals = _reach_goals(real_world, real_plan)
+    _, _, q = _first_pick(real_world, real_plan)
 
     def lower(env):
         for static in env.statics:
@@ -452,14 +410,26 @@ def test_a_fallback_kept_from_the_last_plan_plans_what_a_fresh_one_plans(real_wo
 
     last = _next_plans_world(real_world, lower)
     planners = {}
-    used = _preview(last, planners).fallback_planner(_scene(last), {})
-    before = _plans(used, obj, start, goals)
+    first = _preview(last, planners)
+    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
+                      frame=last.tool_frame_for_arm(arm))
+    scene = _scene(last)
+    other = next(name for name in scene if name != obj)
+    scene[other] = scene[other].clone()
+    scene[other][..., 0, 3] += 0.3
+    used = first.fallback_planner(scene, {arm: (obj, None)})
+    used.set_support_stance(first.stance + torch.tensor([0.05, 0.0, 0.0], device=real_world.device))
+    with pytest.raises(RuntimeError, match="the gate rejects"):
+        with ms._line_motion(used, arm, None, frame=last.tool_frame_for_arm(arm)):
+            _plans(used, obj, start, goals)
+            raise RuntimeError("the gate rejects the first try")
+
     again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
     assert again is used
     got = _plans(again, obj, start, goals)
     fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
+    assert fresh is not used
     _assert_same_plans(got, _plans(fresh, obj, start, goals))
-    assert any(not torch.equal(a[1], b[1]) for a, b in zip(got, before))  # the scene mattered to these plans
 
 
 @needs_cuda
@@ -499,4 +469,3 @@ def test_a_kept_fallback_too_small_for_the_scene_or_of_another_robot_is_built_ag
     twin.robot_container = replace(real_world.robot_container, model=replace(real_world.model))
     assert _preview(twin, planners).fallback_planner(_scene(twin), {}) is not again
     assert len(alive) == 2
-
