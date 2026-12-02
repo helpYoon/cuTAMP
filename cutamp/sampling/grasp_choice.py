@@ -51,21 +51,30 @@ class GraspCosts(NamedTuple):
     """``[K]`` bool: the hand reaches the grasp's target in that posture, within the planner's tolerances."""
 
 
-def cost_grasps(world, obj_pose, arm, grasps, q0, stance, tol) -> GraspCosts:
-    """The :class:`GraspCosts` of ``arm``'s ``grasps`` ``[K, 7]`` (G in the object frame) of an object at ``obj_pose``
-    ``[4, 4]``, from the posture ``q0`` ``[dof]`` on ``stance`` ``[2, 3]`` (the soles' x, y, yaw).
+def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
+    """The :class:`GraspCosts` of each of ``picks``, ``(obj_pose [4, 4], arm, grasps [K, 7])``: an object's pose, the
+    arm picking it and that arm's grasps of it (G in the object frame), from the posture ``q0`` ``[dof]`` on ``stance``
+    ``[2, 3]`` (the soles' x, y, yaw). All picks are solved in one call, because the IK takes the same time for any
+    number of rows (two calls, one per hand, cost about 1.4 s each on 2026-12-01). The IK takes equal blocks of rows,
+    one per arm, so a pick with fewer grasps has its block filled with copies of its last grasp, which are dropped.
 
     Each grasp's hand target is the object's pose times the grasp and the hand's tool frame in G, as
     :func:`~cutamp.utils.plan_structure.walk_targets` makes a pick's target. Its posture is the one the planner settles
     on (:func:`settled_posture`) on the full hand pose; the movables are not in that solve. A grasp is reached where
     the hand's position and rotation errors (:func:`curobo_pose_error`) are within ``tol.pos`` and ``tol.rot``
     (:class:`~cutamp.optimization.objective.judging.IKTol`, the constraint checker's own)."""
-    k = len(grasps)
-    targets = obj_pose @ (grasp_7dof_to_mat4x4(grasps) @ world.tool_from_ee[world.tool_frame_for_arm(arm)])
-    stances = stance.expand(k, 2, 3)
-    q = settled_posture(world, q0.expand(k, -1).contiguous(), targets, arm, stances)  # cuRobo's FK takes no stride 0
-    pos, rot = curobo_pose_error(hand_poses(world, q, arm), targets)
-    return GraspCosts(posture_cost(q, stances, world.model), (pos <= tol.pos) & (rot <= tol.rot))
+    k, arms, blocks = max(len(grasps) for _, _, grasps in picks), [arm for _, arm, _ in picks], []
+    for obj_pose, arm, grasps in picks:
+        block = obj_pose @ (grasp_7dof_to_mat4x4(grasps) @ world.tool_from_ee[world.tool_frame_for_arm(arm)])
+        blocks.append(torch.cat([block, block[-1:].expand(k - len(block), -1, -1)]))
+    targets = torch.cat(blocks)
+    stances = stance.expand(len(targets), 2, 3)
+    # cuRobo's FK takes no stride 0
+    q = settled_posture(world, q0.expand(len(targets), -1).contiguous(), targets, arms, stances)
+    pos, rot = curobo_pose_error(hand_poses(world, q, arms), targets)
+    cost, reached = posture_cost(q, stances, world.model), (pos <= tol.pos) & (rot <= tol.rot)
+    return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
+            for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]
 
 
 def deal(costs: GraspCosts, scores: torch.Tensor, cut: float, lifted: bool = False) -> tuple[torch.Tensor, dict]:
@@ -134,39 +143,44 @@ def cost_key(obj, arm, stance, tol, weights) -> tuple:
     return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot, tuple(weights)
 
 
-def standing_costs(world, obj, arm, grasps, tol) -> GraspCosts:
-    """:func:`cost_grasps` of ``arm``'s ``grasps`` of ``obj`` at its world pose, from ``world.q_init`` on the standing
-    stance (``world.stance_soles``). Solved once per world: kept in ``world._grasp_costs`` by :func:`cost_key`. The
-    object's name stands for its pose, which is fixed per world, and ``grasps`` are its usable grasps for that arm,
-    also fixed per world (``TAMPWorld.grasp_candidates``)."""
+def standing_costs(world, picks, tol) -> list[GraspCosts]:
+    """:func:`cost_grasps` of each of ``picks``, ``(obj, arm, grasps)``, with the object at its world pose, from
+    ``world.q_init`` on the standing stance (``world.stance_soles``). Solved once per world, the picks not solved yet
+    together in one call: kept in ``world._grasp_costs`` by :func:`cost_key`. The object's name stands for its pose,
+    which is fixed per world, and ``grasps`` are its usable grasps for that arm, also fixed per world
+    (``TAMPWorld.grasp_candidates``)."""
     stance = planar(world.stance_soles)
-    key = cost_key(obj, arm, stance, tol, world.model.posture_weights)
-    if key not in world._grasp_costs:
-        world._grasp_costs[key] = cost_grasps(world, world.get_object_pose(obj), arm, grasps, world.q_init, stance,
-                                              tol)
-    return world._grasp_costs[key]
+    keys = [cost_key(obj, arm, stance, tol, world.model.posture_weights) for obj, arm, _ in picks]
+    new = {key: (world.get_object_pose(obj), arm, grasps)
+           for key, (obj, arm, grasps) in zip(keys, picks) if key not in world._grasp_costs}
+    if new:
+        world._grasp_costs.update(zip(new, cost_grasps(world, list(new.values()), world.q_init, stance, tol)))
+    return [world._grasp_costs[key] for key in keys]
 
 
 def choose_grasps(groups, world, pools, tol, *, lift_cut=False) -> tuple[dict, dict]:
     """``(orders, records)`` for the standing picks of ``groups`` (:func:`standing_picks`), each pick's grasps
-    ``pools[grasp]`` (``pick_pools``) costed (:func:`standing_costs`) and dealt under the world's cut (:func:`deal`),
-    or, with ``lift_cut``, as the planner's try with the cut lifted deals them (:func:`deal`'s ``lifted``).
+    ``pools[grasp]`` (``pick_pools``) costed (:func:`standing_costs`, all picks in one solve) and dealt under the
+    world's cut (:func:`deal`), or, with ``lift_cut``, as the planner's try with the cut lifted deals them
+    (:func:`deal`'s ``lifted``).
 
     ``orders``: by grasp parameter, the pool indices its candidates take in turn, on the pool's device. ``records``: by
     ``"obj:arm"``, the grasps ``given``, over the score gate (``gate``) and left after the hand's checks
-    (``hand_checks``), from ``world.grasp_counts``; :func:`deal`'s record; and the ``seconds`` the costing and the deal
-    took in this call (with the costs made earlier in this world, only the deal's)."""
-    orders, records = {}, {}
-    for j in standing_picks(groups):
-        op = groups[j][1]
-        obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
-        cut = world.model.require_cut()  # before the costing: a missing or stale fit record is refused here
-        began = monotonic()
-        costs = standing_costs(world, obj, arm, pools[grasp].grasps, tol)
-        # The record's counts wait for the device, so the seconds hold the solve.
+    (``hand_checks``), from ``world.grasp_counts``; :func:`deal`'s record; and the ``seconds`` its deal took in this
+    call, the first record's with the one costing of all the picks (none with the costs made earlier in this world)."""
+    orders, records, picks = {}, {}, [groups[j][1] for j in standing_picks(groups)]
+    if not picks:
+        return orders, records
+    cut = world.model.require_cut()  # before the costing: a missing or stale fit record is refused here
+    began = monotonic()
+    each = [(op.arg("obj"), op.operator.metadata.arm, pools[op.arg("grasp")].grasps) for op in picks]
+    for op, (obj, arm, _), costs in zip(picks, each, standing_costs(world, each, tol)):
+        grasp = op.arg("grasp")
+        # The record's counts wait for the device, so the first record's seconds hold the solve.
         order, record = deal(costs, pools[grasp].scores, cut, lifted=lift_cut)
         given, gate, _, hand_checks = world.grasp_counts[(obj, arm)]
         orders[grasp] = order.to(pools[grasp].grasps.device)
         records[f"{obj}:{arm}"] = {"given": given, "gate": gate, "hand_checks": hand_checks, **record,
                                    "seconds": monotonic() - began}
+        began = monotonic()
     return orders, records

@@ -194,9 +194,9 @@ def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(
 
     solved = []
 
-    def stand_in(world, obj_pose, arm, grasps, q0, stance, tol):
+    def stand_in(world, picks, q0, stance, tol):
         solved.append(world.model.posture_weights)
-        return _costs([float(len(solved))], [True])
+        return [_costs([float(len(solved))], [True])]
 
     monkeypatch.setattr(grasp_choice, "cost_grasps", stand_in)
     soles = torch.eye(4).repeat(2, 1, 1)
@@ -204,12 +204,13 @@ def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(
     world = SimpleNamespace(_grasp_costs={}, stance_soles=soles, q_init=torch.zeros(3),
                             get_object_pose=lambda obj: torch.eye(4), model=SimpleNamespace(posture_weights=(1.0, 2.0)))
     grasps, tol = torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), _tol()
-    first = grasp_choice.standing_costs(world, "obj", "left", grasps, tol)
+    picks = [("obj", "left", grasps)]
+    first, = grasp_choice.standing_costs(world, picks, tol)
     other = copy.copy(world)
     other.model = SimpleNamespace(posture_weights=(1.0, 3.0))
-    again = grasp_choice.standing_costs(other, "obj", "left", grasps, tol)
+    again, = grasp_choice.standing_costs(other, picks, tol)
     assert solved == [(1.0, 2.0), (1.0, 3.0)] and first.cost.tolist() == [1.0] and again.cost.tolist() == [2.0]
-    assert grasp_choice.standing_costs(world, "obj", "left", grasps, tol) is first
+    assert grasp_choice.standing_costs(world, picks, tol)[0] is first
 
 
 _HELD = {"block:left": {"reached": 3, "dealt": 1}}
@@ -453,7 +454,7 @@ def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
     for op in picks:
         obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
         with torch.no_grad(), prediction_precision():
-            costs = standing_costs(world, obj, arm, sampled.pools[grasp].grasps, tol)  # sample_plan's: no new solve
+            costs, = standing_costs(world, [(obj, arm, sampled.pools[grasp].grasps)], tol)  # sample_plan's: no new solve
         dealt, record = sampled.values[grasp + "_idx"], sampled.grasp_choice[f"{obj}:{arm}"]
         print(f"{obj}:{arm} {record}: cost {[round(c, 2) for c in costs.cost.tolist()]}, "
               f"reached {costs.reached.int().tolist()}, dealt {dealt.tolist()}")
@@ -466,7 +467,8 @@ def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
 @needs_cuda
 @needs_graspgenx
 def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
-    # Two plans on one world: each standing pick's grasps are solved once, by the first, and the second deals the same.
+    # Two plans on one world: the standing picks' grasps are solved once, all in one call (a block of rows per pick,
+    # each as long as the longest), by the first plan, and the second deals the same.
     from cutamp.sampling import grasp_choice
 
     world = _fresh(t2_world)
@@ -479,7 +481,35 @@ def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
 
     monkeypatch.setattr(grasp_choice, "settled_posture", spy)
     first, second = (_sample(proposal, world, tol) for _ in range(2))
-    assert solved == [len(first.pools[op.arg("grasp")].grasps) for op in picks]
+    assert solved == [len(picks) * max(len(first.pools[op.arg("grasp")].grasps) for op in picks)]
     for op in picks:
         name = op.arg("grasp") + "_idx"
         assert torch.equal(first.values[name], second.values[name])
+
+
+@needs_cuda
+@needs_graspgenx
+def test_picks_costed_together_cost_what_each_costs_alone(t2_world):
+    # Both picks in one solve, the second with fewer grasps (its block is filled with copies, which are dropped): each
+    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured 2026-12-01: the
+    # left pick's 16 costs equal bit for bit, one of the right's 16 differs by 9.6e-6 of its value. The bound of 1e-4
+    # is a choice, ten times that.
+    from cutamp.sampling.grasp_choice import cost_grasps
+    from cutamp.stepping.landing_predictor import prediction_precision
+    from cutamp.stepping.stance import planar
+
+    world = _fresh(t2_world)
+    (proposal, picks), tol = _blocks_proposal(world), _tol()
+    pools = _sample(proposal, world, tol).pools
+    each = [(world.get_object_pose(op.arg("obj")), op.operator.metadata.arm, pools[op.arg("grasp")].grasps)
+            for op in picks]
+    each[1] = (*each[1][:2], each[1][2][:min(len(each[0][2]), len(each[1][2])) - 1])
+    stance = planar(world.stance_soles)
+    with torch.no_grad(), prediction_precision():
+        together = cost_grasps(world, each, world.q_init, stance, tol)
+        alone = [cost_grasps(world, [pick], world.q_init, stance, tol)[0] for pick in each]
+    assert [len(c.cost) for c in together] == [len(grasps) for _, _, grasps in each]
+    for (_, arm, _), a, b in zip(each, together, alone):
+        print(f"{arm}: largest cost difference {(a.cost - b.cost).abs().max().item():.3g} of {b.cost.max().item():.3g}")
+        assert torch.equal(a.reached, b.reached)
+        torch.testing.assert_close(a.cost, b.cost, rtol=1e-4, atol=0)
