@@ -30,7 +30,6 @@ from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
-from cutamp._curobo_internals import compiled
 from cutamp.stepping.stance import stance_heading
 
 
@@ -70,14 +69,22 @@ class ComOverAchievedStanceCost(BaseCost):
     CoM pushed inside the region they are held to. ``sides`` is the stance's part of that region
     (:func:`functional_region_sides` of ``initial_soles``, ``[2, 3]`` on the rollout's device), in buffers that can
     follow each validated landing; ``forward`` adds only the hip height's part. ``model`` gives the sole box and the hip
-    height of a frame's joints (``model.joint_names``' order)."""
+    height of a frame's joints (``model.joint_names``' order).
+
+    ``forward`` is what trajopt runs: a Warp kernel with a hand-written gradient
+    (``cutamp.motion.wp_balance.com_cost``). ``forward_reference`` is the same cost in plain PyTorch, which the kernel
+    is held to (test_wp_balance.py)."""
 
     def __init__(self, cfg, initial_soles, model):
+        from cutamp.motion.wp_balance import hip_constants
+
         super().__init__(cfg)
         self.model = model
         self.sides = functional_region_sides(initial_soles, model.sole_box)
-        for dtype in {self.sides[0].dtype, cfg.device_cfg.dtype}:  # made before the compiled forward reads it
-            _functional_table(self.sides[0].device, dtype)
+        self._hip = hip_constants(model)
+        # The kernels' outputs and gradients, per [batch, horizon]: the cost's, and the success test's constraint's
+        # own, so that a constraint read between a cost and its backward leaves that cost's gradient alone.
+        self._buffers, self._constraint_buffers = {}, {}
 
     def set_stance(self, soles):
         # An already captured cuRobo CUDA graph reads these same tensor addresses.
@@ -95,9 +102,22 @@ class ComOverAchievedStanceCost(BaseCost):
         bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, q))
         return (xy @ self.sides[0].T - bounds).amax(-1)
 
-    @compiled
-    def forward(self, state):
+    def forward_reference(self, state):
+        """``[B, H, 1]``: the cost in plain PyTorch."""
         return com_barrier(self.outside(state)).unsqueeze(-1) * self._weight
+
+    def _kernel(self, state, buffers):
+        """``(cost [B, H, 1], outside [B, H])`` by the Warp kernel, on ``buffers``: ``forward_reference`` with its
+        gradient, and ``outside`` without one."""
+        from cutamp.motion.wp_balance import com_cost
+
+        q = state.joint_state.position
+        if q.shape[-1] != len(self.model.joint_names):  # the hip height is read from q by the model's joint order
+            raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
+        return com_cost(state.cuda_robot_model_state.robot_com, q, self._weight, self.sides, self._hip, buffers)
+
+    def forward(self, state):
+        return self._kernel(state, self._buffers)[0]
 
 
 ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
@@ -116,7 +136,10 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     taken about the support frame (tool ``support_tool`` of trajopt's FK), and the ZMP is ``(-M_y, M_x) / F_z`` on that
     frame's sole plane. A frame whose ``F_z`` is not positive has no ZMP (the soles would lift) and is outside.
     ``joint_names`` is trajopt's joint order, which must be the model's: the wrench is read from the base joints'
-    columns (``model.base``) and the hip height by the model's order."""
+    columns (``model.base``) and the hip height by the model's order.
+
+    ``forward`` and ``violation`` are what trajopt runs, on Warp kernels (``cutamp.motion.wp_balance.zmp_cost``);
+    ``forward_reference`` and ``violation_reference`` are the same in plain PyTorch."""
 
     def __init__(self, cfg, initial_soles, model, support_tool: int, joint_names):
         if tuple(joint_names) != tuple(model.joint_names):
@@ -161,12 +184,24 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
 
-    @compiled
+    def _kernel(self, state, buffers):
+        from cutamp.motion.wp_balance import zmp_cost
+
+        q, pose = state.joint_state.position, state.cuda_robot_model_state.tool_poses
+        return zmp_cost(q, state.free_joint_torque, pose.position, pose.quaternion, self._weight, self.sides,
+                        self._hip, range(q.shape[-1])[self.model.base], self.support, buffers)
+
+    def violation_reference(self, state) -> torch.Tensor:
+        """``[B, H]``: :meth:`violation` in plain PyTorch."""
+        return torch.maximum(super().outside(state), self.outside(state)).clamp_min(0)
+
     def violation(self, state) -> torch.Tensor:
         """``[B, H]``: trajopt's success test's balance constraint (``_curobo_internals.add_success_constraint``):
         zero while both the CoM and the ZMP are inside the region, else the distance, in metres, of whichever lies
-        further outside."""
-        return torch.maximum(super().outside(state), self.outside(state)).clamp_min(0)
+        further outside; NaN on a frame whose mass centre or floor wrench is not a number, which fails the test. By
+        the two costs' kernels, so it carries no gradient (the success test takes none)."""
+        buffers = self._constraint_buffers
+        return torch.maximum(super()._kernel(state, buffers)[1], self._kernel(state, buffers)[1]).clamp_min(0)
 
 
 def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:
@@ -414,11 +449,7 @@ _FUNCTIONAL_TABLES: dict = {}
 def _functional_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     """``[11, 3]``: the limits forward, sideways and backward at 0, 10, ..., 100% hip height, made once per device and
     dtype (a tensor from Python numbers is a host-to-device copy). Shared; never mutate or evict it: a captured CUDA
-    graph keeps reading its address.
-
-    Kept in a plain dict, and made before a compiled function first reads it (``ComOverAchievedStanceCost``'s
-    constructor does): PyTorch's compiler does not see through ``functools.lru_cache``, so behind one it traced the
-    making of the tensor into the compiled function, a host-to-device copy that a CUDA graph capture refuses."""
+    graph keeps reading its address."""
     key = (device, dtype)
     if key not in _FUNCTIONAL_TABLES:
         _FUNCTIONAL_TABLES[key] = torch.tensor(

@@ -59,7 +59,11 @@ accepted on. cuRobo v0.9.0 compiles its kernels when they first run (NVRTC,
 with the headers from its `cu12` extra's NVIDIA wheels), so its install builds
 nothing; cuTAMP keeps the compiled kernels in
 `${XDG_CACHE_HOME:-~/.cache}/cutamp/nvrtc`, so a run compiles (3-4 s in all)
-only the kernels this checkout and toolchain have not compiled before.
+only the kernels this checkout and toolchain have not compiled before. The
+balance kernels cuTAMP adds to cuRobo's trajectory optimiser
+(`cutamp/motion/wp_balance.py`) are Warp kernels: Warp builds them on their
+first run (0.4 to 1.2 s) and loads them from its own cache (`~/.cache/warp`)
+after.
 
 ```bash
 # cuRobo v0.9.0 comes as curobo/ and GraspGenX as GraspGenX/; the variable skips GraspGenX's git-LFS files

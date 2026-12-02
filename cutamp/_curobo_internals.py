@@ -8,8 +8,9 @@ v0.9.0 source they were written against, so an upgrade fails loudly instead of r
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
 ``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
-``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), and ``SceneCollision``,
-``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision).
+``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), ``SceneCollision``,
+``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision), and ``init_warp`` and ``get_warp_device_stream``
+(motion/wp_balance, whose Warp kernels are launched the way cuRobo's own cost kernels are).
 
 Documented public-API constraints (no helper needed; noted here so the next
 upgrade audit catches them):
