@@ -1,6 +1,6 @@
-"""Differentiable T1 landing prediction in the deployed model's world and joint frames.
+"""Differentiable landing prediction in the deployed model's world and joint frames.
 
-Load a local bundle produced by experiments/export_t1_landing.py. TorchScript holds
+Load a robot's bundle (``model.step.bundle``) produced by experiments/export_landing.py. TorchScript holds
 one closed-loop tick. Native autodiff differentiates a rollout on its nominal
 issue clocks. All poses below are sole-center (x, y, yaw), in m, m, rad.
 """
@@ -16,16 +16,55 @@ from torch import Tensor
 
 from cutamp.stepping.stance import abs_pose
 
-#: The frozen step controller and world model the planner loads (models/t1_landing/README.md).
-LANDING_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt"
+#: What a format-2 bundle (the T1's landing-seed3.pt) does not record: the T1 controller's facts at its export, from
+#: bfm_wm's robot/t1.py SPEC, src/dr.py XiLayout and src/landing.py LandingCfg. The dynamics context's normalization
+#: (center, scale) and slices: floor friction 0.3 to 1.2, encoder offsets +-0.01 rad on 29 joints, the trunk's CoM
+#: offset +-0.05 m, five actuator delays of 2 to 8 physics steps; its evaluation values in raw units (friction 1.0, no
+#: offsets, the evaluation delay 5); the clock's range in control ticks; the standing start (trunk height m, pitch
+#: rad). Format 3 records these itself.
+FORMAT_2 = {
+    "context": {
+        "center": [0.75] + [0.0] * 29 + [0.0] * 3 + [5.0] * 5,
+        "scale": [0.45] + [0.01] * 29 + [0.05] * 3 + [3.0] * 5,
+        "slices": {"friction": [0, 1], "joint_offset": [1, 30], "com": [30, 33], "delay": [33, 38]},
+    },
+    "nominal_raw": [1.0] + [0.0] * 29 + [0.0] * 3 + [5.0] * 5,
+    "clock_range": [40, 62],
+    "standing": {"height": 0.688, "pitch": 0.0},
+}
 
 
-def nominal_landing_dynamics(like, batch_size, lag):
-    """Normalized seed-3 context for unit friction, nominal offsets and a shared actuator lag."""
-    dynamics = like.new_zeros(batch_size, 38)
-    dynamics[:, 0] = 0.25 / 0.45
-    dynamics[:, -5:] = (lag - 5) / 3
-    return dynamics
+def controller_facts(metadata):
+    """The controller's facts a bundle's ``metadata`` records (format 3), or :data:`FORMAT_2`'s for a format-2 bundle,
+    as the :class:`LandingPredictor` attributes that hold them: ``context_dim``; ``context_center`` and
+    ``context_scale`` (normalized = (raw - center) / scale); ``context_slices`` (name -> slice); ``nominal_raw``
+    (bfm_wm's evaluation context, raw units); ``clock_range`` (control ticks); ``standing`` (trunk height m, pitch
+    rad)."""
+    facts = metadata if metadata["format"] == 3 else FORMAT_2
+    context = facts["context"]
+    center, scale, raw = tuple(context["center"]), tuple(context["scale"]), tuple(facts["nominal_raw"])
+    if not len(center) == len(scale) == len(raw):
+        raise ValueError(f"A context of {len(center)} centers, {len(scale)} scales and {len(raw)} nominal values")
+    return {
+        "context_dim": len(center),
+        "context_center": center,
+        "context_scale": scale,
+        "context_slices": {name: slice(*span) for name, span in context["slices"].items()},
+        "nominal_raw": raw,
+        "clock_range": tuple(facts["clock_range"]),
+        "standing": (facts["standing"]["height"], facts["standing"]["pitch"]),
+    }
+
+
+def nominal_landing_dynamics(predictor, batch_size, lag):
+    """``[batch_size, context_dim]`` float32 on the predictor's device: its controller's evaluation context
+    (``nominal_raw``) with every actuator delay set to ``lag`` physics steps, normalized as its world model reads it.
+    Computed in float64 and rounded once."""
+    raw = torch.tensor(predictor.nominal_raw, dtype=torch.float64)
+    raw[predictor.context_slices["delay"]] = lag
+    center = torch.tensor(predictor.context_center, dtype=torch.float64)
+    scale = torch.tensor(predictor.context_scale, dtype=torch.float64)
+    return ((raw - center) / scale).to(torch.float32).to(predictor.device).repeat(batch_size, 1)
 
 
 @contextmanager
@@ -50,6 +89,13 @@ def prediction_precision():
             yield
     finally:
         torch.backends.cuda.matmul.allow_tf32 = previous
+
+
+def _check_context(predictor, dynamics):
+    """Refuse dynamics that are not ``[batch, predictor.context_dim]``, naming both sizes."""
+    if dynamics.ndim != 2 or dynamics.shape[1] != predictor.context_dim:
+        raise ValueError(f"The controller's dynamics context has {predictor.context_dim} numbers, not "
+                         f"{dynamics.shape[-1] if dynamics.ndim else 0} (dynamics of shape {list(dynamics.shape)})")
 
 
 def _wrap(angle):
@@ -127,7 +173,7 @@ def _hold_trace(predictor, state, dynamics, counts, ticks):
         x.dtype == torch.float32 and x.device == predictor.device and not x.requires_grad
         and torch.autograd.forward_ad.unpack_dual(x).tangent is None for x in (*state, dynamics)
     ):
-        capacity = max(ticks, 62 + predictor.hold_ticks)
+        capacity = max(ticks, predictor.clock_range[1] + predictor.hold_ticks)
         shapes = tuple(x.shape for x in (*state, dynamics))
         key = (torch.cuda.current_stream(dynamics.device).cuda_stream, torch.is_inference_mode_enabled(),
                torch._C._get_graph_executor_optimize(), shapes, capacity)  # a fused tick rounds differently
@@ -244,37 +290,51 @@ class LandingPrediction:
 
 
 class LandingPredictor:
+    """A robot's frozen step model (formats 2 and 3). The controller's facts are read from the bundle
+    (:func:`controller_facts`): ``context_dim``, ``context_center``, ``context_scale``, ``context_slices``,
+    ``nominal_raw``, ``clock_range``, ``standing``."""
+
     def __init__(self, bundle: Path, device="cuda", *, use_cuda_graph=False):
         device = torch.device(device)
         if device.type != "cuda" or (device.index if device.index is not None else torch.cuda.current_device()) != 0:
-            raise ValueError("The seed-3 bundle requires logical CUDA device 0 (its FK uses traced device constants)")
+            raise ValueError("A landing bundle requires logical CUDA device 0 (its FK uses traced device constants)")
         metadata = {"landing.json": ""}
         self.model = torch.jit.load(str(bundle), map_location=device, _extra_files=metadata).eval()
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)
         self.metadata = json.loads(metadata["landing.json"])
-        if self.metadata["format"] != 2:
-            raise ValueError(f"Incompatible T1 landing bundle: {bundle}")
+        if self.metadata["format"] not in (2, 3):
+            raise ValueError(f"Incompatible landing bundle (format {self.metadata['format']}): {bundle}")
+        self.__dict__.update(controller_facts(self.metadata))
         self.device = self.model.home_joints.device
         self.hold_ticks = 75
         self.profile = LandingProfile()
         self._hold_graphs = {} if use_cuda_graph else None
 
+    def standing_pose(self, batch):
+        """``batch`` robots' physical state (p, R, v, w, joints, rates) at the controller's standing start, before its
+        hold: the home joints at rest, the trunk at the start's height, pitched by its pitch (R = Ry(pitch))."""
+        height, pitch = self.standing
+        q = self.model.home_joints.expand(batch, -1)
+        p = q.new_zeros(batch, 3)
+        p[:, 2] = height
+        R = torch.eye(3, device=q.device)
+        if pitch:
+            c, s = math.cos(pitch), math.sin(pitch)
+            R = q.new_tensor([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+        v = torch.zeros_like(p)
+        return p, R.expand(batch, -1, -1).contiguous(), v, v, q, torch.zeros_like(q)
+
     @torch.no_grad()
     @prediction_precision()
     def standing_start(self, dynamics: Tensor) -> LandingState:
-        """Explicit synthetic home fixture. Scene or post-retract starts must supply their own state."""
-        if dynamics.ndim != 2 or dynamics.shape[1] != 38:
-            raise ValueError("Expected [batch,38] normalized dynamics")
+        """Explicit synthetic home fixture: :meth:`standing_pose` held for 50 ticks. Scene or post-retract starts must
+        supply their own state."""
+        _check_context(self, dynamics)
         dynamics = dynamics.to(device=self.device, dtype=torch.float32)
         batch = len(dynamics)
-        q = self.model.home_joints.expand(batch, -1)
-        p = q.new_zeros(batch, 3)
-        p[:, 2] = 0.688
-        R = torch.eye(3, device=q.device).expand(batch, -1, -1).contiguous()
-        v = torch.zeros_like(p)
-        counts = torch.full((batch,), 50, dtype=torch.long, device=q.device)
-        tensors, _, _ = _hold_trace(self, self.hold_start((p, R, v, v, q, torch.zeros_like(q))), dynamics, counts, 50)
+        counts = torch.full((batch,), 50, dtype=torch.long, device=self.device)
+        tensors, _, _ = _hold_trace(self, self.hold_start(self.standing_pose(batch)), dynamics, counts, 50)
         return LandingState(tensors, dynamics, "synthetic_home_50_hold")
 
     def observation(self, R, w, joints, rates, previous):
@@ -301,7 +361,7 @@ class LandingPredictor:
         issue = torch.cat((torch.ones_like(command[:, :1]), torch.full_like(command[:, :1], side), command), dim=-1)
         state = self.model(physical, issue, initial.dynamics)
         clock = state[-1][:, 2].detach().to(torch.long) + 1
-        if not ((clock >= 40) & (clock <= 62)).all():
+        if not ((clock >= self.clock_range[0]) & (clock <= self.clock_range[1])).all():
             raise ValueError("The deployed clock did not accept the command")
         end = clock + hold_ticks
         times = torch.arange(1, int(end.max()) + 1, device=end.device)
@@ -357,8 +417,9 @@ class LandingPredictor:
             raise ValueError("Expected nonempty [batch,steps,3] foot commands")
         if commands.dtype != torch.float32 or commands.device != self.device or not torch.isfinite(commands).all():
             raise ValueError("Expected finite float32 commands on the model device")
-        if initial.dynamics.shape != (len(commands), 38) or len(initial.tensors) != 9:
-            raise ValueError("Expected the complete T1 state, history, clock and dynamics")
+        _check_context(self, initial.dynamics)
+        if len(initial.dynamics) != len(commands) or len(initial.tensors) != 9:
+            raise ValueError("Expected the complete state, history, clock and dynamics of every command row")
         state = initial
         intended = achieved = self.model.feet(initial.tensors[:6])[0]
         accurate = torch.ones(len(commands), dtype=torch.bool, device=commands.device)

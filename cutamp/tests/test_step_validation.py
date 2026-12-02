@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from cutamp.robots.t1 import REAL_LEGS
-from cutamp.stepping.landing_predictor import LANDING_BUNDLE
 from cutamp.stepping.step_validation import StepStateAdapter
 from cutamp.tests.conftest import needs_cuda
 
@@ -45,7 +44,7 @@ def test_source_sole_frames_and_observed_handoffs():
     from cutamp.robots.t1 import get_t1_kinematics
     from cutamp.stepping.landing_predictor import LandingPredictor
 
-    pred = LandingPredictor(LANDING_BUNDLE)
+    pred = LandingPredictor(REAL_LEGS.step.bundle)
     adapter = StepStateAdapter(pred)
     q = torch.tensor(REAL_LEGS.home, device="cuda").repeat(3, 1)
     q[1:, :6] += q.new_tensor([0.07, 0.04, -0.02, 0.11, 0.09, 0.19])
@@ -94,7 +93,7 @@ def rollout_scene():
     from cutamp.robots import load_t1_container
     from cutamp.stepping.landing_predictor import LandingPredictor
 
-    predictor = LandingPredictor(LANDING_BUNDLE)
+    predictor = LandingPredictor(REAL_LEGS.step.bundle)
     dc = DeviceCfg()
     q = dc.to_device(REAL_LEGS.home)
     world = TAMPWorld(

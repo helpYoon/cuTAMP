@@ -25,28 +25,34 @@ def test_predictor_cache_is_scoped_to_deployment_stream_and_worker(tmp_path, mon
 
     bundle = tmp_path / "landing.pt"
     bundle.write_bytes(b"deployment")
-    monkeypatch.setattr(landing_predictor, "LANDING_BUNDLE", bundle)
+    robot = SimpleNamespace(step=SimpleNamespace(bundle=bundle))
     config = TAMPConfiguration()
     stream = SimpleNamespace(device=torch.device("cuda:0"), cuda_stream=0)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
     monkeypatch.setattr(landing_predictor, "LandingPredictor", lambda path, **kw: SimpleNamespace(
-        device=stream.device, metadata={"deployment_sha256": "deployment"}, **kw
+        device=stream.device, metadata={"deployment_sha256": "deployment"}, path=path, **kw
     ))
 
-    model = alg._load_predictor(config)
-    assert alg._load_predictor(config) is model and model.use_cuda_graph
+    model = alg._load_predictor(config, robot)
+    assert alg._load_predictor(config, robot) is model and model.use_cuda_graph
+    # Another robot's bundle in the same worker, with the same bytes: its own predictor, never the first robot's
+    other_robot = SimpleNamespace(step=SimpleNamespace(bundle=tmp_path / "other-landing.pt"))
+    other_robot.step.bundle.write_bytes(b"deployment")
+    assert alg._load_predictor(config, other_robot).path == other_robot.step.bundle
+    assert alg._load_predictor(config, robot).path == bundle
+    model = alg._load_predictor(config, robot)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        assert worker.submit(alg._load_predictor, config).result() is not model
+        assert worker.submit(alg._load_predictor, config, robot).result() is not model
     stream.cuda_stream = 1
-    other = alg._load_predictor(config)
+    other = alg._load_predictor(config, robot)
     assert other is not model
     bundle.write_bytes(b"changed deployment")
-    assert alg._load_predictor(config) is not other
+    assert alg._load_predictor(config, robot) is not other
     eager = replace(config, cuda_graphs=False)
-    assert alg._load_predictor(eager) is not alg._load_predictor(eager)
+    assert alg._load_predictor(eager, robot) is not alg._load_predictor(eager, robot)
     bundle.unlink()
     with pytest.raises(FileNotFoundError):
-        alg._load_predictor(config)
+        alg._load_predictor(config, robot)
 
 
 def test_endpoint_prefix_belongs_to_one_row():
@@ -57,10 +63,15 @@ def test_endpoint_prefix_belongs_to_one_row():
 
 @pytest.fixture
 def harness(monkeypatch, tmp_path):
-    from cutamp.stepping import landing_predictor
+    from dataclasses import replace
+
     from cutamp.task_planning.landing_options import LandingOptions
     from cutamp.tests.test_landing_options import atlas
 
+    # The T1 with no step model file: a test that refines a plan stands in for the loader. Other robots are their own.
+    model = replace(REAL_LEGS, step=replace(REAL_LEGS.step, bundle=tmp_path / "no-checkpoint"))
+    load_model = alg.load_model
+    monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t1" else load_model(name))
     goal = frozenset([t1_domain.On.ground("block", "table")])
     world = SimpleNamespace(
         initial_state=t1_domain.get_initial_state(["block"], ["table"]),
@@ -73,7 +84,7 @@ def harness(monkeypatch, tmp_path):
         movables=[],
         statics=[],
         get_object_pose=lambda obj: torch.eye(4),
-        model=REAL_LEGS,
+        model=model,
     )
     world.stance_soles[:, 1, 3] = torch.tensor([0.1, -0.1])
     seen = []
@@ -102,7 +113,6 @@ def harness(monkeypatch, tmp_path):
         return Search(reach), {}
 
     monkeypatch.setattr(landing_options, "load_landing_options", options)
-    monkeypatch.setattr(landing_predictor, "LANDING_BUNDLE", tmp_path / "no-checkpoint")
     # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
     monkeypatch.setattr(alg, "all_t1_operators", [op for op in t1_domain.all_t1_operators if op.metadata.arm == "left"])
     cfg = {
@@ -128,7 +138,7 @@ def _no_refinement(monkeypatch):
     def unresolved(*args, **kwargs):
         return PlanResult([], None, "unresolved")
 
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", unresolved)
 
 
@@ -160,7 +170,7 @@ def test_search_deadline_passed_in_the_model_load_stops_the_plan(harness, monkey
     clock = [alg.monotonic()]
     monkeypatch.setattr(alg, "monotonic", lambda: clock[0])
 
-    def expensive_model_load(config):
+    def expensive_model_load(config, model):
         clock[0] += 10.
         return object()
 
@@ -186,7 +196,7 @@ def test_full_motion_returns_on_success_with_time_remaining(harness, monkeypatch
         clock[0] += 5.2
         return PlanResult([row], None, "model_feasible")
 
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
     monkeypatch.setattr(alg, "play_curobo_motion", lambda *a: None)
     motion, _, metrics = run(curobo_plan=True, max_loop_dur=explicit)
@@ -283,7 +293,7 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
 
     run, seen, world = harness
     empty = PlanResult([], None, "initialization_failed")
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **k: empty)
     _, n, metrics = run()
     attempts = metrics["step_attempts"]
@@ -517,7 +527,7 @@ def test_zero_step_schedule_comes_first(harness, monkeypatch):
             "model_feasible",
         )
 
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
     first_schedules(monkeypatch, 1)
     _, n, m = run()

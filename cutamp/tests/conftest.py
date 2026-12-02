@@ -211,9 +211,10 @@ def real_world(_real_world_slot):
 
 @functools.cache
 def landing_predictor():
-    """The trained landing predictor the planner loads (``LANDING_BUNDLE``), loaded once per process."""
-    from cutamp.stepping.landing_predictor import LANDING_BUNDLE, LandingPredictor
-    return LandingPredictor(LANDING_BUNDLE)
+    """The T1's trained landing predictor, the one the planner loads (``REAL_LEGS.step.bundle``), loaded once per
+    process."""
+    from cutamp.stepping.landing_predictor import LandingPredictor
+    return LandingPredictor(REAL_LEGS.step.bundle)
 
 
 def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, seed: int = 0, **config):

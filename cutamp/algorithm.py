@@ -194,11 +194,12 @@ def free_cublas_workspaces() -> bool:
 _PREDICTOR_CACHE = local()  # A captured graph's mutable replay buffers belong to its worker.
 
 
-def _load_predictor(config):
-    from cutamp.stepping.landing_predictor import LANDING_BUNDLE
+def _load_predictor(config, model):
+    """The landing predictor of ``model``'s step model (``model.step.bundle``). With CUDA graphs a worker keeps one,
+    keyed by the bundle's path and version and the stream: another robot's bundle replaces it, never shares it."""
     from cutamp.stepping.landing_predictor import LandingPredictor
 
-    path = LANDING_BUNDLE
+    path = model.step.bundle
     version = file_version(path)
     if version[1] is None or not path.is_file():
         raise FileNotFoundError(f"Landing bundle is unavailable at {path}")
@@ -243,9 +244,9 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         from cutamp.stepping.landing_predictor import nominal_landing_dynamics
         from cutamp.stepping.step_validation import StepStateAdapter
 
-        predictor = _load_predictor(config)
+        predictor = _load_predictor(config, model)
         lag = config.step_lag if config.step_lag is not None else model.step.lag
-        context = nominal_landing_dynamics(predictor.model.home_joints, 1, lag)
+        context = nominal_landing_dynamics(predictor, 1, lag)
         state = predictor.standing_start(context)
         q, _ = StepStateAdapter(predictor).planner(state.tensors[:6])
         q_init = q[0].tolist()
@@ -379,7 +380,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         # model. A robot that cannot step has none: its predictor stays None.
         if model.can_step and predictor is None and unavailable is None:
             try:
-                predictor = _load_predictor(config)
+                predictor = _load_predictor(config, model)
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
                 unavailable = str(e)
         if unavailable is not None:

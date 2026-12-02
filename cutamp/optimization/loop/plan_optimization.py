@@ -248,7 +248,7 @@ class PlanOptimization:
         d, observed = None, None
         if world.model.can_step:
             lag = self.config.step_lag if self.config.step_lag is not None else world.model.step.lag
-            d = nominal_landing_dynamics(like, n, lag)
+            d = nominal_landing_dynamics(self.predictor, n, lag)
             if self._inputs.initial_state is not None:
                 full = self._inputs.initial_state
                 ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)

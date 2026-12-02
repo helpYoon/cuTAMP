@@ -6,9 +6,18 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.stepping.landing_predictor import LANDING_BUNDLE
-from cutamp.stepping.landing_predictor import LandingPredictor, prediction_precision
+from cutamp.robots.t1 import REAL_LEGS
+from cutamp.stepping.landing_predictor import (
+    LandingPredictor,
+    LandingState,
+    landing_errors,
+    nominal_landing_dynamics,
+    prediction_precision,
+)
 from cutamp.tests.conftest import needs_cuda
+
+LANDING_BUNDLE = REAL_LEGS.step.bundle  # the T1's
+T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt"
 
 
 def assert_same_prediction(a, b):
@@ -28,6 +37,65 @@ def assert_same_prediction(a, b):
 def predictor():
     bundle = Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE))
     return LandingPredictor(bundle)
+
+
+@pytest.fixture(scope="module")
+def t2():
+    return LandingPredictor(T2_BUNDLE)
+
+
+# The T2 planner's actuator delay in physics steps: 10 ms, the delay bfm_wm's robot/t2_measured.py cites as measured on
+# a real T2 (the file's nominal_raw keeps bfm_wm's evaluation delay, 4)
+T2_LAG = 2
+
+
+@needs_cuda
+def test_the_t2_file_loads_with_its_own_facts(t2):
+    assert t2.metadata["format"] == 3
+    assert t2.context_dim == 134 and t2.clock_range == (40, 70)
+    assert len(t2.metadata["joint_names"]) == 31 == t2.model.home_joints.numel()
+
+
+@needs_cuda
+@torch.no_grad()
+def test_the_t2_stands_still_from_its_standing_start(t2):
+    """The 50 hold ticks of the standing start leave both soles where the standing pose put them (bfm_wm's start:
+    trunk at 0.984 m, pitched back 0.05 rad), within the planner's own landing pass line (2 cm, 1 deg)."""
+    before = t2.model.feet(t2.standing_pose(1))[0]
+    after = t2.model.feet(t2.standing_start(nominal_landing_dynamics(t2, 1, T2_LAG)).tensors[:6])[0]
+    xy, yaw, still = landing_errors(after, before)
+    assert still.item(), (xy.tolist(), yaw.tolist())
+
+
+@needs_cuda
+@torch.no_grad()
+@pytest.mark.parametrize(("side", "command"), [("L", (0.20, 0.20, 0.0)), ("R", (0.20, -0.20, 0.0))])
+def test_a_t2_step_passes_the_planners_landing_checks(t2, side, command):
+    """What the planner asks of a step (validate_step_geometry): the clock accepts it, its phases pass under the
+    predictor's own LandingProfile, and the landed soles are on the floor and flat. The planner judges no distance
+    from the command (tracking_ok gates only the preparatory HOLD), so the error is in the message only."""
+    context = nominal_landing_dynamics(t2, 1, T2_LAG)
+    step = t2.rollout(t2.standing_start(context), side, context.new_tensor([[command]])).steps[0]
+    p = step.phases
+    report = {"clock": step.clock.tolist(), "xy_error": step.xy_error.tolist(), "yaw_error": step.yaw_error.tolist(),
+              "deadline_height": p.deadline_height.tolist(), "support_xy": p.support_xy.tolist(),
+              "support_yaw": p.support_yaw.tolist(), "hold_xy": p.hold_xy.tolist(), "hold_yaw": p.hold_yaw.tolist(),
+              "landed_height": step.sole_height[:, -1].tolist(), "landed_tilt": step.sole_tilt[:, -1].tolist()}
+    lo, hi = t2.clock_range
+    assert lo <= step.clock.item() <= hi, report
+    assert (p.deadline_ok & p.support_ok & p.hold_ok).item(), report
+    assert (step.sole_height[:, -1].abs() <= 0.005).all() and (step.sole_tilt[:, -1] <= 0.05).all(), report
+
+
+@needs_cuda
+def test_a_context_of_the_wrong_size_is_refused(t2):
+    t1_sized = torch.zeros(1, 38, device=t2.device)
+    with pytest.raises(ValueError, match=r"134.*38"):
+        t2.standing_start(t1_sized)
+    start = t2.standing_start(nominal_landing_dynamics(t2, 1, T2_LAG))
+    with pytest.raises(ValueError, match=r"134.*38"):
+        t2.rollout(LandingState(start.tensors, t1_sized, start.history_source), "L",
+                   t1_sized.new_tensor([[[0.20, 0.20, 0.0]]]))
 
 
 @needs_cuda

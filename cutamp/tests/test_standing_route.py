@@ -152,7 +152,7 @@ def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, 
     proposal = SimpleNamespace(skeleton=skeleton, orders=("none",) * 3, step_count=0, cost=(0, 0), arm_approach_m=0.0,
                                reach=(True,) * 3, pairs=(1,) * 3)
     monkeypatch.setattr(alg, "grasp_sets", grasp_sets)
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([], None, "unresolved"))
     # Proposed twice: the second time every pick has its grasps, so nothing new is made.
     monkeypatch.setattr(plan_search, "plan_search", lambda *a, **kw: iter([proposal, proposal]))

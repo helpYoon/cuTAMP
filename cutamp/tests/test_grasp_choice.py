@@ -252,7 +252,7 @@ def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness,
             return PlanResult([], None, "unresolved", diagnostics=_NOT_HELD[(len(calls) - 1) % len(_NOT_HELD)])
         return PlanResult([], None, "unresolved", diagnostics={"adam": {"grasp_choice": _HELD}})
 
-    monkeypatch.setattr(alg, "_load_predictor", lambda config: object())
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
     first_schedules(monkeypatch, 3)
     _, n, metrics = run(max_loop_dur=50.0)

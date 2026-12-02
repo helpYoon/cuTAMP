@@ -1,5 +1,6 @@
 import math
 
+import pytest
 import torch
 
 from cutamp.stepping.landing_predictor import LandingProfile, landing_errors, phase_checks
@@ -46,6 +47,7 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
         device = torch.device("cpu")
         model = SimpleNamespace(feet=lambda x: (x[0],))
         hold_ticks = 75
+        context_dim = 38
 
         def _step(self, state, side, command, hold_ticks):
             assert hold_ticks == (0 if side == 0 else self.hold_ticks)
@@ -81,6 +83,21 @@ def test_a_step_is_done_when_the_foot_is_down_at_its_last_tick():
     checks = phase_checks(trace, heights, reference, 0, clock, valid, LandingProfile())
     assert checks.deadline_ok.tolist() == [True, False]
     assert checks.hold_ok[0]
+
+
+@pytest.mark.parametrize("lag", [2, 5])
+def test_the_t1s_nominal_dynamics_are_todays(lag):
+    """The T1's file (format 2) records no context: the loader's table for it gives the context the planner built
+    before the controller's facts were read from the file, bit for bit."""
+    from types import SimpleNamespace
+
+    from cutamp.stepping.landing_predictor import controller_facts, nominal_landing_dynamics
+
+    t1 = SimpleNamespace(device=torch.device("cpu"), **controller_facts({"format": 2}))
+    today = torch.zeros(4, 38)
+    today[:, 0] = 0.25 / 0.45
+    today[:, -5:] = (lag - 5) / 3
+    assert torch.equal(nominal_landing_dynamics(t1, 4, lag), today)
 
 
 def test_a_values_only_call_keeps_the_fuser_and_a_differentiable_one_does_not():
