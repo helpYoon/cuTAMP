@@ -161,7 +161,7 @@ def run_cutamp(
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
         try:
-            free_cublas_workspaces()  # the run's planners are released
+            free_cublas_workspaces()  # frees nothing once a fallback planner is kept (step_preview.run_planners)
         except Exception:
             if not raised:
                 raise
@@ -176,8 +176,11 @@ def free_cublas_workspaces() -> bool:
     torch keeps an 8.125 MiB workspace for each CUDA stream a matrix multiply has run on, until the process ends, and
     cuRobo records each CUDA graph on a new stream from torch's pool (``GraphExecutor._initialize_cuda_graph``), so
     each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last (2026-12-01). A captured graph bakes in the
-    workspace of the stream it was captured on, so any live one keeps them all. The heap is unfrozen and collected
-    first: ``setup_cutamp`` freezes it, and the scan does not see frozen objects; the next setup freezes it again."""
+    workspace of the stream it was captured on, so any live one keeps them all: the cuRobo fallback planner a worker
+    keeps between plans (``cutamp.motion.step_preview.run_planners``) does, and the workspaces then stop at one for
+    each of torch's 32 pooled streams and each of the two threads that multiply on them, 520 MiB. The heap is
+    unfrozen and collected first: ``setup_cutamp`` freezes it, and the scan does not see frozen objects; the next
+    setup freezes it again."""
     gc.unfreeze()
     gc.collect()
     # type(), not isinstance: isinstance reads __class__, which warns on torch.distributed.reduce_op.

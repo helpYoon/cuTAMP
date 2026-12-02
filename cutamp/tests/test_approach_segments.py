@@ -386,3 +386,117 @@ def test_a_failed_try_leaves_nothing_in_the_reused_fallback(real_world, real_pla
     got = _plans(again, obj, start, goals)
     fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
     _assert_same_plans(got, _plans(fresh, obj, start, goals))
+
+
+def _next_plans_world(world, change):
+    """A world as the next plan's is: ``world`` with a scene of its own, ``change``d."""
+    import copy
+
+    other = copy.copy(world)
+    other.env = copy.deepcopy(world.env)
+    change(other.env)
+    return other
+
+
+def test_a_worker_keeps_its_fallback_cache_between_plans(monkeypatch):
+    # check_arm_motion's cache is the worker thread's own, the same for every plan it checks, and each plan starts
+    # with the scene marked not loaded, so its first try loads its own; another thread has its own cache.
+    from threading import Thread, local
+
+    from cutamp.motion import step_preview
+
+    monkeypatch.setattr(step_preview, "_PLANNERS", local())
+    cache = step_preview.run_planners()
+    cache.update(start="planner", env="the last plan's scene")
+    assert step_preview.run_planners() is cache and cache == {"start": "planner"}
+    others = []
+    thread = Thread(target=lambda: others.append(step_preview.run_planners()))
+    thread.start()
+    thread.join()
+    assert others[0] is not cache and others[0] == {}
+
+
+@needs_cuda
+def test_a_fallback_kept_from_the_last_plan_is_loaded_with_this_plans_scene(real_world, real_plan):
+    # The next plan's scene has a static where the last one's left the hand free at home: the kept planner is the
+    # same one, and it collides there (cuRobo's own update_world loaded the scene into it).
+    from cutamp.optimization.objective.balance import hand_poses
+
+    _, arm, start, _ = _reach_goals(real_world, real_plan)
+    home = start.position
+    planners = {}
+    used = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    feasible = used.graph_planner.resources.check_samples_feasibility
+    assert bool(feasible(home))
+
+    def block_the_hand(env):
+        env.statics[0].pose[:3] = hand_poses(real_world, home, arm)[0, :3, 3].tolist()
+
+    other = _next_plans_world(real_world, block_the_hand)
+    again = _preview(other, planners).fallback_planner(_scene(other), {})
+    assert again is used and not bool(feasible(home))
+    back = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    assert back is used and bool(feasible(home))
+
+
+@needs_cuda
+@pytest.mark.slow
+def test_a_fallback_kept_from_the_last_plan_plans_what_a_fresh_one_plans(real_world, real_plan):
+    # The last plan's scene had its statics 3 cm lower. Kept, reset and loaded with this plan's scene, the planner
+    # plans what a planner built for this plan plans, and not what it planned on the last plan's scene.
+    obj, _, start, goals = _reach_goals(real_world, real_plan)
+
+    def lower(env):
+        for static in env.statics:
+            static.pose[2] -= 0.03
+
+    last = _next_plans_world(real_world, lower)
+    planners = {}
+    used = _preview(last, planners).fallback_planner(_scene(last), {})
+    before = _plans(used, obj, start, goals)
+    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+    assert again is used
+    got = _plans(again, obj, start, goals)
+    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
+    _assert_same_plans(got, _plans(fresh, obj, start, goals))
+    assert any(not torch.equal(a[1], b[1]) for a, b in zip(got, before))  # the scene mattered to these plans
+
+
+@needs_cuda
+def test_a_kept_fallback_too_small_for_the_scene_or_of_another_robot_is_built_again(real_world, monkeypatch):
+    # cuRobo sizes a planner's obstacle storage for the scene it is built with (as many of each kind), so a scene
+    # with one more cuboid does not fit the kept planner: a new one is built, after the old one is collected. So is
+    # one for another robot model.
+    import copy
+    import weakref
+    from dataclasses import replace
+
+    from cutamp.motion import motion_solver as ms
+
+    planners = {}
+    used = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
+
+    def one_more(env):
+        extra = copy.deepcopy(env.statics[0])
+        extra.name = "one_more"
+        extra.pose[0] += 5.0
+        env.statics.append(extra)
+
+    bigger = _next_plans_world(real_world, one_more)
+    dropped, build, alive = weakref.ref(used), ms.build_motion_planner, []
+    del used
+
+    def building(*args, **kwargs):
+        alive.append(dropped() is not None)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(ms, "build_motion_planner", building)
+    again = _preview(bigger, planners).fallback_planner(_scene(bigger), {})
+    assert alive == [False] and planners["start"] is again
+    # The bigger planner holds the smaller scene too.
+    assert _preview(real_world, planners).fallback_planner(_scene(real_world), {}) is again
+    twin = copy.copy(real_world)
+    twin.robot_container = replace(real_world.robot_container, model=replace(real_world.model))
+    assert _preview(twin, planners).fallback_planner(_scene(twin), {}) is not again
+    assert len(alive) == 2
+

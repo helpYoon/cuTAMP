@@ -3,6 +3,7 @@
 import gc
 from copy import copy, deepcopy
 from dataclasses import fields, is_dataclass, replace
+from threading import local
 from time import monotonic
 
 import torch
@@ -29,6 +30,47 @@ from cutamp.stepping.step_validation import (
 )
 from cutamp.stepping.stance import planar, stance_joint_limits
 from cutamp.utils.common import get_world_cfg
+
+
+_PLANNERS = local()  # each worker thread's fallback cache (run_planners)
+
+#: The obstacle kinds of a cuRobo scene, each with its own storage in a planner (``SceneData.from_scene_cfg``).
+_OBSTACLE_KINDS = ("cuboid", "capsule", "cylinder", "mesh", "voxel")
+
+
+def run_planners() -> dict:
+    """The fallback cache a plan's tries share (``PredictedSteppedMotion.fallback_planner``), which this worker thread
+    keeps between plans (a captured graph's replay buffers belong to its worker): the next plan resets the planner
+    the last one built and loads its own scene into it. Building one for every plan cost about 3.7 s a plan on the T2
+    (1.3 s to build it, 2.4 s to capture its graphs again; blocks at 0.75 m, 2026-12-01).
+
+    Each call marks the scene as not loaded, so the plan's first try loads it: the scene object may be the last
+    plan's, changed since.
+
+    GPU memory: while a planner is kept its captured graphs are alive, so a run's end no longer frees torch's cuBLAS
+    workspaces (``cutamp.algorithm.free_cublas_workspaces``). They stop growing on their own: each graph capture
+    takes a stream from torch's pool of 32, and a thread that multiplies matrices on a stream gets one 8.125 MiB
+    workspace for it. Two threads do, the caller's and autograd's (the backward), so at most 2 x 32 x 8.125 = 520 MiB
+    in a process. Measured 2026-12-01: 520.00 MiB with every pair made, after which each T2 plan of blocks at 0.75 m
+    kept 0.25 MiB, as each did before a planner was kept."""
+    if not hasattr(_PLANNERS, "cache"):
+        _PLANNERS.cache = {}
+    _PLANNERS.cache.pop("env", None)
+    return _PLANNERS.cache
+
+
+def _obstacle_counts(scene) -> dict:
+    return {kind: len(getattr(scene, kind, None) or ()) for kind in _OBSTACLE_KINDS}
+
+
+def _holds(planners, world, scene) -> bool:
+    """Whether the kept fallback of ``planners`` can plan on ``world``: it was built for this robot model on this
+    device, and its obstacle storage holds ``scene``, the scene to load into it (None: its own is loaded). cuRobo
+    sizes the storage when the planner is built, for as many obstacles of each kind as that scene has
+    (``SceneData.from_scene_cfg``), and loading a scene past it raises."""
+    same_robot = planners["model"] is world.model and planners["device"] == world.device_cfg.device
+    return same_robot and (scene is None
+                           or all(n <= planners["holds"][kind] for kind, n in _obstacle_counts(scene).items()))
 
 
 def _drop_on_curobo_error(planner, planners):
@@ -191,10 +233,13 @@ class PredictedSteppedMotion:
     def fallback_planner(self, object_poses, held):
         """Build trajopt on demand with the exact head, foot bounds, scene and attachments checked by the direct path,
         holding the soles at ``sole_tracking_scale`` on every stance, the first included. On the stance the plan
-        starts on (no ``physical_cfg``) the planner is the run's (``planners``): built by the first try that needs it,
-        and reset by each later one (``reset_planner``, the balance cost back on this stance), so it plans what a
-        fresh one would; a try that dies inside its ``plan_cspace`` drops it (:func:`_drop_on_curobo_error`). A stance
-        a step reaches gets its own.
+        starts on (no ``physical_cfg``) the planner is the worker's (``planners``, :func:`run_planners`): built by the
+        first try that needs it, and reset by each later one, of this plan or a later one (``reset_planner``, the
+        balance cost back on this stance), so it plans what a fresh one would; a try that dies inside its
+        ``plan_cspace`` drops it (:func:`_drop_on_curobo_error`). A plan's first try on a kept planner loads the
+        plan's scene into it by cuRobo's own ``MotionPlanner.update_world``; a kept planner of another robot, or one
+        whose obstacle storage is too small for the scene (:func:`_holds`), is dropped and a new one built. A stance a
+        step reaches gets its own.
 
         A preview holding the run's planner after it was dropped lets go of it. cuRobo's planner sits in reference
         cycles (its graph executors hold its own bound methods), so dropped, it would keep its GPU memory until the
@@ -205,17 +250,35 @@ class PredictedSteppedMotion:
             self._fallback = None
         if self._fallback is None:
             shared = self.planners.get("start") if self.physical_cfg is None else None
+            scene = None
+            if shared is not None:
+                if self.planners.get("env") is not self.world.env:  # this plan's first try on it loads its scene
+                    scene = get_world_cfg(self.world.env, include_movables=True)
+                if not _holds(self.planners, self.world, scene):
+                    shared = None
+                    del self.planners["start"]
+                    self.planners["dropped"] = True
             if shared is None:
                 if self.physical_cfg is None and self.planners.pop("dropped", False):
                     gc.collect()
                     torch.cuda.empty_cache()
                 shared = ms.build_motion_planner(self.world, initial_soles=self.stance, robot_cfg=self.physical_cfg)
                 if self.physical_cfg is None:
-                    self.planners["start"] = shared
+                    built_on = get_world_cfg(self.world.env, include_movables=True)
+                    self.planners.update(start=shared, env=self.world.env, model=self.world.model,
+                                         device=self.world.device_cfg.device, holds=_obstacle_counts(built_on))
                     _drop_on_curobo_error(shared, self.planners)
             else:
                 reset_planner(shared)
                 shared.set_support_stance(self.stance)
+                if scene is not None:
+                    try:
+                        shared.update_world(scene)
+                    except Exception:  # the storage may be half loaded: the next try builds a fresh planner
+                        del self.planners["start"]
+                        self.planners["dropped"] = True
+                        raise
+                    self.planners["env"] = self.world.env
             self._fallback = shared
             self._fallback.update_tool_pose_criteria({
                 f: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=self.sole_tracking_scale,
@@ -477,7 +540,7 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
     ``motion_plan_attempts``, ``motion_plan_failures`` and ``motion_plan_skipped_identical``. The planner plays the
     winner's motion after the search, so none is shown here."""
     ik_tol = IKTol.from_checker(checker)
-    planners = {}  # the cuRobo fallback on the start stance, built once and reset for each try
+    planners = run_planners()  # the cuRobo fallback on the start stance: built once, reset for each try and plan
 
     def attempt(row):
         adapter, saved = row.motion_inputs
