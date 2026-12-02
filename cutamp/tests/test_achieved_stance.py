@@ -29,9 +29,10 @@ def test_self_overlap_is_signed_and_has_its_gradient(real_world):
 
 
 def test_real_step_grid_has_model_fingerprint_and_supports_paired_seed():
+    from cutamp.robots.t1 import REAL_LEGS
     from cutamp.stepping.step_bound import planner_step_bound
 
-    b = planner_step_bound(torch.device("cpu"), torch.float32)
+    b = planner_step_bound(REAL_LEGS, torch.device("cpu"), torch.float32)
     c = torch.tensor([[0.12, 0.21, 0.0], [0.12, -0.21, 0.0]])
     sides = torch.tensor([True, False])
     assert (b.g(c, sides) <= 0).all()

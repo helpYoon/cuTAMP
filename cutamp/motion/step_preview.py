@@ -93,10 +93,10 @@ def _drop_on_curobo_error(planner, planners):
     planner.plan_cspace = dropping
 
 
-def set_stance_base_limits(cfg, soles, model=None):
+def set_stance_base_limits(cfg, soles, model):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
-    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes; None: the T1's), into the
-    kinematics ``cfg``'s base limits."""
+    intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes), into the kinematics ``cfg``'s
+    base limits."""
     soles = torch.as_tensor(soles, dtype=torch.float64)
     if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
@@ -108,10 +108,11 @@ def set_stance_base_limits(cfg, soles, model=None):
         cfg["extra_links"]["base_link_" + axis]["joint_limits"] = [float(lower[k]), float(upper[k])]
 
 
-def _check_issued_landings(predictor, initial, order, commands, prediction):
-    """Check the searched controller domain and the phase and landing requirements again at issue."""
+def _check_issued_landings(predictor, initial, order, commands, prediction, model):
+    """Check the searched controller domain and the phase and landing requirements of ``model``'s robot again at
+    issue."""
     before = predictor.model.feet(initial.tensors[:6])[0]
-    rows, phase_ok = landing_constraint_rows(predictor, before, order, commands, prediction)
+    rows, phase_ok = landing_constraint_rows(predictor, before, order, commands, prediction, model)
     if not phase_ok.all() or not (torch.cat([v.flatten() for v in rows.values()]) <= 0).all():
         raise ValueError("Reissued commands violate the controller domain, phase or landing limits")
 
@@ -380,7 +381,7 @@ class PredictedSteppedMotion:
                 q, v = self.adapter.planner(start.tensors[:6])
                 last = JointState(position=q, velocity=v, joint_names=list(self.world.model.joint_names))
             order = "".join(s.side for s in prediction.steps)
-            _check_issued_landings(self.adapter.predictor, start, order, commands, prediction)
+            _check_issued_landings(self.adapter.predictor, start, order, commands, prediction, self.world.model)
             geometry = validate_step_geometry(
                 self.neutral_world, self.adapter, prediction, object_poses=object_poses, held=bound
             )

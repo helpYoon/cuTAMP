@@ -25,6 +25,21 @@ class Support(NamedTuple):
     link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
 
 
+@dataclass(frozen=True)
+class StepFacts:
+    """What a robot that steps has: its stepping files, and the range of landing commands its step controller was
+    trained on. A command is the swung sole's pose (x, y, yaw) in the planted sole's frame."""
+    bundle: Path                         # the frozen step controller and learned model
+    step_set: Path                       # the kinematic step set (step_set.npz)
+    reach_map: Path                      # the hand reach map
+    x_max: float                         # m: |x| of the landed sole in the planted sole's frame
+    y_range: Tuple[float, float]         # m, as a left swing
+    yaw_range: Tuple[float, float]       # rad, toes out positive
+    travel: Tuple[float, float]          # m
+    sole_gap: float                      # m between the two sole rectangles
+    lag: int                             # the nominal actuator delay, physics substeps
+
+
 @dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
 class RobotModel:
     """A robot's planning model: its cuRobo config, cspace layout, home and support region, and the facts about its
@@ -45,7 +60,7 @@ class RobotModel:
     envelope: Envelope                   # what the policy may be sent; its limits are cut to it
     #                                      (Envelope("none", {}): none)
     robot: str                           # "t1" | "t2": the --robot name and the viewer's entity
-    can_step: bool                       # has a step set, a reach map and a trained stepping model
+    step: Optional[StepFacts]            # None: the robot plans standing
     tool_frames: Dict[str, str]          # arm -> tool frame
     hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked
     #                                      against them
@@ -70,6 +85,11 @@ class RobotModel:
     posture_cut: Optional[float]         # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
     #                                      lengths), from the fit's record of those weights (read_posture_cut); None
     #                                      where that record is missing, unreadable or of other weights (require_cut)
+
+    @property
+    def can_step(self) -> bool:
+        """Whether the robot has stepping facts: a step set, a reach map and a trained stepping model."""
+        return self.step is not None
 
     def require_cut(self) -> float:
         """``posture_cut``, for a use of the cut. Where it is None, the fit's record is read again

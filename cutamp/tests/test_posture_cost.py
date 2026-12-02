@@ -165,7 +165,7 @@ def test_step_set_fingerprint_covers_the_human_posture(tmp_path):
     for name in (REAL_LEGS.cfg_path.name, "human_posture.json"):
         shutil.copy(REAL_LEGS.cfg_path.parent / name, tmp_path / name)
     model = dataclasses.replace(REAL_LEGS, cfg_path=tmp_path / REAL_LEGS.cfg_path.name)
-    assert step_set_fingerprint(model) == step_set_fingerprint()        # the copy stands in for the tree's files
+    assert step_set_fingerprint(model) == step_set_fingerprint(REAL_LEGS)  # the copy stands in for the tree's files
     path = tmp_path / "human_posture.json"
     data = json.loads(path.read_text())
     path.write_text(json.dumps(data))

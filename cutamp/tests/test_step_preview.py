@@ -18,7 +18,7 @@ def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
     predictor = SimpleNamespace(model=SimpleNamespace(feet=lambda tensors: (torch.zeros(1, 2, 3),)))
     start = SimpleNamespace(tensors=(None,) * 6)
     step_preview._check_issued_landings(predictor, start, "LR", None,
-                                        SimpleNamespace(tracking_ok=torch.zeros(1, dtype=torch.bool)))
+                                        SimpleNamespace(tracking_ok=torch.zeros(1, dtype=torch.bool)), None)
 
 
 @needs_cuda

@@ -1,7 +1,10 @@
 """The one model type both robots plan on (``cutamp.robots.model.RobotModel``), and each robot's facts in it."""
 
+import dataclasses
 import json
+import math
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -55,6 +58,25 @@ def test_t1_is_the_generalised_type_with_its_own_facts():
     assert (m.hip_point, m.hip_heights) == (t1.HIP_POINT_IN_TRUNK, (t1.HIP_HEIGHT_UPRIGHT, t1.HIP_HEIGHT_DEEPEST))
     assert m.sweep_volume == {"left": t1.SWEEP_VOLUME_PATH, "right": t1.SWEEP_VOLUME_PATH}
     assert m.mesh_root == t1.T1_29DOF_DIR and m.home_lean == (0.0, 0.0)
+
+
+def test_the_t1_carries_its_stepping_facts():
+    from cutamp.robots.model import StepFacts
+    from cutamp.robots.t1 import REAL_LEGS, T1_29DOF_DIR
+    f, root = REAL_LEGS.step, Path(__file__).resolve().parents[2]
+    assert isinstance(f, StepFacts) and REAL_LEGS.can_step
+    assert f.bundle == root / "models" / "t1_landing" / "landing-seed3.pt"
+    assert (f.step_set, f.reach_map) == (T1_29DOF_DIR / "step_set.npz", T1_29DOF_DIR / "t1-nominal-hand-map.npz")
+    assert (f.x_max, f.y_range, f.travel, f.sole_gap, f.lag) == (0.33, (0.14, 0.48), (0.05, 0.60), 0.02, 2)
+    assert f.yaw_range == (math.radians(-20.0), math.radians(50.0))
+    assert all(p.is_file() for p in (f.bundle, f.step_set, f.reach_map))
+
+
+def test_a_model_without_stepping_facts_cannot_step():
+    from cutamp.robots import load_t2
+    from cutamp.robots.t1 import REAL_LEGS
+    assert load_t2().step is None and not load_t2().can_step
+    assert dataclasses.replace(REAL_LEGS, step=None).can_step is False
 
 
 def _t1_tool_from_ee_as_it_was(device_cfg: DeviceCfg) -> dict:

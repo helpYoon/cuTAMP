@@ -28,7 +28,7 @@ def test_put_back_returns_the_hand_and_the_soles(stepped_call):
     q, jac, capped = held.put_back(plan.world, q0, stance, target, arm)
     assert jac.shape == (16, 18, 33) and jac.dtype == torch.float64 and q.dtype == q0.dtype
     assert capped.shape == (16,) and capped.dtype == torch.bool and not capped[near].any()
-    lower, upper = stance_joint_limits(stance, *plan.world.joint_limits)
+    lower, upper = stance_joint_limits(stance, *plan.world.joint_limits, plan.world.model)
     assert (q >= lower).all() and (q <= upper).all()
 
     def on_a_limit(x):
@@ -63,7 +63,7 @@ def test_the_correction_stays_inside_the_joint_limits(stepped_call):
     q0 = plan.particles[name].detach().clone()
     knee = list(plan.world.model.joint_names).index("Left_Knee_Pitch")
     stance[:, 0, 0] += 0.30                                   # a stance the posture cannot reach in one correction
-    lower, upper = stance_joint_limits(stance, *plan.world.joint_limits)
+    lower, upper = stance_joint_limits(stance, *plan.world.joint_limits, plan.world.model)
     q0[:, knee] = upper[:, knee]
     q, jac, capped = held.put_back(plan.world, q0, stance, target, arm)
     assert q.isfinite().all() and (q >= lower).all() and (q <= upper).all() and capped.any()

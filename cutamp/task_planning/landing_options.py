@@ -247,13 +247,10 @@ class LandingOptions(_SoleRule):
         return self.hands[target.arm].within(local, np.asarray(target.size) / 2, target.yaw - yaw)
 
 
-def load_landing_options():
-    """The run's :class:`LandingOptions` from the shipped hand reach map (``REACH_MAP``), and a note on what was
-    loaded. Kept in memory until the file changes."""
-    # Read at call time, so a test can point it at another file.
-    from cutamp.task_planning.reachability import REACH_MAP
-
-    return _step_tables(file_version(REACH_MAP))
+def load_landing_options(model):
+    """The run's :class:`LandingOptions` from ``model``'s hand reach map (``model.step.reach_map``), and a note on
+    what was loaded. Kept in memory until the file changes."""
+    return _step_tables(file_version(model.step.reach_map))
 
 
 @lru_cache(maxsize=4)

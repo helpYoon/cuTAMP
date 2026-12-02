@@ -77,7 +77,8 @@ def sample_plan(proposal, world, n, *, settle, tol, deadline=None, lift_cut=Fals
         foot_half = torch.tensor(foot_half_extents(world.model), dtype=torch.float64)
         drawing = monotonic()
         pool = reaching_set(proposal, world, foot_half).paths
-        commands, draw = draw_step_paths(orders, incoming, reach, scenes, foot_half, pool, deadline=deadline)
+        commands, draw = draw_step_paths(orders, incoming, reach, scenes, foot_half, pool, world.model,
+                                         deadline=deadline)
         draw["seconds"] = monotonic() - drawing
         for j, u in enumerate(commands):
             if u is not None:
@@ -99,7 +100,7 @@ def reaching_set(proposal, world, foot_half) -> StanceSet:
         shared.append(foot_scene(world, {}, {}, 1, skip=tuple(picked)))
         if pick:
             picked.append(op.arg("obj"))
-    return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed)
+    return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed, world.model)
 
 
 def sample_grasps_and_placements(groups, world, pools, n, orders=None):

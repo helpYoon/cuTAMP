@@ -95,7 +95,7 @@ def harness(monkeypatch, tmp_path):
     # Every step draws one landing, for the whole test. The left hand reaches the block and its place from the home
     # stance and from every stance one or two steps of that landing ahead of it (up to four steps, 0.42 m of stance
     # travel), so plans with steps are proposed too.
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (
         torch.tensor([[0.12, 0.21, 0.0]], dtype=torch.float64), torch.zeros(1, dtype=torch.float64)))
     reach = atlas(points=[(.3 - .06 * i, .005, z) for i in range(8) for z in (.555, .655)])
     def options(*a, **kw):
@@ -248,7 +248,7 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
     world.get_object = lambda name: SimpleNamespace(name=name, pose=(*pick, 1., 0., 0., 0.))
     homes = {"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])}
     world.arm_home_ee_world = homes
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (  # no landing
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (  # no landing
         torch.zeros(0, 3, dtype=torch.float64), torch.zeros(0, dtype=torch.float64)))
     search = LandingOptions(atlas())
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
@@ -297,10 +297,10 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
         """Every foot order whose set is not empty, from ``stances``, with the harness's one landing."""
         yield "none", stances
         for first, second in ("LR", "RL"):
-            one = steps.stepped(stances, first, 0, 0, None, foot_half)
+            one = steps.stepped(stances, first, 0, 0, None, foot_half, REAL_LEGS)
             if len(one):
                 yield first, one
-                two = steps.stepped(one, second, 0, 1, None, foot_half)
+                two = steps.stepped(one, second, 0, 1, None, foot_half, REAL_LEGS)
                 if len(two):
                     yield first + second, two
 
@@ -479,29 +479,30 @@ def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limi
         assert winners[0].metrics["motion_plan_rank"] == 1
 
 
-def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path, monkeypatch):
+def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path):
+    import dataclasses
     import os
 
-    from cutamp.task_planning import reachability
+    from cutamp.robots.t1 import REAL_LEGS
     from cutamp.task_planning.reachability import ReachMap
 
     path = tmp_path / "nominal.npz"
-    monkeypatch.setattr(reachability, "REACH_MAP", path)
+    model = dataclasses.replace(REAL_LEGS, step=dataclasses.replace(REAL_LEGS.step, reach_map=path))
     with pytest.raises(FileNotFoundError, match="Reach map"):
-        landing_options.load_landing_options()
+        landing_options.load_landing_options(model)
     path.write_bytes(b"not an archive")
     with pytest.raises(ValueError, match="Reach map"):
-        landing_options.load_landing_options()
+        landing_options.load_landing_options(model)
     home = [[0, 0.1, 0], [0, -0.1, 0]]
     ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(path)
-    first, info = landing_options.load_landing_options()
+    first, info = landing_options.load_landing_options(model)
     assert info == {"map": str(path)}
-    assert landing_options.load_landing_options()[0] is first
+    assert landing_options.load_landing_options(model)[0] is first
     ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(tmp_path / "regenerated.npz")
     os.replace(tmp_path / "regenerated.npz", path)
-    second, _ = landing_options.load_landing_options()
+    second, _ = landing_options.load_landing_options(model)
     assert second is not first
-    assert landing_options.load_landing_options()[0] is second
+    assert landing_options.load_landing_options(model)[0] is second
 
 
 def test_zero_step_schedule_comes_first(harness, monkeypatch):

@@ -21,8 +21,9 @@ from cutamp.sampling.plan import sample_plan
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
-from cutamp.stepping.stance import STEP_TRAVEL, UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.stepping.step_bound import planner_step_bound, travel
+from cutamp.stepping.step_set import rho
 from cutamp.optimization.objective.step_costs import (
     GROWTH,
     WEIGHT_CAP,
@@ -71,23 +72,25 @@ def targets_of_values(groups, world, pools, values, *, project=True, poses=None)
     return walk_targets(groups, world, len(values["left_q0"]), grasp_of, placement_of, poses)
 
 
-def landing_constraint_rows(predictor, incoming, order, u, pred):
-    """Command domain, phase, per-landing and composed-stance checks on this actual issue state, each its excess over
-    its threshold per unit (``UNIT_M`` for a length, ``UNIT_RAD`` for an angle), so met where at most zero."""
+def landing_constraint_rows(predictor, incoming, order, u, pred, model):
+    """Command domain, phase, per-landing and composed-stance checks on this actual issue state of ``model``'s robot,
+    each its excess over its threshold per unit (``UNIT_M`` for a length, ``UNIT_RAD`` for an angle), so met where at
+    most zero."""
     before = incoming
     rows = {}
     hard = torch.ones(len(u), dtype=torch.bool, device=u.device)
     if order:
-        bounds = planner_step_bound(u.device, u.dtype)
+        bounds = planner_step_bound(model, u.device, u.dtype)
+        (lo, hi), r = model.step.travel, rho(model)
     for j, side in enumerate(order):
         prefix = f"step{j + 1}_"
         c = u[:, j]
         s = "LR".index(side)
         foot = torch.full((len(c),), s == 0, device=c.device)
         start = rel_pose(before[:, 1 - s], before[:, s])
-        t = travel(start, c)
-        rows[prefix + "min_travel"] = (STEP_TRAVEL[0] - t) / UNIT_M
-        rows[prefix + "max_travel"] = (t - STEP_TRAVEL[1]) / UNIT_M
+        t = travel(start, c, r)
+        rows[prefix + "min_travel"] = (lo - t) / UNIT_M
+        rows[prefix + "max_travel"] = (t - hi) / UNIT_M
         rows[prefix + "command_bound"] = bounds.g(c, foot) / UNIT_M
         step = pred.steps[j]
         pair = step.achieved
@@ -244,7 +247,8 @@ class PlanOptimization:
         world, n, like = self.world, self.config.num_particles, self.world.q_init
         d, observed = None, None
         if world.model.can_step:
-            d = nominal_landing_dynamics(like, n, self.config.step_lag)
+            lag = self.config.step_lag if self.config.step_lag is not None else world.model.step.lag
+            d = nominal_landing_dynamics(like, n, lag)
             if self._inputs.initial_state is not None:
                 full = self._inputs.initial_state
                 ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
@@ -351,7 +355,8 @@ class PlanOptimization:
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)
         feet = self.predictor.model.feet(start.state.tensors[:6])[0]
-        rows, hard = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies)
+        rows, hard = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies,
+                                             self.world.model)
 
         def check(chosen):
             # The geometry of those rows of the rollout, each in its own particle's scene. per_copy first: it lays a
@@ -638,7 +643,7 @@ class PlanOptimization:
         cost = self.cost_function(rollout, inner, achieved_stances=table)
         stances = torch.stack([table[name] for name in rollout["conf_params"]], 1)
         com = rollout["com_xy"]
-        rows = command_rows(self.orders, self.incoming, self._commands(particles), after)
+        rows = command_rows(self.orders, self.incoming, self._commands(particles), after, self.world.model)
         cost[StepCommand.type] = {"type": "constraint", "values": rows}
         cost[StepTests.type] = {"type": "constraint", "values": {"refresh_tests": (~self.tests_ok).to(com.dtype)}}
         steer, at_one = com.new_zeros(len(com)), com.new_zeros(len(com))

@@ -244,7 +244,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         from cutamp.stepping.step_validation import StepStateAdapter
 
         predictor = _load_predictor(config)
-        context = nominal_landing_dynamics(predictor.model.home_joints, 1, config.step_lag)
+        lag = config.step_lag if config.step_lag is not None else model.step.lag
+        context = nominal_landing_dynamics(predictor.model.home_joints, 1, lag)
         state = predictor.standing_start(context)
         q, _ = StepStateAdapter(predictor).planner(state.tensors[:6])
         q_init = q[0].tolist()
@@ -261,7 +262,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
             from cutamp.task_planning.landing_options import load_landing_options
 
             load_start = monotonic()
-            options, cache_info = load_landing_options()
+            options, cache_info = load_landing_options(model)
             metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start, seed=seed)
             step_operators = all_t1_step_operators
         else:

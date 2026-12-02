@@ -356,7 +356,7 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
 
     load, make = alg.load_model, alg.grasp_sets
     first_schedules(monkeypatch, 1)
-    monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), can_step=False))
+    monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), step=None))
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
     monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
     monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)

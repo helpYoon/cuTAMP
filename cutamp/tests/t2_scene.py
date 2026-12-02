@@ -68,11 +68,11 @@ def _boom(*args, **kwargs):
 
 
 def no_step_world(world: TAMPWorld) -> TAMPWorld:
-    """A shallow copy of ``world`` whose model cannot step (``can_step`` False), sharing its kinematics and everything
+    """A shallow copy of ``world`` whose model cannot step (``step`` None), sharing its kinematics and everything
     else. For tests only: nothing in cuTAMP turns stepping off on a robot that can step."""
     copied = copy.copy(world)
     copied.robot_container = dataclasses.replace(
-        world.robot_container, model=dataclasses.replace(world.model, can_step=False))
+        world.robot_container, model=dataclasses.replace(world.model, step=None))
     return copied
 
 

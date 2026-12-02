@@ -13,8 +13,9 @@ import torch
 from torch import Tensor
 
 from cutamp.stepping.landing_predictor import intended_pair
-from cutamp.stepping.stance import STEP_TRAVEL, STEP_X_MAX, STEP_Y_RANGE, STEP_YAW_RANGE, rel_pose
+from cutamp.stepping.stance import rel_pose
 from cutamp.stepping.step_bound import planner_step_bound, travel
+from cutamp.stepping.step_set import rho
 from cutamp.utils.common import action_4dof_to_mat4x4, check_deadline
 from cutamp.stepping.step_validation import obb_gap, object_box
 
@@ -91,13 +92,14 @@ class StanceSet:
         return StanceSet(self.pairs[mask], self.paths[mask])
 
 
-def step_draws(seed: int, index: int) -> tuple[Tensor, Tensor]:
-    """The numbers of step number ``index`` of the run seeded ``seed``, a function of the two alone: left-swing
-    commands ``[STANCE_DRAWS, 3]`` uniform over the controller's trained box, and ``[STANCE_DRAWS]`` numbers uniform in
-    [0, 1) that choose each draw's pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
+def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
+    """The numbers of step number ``index`` of the run seeded ``seed``, a function of the two alone for one robot:
+    left-swing commands ``[STANCE_DRAWS, 3]`` uniform over the controller's trained box (``facts``, the robot's
+    :class:`~cutamp.robots.model.StepFacts`), and ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's
+    pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
     g = torch.Generator().manual_seed(int(np.random.SeedSequence([seed, index]).generate_state(1, np.uint64)[0]))
-    lo = torch.tensor([-STEP_X_MAX, STEP_Y_RANGE[0], STEP_YAW_RANGE[0]], dtype=torch.float64)
-    hi = torch.tensor([STEP_X_MAX, STEP_Y_RANGE[1], STEP_YAW_RANGE[1]], dtype=torch.float64)
+    lo = torch.tensor([-facts.x_max, facts.y_range[0], facts.yaw_range[0]], dtype=torch.float64)
+    hi = torch.tensor([facts.x_max, facts.y_range[1], facts.yaw_range[1]], dtype=torch.float64)
     commands = lo + torch.rand(STANCE_DRAWS, 3, generator=g, dtype=torch.float64) * (hi - lo)
     return commands, torch.rand(STANCE_DRAWS, generator=g, dtype=torch.float64)
 
@@ -105,30 +107,31 @@ def step_draws(seed: int, index: int) -> tuple[Tensor, Tensor]:
 _MIRROR = torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64)  # a left-swing command times this is the right swing
 
 
-def _legal_step(pair: Tensor, side: int, c: Tensor) -> tuple[Tensor, Tensor]:
+def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
     """``(legal [m], landed [m, 2, 3])`` for the left-swing commands ``c`` ``[m, 3]`` swinging sole ``side`` (0 left,
-    1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: a step is legal inside the step bound on its
-    left-swing command (``g <= 0``, which holds ``sole_gap >= STEP_SOLE_GAP``, a term of the trained box) and with
-    its travel inside ``STEP_TRAVEL``; ``landed`` is each pair with the swung sole where its command puts it. The one
-    test of a single step, for the sets (:func:`stepped`) and for each candidate's path (:func:`draw_step_paths`)."""
+    1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: a step is legal inside ``model``'s step bound on
+    its left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the trained box) and
+    with its travel inside ``model.step.travel``; ``landed`` is each pair with the swung sole where its command puts it.
+    The one test of a single step, for the sets (:func:`stepped`) and for each candidate's path
+    (:func:`draw_step_paths`)."""
     command = c * _MIRROR if side else c
-    moved = travel(rel_pose(pair[:, 1 - side], pair[:, side]), command)
-    bound = planner_step_bound(torch.device("cpu"), torch.float64)
-    ok = (bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= STEP_TRAVEL[0]) & (moved <= STEP_TRAVEL[1])
+    moved = travel(rel_pose(pair[:, 1 - side], pair[:, side]), command, rho(model))
+    bound, (lo, hi) = planner_step_bound(model, torch.device("cpu"), torch.float64), model.step.travel
+    ok = (bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= lo) & (moved <= hi)
     return ok, intended_pair(pair, side, command)
 
 
-def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_half: Tensor) -> StanceSet:
-    """The set after step number ``index`` swings ``foot`` (``"L"`` or ``"R"``): each draw of :func:`step_draws` takes
-    the pair its number picks and is kept where the step is legal (:func:`_legal_step`) and the landed sole is clear
-    of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``). A kept draw's pair is the picked pair with the
-    swung sole landed, its path the picked path plus the command."""
+def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_half: Tensor, model) -> StanceSet:
+    """The set after step number ``index`` swings ``foot`` (``"L"`` or ``"R"``) of ``model``'s robot: each draw of
+    :func:`step_draws` takes the pair its number picks and is kept where the step is legal (:func:`_legal_step`) and
+    the landed sole is clear of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``). A kept draw's pair is
+    the picked pair with the swung sole landed, its path the picked path plus the command."""
     if not len(stances):
         return StanceSet(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
-    c, picks = step_draws(seed, index)
+    c, picks = step_draws(seed, index, model.step)
     side = "LR".index(foot)
     pick = (picks * len(stances)).long()
-    ok, landed = _legal_step(stances.pairs[pick], side, c)
+    ok, landed = _legal_step(stances.pairs[pick], side, c, model)
     if scene is not None and ok.any():
         idx = ok.nonzero().squeeze(1)
         ok[idx] = feet_clear(landed[idx, side:side + 1], scene[0].expand(len(idx), -1, -1, -1), scene[1], foot_half)
@@ -144,11 +147,11 @@ def entering(stances: StanceSet, scene, foot_half: Tensor) -> StanceSet:
     return stances.keep(feet_clear(stances.pairs, boxes, scene[1], foot_half))
 
 
-def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int) -> StanceSet:
-    """The set a plan's steps end on, from the sole pairs ``start`` (``[2, 3]`` or ``[k, 2, 3]``), built gap by gap as
-    the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`). For each gap ``j``:
-    when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of its scene
-    ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over the
+def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int, model) -> StanceSet:
+    """The set a plan's steps of ``model``'s robot end on, from the sole pairs ``start`` (``[2, 3]`` or ``[k, 2, 3]``),
+    built gap by gap as the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`). For
+    each gap ``j``: when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of its
+    scene ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over the
     whole plan, in ``shared[j]``; then the pairs ``keep[j]`` holds for, the test of the gap's pick or place (a callable
     on numpy pairs ``[m, 2, 3]`` returning bool ``[m]``, or ``None`` to keep all)."""
     stances, index = StanceSet.start(start), 0
@@ -156,22 +159,22 @@ def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Ten
         if order and index:
             stances = entering(stances, scene, foot_half)
         for foot in order:
-            stances = stepped(stances, foot, seed, index, scene, foot_half)
+            stances = stepped(stances, foot, seed, index, scene, foot_half, model)
             index += 1
         if test is not None and len(stances):
             stances = stances.keep(test(stances.pairs.numpy()))
     return stances
 
 
-def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_half: Tensor, pool: Tensor,
+def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_half: Tensor, pool: Tensor, model,
                     deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
-    """Each candidate's starting step commands, a path of ``pool`` ``[k, s, 3]``: the surviving left-swing paths of
-    the plan's stance sets (:func:`plan_stances`), of which the first ``n`` are in use for ``n`` candidates. Candidate
-    ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes its own test from its own
-    feet ``incoming[i]``: every step legal, each gap's end pair reaching by ``reach`` and the feet clear of the
-    candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the standing soles, and a
-    candidate's feet are where the controller's hold leaves them, so a path at the edge of legal or of reach can fail
-    there. A candidate that passes none takes the path at its turn.
+    """Each candidate's starting step commands for ``model``'s robot, a path of ``pool`` ``[k, s, 3]``: the surviving
+    left-swing paths of the plan's stance sets (:func:`plan_stances`), of which the first ``n`` are in use for ``n``
+    candidates. Candidate ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes its
+    own test from its own feet ``incoming[i]``: every step legal, each gap's end pair reaching by ``reach`` and the feet
+    clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the standing
+    soles, and a candidate's feet are where the controller's hold leaves them, so a path at the edge of legal or of
+    reach can fail there. A candidate that passes none takes the path at its turn.
 
     Returns ``(commands, info)``: per gap, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
     (``None`` for a gap without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
@@ -193,7 +196,7 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
             soles = []
             for foot in order:
                 side = "LR".index(foot)
-                legal, pair = _legal_step(pair, side, paths[:, i])
+                legal, pair = _legal_step(pair, side, paths[:, i], model)
                 ok &= legal
                 soles.append(pair[:, side])
                 i += 1

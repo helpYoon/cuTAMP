@@ -91,7 +91,8 @@ def test_starting_values(stepped_call):
     assert proposal.landing_options is not None
     assert plan.stats["draw"]["paths"] > 0 and plan.stats["draw"]["own"] > 0 and plan.stats["draw"]["seconds"] > 0
     after, _ = as_commanded(plan.orders, plan.incoming, [u, None])
-    assert all((v == 0).all() for v in command_rows(plan.orders, plan.incoming, [u, None], after).values())
+    assert all((v == 0).all() for v in command_rows(plan.orders, plan.incoming, [u, None], after,
+                                                    plan.world.model).values())
     (land,) = plan.landing_confs
     start, commands, prediction, _ = plan.last[0]
     torch.testing.assert_close(p[land], plan.adapter.planner(prediction.steps[-1].terminal.tensors[:6])[0])
@@ -427,7 +428,8 @@ def test_the_refresh_tests_do_not_compare_the_landing_with_the_command(stepped_c
     plan = make_plan(stepped_call)
     start, commands, prediction, _ = plan.last[0]
     feet = plan.predictor.model.feet(start.tensors[:6])[0]
-    rows, passed = landing_constraint_rows(plan.predictor, feet, plan.orders[0], commands, prediction)
+    rows, passed = landing_constraint_rows(plan.predictor, feet, plan.orders[0], commands, prediction,
+                                           plan.world.model)
     assert not any(k.endswith(("precision", "deadline_xy", "deadline_yaw")) for k in rows)
     phases = prediction.steps[0].phases
     assert torch.equal(passed, phases.deadline_ok & phases.hold_ok & phases.support_ok)
@@ -541,7 +543,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
             moved[key][:, c] += by
             return held.put_back(plan.world, q0, stance, plan.hand_targets(moved)[1], arm)[0]
 
-        lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0))
+        lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0), plan.world.model)
 
         def on_limit(x):
             return (x <= lower + 1e-7) | (x >= upper - 1e-7)

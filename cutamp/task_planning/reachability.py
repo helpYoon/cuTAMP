@@ -8,9 +8,6 @@ from pathlib import Path
 
 import numpy as np
 
-#: The home-stance hand reach map the landing options load (``python -m cutamp.scripts.t1_reachability build``).
-REACH_MAP = Path(__file__).parents[1] / "robots" / "assets" / "t1_29dof" / "t1-nominal-hand-map.npz"
-
 _CORNER_SIGNS = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
 
 

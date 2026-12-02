@@ -14,8 +14,9 @@ from cutamp.stepping.landing_predictor import (
     _wrap,
     prediction_precision,
 )
-from cutamp.stepping.stance import STEP_TRAVEL, UNIT_M, abs_pose, rel_pose
+from cutamp.stepping.stance import UNIT_M, abs_pose, rel_pose
 from cutamp.stepping.step_bound import planner_step_bound, travel
+from cutamp.stepping.step_set import rho
 
 NUDGE = 1.0e-3  # m and rad: the distance over which the slope is measured
 
@@ -149,25 +150,27 @@ class StandIn:
         return after, final
 
 
-def command_rows(orders, incoming: Tensor, commands: list[Tensor | None], after_steps: list[Tensor | None]) -> dict[str, Tensor]:
-    """The commands' cost rows: per gap ``j`` and step ``k`` (1-based) ``gap{j}_step{k}_`` ``min_travel``,
-    ``max_travel``, ``command_bound`` and ``achieved_bound``. Each is the positive part of the row of the same name in
-    :func:`cutamp.optimization.loop.plan_optimization.landing_constraint_rows`, so 0 where the requirement is met; the landed pairs come
-    from ``after_steps``, a step's reference from the intended pair on the pair before it."""
+def command_rows(orders, incoming: Tensor, commands: list[Tensor | None], after_steps: list[Tensor | None],
+                 model) -> dict[str, Tensor]:
+    """The commands' cost rows for ``model``'s robot: per gap ``j`` and step ``k`` (1-based) ``gap{j}_step{k}_``
+    ``min_travel``, ``max_travel``, ``command_bound`` and ``achieved_bound``. Each is the positive part of the row of
+    the same name in :func:`cutamp.optimization.loop.plan_optimization.landing_constraint_rows`, so 0 where the
+    requirement is met; the landed pairs come from ``after_steps``, a step's reference from the intended pair on the
+    pair before it."""
     rows, before = {}, incoming
     for j, order in enumerate(orders):
         if not order:
             continue
         u, landed = commands[j], after_steps[j]
-        bounds = planner_step_bound(u.device, u.dtype)
+        bounds, (lo, hi), r = planner_step_bound(model, u.device, u.dtype), model.step.travel, rho(model)
         for k, foot in enumerate(order):
             name, side = f"gap{j}_step{k + 1}_", "LR".index(foot)
             c = u[:, k]
             foot_left = torch.full((len(c),), side == 0, device=c.device)
-            t = travel(rel_pose(before[:, 1 - side], before[:, side]), c)
+            t = travel(rel_pose(before[:, 1 - side], before[:, side]), c, r)
             achieved = landed[:, k]
-            rows[name + "min_travel"] = (STEP_TRAVEL[0] - t) / UNIT_M
-            rows[name + "max_travel"] = (t - STEP_TRAVEL[1]) / UNIT_M
+            rows[name + "min_travel"] = (lo - t) / UNIT_M
+            rows[name + "max_travel"] = (t - hi) / UNIT_M
             rows[name + "command_bound"] = bounds.g(c, foot_left) / UNIT_M
             rows[name + "achieved_bound"] = bounds.g(rel_pose(achieved[:, 1 - side], achieved[:, side]), foot_left) / UNIT_M
             before = achieved

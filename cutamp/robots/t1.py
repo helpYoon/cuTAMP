@@ -19,6 +19,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
 import tempfile
 import xml.etree.ElementTree as ET
@@ -41,6 +42,7 @@ from curobo.types import DeviceCfg
 from cutamp.robots.envelope import Envelope, load_envelope
 from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent: re-exported, under their old names)
     RobotModel,
+    StepFacts,
     Support,
     _span,
     checked_posture_cut,
@@ -102,6 +104,20 @@ HIP_POINT_IN_TRUNK = (0.0625, 0.0, -0.1155)
 #: tests/test_functional_stability.py recomputes both.
 HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
 
+#: The T1's stepping facts. The command ranges are the box the step controller was trained on (bfm_wm's
+#: src/landing.py ``LandingCfg``: ``box_x``, ``box_y``, ``box_yaw``, ``travel``, ``sole_gap``).
+T1_STEP = StepFacts(
+    bundle=Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt",
+    step_set=T1_29DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py
+    reach_map=T1_29DOF_DIR / "t1-nominal-hand-map.npz",  # cutamp/scripts/t1_reachability.py build
+    x_max=0.33,
+    y_range=(0.14, 0.48),
+    yaw_range=(math.radians(-20.0), math.radians(50.0)),
+    travel=(0.05, 0.60),
+    sole_gap=0.02,
+    lag=2,
+)
+
 
 def _foot_box(urdf_path: Path) -> Tuple[float, float, float]:
     """``left_foot_link``'s collision box in ``urdf_path``, full sizes, metres (the right foot's is its mirror)."""
@@ -145,7 +161,7 @@ def _load_real_legs() -> RobotModel:
         sole_box=tuple(block["sole_box"]),
         envelope=load_envelope("route_a_start"),  # by name: route A has no checkpoint to pick it by
         robot="t1",
-        can_step=True,
+        step=T1_STEP,
         tool_frames=TOOL_FRAME_FOR_ARM,
         # Each hand's own links: the palm (the tool frame), the hand link it is fixed to and the four finger links.
         hand_links={side: (f"{side}_base_link", f"{side}_hand_link",

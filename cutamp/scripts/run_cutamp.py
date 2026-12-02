@@ -145,7 +145,8 @@ def entrypoint():
         "--com_center_weight", type=float, default=_defaults.com_center_weight,
         help="The weight of the centering term, linear (one per 5 mm); positive.",
     )
-    parser.add_argument("--step_lag", type=int, default=_defaults.step_lag, help="Actuator lag in physics substeps.")
+    parser.add_argument("--step_lag", type=int, default=_defaults.step_lag,
+                        help="Actuator lag in physics substeps; default: the robot's own.")
     parser.add_argument(
         "--max_duration",
         type=float,

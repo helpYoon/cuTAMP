@@ -24,7 +24,7 @@ CELLS = ((0.3, 0.005, 0.555), (0.3, 0.005, 0.655))  # where a mapped hand reache
 def two_landings(monkeypatch):
     """Every step draws two landings, NEAR and FAR, each from the first pair of the set it steps from."""
     c = torch.tensor([NEAR, FAR], dtype=torch.float64)
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (c, torch.zeros(2, dtype=torch.float64)))
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (c, torch.zeros(2, dtype=torch.float64)))
 
 
 def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.1, 0.1, 0.1), junk=None, seed=0):
@@ -219,7 +219,7 @@ def test_no_set_is_built_before_a_plan_that_needs_no_step(monkeypatch):
 
 def test_a_step_with_no_legal_landing_ends_its_branch(monkeypatch):
     still = torch.tensor([[0.0, 0.20, 0.0]], dtype=torch.float64)  # moves the sole 0 m: not a legal step
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (still, torch.zeros(1, dtype=torch.float64)))
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (still, torch.zeros(1, dtype=torch.float64)))
     task = make(block=(0.45, 0.0, 0.55))
     assert list(task.successors(follow(task, task.initial_node, "LeftStep"))) == [] and list(astar(task)) == []
 
@@ -250,7 +250,7 @@ def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):
 
 def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypatch):
     wide = torch.tensor([(0.24, 0.20, 0.0), (0.24, 0.30, 0.0)], dtype=torch.float64)  # the second lands 0.10 m out
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (wide, torch.zeros(2, dtype=torch.float64)))
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (wide, torch.zeros(2, dtype=torch.float64)))
     first, second = islice(astar(make(block=(0.42, -0.03, 0.55))), 2)
     # A right step puts the stance frame at y 0 or -0.05, both in reach; a left step at y 0 or +0.05, one in reach.
     assert first.foot_orders() == ("R", "none") and first.reach_counts() == (2, 2)
@@ -270,7 +270,7 @@ def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
 
 def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch):
     wide = torch.tensor([(0.24, 0.20, 0.0), (0.24, 0.30, 0.0)], dtype=torch.float64)
-    monkeypatch.setattr(steps, "step_draws", lambda seed, index: (wide, torch.zeros(2, dtype=torch.float64)))
+    monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (wide, torch.zeros(2, dtype=torch.float64)))
     # The block is one step away and the table one more. Both foot orders end on two stances at the place; stepping
     # left first, only one of the two landings reaches the block.
     task = make(block=(0.42, -0.03, 0.55), table=(0.66, 0.0, 0.55), dims=(0.1, 0.14, 0.1))

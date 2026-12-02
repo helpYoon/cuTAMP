@@ -1,16 +1,11 @@
-"""T1 sole command conventions and planar frame transforms, in meters and radians."""
+"""Sole command conventions and planar frame transforms, in meters and radians. A robot's range of step commands is
+its model's (``RobotModel.step``)."""
 
 import json
-import math
 from functools import lru_cache
 
 import torch
 
-STEP_X_MAX = 0.33  # m, either way
-STEP_Y_RANGE = (0.14, 0.48)  # m
-STEP_YAW_RANGE = (math.radians(-20.0), math.radians(50.0))  # rad, toes out positive
-STEP_SOLE_GAP = 0.02  # m between the two sole rectangles
-STEP_TRAVEL = (0.05, 0.60)  # m
 UNIT_M = 0.005  # m; the planner's position tolerance (default_constraint_to_tol pos_err): one unit of a length row
 UNIT_RAD = 0.05  # rad; the planner's rotation tolerance (default_constraint_to_tol rot_err): one unit of an angle row
 STEP_KIN_MARGIN = 0.03  # m; measured: the kinematic grid's error
@@ -59,13 +54,9 @@ def _base_reach(path, device, dtype):
     return reach.mean(-1), (reach[..., 1] - reach[..., 0]) * 0.5, data["base_margin"]
 
 
-def stance_joint_limits(soles, lower, upper, model=None):
+def stance_joint_limits(soles, lower, upper, model):
     """Transport both leg reach boxes into world XY and intersect them for each stance. The boxes are ``model``'s
-    (``sole_base_reach.json`` in its ``asset_root``); None is the T1's (``REAL_LEGS``)."""
-    if model is None:
-        from cutamp.robots.t1 import REAL_LEGS
-
-        model = REAL_LEGS
+    (``sole_base_reach.json`` in its ``asset_root``)."""
     center, radius, padding = _base_reach(model.asset_root / "sole_base_reach.json", soles.device, soles.dtype)
     yaw = soles[..., 2]
     c, s = yaw.cos(), yaw.sin()

@@ -2,7 +2,7 @@
 block that ``assets/t2_31dof/build_planner_model.py`` writes into ``t2_31dof.yml``, the one place a T2 fact is
 written. Only its name, the files it is read from and the facts below are this module's own.
 
-The T2 plans standing: it has no step set, reach map or trained stepping model (``can_step`` False), and no policy's
+The T2 plans standing: it has no step set, reach map or trained stepping model (``step`` None), and no policy's
 envelope cuts its limits.
 """
 
@@ -51,7 +51,7 @@ def load_t2() -> RobotModel:
         sole_box=tuple(block["sole_box"]),
         envelope=Envelope("none", {}),
         robot="t2",
-        can_step=False,
+        step=None,
         tool_frames=dict(block["tool_frames"]),
         hand_links=hand_links,
         hand_sphere_links=hand_links,  # the fingers are locked, so every hand link is rigid in the tool frame

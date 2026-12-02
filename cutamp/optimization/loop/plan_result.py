@@ -223,7 +223,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
                 deployment_sha256=plan.predictor.metadata["deployment_sha256"],
                 checkpoint_sha256=plan.predictor.metadata["checkpoint_sha256"],
                 normalized_dynamics=plan._dynamics[i].tolist(),
-                step_lag=plan.config.step_lag,
+                step_lag=plan.config.step_lag if plan.config.step_lag is not None else plan.world.model.step.lag,
             )
         if plan.config.curobo_plan:
             report["motion_validation"] = "unattempted"

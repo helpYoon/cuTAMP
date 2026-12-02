@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from cutamp.robots.t1 import REAL_LEGS
 from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
 from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options
 
@@ -159,7 +160,7 @@ def nearest(index, center, half, yaw):
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
 ])
 def test_reaches_matches_the_hand_index(target):
-    search, _ = load_landing_options()
+    search, _ = load_landing_options(REAL_LEGS)
     soles = random_pairs(2000, seed=0)  # [2000, 2, 3]: right sole 0.15-0.45 m to the right of the left, turns within 0.6 rad
     center, half = np.asarray(target.center), tuple(np.asarray(target.size) / 2)
     expected = []
