@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from cutamp.robots.t1 import REAL_LEGS
+from cutamp.task_planning import landing_options
 from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
 from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options
 
@@ -173,6 +174,17 @@ def test_reaches_matches_the_hand_index(target):
     assert got.dtype == bool and got.shape == (2000,)
     assert np.array_equal(got, np.array(expected))
     assert 0 < got.sum() < 2000  # both outcomes occur; widen or narrow random_pairs' spread if not
+
+
+def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch):
+    # The first cell tried is the one deepest in the box's own proportions. The one nearest the box's middle is often
+    # above a flat pad, and each such stance then tests every cell around the pad: hundreds of them.
+    tested, real = [], landing_options._box_gaps_rows
+    monkeypatch.setattr(landing_options, "_box_gaps_rows", lambda *a: tested.append(len(a[0])) or real(*a))
+    search, _ = load_landing_options(REAL_LEGS)
+    pad = TargetRegion("left", (0.55, 0.0, 0.035), (0.45, 0.45, 0.05))
+    reached = search.reaches(random_pairs(2000, seed=0), pad)
+    assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)
 
 
 def test_blocked_answers_blocked_feet_for_many_pairs():

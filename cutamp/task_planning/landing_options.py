@@ -134,19 +134,18 @@ class _HandIndex:
         def passes(rows, cells):
             return _box_gaps_rows(self.tree.data[cells] - centers[rows], half, half_cell, yaws[rows]) <= limit
 
-        _, seed = self.tree.query(centers)
+        # A cell within the limit has its centre this close to the upright box's centre in x, y and in z.
+        r_xy = np.linalg.norm(half[:2]) + half_cell + limit
+        r_z = half[2] + half_cell + limit
+        tree, points = self._scaled(r_xy / r_z), centers * (1, 1, r_xy / r_z)
+        # The cell deepest in the box's own proportions comes first: where one touches, it nearly always does.
+        distance, seed = tree.query(points, p=np.inf)
         passed = passes(np.arange(len(centers)), seed)
-        rest = np.flatnonzero(~passed)
+        rest = np.flatnonzero(~passed & (distance <= r_xy))
         if len(rest):
-            # A cell within the limit has its centre this close to the upright box's centre in x, y and in z.
-            r_xy = np.linalg.norm(half[:2]) + half_cell + limit
-            r_z = half[2] + half_cell + limit
-            ids = self._scaled(r_xy / r_z).query_ball_point(
-                centers[rest] * (1, 1, r_xy / r_z), r_xy, p=np.inf, return_sorted=False
-            )
+            ids = tree.query_ball_point(points[rest], r_xy, p=np.inf, return_sorted=False)
             rows = np.repeat(rest, [len(i) for i in ids])
-            if len(rows):
-                passed[rows[passes(rows, np.concatenate(ids).astype(np.intp))]] = True
+            passed[rows[passes(rows, np.concatenate(ids).astype(np.intp))]] = True
         return passed
 
     def _scaled(self, z_scale):

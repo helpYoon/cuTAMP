@@ -50,7 +50,8 @@ class SearchNode(_Node):
     - ``margin``: on a node that completes the plan, the mean number of stances its picks and places kept (the
       plan's reach margin); ``inf`` on every other node;
     - ``reach_tests``: the reach tests of ``stances`` by target, computed once and shared by the nodes that carry the
-      set; :func:`_replace` starts it empty for a new set.
+      set; a pick or place hands on the answers for the stances it keeps, and :func:`_replace` starts it empty for
+      a step's set.
     """
 
     g: int = 0
@@ -287,11 +288,13 @@ class StepTask:
                 long = distance is not None and distance > self.world.model.comfort.metres
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
+                # A reach test looks at each stance by itself, so the stances kept keep the answers they have.
+                tests = {key: (other[mask], known) for key, (other, known) in node.reach_tests.items()}
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + long, stances=stances, anchor=stances,
                     long_reaches=node.long_reaches + long, approach=approach, history=(*node.history, label),
                     missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,
-                    reach_distance=distance))
+                    reach_distance=distance, reach_tests=tests))
             else:
                 yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, answered=None,
                                             count=None, reach_distance=None))
@@ -304,10 +307,10 @@ def _carried(stances, local):
 
 
 def _replace(node, **changes):
-    """A copy of ``node`` with ``changes``. A change of ``stances`` starts the copy's memo of reach tests empty; any
-    other copy shares ``node``'s."""
+    """A copy of ``node`` with ``changes``. A change of ``stances`` starts the copy's memo of reach tests empty unless
+    ``changes`` has it; any other copy shares ``node``'s."""
     values = {name: getattr(node, name) for name in node.__dataclass_fields__}
-    values.update(changes)
     if "stances" in changes:
         values["reach_tests"] = {}
+    values.update(changes)
     return SearchNode(**values)

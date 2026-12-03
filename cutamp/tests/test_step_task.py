@@ -285,6 +285,23 @@ def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch)
     assert first.g == second.g and first.approach == second.approach
 
 
+def test_a_pick_or_place_keeps_its_parents_reach_answers_for_the_stances_it_keeps(monkeypatch):
+    asked, real = [], LandingOptions.allowed
+    monkeypatch.setattr(LandingOptions, "allowed", lambda self, *a: asked.append(a[1:]) or real(self, *a))
+    task = make(block=(0.435, 0.0, 0.55))  # in reach after FAR, not after NEAR
+    stepped = follow(task, task.initial_node, "LeftStep")
+    moved = follow(task, stepped, "LeftMoveFree")
+    task._allowed(moved, task.pick_target("right", "block"), True)
+    picked = follow(task, moved, "LeftPick")
+    assert len(moved.stances) == 2 and len(picked.stances) == 1 and len(moved.reach_tests) >= 2
+    before = len(asked)
+    for (target, pick), (mask, answered) in moved.reach_tests.items():
+        got = task._allowed(picked, target, pick)
+        fresh = real(task.options, picked.stances.pairs, target, pick)
+        assert got[0].tolist() == fresh[0].tolist() and got[1] == fresh[1]
+    assert len(asked) == before
+
+
 # ---- A reach beyond the comfort line costs a step -----------------------------------------------------------------
 # A block 0.34 m away is in the mapped reach from home (its box starts at 0.29, the cells are at 0.30) and, 0.28 m
 # away, from NEAR; from FAR (0.22 m) it is not.
