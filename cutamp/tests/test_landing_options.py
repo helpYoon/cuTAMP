@@ -133,6 +133,9 @@ def test_nominal_build_samples_one_stance_and_saves_the_growth(tmp_path, monkeyp
     postures.remove("crouch")
     with pytest.raises(RuntimeError, match="standing and crouching"):
         build_map(path, REAL_LEGS, 10, 7, 0.03, "cuda")
+    for holes in (0.01, 0.02, -0.03):  # cells the growth's 1.5 cm ones do not fill
+        with pytest.raises(ValueError, match="multiple"):
+            build_map(path, REAL_LEGS, 10, 7, holes, "cuda")
 
 
 def random_pairs(n, seed):

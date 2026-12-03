@@ -150,7 +150,7 @@ def test_t2_samples_keep_their_soles():
 def test_the_growth_fills_cells_with_postures_that_pass_the_checks():
     """From a few draws, on coarse cells: each hand gets more cells, down to the floor, one posture a cell, and every
     posture passes the map's own checks with its contact point where the batch says; no posture leans back (the T1's
-    draws never do)."""
+    draws never do). Growing the result again adds nothing."""
     from cutamp.robots import REAL_LEGS
     from cutamp.task_planning.reachability import canonical_stance
     from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
@@ -174,6 +174,8 @@ def test_the_growth_fills_cells_with_postures_that_pass_the_checks():
         assert margin.min() > -1e-5 and valid.float().mean() >= 0.999  # rounding at the limits
         np.testing.assert_allclose(points.cpu(), batch["points"], atol=1e-4)
         assert (q[:, sampler.base_index[3]] - sampler.home[sampler.base_index[3]]).min() > -1e-2
+    again = sampler.grow(local, grown, voxel=voxel)
+    assert [len(b["points"]) for b in again] == [len(b["points"]) for b in grown]
 
 
 @needs_cuda

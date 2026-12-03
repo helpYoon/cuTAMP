@@ -28,6 +28,9 @@ def default_map(robot):
 def build_map(path, model, samples, seed, voxel_size, device):
     from cutamp.utils.reachability_fk import GROWTH_VOXEL_M, HandMapSampler
 
+    multiple = round(voxel_size / GROWTH_VOXEL_M)
+    if multiple < 1 or not np.isclose(voxel_size, multiple * GROWTH_VOXEL_M):
+        raise ValueError(f"the saved cells must be a multiple of the growth's {GROWTH_VOXEL_M} m, or the map has holes")
     sampler = HandMapSampler(model, samples=samples, seed=seed, device=device)
     home = np.asarray(sampler.home_soles)
     atlas = ReachMap(voxel_size, metadata=dict(sampler.metadata, home_soles=home.tolist()))
@@ -63,7 +66,8 @@ def main():
     build.add_argument("--robot", choices=ROBOTS, default="t1")
     build.add_argument("--samples", type=int, default=65536, help="Samples per arm, stance and posture")
     build.add_argument("--seed", type=int, default=7)
-    build.add_argument("--voxel-size", type=float, default=0.03, help="Edge of the saved cells in meters")
+    build.add_argument("--voxel-size", type=float, default=0.03,
+                       help="Edge of the saved cells in meters, a multiple of 0.015")
     build.add_argument("--device", default="cuda", help="CUDA device for offline FK sampling")
     build.add_argument("--map", type=Path, default=None, help="Output NPZ (default: data/<robot>-reachability/)")
     args = parser.parse_args()
