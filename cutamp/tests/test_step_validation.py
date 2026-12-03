@@ -380,6 +380,14 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
             soles = predictor.model.feet(adapter.physical(pose[None]))[0][0]
             torch.testing.assert_close(soles, motion.stance, atol=0.002, rtol=0)
         torch.testing.assert_close(particle["grasp"], grasp)
+    # A pre or post posture in contact fails here: the motion stage accepts no frame in contact.
+    scene = world.collision_fn
+    try:
+        world.collision_fn = lambda spheres: scene(spheres) + 1.0
+        with pytest.raises(ValueError, match="in collision"):
+            motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
+    finally:
+        world.collision_fn = scene
 
 
 @needs_cuda

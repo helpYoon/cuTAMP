@@ -16,8 +16,8 @@ Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.
 row on in every iteration, through :func:`gn_project_staged`: at the plan's start ``GN_START_ITERS`` iterations shared
 among ``GN_START_STAGES`` calls, each aimed a step further along the way to the hand target, and at every refresh
 inside the Adam loop ``GN_ITERS`` iterations from the stored q (:func:`settled_posture` is the two in a row). Two more:
-the approach check (``motion.step_preview``, collision off, so levels 3 to 5 never run there) and the step set's stance
-postures (``stepping.step_set``, no hand target). Its solves are the unchecked ``*_ex`` kernels, which wait on nothing
+the approach check (``motion.step_preview``, ``preferences`` off, so levels 3 to 5 never run there) and the step
+set's stance postures (``stepping.step_set``, no hand target). Its solves are the unchecked ``*_ex`` kernels, which wait on nothing
 (the Adam loop is host-launch-bound). Strictly local: a row that doesn't converge resumes at the next refresh.
 """
 
@@ -706,6 +706,7 @@ def gn_project_balanced(
     position_only: bool = False,
     weights: torch.Tensor | None = None,
     upright_last: bool = False,
+    preferences: bool = True,
 ) -> torch.Tensor:
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
@@ -725,7 +726,7 @@ def gn_project_balanced(
        (``collision=False`` drops the row).
     2. Least squares on the pose residual in whatever freedom level 1 leaves (``position_only``: on its position
        alone, the hand's turn free).
-    3. to 5. With the collision row on, on every iteration but the last, a plan's preferences in the order of its
+    3. to 5. With the collision row on and ``preferences``, on every iteration but the last, a plan's preferences in the order of its
        rank (:func:`~cutamp.optimization.objective.step_costs.plan_rank`), each in whatever freedom the levels above leave:
        the side lean toward 0, across the row's stance heading (the mean of its two soles' yaws,
        :func:`_side_lean_row`), measured from home's trunk angle (``world.model.home_lean``), as the plan's is; the
@@ -846,7 +847,7 @@ def gn_project_balanced(
             # iteration: a lower level's second-order drift moves the hand (about 3 mm per 0.3 rad step on noisy
             # self-contact confs, measured 2026-11-06 on the centring, now level 4), which the next iteration's level 2
             # closes and the last would leave.
-            centre = collision and it < iters - 1
+            centre = collision and preferences and it < iters - 1
             step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
                                                  region, coll=coll, centre=centre, upright=upright, heading=heading,
                                                  lean_home=world.model.home_lean, scale=scale, standing=standing,

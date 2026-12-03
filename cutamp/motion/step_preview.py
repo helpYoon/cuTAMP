@@ -185,12 +185,14 @@ class PredictedSteppedMotion:
         the loop's last refresh left on that stance and which is taken as it is: the planner's IK
         projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the hand to each of the two
         approach targets, balance and feet first, and the put-back closes the hand and the feet
-        (:func:`~cutamp.optimization.ik.held.put_back`). Its collision row is off, so only the projection's levels 1
+        (:func:`~cutamp.optimization.ik.held.put_back`). Its collision row is on (the static scene and the robot
+        itself: cuRobo cannot plan to a posture in contact), its preferences off, so only the projection's levels 1
         and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
-        them, never do. Raises where either leaves the hand or a sole outside ``ik_tol``."""
+        them, never do. Raises where either leaves the hand or a sole outside ``ik_tol``, or ends in contact with the
+        static scene or the robot itself."""
         from cutamp.motion.approach import approach_targets, is_vertical
         from cutamp.optimization.ik import held
-        from cutamp.optimization.ik.projection import gn_project_balanced
+        from cutamp.optimization.ik.projection import collision_penetration, gn_project_balanced
 
         self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
@@ -199,7 +201,7 @@ class PredictedSteppedMotion:
         targets = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
         linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
-                                     collision=False).to(q)
+                                     preferences=False).to(q)
         linked = held.put_back(world, linked, stances, targets, arm)[0]
         # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
         miss = held.held_rows(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
@@ -207,6 +209,11 @@ class PredictedSteppedMotion:
                    & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
         if not reached.all():
             raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
+        # A hand pose can itself put the hand's own spheres in the scene, which no posture clears. The motion stage
+        # accepts no frame in contact (_motion_collisions), so such a keyframe fails here, before cuRobo's 20 attempts.
+        spheres = world.kinematics.compute_kinematics(JointState.from_position(linked.contiguous())).robot_spheres
+        if (collision_penetration(world, spheres) > 0).any():
+            raise ValueError("Manipulation pre/post keyframe is in collision")
         return linked[0].detach(), linked[1].detach(), is_vertical(hand)
 
     def get_planner(self):

@@ -133,6 +133,7 @@ class RerunVisualizer(Visualizer):
     def log_spheres(self, name: str, spheres: torch.Tensor):
         if isinstance(spheres, torch.Tensor):
             spheres = spheres.detach().cpu()
+        spheres = spheres[spheres[:, 3] > 0]  # cuRobo marks an unused held-object slot with a negative radius
         rr.log(name, rr.Points3D(positions=spheres[:, :3], radii=spheres[:, 3]))
 
     def log_scalar(self, name: str, value: float):
