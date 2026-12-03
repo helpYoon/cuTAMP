@@ -98,6 +98,11 @@ GRASP_GATE = 0.7  # GraspGenX/SKILL.md: "`grasp_threshold`: `0.7` keeps confiden
 """The lowest GraspGenX score a grasp may have to be a candidate (``TAMPWorld.grasp_candidates``); GraspGenX's own
 default threshold for a confident grasp."""
 
+GRASP_PROPOSALS = 2048
+"""The grasps the planner asks GraspGenX for, per object shape and hand description, before any check; not tied to the
+number of candidates. Most fail the hand's checks: of the 75 x 15 mm part's 128 proposals one per T2 hand was left, of
+2048 26 (left) and 34 (right). GraspGenX takes 0.13 s for 2048 and 0.08 s for 128 (RTX 4090, 2026-12-02)."""
+
 GRASP_SEED = 0
 """Seeds each shape's surface sample, and every generator right before GraspGenX runs: every process, and a cold
 sampler as well as a warm one, then gives the same grasps."""
@@ -273,7 +278,7 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
     None is T1's gripper (``load_sweep_volume()``). Every gripper samples on the one model (``_load_model``), and each
     gets its own grasps: same-shaped objects (``mesh_sha256``) share one ``GraspSet`` per description, and each shape
     and description is made once per process (``_SETS``). A new shape samples 3,000 points of its unit-pose mesh, in
-    the object frame. Diffusion and geometric generation share ``max_grasps`` (the planner passes its particle count)
+    the object frame. Diffusion and geometric generation share ``max_grasps`` (the planner passes ``GRASP_PROPOSALS``)
     before scoring.
 
     The grasps repeat bit for bit across calls and processes: each run is seeded with ``GRASP_SEED`` and runs in FP32,

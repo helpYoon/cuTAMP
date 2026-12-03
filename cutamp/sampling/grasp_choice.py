@@ -5,7 +5,8 @@ posture solved by the planner's own IK (:func:`~cutamp.optimization.ik.projectio
 starting posture, and that posture's human posture cost
 (:func:`~cutamp.optimization.objective.posture_cost.posture_cost`) is the grasp's cost. The grasps the hand reaches
 within the planner's tolerances, and whose cost is at most the robot's cut (``RobotModel.posture_cut``: the cost of the
-farthest natural human reach), are dealt to the candidates in the order of their cost (:func:`deal`). Some grasps point
+farthest natural human reach), are dealt to the candidates in the order of their cost; where none is under the cut, as
+in the T2's floor picks, all the reached ones are (:func:`deal`). Some grasps point
 the hand where the arm cannot reach facing forward: the T2 picked a block in front of it with its trunk turned 84
 degrees, and choosing grasps this way kept every posture's trunk turn under 15 degrees on three seeds (the what-if,
 docs/superpowers/specs/assets/2026-11-29-t2-planner-wiring/tune/weighted_ik_whatif.py, ``GRASPS=human``). The built
@@ -81,8 +82,10 @@ def deal(costs: GraspCosts, scores: torch.Tensor, cut: float, lifted: bool = Fal
     """``(order, record)``: the pool indices the candidates take in turn, and what the choice found.
 
     The grasps reached and costing at most ``cut``, by cost (ties in pool order). Where none is under the cut but some
-    is reached, the cheapest reached alone, and the record says ``cut_exceeded``. Where none is reached there is no
-    posture to cost: every grasp, by its GraspGenX score ``scores`` ``[K]``, highest first, as before the choice.
+    is reached, every reached grasp, by cost, and the record says ``cut_exceeded``: the cheapest alone (until
+    2026-12-02) gave every candidate one grasp, and where its approach has no motion the plan had none. Where none is
+    reached there is no posture to cost: every grasp, by its GraspGenX score ``scores`` ``[K]``, highest first, as
+    before the choice.
 
     ``lifted`` (the planner's try with the cut lifted): the reached grasps the order above leaves out, by cost (ties in
     pool order), and the record says ``cut_lifted``; where it leaves none out, the order above. The grasps a try with
@@ -98,9 +101,7 @@ def deal(costs: GraspCosts, scores: torch.Tensor, cut: float, lifted: bool = Fal
         order = scores.argsort(descending=True, stable=True)
     else:
         kept = (under if record["under_cut"] else costs.reached).nonzero().flatten()
-        order = kept[costs.cost[kept].argsort(stable=True)]
-        if not record["under_cut"]:
-            order, record["cut_exceeded"] = order[:1], True
+        order, record["cut_exceeded"] = kept[costs.cost[kept].argsort(stable=True)], not record["under_cut"]
         if lifted:
             left = costs.reached.clone()
             left[order] = False
@@ -120,6 +121,8 @@ def standing_picks(groups) -> list[int]:
       each candidate's pick costed on the stance its turn path ends on); on the T1 under its current fit it showed no
       posture benefit, added about 2 s per stepped pick, and left the floor transfer's motion a ZMP margin of 0.4 mm
       (49 mm before this branch). It comes back when the T1 has a usable fit or the T2 can step.
+      Tried on the stepping T2 (2026-12-02, seed 0, each candidate the cheapest grasp reached on its own stance): the
+      costing took 3.8 and 4.9 s and the plans 12.3 and 10.1 s (left, right), 7.8 and 7.1 s without it.
     - A re-pick (a pick of an object a place before it moved): no plan makes one. The planner's one domain, for both
       robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (``cutamp/domain/t1_domain.py``,
       ``_arm_operators``' pick, lines 147 and 149)."""

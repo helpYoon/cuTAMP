@@ -212,8 +212,10 @@ graph LR
    "The human posture cost" below): the pick posture each grasp needs is
    solved with the planner's own IK, and the grasps the hand reaches whose
    cost is at most the robot's cut are dealt to the candidates cheapest first
-   (`sampling/grasp_choice.py`). Where no reached grasp is under the cut, the
-   cheapest reached grasp alone is dealt; where none is reached, score order.
+   (`sampling/grasp_choice.py`). Where no reached grasp is under the cut, all
+   the reached grasps are dealt, cheapest first; where none is reached, score
+   order. GraspGenX is asked for 2048 grasps per object shape and hand
+   (`grasps.GRASP_PROPOSALS`), whatever the number of candidates.
    Only picks made from the standing stance are costed: a pick that follows
    steps keeps score order (held by the user's ruling of 2026-11-30; its
    costing, built once in commit add1f56, showed no posture benefit on the T1
@@ -354,7 +356,8 @@ users in the planner, and outside it only the fit script reads it
   candidates only the grasps the hand reaches whose cost is at most the
   robot's **cut**, cheapest first. The cut is the cost of the farthest natural
   human reach (1.3 to 1.5 arm lengths, bin 7 of the human curve): T2 25.61,
-  T1 19.55 (`human_posture_fit.json`). The cut is strict. It is lifted last: only when the plan search
+  T1 19.55 (`human_posture_fit.json`). The cut is strict where some reached grasp is under it; where none
+  is, all the reached grasps are dealt. It is lifted last: only when the plan search
   has run out of plans and none gave a motion are the plans that left reached
   grasps undealt tried once more with those grasps. A candidate whose motion
   inputs equal those of one whose motion just failed is not tried again.

@@ -137,8 +137,10 @@ def _pick(obj, arm):
 def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, calls, keys):
     """One grasp call per distinct GraspGenX description among the arms that pick, each with its own counts, its sets
     kept per object on the T1 (whose arms share a description) and per object and arm on the T2 (whose hands have one
-    each). The skeleton picks the block with the left hand, then the cup and the block with the right."""
+    each). The skeleton picks the block with the left hand, then the cup and the block with the right. Every call asks
+    for ``GRASP_PROPOSALS``, whatever the number of candidates."""
     from cutamp.robots.model import load_sweep_volume
+    from cutamp.sampling.grasps import GRASP_PROPOSALS
     from cutamp.task_planning import plan_search
 
     run, _, world = harness
@@ -147,6 +149,7 @@ def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, 
     made = []
 
     def grasp_sets(objs, device, *, max_grasps, counts, sweep_volume):
+        assert max_grasps == GRASP_PROPOSALS
         assert counts == {} and all(counts is not c for _, _, c in made)  # a new counts dict for every call
         made.append((sweep_volume["sha256"], [o.name for o in objs], counts))
         counts.update({o.name: len(made) for o in objs})

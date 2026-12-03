@@ -115,13 +115,16 @@ def test_deal_under_the_cut_by_cost():
     assert values["g_idx"].tolist() == [1, 4, 0, 1, 4]
 
 
-def test_deal_with_none_under_the_cut_takes_the_cheapest():
-    # Every reached grasp costs more than the cut: every candidate takes the cheapest, and the record says so.
+def test_deal_with_none_under_the_cut_takes_every_reached_grasp():
+    # Every reached grasp costs more than the cut: the candidates share all of them, cheapest first, and the record
+    # says so. Nothing is left out, so a try with the cut lifted deals the same.
     from cutamp.sampling.grasp_choice import deal
 
-    order, record = deal(_costs([40.0, 30.0], [True, True]), torch.tensor([0.9, 0.8]), T2_CUT)
-    assert order.tolist() == [1]
-    assert record == {"reached": 2, "under_cut": 0, "cut_exceeded": True, "dealt": 1, "cut_lifted": False}
+    costs, scores = _costs([40.0, 30.0, 35.0, math.inf], [True, True, True, False]), torch.full((4,), 0.9)
+    for lifted in (False, True):
+        order, record = deal(costs, scores, T2_CUT, lifted=lifted)
+        assert order.tolist() == [1, 2, 0]
+        assert record == {"reached": 3, "under_cut": 0, "cut_exceeded": True, "dealt": 3, "cut_lifted": False}
 
 
 def test_deal_with_none_reached_keeps_score_order():
@@ -147,17 +150,6 @@ def test_deal_lifted_takes_the_grasps_the_cut_left_out():
     assert order.tolist() == [3] and record["cut_lifted"] and record["dealt"] == 1
     order, record = deal(costs, scores, T2_CUT)
     assert order.tolist() == [1, 4, 0] and record["dealt"] == 3 and not record["cut_lifted"]
-
-
-def test_deal_lifted_after_the_cheapest_alone():
-    # None under the cut: the first pass deals the cheapest reached alone; lifted, the others.
-    from cutamp.sampling.grasp_choice import deal
-
-    costs, scores = _costs([40.0, 30.0], [True, True]), torch.tensor([0.9, 0.8])
-    order, record = deal(costs, scores, T2_CUT)
-    assert order.tolist() == [1] and record["cut_exceeded"] and record["dealt"] == 1
-    order, record = deal(costs, scores, T2_CUT, lifted=True)
-    assert order.tolist() == [0] and record["cut_lifted"]
 
 
 def test_deal_lifted_with_nothing_left_out_is_the_first_pass():
@@ -270,12 +262,11 @@ def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness,
 
 @needs_cuda
 @needs_graspgenx
-def test_with_a_cut_of_zero_every_candidate_takes_the_cheapest(tmp_path, monkeypatch):
+def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, monkeypatch):
     # The T2's left-hand pick of block3 (test_t2_planning's pick-only run, its settings), on a model whose
     # cut is 0 (replaced as test_t2_balance's test_a_replaced_models_weights_are_used replaces the weights): no grasp
-    # is under it, so every candidate holds the cheapest grasp reached, and the plan's metrics say the cut was
-    # exceeded. The grasps are made at the planner's default particle count (128), as t2_scene makes them: at 16 the
-    # hand reaches one grasp of two, and the cheapest of one would hold whatever the deal did.
+    # is under it, so the candidates take the reached grasps in turn, cheapest first, and the plan's metrics say the
+    # cut was exceeded. The grasps are made at 128, as t2_scene makes them.
     import dataclasses
 
     import cutamp.algorithm as alg
@@ -307,9 +298,10 @@ def test_with_a_cut_of_zero_every_candidate_takes_the_cheapest(tmp_path, monkeyp
     assert world.model.posture_cut == 0.0
     (pick,) = [op for op in proposal.skeleton if op.operator.metadata.action_type == "pick"]
     (costs,) = world._grasp_costs.values()
-    cheapest = torch.where(costs.reached, costs.cost, math.inf).argmin()
-    print(f"block3, left hand: cost {costs.cost.tolist()}, reached {costs.reached.tolist()}, cheapest {int(cheapest)}")
-    assert costs.reached.sum() > 1 and (plan.values[pick.arg("grasp") + "_idx"] == cheapest).all()
+    by_cost = [i for i in costs.cost.argsort(stable=True).tolist() if costs.reached[i]]
+    print(f"block3, left hand: cost {costs.cost.tolist()}, reached {costs.reached.tolist()}")
+    assert len(by_cost) > 1
+    assert plan.values[pick.arg("grasp") + "_idx"].tolist() == [by_cost[i % len(by_cost)] for i in range(16)]
     assert n > 0
     record = metrics["grasp_choice"]["block3:left"]
     assert record["cut_exceeded"] and record["under_cut"] == 0 and record["reached"] >= 1

@@ -27,7 +27,7 @@ from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.problem.utils import TAMPEnvironment
 from cutamp.utils.experiment_logger import ExperimentLogger
-from cutamp.sampling.grasps import grasp_sets, start_sampler_load, wait_for_sampler_load
+from cutamp.sampling.grasps import GRASP_PROPOSALS, grasp_sets, start_sampler_load, wait_for_sampler_load
 from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, load_sweep_volume
@@ -324,7 +324,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
                     continue
                 counts = {}
                 with timer.time("generate_grasps"):
-                    sets = grasp_sets(objs, world.device, max_grasps=config.num_particles, counts=counts,
+                    sets = grasp_sets(objs, world.device, max_grasps=GRASP_PROPOSALS, counts=counts,
                                       sweep_volume=load_sweep_volume(path))
                     world.grasps.update({grasp_key(model, name, arm): s for name, s in sets.items() for arm in arms})
                 metrics["grasp_proposals_by_object"].update(
