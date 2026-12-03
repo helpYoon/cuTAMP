@@ -79,3 +79,27 @@ def test_shares_come_from_the_soles(robot):
     right = [names.index(names[i].replace("left_", "right_", 1)) for i in left]
     assert left
     torch.testing.assert_close(shares[left], shares[right], atol=1e-3, rtol=0)
+
+
+@needs_cuda
+def test_planner_draws_near_the_line():
+    """The built planner's RRT draws by the rule: for a query that starts and ends at home, a first-step sample is
+    no further from home than a twelfth of each joint's share of its range, and at the last nominal step an arm
+    joint is spread over its limits as cuRobo draws it."""
+    from cutamp.motion.near_line import sole_shares
+    from cutamp.tests.test_zmp_cost import _planner
+
+    model, _, planner = _planner("t2", use_cuda_graph=False)
+    rrt = planner.graph_planner
+    lows, highs = rrt.resources.action_bound_lows, rrt.resources.action_bound_highs
+    shares = sole_shares(rrt.resources.kinematics, model, lows, highs)
+    home = torch.tensor(model.home, device=lows.device, dtype=lows.dtype)[None]
+    reach = shares * (highs - lows)
+    first = rrt._generate_proposal_batch(1, home, home, 0)
+    assert first.shape[0] == 1 and first.shape[-1] == len(model.joint_names)
+    assert ((first - home).abs() <= reach / rrt.config.max_iterations + 1e-6).all()
+    last = rrt._generate_proposal_batch(1, home, home, rrt.config.max_iterations - 1)
+    arm = model.left_arm.start
+    assert ((last - home).abs() <= reach + 1e-6).all()
+    assert (last[..., arm] - home[..., arm]).abs().max() > 0.25 * (highs - lows)[arm]
+

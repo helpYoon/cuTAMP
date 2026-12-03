@@ -98,3 +98,25 @@ def test_reset_planner_skips_an_optimizer_with_no_captured_iterations():
     ci.reset_planner(planner)
     assert calls == ["seed", "graph"]
     assert all(core._continuation_state is None and core._iteration_state is None for core in cores)
+
+
+def test_set_rrt_draw_wraps_the_rrts_own_draw():
+    """The RRT's growth samples become ``draw`` of cuRobo's own batch and of the query's starts, goals and step."""
+    from types import SimpleNamespace
+
+    import cutamp._curobo_internals as ci
+
+    seen = []
+    own = torch.arange(6.0).reshape(1, 2, 3)
+
+    def original(batch_size, starts, goals, iteration):
+        seen.append((batch_size, iteration))
+        return own
+
+    planner = SimpleNamespace(graph_planner=SimpleNamespace(_generate_proposal_batch=original))
+    starts, goals = torch.zeros(1, 3), torch.ones(1, 3)
+    ci.set_rrt_draw(planner, lambda uniform, s, g, step: uniform + s[:, None] + 10 * g[:, None] + step)
+    out = planner.graph_planner._generate_proposal_batch(1, starts, goals, 4)
+    torch.testing.assert_close(out, own + 14)
+    assert seen == [(1, 4)]
+

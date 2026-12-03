@@ -59,7 +59,9 @@ _PINNED_SOURCES = {
     # cuda.core.Program on each call and compiles to a cubin (_patch_kernel_disk_cache); the graph capture's warm-up
     # runs, the executors an optimizer makes (none when eager), the executor reset, the optimizer's carried iteration
     # state and the planner's and its RRT's seed resets (reset_planner); the seed fit and the interval it needs, the
-    # solver's first interval and the judged one, and plan_cspace, which fits before every solve (time_moving_starts).
+    # solver's first interval and the judged one, and plan_cspace, which fits before every solve (time_moving_starts);
+    # the RRT's sample draw and the growth loop that calls it once a step with each lane's start, goal and the step
+    # counted through the extension steps (set_rrt_draw).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -92,6 +94,8 @@ _PINNED_SOURCES = {
     "curobo._src.solver.solver_trajopt:TrajOptSolver._solve_impl": "096e8b248271",
     "curobo._src.solver.solver_trajopt:TrajOptSolver._process_optimization_result": "0dd0487620a0",
     "curobo._src.motion.motion_planner:MotionPlanner.plan_cspace": "77951b145742",
+    "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._generate_proposal_batch": "45e7337ef284",
+    "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._run_growth_steps": "e623d3db40d7",
 }
 
 _KERNEL_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cutamp", "nvrtc")
@@ -199,6 +203,21 @@ def time_moving_starts(planner) -> None:
 
     fitter.fit = from_rest
     solver._process_optimization_result = at_own_boundary
+
+
+def set_rrt_draw(planner, draw: Callable) -> None:
+    """Make the RRT of the MotionPlanner ``planner`` grow toward ``draw(samples, starts, goals, step)`` (``[B, S, D]``)
+    instead of cuRobo's own ``samples``: its uniform batch ``[B, S, D]`` for the growth step ``step`` (from 0, counted
+    on through the extension steps), with each lane's start and goal ``[B, D]``. cuRobo offers two draws by name
+    (``BiRRTConfig.sampling_policy``: uniform over the joint limits, or an ellipsoid that turns uniform wherever a
+    sample leaves the limits) and no hook for another."""
+    rrt = planner.graph_planner
+    own = rrt._generate_proposal_batch
+
+    def generate(batch_size, starts, goals, iteration):
+        return draw(own(batch_size, starts, goals, iteration), starts, goals, iteration)
+
+    rrt._generate_proposal_batch = generate
 
 
 def reset_planner(planner) -> None:
