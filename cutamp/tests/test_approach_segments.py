@@ -93,6 +93,47 @@ def test_clear_shift():
     assert clear_shift(never, balls, 0.005) is None and len(calls) == SHIFT_STEPS + 1
 
 
+@needs_cuda
+def test_clear_shift_does_not_stall_on_float32_rounding():
+    """On cuRobo's own distance, a shift can leave the deepest sphere one float32 rounding step inside (about a
+    nanometre), and a further shift that small does not move a coordinate a metre from the origin. Clusters of small
+    spheres pushed up into the underside of shelf_t1's upper board (z = 0.98 m), with straight down free: every one
+    is cleared, to the margin less the tolerance. No sphere's centre is pushed past the underside: one past the
+    middle of the 20 mm board is nearer its top face, and the scene's gradient sends it up (a pose more than half
+    through a thin obstacle is not this test's case)."""
+    from pathlib import Path
+
+    from curobo.types import DeviceCfg
+
+    from cutamp.motion.approach import SHIFT_TOL, clear_shift
+    from cutamp.problem.utils import get_env_dir, load_env
+    from cutamp.utils.collision import WorldCollisionCost
+    from cutamp.utils.common import get_world_cfg
+
+    dc = DeviceCfg()
+    env = load_env(str(Path(get_env_dir()) / "shelf_t1.yml"))
+    scene = WorldCollisionCost(get_world_cfg(env, include_movables=False), dc, 0.0)
+    torch.manual_seed(0)
+    tried = 0
+    for _ in range(400):
+        centre = torch.tensor([0.42, -0.2, 0.0]) + torch.rand(3) * torch.tensor([0.18, 0.4, 0.0])
+        points = centre + 0.07 * (torch.rand(30, 3) - 0.5)
+        radii = 0.005 + 0.005 * torch.rand(30, 1)
+        top = (points[:, 2:] + radii).argmax()
+        points[:, 2] += 0.98 - points[top, 2] - radii[top, 0] * torch.rand(1).item()  # the top sphere up to its radius in
+        balls = dc.to_device(torch.cat([points, radii], 1))
+        grown = balls.clone()
+        grown[:, 3] += 0.005
+        if not (scene(grown[:, None, None].contiguous()) > 0).any():
+            continue
+        tried += 1
+        shift = clear_shift(scene, balls, 0.005)
+        assert shift is not None, f"gave up on cluster {tried}"
+        grown[:, :3] += shift
+        assert float(scene(grown[:, None, None].contiguous()).max()) <= SHIFT_TOL
+    assert tried > 300
+
+
 def test_hand_meets_object():
     from cutamp.motion.approach import hand_meets_object
 

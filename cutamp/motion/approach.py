@@ -33,6 +33,11 @@ LINE_END_TOL = 0.005
 SHIFT_STEPS = 20
 """The most shifts ``clear_shift`` makes before it gives a pose up as boxed in."""
 
+SHIFT_TOL = 1e-6
+"""m: a depth ``clear_shift`` counts as clear. float32 cannot resolve a smaller move of a coordinate (its spacing is
+up to 5e-7 m within 8 m of the origin), and cuRobo's distance leaves the deepest sphere about a nanometre inside after
+a shift by its depth. The spheres are grown by the margin, so they end the margin less this clear."""
+
 LINE_SAMPLES = 26
 """How many evenly spaced hand poses ``hand_meets_object`` checks along a straight line, both ends included."""
 
@@ -86,7 +91,7 @@ def line_directions(world_from_ee: torch.Tensor,
 def clear_shift(collision_fn: Callable[[torch.Tensor], torch.Tensor], spheres: torch.Tensor,
                 margin: float) -> Optional[torch.Tensor]:
     """``[3]``: the world translation that takes the rigid world-frame ``spheres`` ``[S, 4]``, each grown by
-    ``margin`` (m), out of the scene; zeros where they are clear already. None where they are still in contact after
+    ``margin`` (m), out of the scene to within ``SHIFT_TOL``; zeros where they are clear already. None where they are still in contact after
     ``SHIFT_STEPS`` shifts, or where the scene gives no direction out.
 
     ``collision_fn`` is the scene's summed penetration depth (m) of ``[batch, horizon, n, 4]`` spheres, ``[batch,
@@ -101,7 +106,7 @@ def clear_shift(collision_fn: Callable[[torch.Tensor], torch.Tensor], spheres: t
         query = query[:, None, None].contiguous().requires_grad_(True)  # one sphere a batch row: per-sphere depths
         with torch.enable_grad():
             depth = collision_fn(query).reshape(-1)
-            if not (depth > 0).any():
+            if not (depth > SHIFT_TOL).any():
                 return shift
             grad = torch.autograd.grad(depth.sum(), query)[0][..., :3].reshape(-1, 3).sum(0)
         if not grad.norm() > 1e-9:

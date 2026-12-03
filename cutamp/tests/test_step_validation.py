@@ -447,19 +447,25 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
     return motion, world, q, wrist, IKTol(0.005, 0.05, 0.005, 0.05), make
 
 
-def _box_by_the_hand(wrist):
-    """A made-up obstacle's depth function: a box fixed in the world, given in the grasp hand's frame (x the
-    approach): x -115 to -75 mm, y 58 to 130 mm, z -60 to 60 mm. It sits beside the forearm, 11 mm clear of the hand
-    at the grasp; 5 cm back along the hand, the back of the hand is 10 mm inside its near face."""
-    lo, hi = wrist.new_tensor([-0.115, 0.058, -0.06]), wrist.new_tensor([-0.075, 0.13, 0.06])
+def _box(frame, lo, hi):
+    """A made-up obstacle's depth function: the box from corner ``lo`` to corner ``hi`` (3 floats each) in the frame
+    of pose ``frame`` ``[4, 4]``, fixed in the world; a sphere's depth is its radius less its centre's distance."""
+    lo, hi = frame.new_tensor(lo), frame.new_tensor(hi)
     centre, half = (lo + hi) / 2, (hi - lo) / 2
 
     def depth(spheres):
-        d = (((spheres[..., :3] - wrist[:3, 3]) @ wrist[:3, :3]) - centre).abs() - half
+        d = (((spheres[..., :3] - frame[:3, 3]) @ frame[:3, :3]) - centre).abs() - half
         distance = d.clamp_min(0).norm(dim=-1) + d.max(dim=-1).values.clamp_max(0)
         return torch.relu(spheres[..., 3] - distance).sum(-1)
 
     return depth
+
+
+def _box_by_the_hand(wrist):
+    """A box given in the grasp hand's frame (x the approach): x -115 to -75 mm, y 58 to 130 mm, z -60 to 60 mm. It
+    sits beside the forearm, 11 mm clear of the hand at the grasp; 5 cm back along the hand, the back of the hand is
+    10 mm inside its near face."""
+    return _box(wrist, [-0.115, 0.058, -0.06], [-0.075, 0.13, 0.06])
 
 
 @needs_cuda
@@ -530,6 +536,39 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
                 assert direction.device.type == "cpu" and direction.dtype == torch.float32
     finally:
         world.collision_fn, world.get_object_pose, approach_module.clear_shift = scene, get_pose, shift_fn
+
+
+@needs_cuda
+def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_spheres(rollout_scene):
+    """A pick's pre and post targets are the same pose here (5 cm back along the hand), and the box by the hand
+    blocks both. The object is 0.30 m along the hand, and a plate lies across the hand's axis between the fingertips
+    and it (made up: 0.13 to 0.23 m along the hand, 6 cm to each side): 27 mm clear of the object at the grasp, and
+    23 mm into it 5 cm back. Only the post pose carries the object, so only it is also pushed back along the hand,
+    by those 23 mm and the 5 mm margin."""
+    from cutamp.domain.t1_domain import LeftPick
+    from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.utils.common import transform_spheres
+
+    world = rollout_scene[2]
+    scene, get_pose = world.collision_fn, world.get_object_pose
+    try:
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.30)
+        box, plate = _box_by_the_hand(wrist), _box(wrist, [0.13, -0.06, -0.06], [0.23, 0.06, 0.06])
+        world.collision_fn = lambda spheres: scene(spheres) + box(spheres) + plate(spheres)
+        pre, post, _, _, guided = motion.approach(*make(LeftPick), tol)
+        assert [g["pose"] for g in guided] == ["pre", "post"]
+        palms = hand_poses(world, torch.stack((pre, post)), "left")[:, :3, 3]
+        # The empty hand's pose moves for the box alone; the carrying pose also comes 28 mm back toward the grasp.
+        along = float((palms[1] - palms[0]) @ wrist[:3, 0])
+        assert 0.023 < along < 0.033 and 0.020 < guided[0]["line"] - guided[1]["line"] < 0.035
+        held = torch.eye(4).to(wrist)
+        held[:3, 3] = wrist[:3, 3] + 0.30 * wrist[:3, 0] + (palms[1] - wrist[:3, 3])  # the object, carried to post
+        carried = transform_spheres(world.get_collision_spheres("block2"), held)
+        assert float(plate(carried[None, None]).sum()) == 0
+        carried[:, :3] += (wrist[:3, 3] - 0.05 * wrist[:3, 0]) - palms[1]  # and at the default post pose
+        assert float(plate(carried[None, None]).sum()) > 0
+    finally:
+        world.collision_fn, world.get_object_pose = scene, get_pose
 
 
 @needs_cuda

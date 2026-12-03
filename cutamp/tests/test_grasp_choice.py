@@ -328,10 +328,12 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     # pick-only tests bound theirs): the pick of block3 with the left hand alone. (Its later plans move block2 first,
     # and the fourth plans with the cut.) real_world's scene, its grasps made at 128 as real_world's are, 64
     # particles, seed 0. The cut is set to 13.75, a test setting (the T1's own is 19.55 since 2026-12-02, under which
-    # this plans at once): only grasp 3 (13.53) is under it, and its approach has no motion, so the plan fails with the
-    # cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps the cut left out, 5,
-    # 2, 4, 0) plans. Three rows' motions a try (a test setting, as test_search_loop's): each
-    # failed motion check of grasp 3 takes about 6 s.
+    # this plans at once): only grasp 3 (13.53) is under it, and its approach is given no motion, so the plan fails
+    # with the cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps the cut
+    # left out, 5, 2, 4, 0) plans. The missing motion is a test setting since 2026-12-03: until then grasp 3's pre and
+    # post postures were solved with the IK's collision row off and ended in contact, so cuRobo found no motion; with
+    # the row on they are clear and grasp 3 plans. The approach of the grasp dealt first (the one under the cut) is
+    # made to raise here instead. Three rows' motions a try (a test setting, as test_search_loop's).
     # With one plan and three motion tries this proves the name for a one-plan search only: that the lifted tries come
     # after every plan of a search of several is proven by the CPU loop test above
     # (test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan).
@@ -344,7 +346,20 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     from cutamp.task_planning import landing_options
     from cutamp.tests.conftest import first_schedules
 
-    load, make = alg.load_model, alg.grasp_sets
+    from cutamp.motion.step_preview import PredictedSteppedMotion
+
+    load, make, approach = alg.load_model, alg.grasp_sets, PredictedSteppedMotion.approach
+    under_cut = []  # the grasp of the first approach asked for: the with-cut try's, dealt to every row
+
+    def no_motion_under_the_cut(self, op, particle, ik_tol):
+        grasp = particle[op.arg("grasp")]
+        if not under_cut:
+            under_cut.append(grasp.clone())
+        if torch.equal(grasp, under_cut[0]):
+            raise ValueError("a test setting: the grasp under the cut has no motion")
+        return approach(self, op, particle, ik_tol)
+
+    monkeypatch.setattr(PredictedSteppedMotion, "approach", no_motion_under_the_cut)
     first_schedules(monkeypatch, 1)
     monkeypatch.setattr(alg, "load_model",
                         lambda robot: dataclasses.replace(load(robot), step=None, posture_cut=13.75))
