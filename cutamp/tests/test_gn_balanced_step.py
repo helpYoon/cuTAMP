@@ -5,8 +5,19 @@ import pytest
 import roma
 import torch
 
-from cutamp.optimization.ik.projection import GN_COM_MARGIN, GN_DAMPING, _balanced_step, _rotmat_to_rotvec, _row_layout
-from cutamp.optimization.objective.posture_cost import posture_cost, posture_scale, standing_posture
+from cutamp.optimization.ik.projection import (
+    GN_COM_MARGIN,
+    GN_DAMPING,
+    _balanced_step,
+    _null_space_step,
+    _rotmat_to_rotvec,
+    _row_layout,
+    _side_lean_row,
+    _upright_rows,
+)
+from cutamp.optimization.objective.posture_cost import posture_cost, posture_offset, posture_scale, standing_posture
+from cutamp.optimization.objective.step_costs import forward_lean
+from cutamp.robots import load_model
 from cutamp.robots.t1 import REAL_LEGS
 
 #: The base's pitch and roll columns, which the lean levels read.
@@ -209,7 +220,6 @@ def test_the_side_lean_row_reads_the_heading():
     # A stepped plan's side lean (step_costs.side_lean, the trunk's up axis along the left of the stance's heading) as
     # one row. Nothing above it here, so the row's own columns show: at heading 0 the roll alone moves and the forward
     # bow stays; a quarter turn on, the pitch does.
-    from cutamp.optimization.ik.projection import _null_space_step, _side_lean_row
     from cutamp.optimization.objective.step_costs import side_lean
 
     dof, B = len(REAL_LEGS.joint_names), 3
@@ -236,7 +246,6 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring():
     from unittest import mock
 
     from cutamp.optimization.ik import projection
-    from cutamp.optimization.ik.projection import _side_lean_row
     from cutamp.optimization.objective.step_costs import side_lean
 
     stack, _ = _synthetic(0, coll=True)
@@ -327,7 +336,6 @@ def _null_space_step_then(ja, jac, rows, target, extra=None):
 
 def test_null_space_step_is_unchanged_by_the_refactor():
     # As the levels call it: level 1's rows in float64, the hand rows in float32, a level's own rows in float64.
-    from cutamp.optimization.ik.projection import _null_space_step
 
     dof = len(REAL_LEGS.joint_names)
     for seed in range(3):
@@ -344,7 +352,7 @@ def test_null_space_step_is_unchanged_by_the_refactor():
 def test_posture_step_is_the_null_space_step_with_identity_rows():
     # Where the projector off the rows above is exact, the closed form is the damped least squares of identity rows.
     # Columns 14 and 15 are pinned, as _balanced_step masks them: zero in every Jacobian and in the target.
-    from cutamp.optimization.ik.projection import _null_space_step, _posture_step
+    from cutamp.optimization.ik.projection import _posture_step
 
     g = torch.Generator().manual_seed(0)
     B, dof = 3, 16
@@ -384,3 +392,92 @@ def test_a_heavier_joint_moves_less():
     scale[col] = 100 ** -0.5
     light, heavy = _step(stack)[0], _step(stack, scale=scale)[0]
     assert float(heavy[:, col].abs().sum()) < float(light[:, col].abs().sum())
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_the_upright_rows_are_the_slopes_of_the_bow_and_the_turn(robot):
+    # Row 0 the forward lean's slopes in the base's pitch and roll, row 1 the trunk's turn from the stance's heading;
+    # both targets are minus the value. The T2's home leans 0.05 rad back: the lean is measured from it.
+    model = load_model(robot)
+    names, g = list(model.joint_names), torch.Generator().manual_seed(0)
+    pitch, roll, yaw = (names.index(f"base_j_{a}") for a in ("pitch", "roll", "yaw"))
+    q = 2 * torch.rand(64, len(names), generator=g, dtype=F64) - 1
+    heading = 3 * torch.rand(64, generator=g, dtype=F64) - 1.5
+    stance = _stance(heading)
+    standing = standing_posture(model, stance)
+    rows, target = _upright_rows(q, torch.ones_like(q), heading, standing, model)
+    torch.testing.assert_close(target[:, 0], -forward_lean(q, stance, model))
+    torch.testing.assert_close(target[:, 1], -posture_offset(q, standing, model)[:, yaw])
+    want = torch.zeros_like(rows)
+    for col in (pitch, roll):
+        h = torch.zeros_like(q)
+        h[:, col] = 1e-6
+        want[:, 0, col] = (forward_lean(q + h, stance, model) - forward_lean(q - h, stance, model)) / 2e-6
+    want[:, 1, yaw] = 1
+    torch.testing.assert_close(rows, want, rtol=0, atol=1e-7)
+
+
+def test_the_upright_rows_go_the_short_way_round():
+    # A trunk 0.2 rad past the half turn from the stance's heading turns on by 0.2 rad, not back by 6.1; a trunk bowed
+    # 2.9 rad (upside down) is sent back to upright. With its columns frozen the level gives exactly zero.
+    names = list(REAL_LEGS.joint_names)
+    pitch, yaw = names.index("base_j_pitch"), names.index("base_j_yaw")
+    heading = torch.tensor([math.pi - 0.1], dtype=F64)
+    standing = standing_posture(REAL_LEGS, _stance(heading))
+    q = standing.clone()
+    q[:, yaw] += 0.2 - 2 * math.pi
+    free = torch.ones_like(q)
+    assert _upright_rows(q, free, heading, standing, REAL_LEGS)[1][0, 1] == pytest.approx(-0.2, abs=1e-9)
+    zero = torch.zeros(1, dtype=F64)
+    standing = standing_posture(REAL_LEGS, _stance(zero))
+    q = standing.clone()
+    q[:, pitch] = 2.9
+    rows, target = _upright_rows(q, free, zero, standing, REAL_LEGS)
+    assert target[0, 0] == pytest.approx(REAL_LEGS.home_lean[0] - 2.9, abs=1e-9)
+    assert float(rows[0, 0, pitch]) == pytest.approx(1.0, abs=1e-9)
+    rows, target = _upright_rows(q, torch.zeros_like(q), zero, standing, REAL_LEGS)
+    none = torch.zeros(1, 1, len(names)), torch.zeros(1, 6, len(names))
+    assert not _null_space_step(*none, rows, target, damping=GN_DAMPING).any()
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
+    # The last level in its upright form against the same call with its target zeroed: where it moves a row it lowers
+    # bow^2 + turn^2, and it moves neither the soles, the hand, the CoM nor the side lean. Projected once, seed 1's
+    # rows move the soles up to 1 mm: the damping is small and some rows have almost no freedom left.
+    from cutamp.optimization.ik import projection
+
+    stack, _ = _synthetic(seed, coll=True)
+    q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
+    heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
+    stance, scale = _stance(heading), posture_scale(REAL_LEGS, "cpu")
+    standing, yaw = standing_posture(REAL_LEGS, stance), REAL_LEGS.joint_names.index("base_j_yaw")
+    step, _, step12 = _step(stack, heading=heading, scale=scale, upright_last=True)
+    per_row = _step(stack, heading=heading, scale=scale.expand(len(q), -1), upright_last=True)[0]
+    torch.testing.assert_close(per_row, step)                        # the weight fit's joint weights, one set a row
+    upright_rows = projection._upright_rows
+    monkeypatch.setattr(projection, "_upright_rows", lambda *a: (upright_rows(*a)[0], 0 * upright_rows(*a)[1]))
+    step4 = _step(stack, heading=heading, scale=scale, upright_last=True)[0]
+    d5 = step - step4
+    moved = d5.norm(dim=-1) > 1e-4
+    assert int(moved.sum()) >= 40
+
+    def off_upright(s):
+        turn = posture_offset(q + s, standing, REAL_LEGS)[:, yaw]
+        return forward_lean((q + s).to(F64), stance, REAL_LEGS) ** 2 + turn ** 2
+
+    assert bool((off_upright(step) < off_upright(step4))[moved].all())
+    side = _side_lean_row(q + step12, UPRIGHT, torch.ones_like(q), heading)[0].to(q.dtype)
+    for rows in (jac_sole, jac, jac_com, side):
+        assert float((rows @ d5.unsqueeze(-1))[moved].abs().max()) < 1e-6
+    after12, after = (com + (jac_com @ s.unsqueeze(-1)).squeeze(-1) for s in (step12, step))
+    inside = _violation(region, after12) <= 0
+    assert bool((_violation(region, after)[inside] <= 1e-6).all())
+
+
+def test_upright_last_is_off_by_default(monkeypatch):
+    from cutamp.optimization.ik import projection
+
+    stack, _ = _synthetic(0, coll=True)
+    monkeypatch.setattr(projection, "_upright_rows", lambda *a: pytest.fail("the upright rows ran"))
+    _step(stack, scale=posture_scale(REAL_LEGS, "cpu"))

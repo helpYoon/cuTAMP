@@ -303,30 +303,40 @@ def _null_space_off(ja, jac, extra=None):
     return off
 
 
-def _null_space_step(ja, jac, rows, target, extra=None):
+def _null_space_step(ja, jac, rows, target, extra=None, damping=None):
     """``[B, dof]`` float64: damped least squares of ``rows`` ``[B, m, dof]`` toward ``target`` ``[B, m]`` in the null
     space of level 1's rows ``ja`` ``[B, k, dof]``, of the hand rows ``jac`` ``[B, 6, dof]`` and, given, of
     ``extra`` ``[B, e, dof]``, a level's between the hand and this one (:func:`_null_space_off`), every Jacobian on
-    this level's columns: the step of GN's preference levels 3 and 4 (:func:`_side_lean_row`, :func:`_centring_step`);
-    level 5, the least human posture cost, takes its own closed form (:func:`_posture_step`).
-    The damping grows with the target's residual, as level 2's does.
+    this level's columns: the step of GN's preference levels 3 and 4 (:func:`_side_lean_row`, :func:`_centring_step`)
+    and of level 5's upright form (:func:`_upright_rows`); its other form, the least human posture cost, takes its own
+    closed form (:func:`_posture_step`). The damping grows with the target's residual, as level 2's does, or is held at
+    ``damping``.
+
+    With it held the rows are projected twice. Where a row has almost no freedom left, the trace that the projection's
+    ``eps`` lets through is not small beside so small a damping: one projection moved the soles up to 1 mm and the CoM
+    up to 2.4 mm in a step, two 1e-6 or less on all but 2 of 1,536 random rows (the worst 1.2e-4 rad of side lean,
+    2026-12-02).
 
     The level's own solve is on its Schur complement too, ``rows N rows^T``: its rows then move by
     ``M (M + damping)^-1`` of ``target``, ``M = rows N rows^T``, whose eigenvalues are below 1, so they never pass
     it."""
     f64 = torch.float64
     rows0, target = rows.to(f64), target.to(f64)
-    rows = _null_space_off(ja, jac, extra)(rows0)
-    damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
+    off = _null_space_off(ja, jac, extra)
+    rows = off(rows0)
+    if damping is None:
+        damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
+    else:
+        rows = off(rows)
     eye = torch.eye(rows.shape[1], device=jac.device, dtype=f64)
     y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye, target.unsqueeze(-1))[0]
     return (rows.mT @ y).squeeze(-1)
 
 
 def _posture_step(ja, jac, target, extra=None):
-    """Level 5, least human posture cost, in scaled columns: N t / (1 + d), d = GN_DAMPING + |t|^2, with N the
-    projector off level 1, the hand and ``extra`` (:func:`_null_space_off`). It is :func:`_null_space_step` with
-    identity rows wherever N is an exact projector (its eigenvalues 1 and 0 give 1/(1+d) and 0), with no dof x dof
+    """Level 5's first form, the least human posture cost, in scaled columns: N t / (1 + d), d = GN_DAMPING + |t|^2,
+    with N the projector off level 1, the hand and ``extra`` (:func:`_null_space_off`). It is :func:`_null_space_step`
+    with identity rows wherever N is an exact projector (its eigenvalues 1 and 0 give 1/(1+d) and 0), with no dof x dof
     solve. With eps 1e-9 a direction level 1 holds at singular value s differs by about eps/(s^2 d), and there this
     step moves less, not more."""
     t = target.to(torch.float64)
@@ -365,6 +375,28 @@ def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     rows[:, 0, pitch] = -h.sin() * r.cos() * p.cos() * free[:, pitch].to(f64)
     rows[:, 0, roll] = (h.sin() * r.sin() * p.sin() - h.cos() * r.cos()) * free[:, roll].to(f64)
     return rows, (h.sin() * r.cos() * p.sin() + h.cos() * r.sin() - math.sin(home[1])).unsqueeze(-1)
+
+
+def _upright_rows(q, free, heading, standing, model):
+    """``(rows [B, 2, dof], target [B, 2])``, float64: level 5's upright form, the trunk's bow and its turn, linear at
+    ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus their values there. Row 0 is the forward lean
+    (:func:`cutamp.optimization.objective.step_costs.forward_lean`, the angle ``atan2(a, z)`` of the trunk's up axis
+    along ``heading`` ``[B]`` over its vertical part, less home's pitch) in the base's pitch and roll: an angle's slope
+    points back to upright from any tilt, where a sine's turns past 90 degrees. Row 1 is the base's yaw from
+    ``standing`` ``[B, dof]``'s, the stance's heading plus home's yaw, the short way round
+    (:func:`~cutamp.optimization.objective.posture_cost.posture_offset`)."""
+    f64 = torch.float64
+    pitch, roll, yaw = (model.joint_names.index(f"base_j_{axis}") for axis in ("pitch", "roll", "yaw"))
+    p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
+    a, z = h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()
+    da = (h.cos() * r.cos() * p.cos(), -h.cos() * r.sin() * p.sin() - h.sin() * r.cos())       # d/dpitch, d/droll
+    dz = (-r.cos() * p.sin(), -r.sin() * p.cos())
+    n = a * a + z * z
+    rows = torch.zeros(free.shape[0], 2, free.shape[1], device=free.device, dtype=f64)
+    for k, col in enumerate((pitch, roll)):
+        rows[:, 0, col] = (z * da[k] - a * dz[k]) / n * free[:, col].to(f64)
+    rows[:, 1, yaw] = free[:, yaw].to(f64)
+    return rows, -torch.stack([torch.atan2(a, z) - model.home_lean[0], posture_offset(q, standing, model)[:, yaw]], -1)
 
 
 def _fraction_that_fits(base, extra):
@@ -484,7 +516,8 @@ def _region_balance_rows(normals, bounds, seen, at_com, jac_com):
 
 
 def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, region, coll=None, centre=False,
-                   upright=None, heading=None, lean_home=(0.0, 0.0), scale=None, standing=None, model=None):
+                   upright=None, heading=None, lean_home=(0.0, 0.0), scale=None, standing=None, model=None,
+                   upright_last=False):
     """``(step, step3, step12)``, each ``[N, dof]``: one balance-first step of :func:`gn_project_balanced`, its
     levels 1-2 always and, with ``centre`` (which needs ``coll``, ``upright`` and ``heading``), the preference levels
     below them (the last one only given ``standing``); the step without the last two of those, and levels 1-2's alone.
@@ -518,7 +551,10 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     level 4 the CoM toward the centre, below it. Level 5, below both, is the least human posture cost
     (:func:`_posture_step`): every free joint toward ``standing`` ``[N, dof]``, the standing posture on the row's
     stance (:func:`~cutamp.optimization.objective.posture_cost.standing_posture`), each by its weight, the offset
-    measured as :func:`~cutamp.optimization.objective.posture_cost.posture_offset` does on ``model``."""
+    measured as :func:`~cutamp.optimization.objective.posture_cost.posture_offset` does on ``model``. With
+    ``upright_last`` level 5 is the trunk's bow and turn toward 0 instead (:func:`_upright_rows`), its damping held at
+    ``GN_DAMPING``: a damping that grows with the residual divides the step by about 1 plus the squared angles, and left
+    the T2's saved floor postures at a median bow of 117 degrees, against 91 with it held (2026-12-02)."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
     # Two active sets, re-solved three times: the region's planes the CoM is past
@@ -579,7 +615,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         dq = dq1 + dq2
         com_lin = com + (jac_com @ dq.unsqueeze(-1)).squeeze(-1)
         if centre:
-            # The plan's preferences: first its rank's two in order (plan_rank), then the least human posture cost.
+            # The plan's preferences: first its rank's two in order (plan_rank), then level 5's.
             # Level 3 is the side lean, aimed from levels 1-2's box-scaled step as level 4 aims from levels 1-3's in
             # the other order; level 4 is the CoM toward the centre from where levels 1-3 leave it (linear), in the
             # side lean's null space too.
@@ -591,19 +627,26 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
                                       com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1),
                                       extra=cols(_side_lean_row(q12, upright, free4, heading, home=lean_home)[0])))
             dq4 = dq4.to(jac.dtype)
-            # Level 5, the last preference: the least human posture cost, every free joint toward the standing
-            # posture from where levels 1-4 leave it (its offset in the scaled columns), in the null space of the side
-            # lean and the CoM rows too. Without ``standing``, no level 5.
+            # Level 5, the last preference, from where levels 1-4 leave the row, in the null space of the side lean and
+            # the CoM rows too. Without ``standing``, no level 5. With ``upright_last`` the trunk's bow and turn toward
+            # 0; otherwise the least human posture cost, every free joint toward the standing posture (its offset in
+            # the scaled columns).
             dq5 = torch.zeros_like(dq4)
             if standing is not None:
                 f5c = free5.unsqueeze(1)
                 q4 = q + _scaled_step(q, dq1, dq2, lower, upper, dq3, dq4)
                 above = torch.cat([_side_lean_row(q12, upright, free5, heading, home=lean_home)[0],
                                    (jac_com * f5c).to(f64)], 1)
-                aim5 = -posture_offset(q4, standing, model) * (free5 * col_mask)
-                if scale is not None:
-                    aim5 = aim5 / scale
-                dq5 = cols(_posture_step(ja * f5c, cols((jac * f5c).to(f64)), aim5, extra=cols(above))).to(jac.dtype)
+                above5 = ja * f5c, cols((jac * f5c).to(f64))
+                if upright_last:
+                    rows5, aim5 = _upright_rows(q4, free5, heading, standing, model)
+                    dq5 = _null_space_step(*above5, cols(rows5), aim5, extra=cols(above), damping=GN_DAMPING)
+                else:
+                    aim5 = -posture_offset(q4, standing, model) * (free5 * col_mask)
+                    if scale is not None:
+                        aim5 = aim5 / scale
+                    dq5 = _posture_step(*above5, aim5, extra=cols(above))
+                dq5 = cols(dq5).to(jac.dtype)
         blocked = ((q >= upper - 1e-5) & (dq > 0)) | ((q <= lower + 1e-5) & (dq < 0))
         blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
         blocked &= free.bool()
@@ -662,6 +705,7 @@ def gn_project_balanced(
     balance: bool = True,
     position_only: bool = False,
     weights: torch.Tensor | None = None,
+    upright_last: bool = False,
 ) -> torch.Tensor:
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
@@ -689,7 +733,8 @@ def gn_project_balanced(
        (:func:`~cutamp.optimization.objective.balance.physical_support_centroid`, :func:`_centring_step`), so a conf
        doesn't stay edge-parked where level 1 stopped its CoM; and last the least human posture cost
        (:func:`~cutamp.optimization.objective.posture_cost.posture_cost`, :func:`_posture_step`), every free joint
-       toward the standing posture on the row's stance. A row in contact, or whose step would end
+       toward the standing posture on the row's stance, or, with ``upright_last``, the trunk's bow and turn toward 0
+       (:func:`_upright_rows`). A row in contact, or whose step would end
        in contact or (linearly) with the CoM past a side that levels 1-2 left it inside, takes the levels above
        alone (an FK per iteration tests the step's end): the collision row is blind outside contact, so a
        preference would take a conf back into a contact the row had just cleared. The call serves these in place
@@ -805,7 +850,7 @@ def gn_project_balanced(
             step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
                                                  region, coll=coll, centre=centre, upright=upright, heading=heading,
                                                  lean_home=world.model.home_lean, scale=scale, standing=standing,
-                                                 model=world.model)
+                                                 model=world.model, upright_last=upright_last)
             if centre:
                 # Levels 3 to 5 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
                 # alone, and where only the full step (levels 1-5) does, levels 1-3's. Each test is its own FK, read
