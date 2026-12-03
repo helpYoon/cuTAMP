@@ -208,7 +208,9 @@ graph LR
    (`sampling/steps.draw_step_paths`). Each
    pick's usable grasps (`world.grasp_candidates`: GraspGenX score at least 0.7,
    none with a hand sphere below the object's bottom face or touching the
-   object, `grasps.drop_grasps`) are costed by the human posture cost (see
+   object, `grasps.drop_grasps`, and none whose hand, with the object where
+   the world has it, touches the static scene: the hand is rigid, so such a
+   grasp is in contact on every stance) are costed by the human posture cost (see
    "The human posture cost" below): the pick posture each grasp needs is
    solved with the planner's own IK, and the grasps the hand reaches whose
    cost is at most the robot's cut are dealt to the candidates cheapest first
@@ -885,7 +887,8 @@ without them shows the robot's frames, with one warning;
 A run on either robot records `robot` in its `config.yml`; its metrics'
 `grasp_candidates` give, per object and hand it drew grasps for, four counts:
 the grasps GraspGenX gave, those scoring at least 0.7, those the hand's
-spheres also kept and those kept in the end (on the T2, only grasps whose
+spheres also kept (off the object, its bottom face and the static scene) and
+those kept in the end (on the T2, only grasps whose
 closing brings the thumb's pad and a finger's pad onto the object);
 `grasp_choice` gives, per costed pick (`"object:arm"`), `given`, `gate`,
 `hand_checks` (the kept count), `reached`, `under_cut`, `cut_exceeded`,

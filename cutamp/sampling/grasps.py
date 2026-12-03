@@ -365,6 +365,7 @@ def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, Grasp
                      if world.model.pad_sweeps is not None else "")
             raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {counts[0]} grasps is left for the {arm} "
                                     f"hand: each scores under {GRASP_GATE}, or reaches below its bottom face or touches "
-                                    f"it{thumb} (given, over {GRASP_GATE}, by the spheres, kept) = {counts}")
+                                    f"it or the scene{thumb} (given, over {GRASP_GATE}, by the spheres, kept) = "
+                                    f"{counts}")
         pools[grasp] = candidates
     return pools

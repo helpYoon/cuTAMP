@@ -110,6 +110,44 @@ def test_drops_run_per_arm(real_world):
 
 
 @needs_cuda
+def test_candidates_are_clear_of_the_real_scene(real_world, monkeypatch):
+    # block2 sunk 30 mm into its support: a hand sphere within 30 mm above the block's bottom face now meets the real
+    # scene, which the bottom-face rule does not see. Each sphere is asked on its own row here; the world asks one
+    # row per grasp.
+    from cutamp.utils.common import transform_spheres
+
+    world, obj, arm = real_world, "block2", "left"
+    sunk = world.get_object_pose(obj).clone()
+    sunk[2, 3] -= 0.03
+    monkeypatch.setattr(world, "get_object_pose", lambda o: sunk)
+    monkeypatch.setattr(world, "_grasp_candidates", {})
+    monkeypatch.setattr(world, "_grasp_counts", {})
+    grasps, hand = world.grasps[obj], world.hand_spheres(arm)
+    obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
+    tool = world.tool_from_ee[world.tool_frame_for_arm(arm)]
+    spheres = transform_spheres(hand.double(), sunk.double() @ obj_from_G.double() @ tool.double()).float()
+    depth = world.collision_fn(spheres.reshape(-1, 1, 1, 4).contiguous()).reshape(len(grasps.grasps), -1)
+    clear = (depth <= 0).all(-1)
+    other = drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM) & (grasps.scores >= GRASP_GATE)
+    assert (other & ~clear).any() and (other & clear).any()
+    candidates = world.grasp_candidates(obj, arm)
+    assert torch.equal(candidates.grasps, grasps.grasps[other & clear])
+    assert world.grasp_counts[(obj, arm)][2:] == (int((other & clear).sum()),) * 2
+
+
+@needs_cuda
+def test_an_object_given_no_grasps_has_no_candidates(real_world, monkeypatch):
+    # cuRobo's scene query refuses a batch of none; the pool must still come back empty, for pick_pools to name.
+    world, obj, arm = real_world, "block2", "left"
+    grasps = world.grasps[world.grasp_key(obj, arm)]
+    monkeypatch.setitem(world.grasps, world.grasp_key(obj, arm), GraspSet(grasps.grasps[:0], grasps.scores[:0]))
+    monkeypatch.setattr(world, "_grasp_candidates", {})
+    monkeypatch.setattr(world, "_grasp_counts", {})
+    assert len(world.grasp_candidates(obj, arm).grasps) == 0
+    assert world.grasp_counts[(obj, arm)] == (0, 0, 0, 0)
+
+
+@needs_cuda
 def test_pick_pool_is_every_grasp_the_hand_can_take(real_world):
     # No approach cone (user, 2026-11-08: "Top grasps are not always a good grasp"): each pick judges every grasp
     # grasp_candidates keeps, top or side, from any direction. With the cone, blocks_t1's pools were 222 and 221.

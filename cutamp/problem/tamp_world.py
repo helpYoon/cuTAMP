@@ -222,12 +222,15 @@ class TAMPWorld:
         return self._hand_spheres[arm]
 
     def grasp_candidates(self, obj_name: str, arm: str) -> GraspSet:
-        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those that score at least ``GRASP_GATE``
-        and that ``grasps.drop_grasps`` keeps (no sphere of ``hand_spheres(arm)`` in the arm's tool transform below
-        the object's bottom face or touching the object's spheres); then, where the model has pad sweeps
+        """``obj_name``'s grasps (``grasps``) that ``arm``'s hand can take: those that score at least ``GRASP_GATE``,
+        that ``grasps.drop_grasps`` keeps (no sphere of ``hand_spheres(arm)`` in the arm's tool transform below
+        the object's bottom face or touching the object's spheres), and whose hand, with the object at its world
+        pose, touches nothing of the static scene (``collision_fn``, which holds no movable, so not the object, is 0
+        on ``hand_spheres(arm)`` there: the hand is rigid, so a grasp in contact is in contact on every stance, and
+        the IK's collision row would push the hand off its target); then, where the model has pad sweeps
         (``model.pad_sweeps``), those whose closing brings the thumb's pad and a finger's onto the object
         (``grasps.pads_touch``). Made at first use and kept, with its counts (``grasp_counts``). Same-shaped objects
-        get equal sets."""
+        get equal sets where the scene is clear of both."""
         key = (obj_name, arm)
         if key not in self._grasp_candidates:
             grasps = self.grasps[self.grasp_key(obj_name, arm)]
@@ -237,6 +240,12 @@ class TAMPWorld:
             obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
             confident = grasps.scores >= GRASP_GATE
             keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool) & confident
+            # The hand against the static scene, with the object where the world has it: one row per grasp. Placed in
+            # float64 as drop_grasps places it (TF32 moves a float32 product by about 0.1 mm), asked in float32.
+            if len(keep):  # cuRobo's query refuses a batch of none
+                world_from_tool = self.get_object_pose(obj_name).double() @ obj_from_G.double() @ G_from_tool.double()
+                at_grasp = transform_spheres(hand.double(), world_from_tool).float()  # [K, S, 4]
+                keep &= self.collision_fn(at_grasp.unsqueeze(1).contiguous())[:, 0] <= 0
             by_spheres = int(keep.sum())
             if self.model.pad_sweeps is not None:
                 idx = keep.nonzero().flatten()
@@ -251,7 +260,8 @@ class TAMPWorld:
     @property
     def grasp_counts(self) -> Dict[Tuple[str, str], Tuple[int, int, int, int]]:
         """Per (object, arm) that ``grasp_candidates`` has made: the grasps given, those scoring at least ``GRASP_GATE``,
-        those ``drop_grasps`` also kept, and those kept in the end (after ``pads_touch``, where the model has pad sweeps)."""
+        those ``drop_grasps`` and the scene also kept, and those kept in the end (after ``pads_touch``, where the model
+        has pad sweeps)."""
         return self._grasp_counts
 
     def get_aabb(self, obj: Union[Obstacle, str]) -> torch.Tensor:
