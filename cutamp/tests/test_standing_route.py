@@ -106,7 +106,7 @@ def test_the_search_still_refuses_a_pick_under_a_foot():
 
 def test_a_robot_that_cannot_step_still_gets_a_plan_per_hand_beyond_the_comfort_line():
     plans = list(astar(_standing_task((0.90, 0.10, 0.025), load_model("t2").comfort)))
-    assert [(p.g, p.long_reaches, p.steps_taken) for p in plans] == [(2, 2, 0)] * 2  # a long pick and a long place each
+    assert [(p.g, p.long_reaches, p.steps_taken) for p in plans] == [(4, 2, 0)] * 2  # a long pick and a long place each
 
 
 def test_a_standing_plan_with_motion_is_standing_motion(harness, monkeypatch):

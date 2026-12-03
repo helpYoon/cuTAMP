@@ -150,6 +150,23 @@ def test_the_sampler_rebuilds_the_set_the_search_ended_on():
     assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
 
 
+def test_the_sampler_keeps_the_comfortable_landings_as_the_search_did():
+    from cutamp.sampling.plan import reaching_set
+    from cutamp.task_planning.astar import astar
+    from cutamp.tests.test_step_task import make
+
+    scene = dict(block=(0.45, 0.0, 0.55), seed=3)
+    everything = next(astar(make(**scene)))
+    task = make(**scene, comfort=0.30)
+    plan = next(astar(task))
+    assert plan.foot_orders() == everything.foot_orders() and 0 < len(plan.stances) < len(everything.stances)
+    assert plan.long_reaches == 0
+    proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
+                               reach=plan.reach_answers(), landing_options=task.options, seed=3)
+    again = reaching_set(proposal, task.world, task.foot_half)
+    assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
+
+
 def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets():
     """End to end through ``plan_search``, with plans whose steps fall in two gaps."""
     from itertools import islice

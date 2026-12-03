@@ -176,24 +176,28 @@ graph LR
 
 1. **Task planning** — The plan search (`plan_search`), an A* search over picks,
    places and steps, hands out plans cheapest first. A step is an action of
-   its own and costs 1; each foot may step once before each pick or place. A pick
-   or place also costs 1 when its target is beyond the robot's comfort line, so
-   the search takes a step where that brings the target inside it. The line is
-   the horizontal distance from the shoulder at which people stop reaching with
-   the arm alone, 0.79 arm lengths by the BONES-SEED reaches in
-   `human_reach_curve.json` (`read_comfort` in `robots/model.py`); the typical
-   stance the pick or place keeps is the one measured. A search node
-   carries the set of sole pairs its steps could have produced: a step replaces
-   the set by the legal landings, clear of the scene's objects, among 8,192
+   its own and costs 1; each foot may step once before each pick or place. A
+   search node carries the set of sole pairs its steps could have produced: a
+   step replaces the set by the legal landings, clear of the scene's objects, among 8,192
    uniform draws from it by the run's seed (`sampling/steps.py`), and a pick or
    place keeps the pairs from which the hand-reach map reaches its target (all
    of them where the map has no answer for it) and, for a pick, with no sole on
    the object. A pick or place that keeps no pair is not offered, so a plan the
-   map cannot reach is refused. Among plans of equal cost, those with
-   a map answer for every target come first, then the one with fewer reaches
-   beyond the comfort line, then the one whose picking hands
-   rest nearer their objects, then the one with the largest reach margin (the
-   stances its picks and places keep, on average).
+   map cannot reach is refused. Of those pairs it keeps only the ones with the
+   target inside the robot's comfort line, where there are any
+   (`landing_options.comfortable`). Where there are none it keeps them all, and
+   the reach is long and costs 2: as much as the two steps allowed before it, so
+   the search takes the steps that bring a target inside the line. The line is
+   the horizontal distance from the shoulder at which people stop reaching with
+   the arm alone, 0.79 arm lengths by the BONES-SEED reaches in
+   `human_reach_curve.json` (`read_comfort` in `robots/model.py`, from the
+   robot's `human_posture_fit.json`). A pick is measured to the object's middle,
+   a place to the nearest spot of the surface on which the object's middle can
+   stand. Among plans of equal cost, those with a map answer for every target
+   come first, then the one with fewer long reaches, then the one whose long
+   reaches stretch least beyond the line, then the one whose picking hands rest
+   nearer their objects, then the one with the largest reach margin (the stances
+   its picks and places keep, on average).
 2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
    plan's particles, with or without steps. When the plan steps, the sampler
    rebuilds the search's sets from the standing soles and the plan's seed
@@ -586,11 +590,12 @@ provenance.
   (`grasps.py`).
 
 - [`task_planning/`](cutamp/task_planning/) — the symbolic layer:
-  `plan_search.py` (the plan search, `plan_search`: fewest steps and long reaches first),
+  `plan_search.py` (the plan search, `plan_search`: cheapest plans first),
   `astar.py` (a generic A* that keeps yielding goals),
   `step_task.py` (the search's task: steps as actions, reach as the
   precondition of a pick or place),
-  `landing_options.py` (the hand-reach map's answers for a set of stances) and
+  `landing_options.py` (the hand-reach map's answers for a set of stances, and
+  which of them are comfortable) and
   `grounding.py` (the actions whose preconditions hold in a state), over the
   structs in `tamp_structs.py` and `base_structs.py`.
 

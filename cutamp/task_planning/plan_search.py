@@ -1,8 +1,9 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
-for a robot that can step (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: fewest
-steps and long reaches together first, then plans with a map answer for every target, then fewer long reaches, then the
-nearer arm, then the most surviving landing paths. A pick or a place is proposed only when the hand-reach map reaches
-its target from some stance of the set its plan's steps could give, drawn by the run's seed."""
+for a robot that can step (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: cheapest
+first (a step costs 1, a reach beyond the comfort line costs 2), then plans with a map answer for every target, then
+fewer long reaches, then the smaller stretch beyond the line, then the nearer arm, then the most surviving landing
+paths. A pick or a place is proposed only when the hand-reach map reaches its target from some stance of the set its
+plan's steps could give, drawn by the run's seed, and keeps the comfortable ones where there are any."""
 
 from dataclasses import dataclass
 
@@ -24,9 +25,9 @@ class RankedPlan:
     (:func:`cutamp.sampling.steps.draw_step_paths`); for a robot that cannot step it is the search's
     :class:`StandingOptions`, which has no map, and the plan has no steps for the sampler to rebuild.
     ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and place, how
-    many stances of the search's set it kept, ``reach_m`` the metres to its target from them
-    (``StepTask._reach_distance``), and ``long_reaches`` how many of them lie beyond the comfort line. ``seed`` is
-    the run's seed, which the sets were drawn by, in the search and again in the sampler."""
+    many stances of the search's set it kept, ``reach_m`` the metres to its target from the
+    nearest of them (``landing_options.comfortable``), and ``long_reaches`` how many of them lie beyond the comfort
+    line. ``seed`` is the run's seed, which the sets were drawn by, in the search and again in the sampler."""
 
     skeleton: PlanSkeleton
     orders: tuple[str, ...]
@@ -51,8 +52,8 @@ class RankedPlan:
 
 def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None,
                 step_operators=all_t1_step_operators):
-    """Ranked plans, best first (fewest steps and long reaches together, then a map answer for every target, then fewer
-    long reaches, then the nearer picking hands, then the largest reach margin), from the feet ``incoming``, over
+    """Ranked plans, best first (:mod:`cutamp.task_planning.step_task` gives the costs and the order of plans of equal
+    cost), from the feet ``incoming``, over
     ``operators`` and ``step_operators`` (none for a robot that cannot step), with ``options``
     (:class:`LandingOptions`, or :class:`StandingOptions` for a robot that cannot step) for the hand-reach map, and
     the steps' sets of stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and

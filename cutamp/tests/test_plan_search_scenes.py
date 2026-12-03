@@ -7,14 +7,14 @@ import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
-# The T1's comfort line is at 0.79 arm lengths; a comment gives the reaches of the first plan that are beyond it.
+# No reach of these plans is beyond the T1's comfort line, 0.79 arm lengths. A comment gives the longest one.
 FIRST = {
-    "blocks_t1": ("none", "none", "none", "none"),  # standing, a hand a block: both places at 0.98
-    "cup_t1": ("none", "none"),  # the place at 0.98
-    "cylinder_t1": ("none", "none"),  # the place at 0.98
-    "shelf_t1": ("none", "none"),  # the place at 0.88
-    "two_steps_floor_transfer": ("R", "L"),  # 1.18 and 1.35: medians over random landings, most of them far
-    "two_steps_right_transfer": ("L", "R"),  # 1.18 and 1.34, as above
+    "blocks_t1": ("none", "none", "none", "none"),  # standing, a hand a block: 0.73
+    "cup_t1": ("none", "none"),  # 0.69
+    "cylinder_t1": ("none", "none"),  # 0.69
+    "shelf_t1": ("none", "none"),  # 0.77
+    "two_steps_floor_transfer": ("LR", "L"),  # 0.58: with one step before the pick, both reaches would be long
+    "two_steps_right_transfer": ("RL", "R"),  # 0.53, as above
 }
 
 
