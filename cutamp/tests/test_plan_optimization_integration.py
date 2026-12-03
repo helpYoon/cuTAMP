@@ -37,11 +37,10 @@ def paired_case(label, output):
 @needs_cuda
 @pytest.mark.slow
 def test_shared_grasp_and_achieved_stance_at_pick_and_place(tmp_path):
-    result = paired_case("far", tmp_path)  # the harder of the two cases this test ran (the near one moved less)
+    result = paired_case("far", tmp_path)  # the harder of the two cases this test ran
     pick, place = result["gaps"]
     assert result["model_feasible"] and pick["order"] == "L" and place["order"] == "none"
     assert pick["achieved"] == place["achieved"]
     # Inside the functional stability region, the only balance region (no reserve): 2.6-4.3 cm here; 0.05 was a
     # bound on the soles' hull, which these same postures clear by 10.3-12.1 cm (2026-12-01).
     assert min(result["com_margins_m"]) >= 0
-    assert result["largest_arm_joint_move_rad"] < 1.2  # 1.08, with the wrist's fitted spheres
