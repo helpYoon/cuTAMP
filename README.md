@@ -257,13 +257,21 @@ graph LR
    `step_preview.plan_predicted_step_motion` and `motion_solver.solve_curobo`,
    first success wins. Each pick and place is three segments: an approach to a
    pre conf, a straight insert to the particle conf and a straight leave to a
-   post conf (`grasps.approach_targets`). A pick comes in along the hand's
-   approach from `APPROACH_DISTANCE` back and leaves the same way, or lifts
-   `LIFT_HEIGHT` straight up if its approach is more than `VERTICAL_CONE` from
-   vertical; a place comes in the same way, or, past that cone, from
-   `LIFT_HEIGHT` above, and always backs out along its approach. One stance IK
-   solve on the posture's stance gives the pre and post confs
-   (`PredictedSteppedMotion.approach`). Each segment first tries the direct
+   post conf (`approach.approach_targets`). By default a pick comes in along
+   the hand's approach from `APPROACH_DISTANCE` back and leaves the same way,
+   or lifts `LIFT_HEIGHT` straight up if its approach is more than
+   `VERTICAL_CONE` from vertical; a place comes in the same way, or, past that
+   cone, from `LIFT_HEIGHT` above, and always backs out along its approach. One
+   stance IK solve on the posture's stance gives the pre and post confs
+   (`PredictedSteppedMotion.approach`). A default pre or post pose that puts
+   the hand in the static scene is moved clear of it, its rotation kept: the
+   hand's spheres are rigid with the pose, so `approach.clear_shift` moves them
+   (with the object's, where that pose carries it) out of contact by the
+   scene's collision depth and gradient, the same solve reaches the moved
+   pose, and its straight segment runs along the line that gives. That line
+   must keep the open hand off the object where the hand moves without it,
+   and stay within `VERTICAL_CONE` of vertical where it carries the object; a
+   pose no move clears fails the candidate. Each segment first tries the direct
    path (`_direct_supported_path`), else plans with cuRobo's `plan_cspace` on
    one `MotionPlanner` over the model's cspace, so a pick or place ends exactly
    at the conf the optimizer approved; trajopt holds the hand on each line
@@ -569,7 +577,18 @@ provenance.
   spheres, and a thin wall such as cup_t1's holds none of use. Playback walks
   `accum_plans` and hands each entry to the visualizer. The run metrics get the
   gate's `traj_com_min_margin` and `traj_zmp_min_margin` (distances inside the
-  functional stability region), plus `plan_duration_s`.
+  functional stability region), plus `plan_duration_s` and
+  `guided_approach_poses` (each pre or post pose moved out of contact: its op,
+  how far it moved, its line's length and angle from the default line).
+
+- [`motion/approach.py`](cutamp/motion/approach.py) — how the hand comes to a
+  pick or a place and leaves it: the default pre and post targets and their
+  lines (`approach_targets`, `line_directions`, `is_vertical`), the move that
+  takes a blocked pose out of the scene (`clear_shift`), the open hand's check
+  along a line (`hand_meets_object`), and their knobs, search settings rather
+  than robot limits (`APPROACH_DISTANCE`, `LIFT_HEIGHT`, `VERTICAL_CONE`,
+  `SHIFT_STEPS`, `LINE_SAMPLES`, and the line check's `LINE_TOL`,
+  `LINE_BACKTRACK` and `LINE_END_TOL`).
 
 - [`sampling/grasps.py`](cutamp/sampling/grasps.py) — the grasps: `grasp_sets` runs
   GraspGenX's graspmoe planner on an object shape's surface points when a
@@ -577,11 +596,7 @@ provenance.
   sides, all kept with their scores), seeded, so every process gets the same
   grasps. A grasp is a 6-DoF pose of GraspGenX's gripper frame in the object
   frame, `[x, y, z, qw, qx, qy, qz]`. Here too: init's drop rule
-  (`drop_grasps`), each pick's and place's targets (`approach_targets`,
-  `is_vertical`) and their knobs, search settings rather than robot limits
-  (`APPROACH_DISTANCE`, `LIFT_HEIGHT`, `VERTICAL_CONE`, the place yaw's
-  `AZIMUTH_CONE`, `GRASP_REDRAW_ROUNDS`, and the line check's `LINE_TOL`,
-  `LINE_BACKTRACK` and `LINE_END_TOL`).
+  (`drop_grasps`).
 
 - [`sampling/grasp_choice.py`](cutamp/sampling/grasp_choice.py) — the grasp choice:
   costs a pick's grasps by the human posture cost and deals them, the cut
@@ -589,8 +604,8 @@ provenance.
   are costed, `standing_picks`); `optimization/objective/posture_cost.py` holds
   the cost.
 - [`sampling/placements.py`](cutamp/sampling/placements.py) — the placement and yaw samplers
-  (`place_4dof_sampler`, `sample_yaw`); grasps come from GraspGenX
-  (`grasps.py`).
+  (`place_4dof_sampler`, `sample_yaw`, the place yaw's `AZIMUTH_CONE`); grasps
+  come from GraspGenX (`grasps.py`).
 
 - [`task_planning/`](cutamp/task_planning/) — the symbolic layer:
   `plan_search.py` (the plan search, `plan_search`: cheapest plans first),
