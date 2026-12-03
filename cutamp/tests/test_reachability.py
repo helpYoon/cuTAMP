@@ -1,5 +1,7 @@
 """Geometric tests for the grasp-free, stance-conditioned hand map."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -25,23 +27,13 @@ def test_stance_frames():
     assert np.rad2deg(canonical_stance(turned)[1][2]) == pytest.approx(60)
 
 
-def layer(posture, points):
-    return {
-        "arm": "left",
-        "posture": posture,
-        "points": np.array(points),
-        "q": np.arange(len(points) * 2).reshape(-1, 2),
-        "margin": np.full(len(points), 0.065),
-    }
-
-
-def test_map_roundtrip_keeps_one_witness_per_cell(tmp_path):
+def test_map_roundtrip_keeps_one_cell_per_posture(tmp_path):
     atlas = ReachMap(0.02, metadata={"q_names": ["a", "b"]})
     atlas.add_stance(
         HOME,
         [
-            layer("standing", [[0.091, 0.011, 0.301]]),
-            layer("crouch_40", [[0.091, 0.011, 0.201], [0.092, 0.012, 0.202]]),
+            dict(arm="left", posture="standing", points=[[0.091, 0.011, 0.301]]),
+            dict(arm="left", posture="crouch_40", points=[[0.091, 0.011, 0.201], [0.092, 0.012, 0.202]]),
         ],
     )
     path = tmp_path / "map.npz"
@@ -50,7 +42,28 @@ def test_map_roundtrip_keeps_one_witness_per_cell(tmp_path):
     assert saved.metadata == atlas.metadata
     standing, crouch = saved.layers(HOME, "left")
     assert (standing["posture"], crouch["posture"]) == ("standing", "crouch_40")
+    assert set(crouch) == {"arm", "posture", "ijk"}
     assert len(crouch["ijk"]) == 1
+
+
+def test_a_coarse_cell_is_in_exactly_when_a_fine_cell_inside_it_is():
+    points = np.random.default_rng(0).uniform(-0.3, 0.3, (500, 3))  # both sides of the origin: cells nest by floor
+    coarse, fine = ReachMap(0.03), ReachMap(0.015)
+    for atlas in (coarse, fine):
+        atlas.add_stance(HOME, [dict(arm="left", posture="grown", points=points)])
+    (coarse,), (fine,) = coarse.layers(HOME, "left"), fine.layers(HOME, "left")
+    assert {tuple(c) for c in coarse["ijk"]} == {tuple(c) for c in fine["ijk"] // 2}
+
+
+def test_a_map_saved_with_postures_still_loads(tmp_path):
+    ijk = np.array([[3, -4, 5]], dtype=np.int32)
+    manifest = {"version": 1, "voxel_size": 0.015, "metadata": {"seed": 7},
+                "stances": [{"soles": np.asarray(stance_key(HOME)).reshape(2, 3).tolist(), "layers": [["right", "standing"]]}]}
+    path = tmp_path / "old.npz"
+    np.savez_compressed(path, manifest=json.dumps(manifest), **{
+        "0_0_ijk": ijk, "0_0_points": np.zeros((1, 3)), "0_0_q": np.zeros((1, 29)), "0_0_margin": np.zeros(1)})
+    (layer,) = ReachMap.load(path).layers(HOME, "right")
+    np.testing.assert_array_equal(layer["ijk"], ijk)
 
 
 def test_rotated_cell_to_box_distance():

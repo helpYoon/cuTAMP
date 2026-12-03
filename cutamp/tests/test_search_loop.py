@@ -226,7 +226,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
     for arm in homes:
         dx = -1.2 if arm == near_arm and not near_can_reach else 0.
         layers.append({
-            "arm": arm, "posture": "stand", "q": [[0.], [0.]], "margin": [.06, .06],
+            "arm": arm, "posture": "stand",
             "points": [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)],
         })
     atlas.add_stance(soles, layers)

@@ -56,8 +56,7 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
         get_object_pose=pose_of, model=dataclasses.replace(REAL_LEGS, comfort=line), stance_soles=soles,
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
-    atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=CELLS, q=[[0.0]] * 2, margin=[0.06] * 2)
-                            for arm in arms])
+    atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=CELLS) for arm in arms])
     return StepTask(LandingOptions(atlas), world, t1_domain.all_t1_operators, HOME, seed=seed)
 
 

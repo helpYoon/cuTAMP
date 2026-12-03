@@ -20,8 +20,6 @@ def atlas(points=((0.005, 0.005, 0.505),), arm="left"):
                 "arm": arm,
                 "posture": "crouch",
                 "points": points,
-                "q": [[42.0]] * len(points),
-                "margin": [0.06] * len(points),
             }
         ],
     )

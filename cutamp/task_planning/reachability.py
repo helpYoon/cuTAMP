@@ -54,7 +54,7 @@ def stance_key(soles):
 
 
 class ReachMap:
-    """One FK witness per occupied cell, arm, posture and relative sole pair."""
+    """Occupied cells per arm, posture and relative sole pair."""
 
     def __init__(self, voxel_size, metadata=None):
         self.voxel_size = float(voxel_size)
@@ -64,7 +64,8 @@ class ReachMap:
         self._stances = {}
 
     def add_stance(self, soles, batches):
-        """Insert FK batches expressed in the local stance frame."""
+        """Insert batches ``{"arm", "posture", "points" [n, 3]}`` expressed in the local stance frame: the cells their
+        points lie in."""
         key = stance_key(soles)
         if key in self._stances:
             raise ValueError("stance has already been added")
@@ -73,27 +74,15 @@ class ReachMap:
         for batch in batches:
             arm, posture = batch["arm"], batch["posture"]
             points = np.asarray(batch["points"], dtype=np.float64)
-            q = np.asarray(batch["q"])
-            margin = np.asarray(batch["margin"]).reshape(-1)
-            if points.shape != (len(points), 3) or q.ndim != 2 or not len(points) == len(q) == len(margin):
+            if points.shape != (len(points), 3):
                 raise ValueError("wrong FK batch dimensions")
-            if not all(np.isfinite(arr).all() for arr in (points, q, margin)):
+            if not np.isfinite(points).all():
                 raise ValueError("nonfinite FK sample")
             if (arm, posture) in seen:
                 raise ValueError("duplicate arm/posture batch in this stance")
             seen.add((arm, posture))
-            cells = np.floor(points / self.voxel_size).astype(np.int32)
-            ijk, index = np.unique(cells, axis=0, return_index=True)
-            layers.append(
-                {
-                    "arm": arm,
-                    "posture": posture,
-                    "ijk": ijk,
-                    "points": points[index],
-                    "q": q[index].astype(np.float32),
-                    "margin": margin[index].astype(np.float32),
-                }
-            )
+            ijk = np.unique(np.floor(points / self.voxel_size).astype(np.int32), axis=0)
+            layers.append({"arm": arm, "posture": posture, "ijk": ijk})
         self._stances[key] = layers
 
     def layers(self, soles, arm):
@@ -107,8 +96,7 @@ class ReachMap:
             desc = {"soles": np.asarray(key).reshape(2, 3).tolist(), "layers": []}
             for j, layer in enumerate(layers):
                 desc["layers"].append([layer["arm"], layer["posture"]])
-                for name in ("ijk", "points", "q", "margin"):
-                    arrays[f"{i}_{j}_{name}"] = layer[name]
+                arrays[f"{i}_{j}_ijk"] = layer["ijk"]
             info["stances"].append(desc)
         path = Path(path)
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False) as out:
@@ -131,8 +119,7 @@ class ReachMap:
             for i, desc in enumerate(info["stances"]):
                 layers = []
                 for j, (arm, posture) in enumerate(desc["layers"]):
-                    arrays = {n: data[f"{i}_{j}_{n}"] for n in ("ijk", "points", "q", "margin")}
-                    layers.append(dict(arm=arm, posture=posture, **arrays))
+                    layers.append({"arm": arm, "posture": posture, "ijk": data[f"{i}_{j}_ijk"]})
                 atlas._stances[tuple(np.asarray(desc["soles"]).ravel())] = layers
         return atlas
 
