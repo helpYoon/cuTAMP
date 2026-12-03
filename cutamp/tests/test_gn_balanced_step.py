@@ -418,16 +418,18 @@ def test_the_upright_rows_are_the_slopes_of_the_bow_and_the_turn(robot):
 
 
 def test_the_upright_rows_go_the_short_way_round():
-    # A trunk 0.2 rad past the half turn from the stance's heading turns on by 0.2 rad, not back by 6.1; a trunk bowed
-    # 2.9 rad (upside down) is sent back to upright. With its columns frozen the level gives exactly zero.
+    # A trunk 0.2 rad off the stance's heading, its yaw stored a whole turn away, turns back by 0.2 rad, not on by 6.1;
+    # one 0.01 rad short of the half turn goes back, one 0.01 rad past it goes on round. A trunk bowed 2.9 rad (upside
+    # down) is sent back to upright. With its columns frozen the level gives exactly zero.
     names = list(REAL_LEGS.joint_names)
     pitch, yaw = names.index("base_j_pitch"), names.index("base_j_yaw")
     heading = torch.tensor([math.pi - 0.1], dtype=F64)
     standing = standing_posture(REAL_LEGS, _stance(heading))
-    q = standing.clone()
-    q[:, yaw] += 0.2 - 2 * math.pi
-    free = torch.ones_like(q)
-    assert _upright_rows(q, free, heading, standing, REAL_LEGS)[1][0, 1] == pytest.approx(-0.2, abs=1e-9)
+    free = torch.ones_like(standing)
+    for off, want in ((0.2 - 2 * math.pi, -0.2), (math.pi - 0.01, 0.01 - math.pi), (math.pi + 0.01, math.pi - 0.01)):
+        q = standing.clone()
+        q[:, yaw] += off
+        assert _upright_rows(q, free, heading, standing, REAL_LEGS)[1][0, 1] == pytest.approx(want, abs=1e-9)
     zero = torch.zeros(1, dtype=F64)
     standing = standing_posture(REAL_LEGS, _stance(zero))
     q = standing.clone()
@@ -461,6 +463,8 @@ def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
     assert int(moved.sum()) >= 40
+    contact = stack[11][0][:, 0] > 0
+    assert bool(contact.any()) and not bool(d5[contact].any())       # a row in contact takes the shorter step
 
     def off_upright(s):
         turn = posture_offset(q + s, standing, REAL_LEGS)[:, yaw]

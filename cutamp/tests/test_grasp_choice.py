@@ -77,7 +77,7 @@ def test_a_pick_whose_grasps_all_fail_the_gate_names_it(monkeypatch):
 
 # ---- The grasp choice: a standing pick's grasps dealt by human posture cost under the robot's cut ------------------
 
-#: The T2's cut (``RobotModel.posture_cut``, 28.3929), to two places: the deal tests' number, as the design gives it.
+#: The deal tests' cut, a test setting: the T2's own (``RobotModel.posture_cut``) when the design was written.
 T2_CUT = 28.39
 
 

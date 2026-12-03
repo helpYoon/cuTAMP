@@ -318,9 +318,8 @@ def _null_space_step(ja, jac, rows, target, extra=None, damping=None):
     up to 2.4 mm in a step, two 1e-6 or less on all but 2 of 1,536 random rows (the worst 1.2e-4 rad of side lean,
     2026-12-02).
 
-    The level's own solve is on its Schur complement too, ``rows N rows^T``: its rows then move by
-    ``M (M + damping)^-1`` of ``target``, ``M = rows N rows^T``, whose eigenvalues are below 1, so they never pass
-    it."""
+    The level's own solve is on its Schur complement too, ``M = rows N rows^T`` (``N`` twice with the damping held): its
+    rows then move by ``M (M + damping)^-1`` of ``target``, whose eigenvalues are below 1, so they never pass it."""
     f64 = torch.float64
     rows0, target = rows.to(f64), target.to(f64)
     off = _null_space_off(ja, jac, extra)

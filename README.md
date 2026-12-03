@@ -331,16 +331,17 @@ posture is home carried to the stance's centre and heading). It has three
 users in the planner, and outside it only the fit script reads it
 (`cutamp/scripts/fit_posture_weights.py`, which measures and fits it, below):
 
-- **The IK's last level** pulls every free joint toward the standing posture,
-  by its weight, below the balance, the pose, the side lean and the centring
-  (`projection.py`), and every level shares a reach among the joints by the
-  same weights.
+- **The IK** shares a reach among the joints by the weights at every level
+  (`projection.py`). Its last level, below the balance, the pose, the side lean
+  and the centring, pulls every free joint toward the standing posture, by its
+  weight, while a plan's start leads the hand to its target; in the refreshes
+  after it, the last level bows and turns the trunk less instead.
 - **The grasp choice** (`sampling/grasp_choice.py`) costs each usable grasp of
   a pick by the posture the planner's IK settles on for it, and deals to the
   candidates only the grasps the hand reaches whose cost is at most the
   robot's **cut**, cheapest first. The cut is the cost of the farthest natural
-  human reach (1.3 to 1.5 arm lengths, bin 7 of the human curve): T2 28.39,
-  T1 13.75. The cut is strict. It is lifted last: only when the plan search
+  human reach (1.3 to 1.5 arm lengths, bin 7 of the human curve): T2 25.61,
+  T1 19.55 (`human_posture_fit.json`). The cut is strict. It is lifted last: only when the plan search
   has run out of plans and none gave a motion are the plans that left reached
   grasps undealt tried once more with those grasps. A candidate whose motion
   inputs equal those of one whose motion just failed is not tried again.
