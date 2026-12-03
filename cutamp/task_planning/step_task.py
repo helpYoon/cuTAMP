@@ -31,8 +31,8 @@ from cutamp.task_planning.reachability import _rot, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
 #: What a long reach costs, in steps. Each foot steps at most once before a pick or place, so any steps that make its
-#: reach comfortable cost no more than leaving it long. People too walk much further to avoid a small lean (Rosenbaum
-#: et al. 2012: a metre leaned costs them about 11 times a metre walked).
+#: reach comfortable cost no more than leaving it long. People too walk much further to avoid a small lean (a metre
+#: leaned costs them about 11 times a metre walked: Rosenbaum 2012, as given in Rosenbaum, Gong & Potts 2014).
 LONG_REACH_STEPS = len(_FOOT)
 
 
@@ -81,9 +81,9 @@ class SearchNode(_Node):
     @property
     def after(self):
         """What orders nodes of equal cost: no missing map answer first, then fewer long reaches, then the smaller
-        stretch of those, then the nearer hands, then the largest reach margin. An unfinished node carries minus infinity
-        there, so it leaves the queue before a finished plan it ties with, and every plan that ties is found before one
-        of them is handed out."""
+        stretch of those, then the nearer hands, then the largest reach margin. An unfinished node carries minus
+        infinity there, so it leaves the queue before a finished plan it ties with, and every plan that ties is found
+        before one of them is handed out."""
         return (self.missing_reach, self.long_reaches, self.stretch, self.approach, -self.margin)
 
     @property

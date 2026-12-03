@@ -268,7 +268,7 @@ def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypa
 def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
     task = make()
     plan = next(astar(task))
-    assert plan.after == (False, 0, 0.0, plan.approach, -1)  # its pick and its place each keep the standing pair: mean 1
+    assert plan.after == (False, 0, 0.0, plan.approach, -1)  # its pick and its place each keep the one stance
     assert task.initial_node.after == (False, 0, 0.0, 0.0, -inf)
 
 
@@ -351,6 +351,17 @@ def test_a_pick_keeps_its_comfortable_landings_and_the_maps_answers_for_them():
         for (target, is_pick), (mask, known) in pick.reach_tests.items():
             fresh = task.options.allowed(pick.stances.pairs, target, is_pick)
             assert (mask.tolist(), known) == (fresh[0].tolist(), fresh[1])
+
+
+def test_the_answers_a_pick_hands_on_for_a_later_place_are_the_maps_own():
+    # The line keeps both landings at the pick (0.34 and 0.28 m). Of the place, 0.345 and 0.285 m, only FAR's is inside.
+    task = make(block=(0.40, 0.0, 0.55), table=(0.405, 0.0, 0.55), comfort=0.342)
+    pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
+    assert pick.stances.paths.tolist() == [[list(NEAR)], [list(FAR)]]
+    mask, known = pick.reach_tests[task.place_target("left", "block", "table"), False]
+    assert known and mask.tolist() == [True, True]
+    place = follow(task, pick, "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
+    assert place.stances.paths.tolist() == [[list(FAR)]]
 
 
 def test_a_long_reach_does_not_shift_the_draws_of_a_later_step(monkeypatch):

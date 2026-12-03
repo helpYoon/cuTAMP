@@ -52,8 +52,8 @@ def _local_bounds(geometry):
 
 @dataclass(frozen=True)
 class TargetRegion:
-    """Upright world box; unknown center or extent leaves the estimate unresolved. ``spots`` are the half extents, in the
-    box's own axes, of the rectangle about the center in which the object's middle can be: a point for a pick, for a
+    """Upright world box; unknown center or extent leaves the estimate unresolved. ``spots`` are the half extents, in
+    the box's own axes, of the rectangle about the center in which the object's middle can be: a point for a pick, for a
     place the surface less the object's smaller half width (the object may be turned)."""
 
     arm: str
@@ -129,8 +129,8 @@ def comfortable(pairs, target, mask, comfort):
     """``(mask [k], distance)``: which of the sole pairs ``[k, 2, 3]`` a pick or place of ``target`` keeps, of those in
     ``mask``, the ones it can be done from, and the metres it then reaches. A pair's distance is horizontal, from the
     acting arm's shoulder, where the standing robot has it on that pair, to the nearest of the target's ``spots``. Where
-    some are inside the comfort line (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), only those are kept, else
-    all of them; the distance is the smallest of those kept. Without a line, a target's box or a pair in ``mask``:
+    some are inside the comfort line (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), only those are kept,
+    else all of them; the distance is the smallest of those kept. Without a line, a target's box or a pair in ``mask``:
     ``mask`` and ``None``."""
     if comfort is None or target.center is None or not mask.any():
         return mask, None
