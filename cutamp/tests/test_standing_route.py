@@ -74,9 +74,9 @@ def test_a_standing_start_scene_is_refused_on_a_robot_that_cannot_step(harness, 
                        experiment_id="test")
 
 
-def _standing_task(block):
+def _standing_task(block, comfort=None):
     """The search on the T2's soles with no step operators, for putting a 5 cm block at ``block`` on a 5 cm table at
-    the same place. Its ``model`` has no step facts, which a search that never steps does not read."""
+    the same place. Its ``model`` has only ``comfort``: a search that never steps reads no step facts."""
     things = {name: SimpleNamespace(name=name, pose=(*block, 1, 0, 0, 0), dims=(0.05, 0.05, 0.05))
               for name in ("block", "table")}
     world = SimpleNamespace(
@@ -84,7 +84,7 @@ def _standing_task(block):
         goal_state=frozenset([t1_domain.On.ground("block", "table")]),
         get_object=things.__getitem__, movables=[things["block"]], statics=[things["table"]],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
-        model=SimpleNamespace(comfort=None),
+        model=SimpleNamespace(comfort=comfort),
     )
     return StepTask(landing_options.StandingOptions(load_model("t2")), world, t1_domain.all_t1_operators, HOME,
                     seed=0, step_operators=())
@@ -102,6 +102,11 @@ def test_the_search_still_refuses_a_pick_under_a_foot():
     plans = list(astar(ahead))  # one per hand
     assert len(plans) == 2
     assert all(p.g == 0 and p.foot_orders() == ("none", "none") and p.reach_counts() == (1, 1) for p in plans)
+
+
+def test_a_robot_that_cannot_step_still_gets_a_plan_per_hand_beyond_the_comfort_line():
+    plans = list(astar(_standing_task((0.90, 0.10, 0.025), load_model("t2").comfort)))
+    assert [(p.g, p.long_reaches, p.steps_taken) for p in plans] == [(2, 2, 0)] * 2  # a long pick and a long place each
 
 
 def test_a_standing_plan_with_motion_is_standing_motion(harness, monkeypatch):

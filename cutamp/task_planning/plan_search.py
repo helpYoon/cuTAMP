@@ -1,8 +1,8 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
 for a robot that can step (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: fewest
-steps first, then plans with a map answer for every target, then the nearer arm, then the most surviving landing
-paths. A pick or a place is proposed only when the hand-reach map reaches its target from some stance of the set its
-plan's steps could give, drawn by the run's seed."""
+steps and long reaches together first, then plans with a map answer for every target, then fewer long reaches, then the
+nearer arm, then the most surviving landing paths. A pick or a place is proposed only when the hand-reach map reaches
+its target from some stance of the set its plan's steps could give, drawn by the run's seed."""
 
 from dataclasses import dataclass
 
