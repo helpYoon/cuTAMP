@@ -8,8 +8,9 @@ projects q onto that target's constraint manifold; on the 6-DOF pose residual al
 ``gn_project_balanced`` puts that residual at level 2 of a hierarchy whose level 1 holds the CoM in the stance's
 functional stability region, both soles on the stance (12 rows: the base columns are free) and the robot out of
 collision with the scene, the objects and itself (one row); below it, beside the collision row, come a plan's
-preferences in the order of its rank: the side lean toward 0, the CoM toward the support's centre, and last the least
-human posture cost. Every level weighs the joints by the model's human posture weights.
+preferences in the order of its rank: the side lean toward 0, the CoM toward the support's centre, and last, while the
+start leads the hand to its target, the least human posture cost, and in the refreshes little trunk bow and turn
+(``upright_last``). Every level weighs the joints by the model's human posture weights.
 
 Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.project``, with stances), the collision
 row on in every iteration, through :func:`gn_project_staged`: at the plan's start ``GN_START_ITERS`` iterations shared
@@ -888,27 +889,29 @@ def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=N
                       weights=None):
     """:func:`gn_project_balanced` from ``q`` toward ``target`` in ``stages`` calls of ``iters // stages`` iterations,
     the target of each a step further along the way from where the hand is (:func:`between`), the last on ``target``
-    itself; one call of ``iters`` with ``stages`` 1. A hand far from its target is led there in stages: aimed straight
-    at a target half a metre away, the projection stalled with the hand 12 to 45 cm short on a third of a stepped
-    plan's starting postures (2026-11-28). Returns ``[N, dof]`` in ``q``'s dtype."""
+    itself; one call of ``iters`` with ``stages`` 1, a refresh, the only one whose last preference is little trunk bow
+    and turn (``upright_last``): in the lead too, it folded T2 standing floor picks backward (2026-12-02). A hand far
+    from its target is led there in stages: aimed straight at a target half a metre away, the projection stalled with
+    the hand 12 to 45 cm short on a third of a stepped plan's starting postures (2026-11-28). Returns ``[N, dof]`` in
+    ``q``'s dtype."""
     from cutamp.optimization.objective.balance import hand_poses
 
     start, new = hand_poses(world, q, arms).to(target) if stages > 1 else None, q
     for stage in range(1, stages + 1):
         goal = target if stage == stages else between(start, target, stage / stages)
         new = gn_project_balanced(world, new, goal, arms, stances=stances, iters=iters // stages, movables=movables,
-                                  position_only=position_only, weights=weights).to(q)
+                                  position_only=position_only, weights=weights, upright_last=stages == 1).to(q)
     return new
 
 
 @torch.no_grad()
 def settled_posture(world, q, target, arms, stances, movables=None, position_only=False, weights=None):
     """The posture the planner settles on for ``target`` from ``q``: the plan's staged start
-    (:func:`gn_project_staged`, ``GN_START_ITERS`` in ``GN_START_STAGES`` stages), then ``POSTURE_REFRESHES`` calls of
-    ``GN_ITERS``, as the Adam loop's refreshes take it further; the arguments are :func:`gn_project_balanced`'s."""
+    (:func:`gn_project_staged`, ``GN_START_ITERS`` in ``GN_START_STAGES`` stages), then ``POSTURE_REFRESHES`` refreshes
+    of ``GN_ITERS``, as the Adam loop's take it further; the arguments are :func:`gn_project_balanced`'s."""
     q = gn_project_staged(world, q, target, arms, stances, GN_START_ITERS, GN_START_STAGES, movables=movables,
                           position_only=position_only, weights=weights)
     for _ in range(POSTURE_REFRESHES):
-        q = gn_project_balanced(world, q, target, arms, stances=stances, iters=GN_ITERS, movables=movables,
-                                position_only=position_only, weights=weights).to(q)
+        q = gn_project_staged(world, q, target, arms, stances, GN_ITERS, 1, movables=movables,
+                              position_only=position_only, weights=weights)
     return q

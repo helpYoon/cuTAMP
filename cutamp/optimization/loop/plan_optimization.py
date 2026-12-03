@@ -523,11 +523,12 @@ class PlanOptimization:
         (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`, 2026-11-25), all in one call (the start's; a refresh hands over
         one gap at a time), each on its stand-in stance and hand target, with the scene's objects where that pick or
         place has them: balance and feet, then the hand, then the side lean toward 0, then the CoM toward the centre,
-        then last the least human posture cost (every joint toward the standing posture, each by its weight), which
-        Adam's small moves reach only over many refreshes. Then :meth:`put_back` on the same gaps: the hand and feet
-        exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no hand
-        target, is only put back. With ``stages`` above 1 (the start's, where the hand begins far away) the ``iters``
-        are shared among that many calls, the target of each a step further along the way from where the hand is
+        then last, at the start, the least human posture cost (every joint toward the standing posture, each by its
+        weight) and, at a refresh, little trunk bow and turn; Adam's small moves reach these only over many refreshes.
+        Then :meth:`put_back` on the same gaps: the hand and feet exact, each ``J`` kept. A row with anything not finite
+        keeps its posture, and a retract, which has no hand target, is only put back. With ``stages`` above 1 (the
+        start's, where the hand begins far away) the ``iters`` are shared among that many calls, the target of each a
+        step further along the way from where the hand is
         (:func:`~cutamp.optimization.ik.projection.gn_project_staged`)."""
         gaps = set(gaps)
         with torch.no_grad():

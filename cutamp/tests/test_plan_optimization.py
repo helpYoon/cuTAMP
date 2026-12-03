@@ -1028,8 +1028,9 @@ def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_row
 @needs_cuda
 def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_call, monkeypatch):
     """A stepped plan's pick and place postures go through the planner's IK projection (balance and feet, the hand, the
-    side lean to 0, the CoM to the centre, the least human posture cost) at the start, every posture in one call, and
-    gap by gap at each refresh (a call of another size would re-size the buffers the recorded Adam step replays on),
+    side lean to 0, the CoM to the centre, and last the least human posture cost) at the start, every posture in one
+    call, and gap by gap at each refresh, there with little trunk bow and turn last (``upright_last``; a call of
+    another size would re-size the buffers the recorded Adam step replays on),
     with the scene's objects; not at the loop's last refresh, after which nothing is judged again, and not in the Adam
     step's put-back. The starting postures on record are the projected ones, retracts included: the projection's
     put-back moves those too. The calls are the staging's (``projection.gn_project_staged``), so the spy sits in
@@ -1041,18 +1042,19 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
     calls, project = [], SL.gn_project_balanced
 
     def spy(world, q, target, arm, **k):
-        calls.append((k.get("iters"), k.get("stances") is not None, k.get("movables") is not None, len(q)))
+        calls.append((k.get("iters"), k.get("stances") is not None, k.get("movables") is not None, len(q),
+                      k.get("upright_last")))
         return project(world, q, target, arm, **k)
 
     monkeypatch.setattr(SL, "gn_project_balanced", spy)
     plan = make_plan(stepped_call)
     p, n = plan.particles, len(plan.tests_ok)
     # The pick's posture and the place's together, the hand led to its target in stages
-    assert calls == [(GN_START_ITERS // GN_START_STAGES, True, True, 2 * n)] * GN_START_STAGES
+    assert calls == [(GN_START_ITERS // GN_START_STAGES, True, True, 2 * n, False)] * GN_START_STAGES
     assert set(plan.start_postures) == set(plan.gap_of) and all(torch.equal(v, p[k]) for k, v in plan.start_postures.items())
     calls.clear()
     plan.refresh(p)
-    assert calls == [(GN_ITERS, True, True, n)] * 2               # gap by gap, at the particles' own row count
+    assert calls == [(GN_ITERS, True, True, n, True)] * 2         # gap by gap, at the particles' own row count
     calls.clear()
     plan.refresh(p, slopes=False)
     plan.put_back(p)

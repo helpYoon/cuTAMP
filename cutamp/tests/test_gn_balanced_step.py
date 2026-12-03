@@ -481,3 +481,15 @@ def test_upright_last_is_off_by_default(monkeypatch):
     stack, _ = _synthetic(0, coll=True)
     monkeypatch.setattr(projection, "_upright_rows", lambda *a: pytest.fail("the upright rows ran"))
     _step(stack, scale=posture_scale(REAL_LEGS, "cpu"))
+
+
+def test_a_posture_is_upright_last_in_its_refreshes_only(monkeypatch):
+    # The start's eight stages keep the least human posture cost; the refreshes after it, one stage each, do not.
+    from cutamp.optimization.ik import projection
+
+    seen = []
+    monkeypatch.setattr(projection, "gn_project_balanced",
+                        lambda world, q, target, arms, **k: seen.append((k["iters"], k["upright_last"])) or q)
+    monkeypatch.setattr("cutamp.optimization.objective.balance.hand_poses", lambda *a: torch.eye(4)[None])
+    projection.settled_posture(None, torch.zeros(1, 3), torch.eye(4)[None], "left", None)
+    assert seen == [(5, False)] * 8 + [(3, True)] * 12

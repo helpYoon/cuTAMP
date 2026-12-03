@@ -335,9 +335,10 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     # it), so its search offers plans without steps only, and of those the first only (first_schedules, as the
     # pick-only tests bound theirs): the pick of block3 with the left hand alone. (Its later plans move block2 first,
     # and the fourth plans with the cut.) real_world's scene, its grasps made at 128 as real_world's are, 64
-    # particles, seed 0. Only grasp 3 (13.53) is under the T1's cut (13.75), and its approach has no motion, so the
-    # plan fails with the cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps
-    # the cut left out, 5, 2, 4, 0) plans. Three rows' motions a try (a test setting, as test_search_loop's): each
+    # particles, seed 0. The cut is set to 13.75, a test setting (the T1's own is 19.55 since 2026-12-02, under which
+    # this plans at once): only grasp 3 (13.53) is under it, and its approach has no motion, so the plan fails with the
+    # cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps the cut left out, 5,
+    # 2, 4, 0) plans. Three rows' motions a try (a test setting, as test_search_loop's): each
     # failed motion check of grasp 3 takes about 6 s.
     # With one plan and three motion tries this proves the name for a one-plan search only: that the lifted tries come
     # after every plan of a search of several is proven by the CPU loop test above
@@ -353,7 +354,8 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
 
     load, make = alg.load_model, alg.grasp_sets
     first_schedules(monkeypatch, 1)
-    monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), step=None))
+    monkeypatch.setattr(alg, "load_model",
+                        lambda robot: dataclasses.replace(load(robot), step=None, posture_cut=13.75))
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
     monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
     monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)

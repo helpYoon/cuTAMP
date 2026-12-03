@@ -616,9 +616,11 @@ provenance.
   solver margin), whose level 2 is the pose, least squares inside it, and
   whose preference levels below it follow a plan's rank: level 3 the side
   lean toward 0 (`_side_lean_row`), level 4 the CoM toward the support's
-  centre in the freedom left (`_centring_step`), and level 5, last, the
-  least human posture cost, every free joint pulled toward the standing
-  posture on the row's stance, each by its weight (`_posture_step`). A row in
+  centre in the freedom left (`_centring_step`), and level 5, last: while
+  the start leads the hand to its target, the least human posture cost, every
+  free joint pulled toward the standing posture on the row's stance, each by
+  its weight (`_posture_step`); in the refreshes (`upright_last`), the trunk's
+  bow and turn toward 0 (`_upright_rows`). A row in
   contact, or whose step would carry the CoM past a region bound that levels
   1-2 leave it inside, takes the shorter step (levels 1-3's, or levels 1-2's
   if even that would). Every level weighs the joints by the model's human
@@ -741,8 +743,8 @@ every particle's commands; its landings and their slope enter the costs, and
 each pick and place posture goes through the planner's IK projection on its new
 stance (`projection.gn_project_balanced`: balance and
 feet, then the hand, then the side lean toward 0, then the CoM toward the
-centre, then last the least human posture cost), as it does
-once at the start. At
+centre, then last little trunk bow and turn), as it does
+once at the start, there with the least human posture cost last. At
 every Adam step each pick and place posture is put back on its hand target and
 its stance, each retract on its stance. An Adam step
 replays one recorded CUDA graph: the put-back, the arm's rollout, the costs, the

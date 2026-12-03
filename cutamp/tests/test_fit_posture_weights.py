@@ -75,8 +75,53 @@ def test_t1_stored_weights_reproduce_the_stored_table():
 @needs_cuda
 def test_t2_stored_weights_reproduce_the_stored_table():
     # The T2's closeness to people's curve is reported (the record's table), not bounded: its weights are fitted to
-    # people's postures, bounded per band in the joint-data test below.
+    # people's postures, whose misfit the record holds.
     reproduce_stored_table("t2")
+
+
+@needs_cuda
+def test_the_refreshes_bow_the_t2_less_at_a_saved_floor_pick():
+    # The pick of a saved T2 plan (two_steps_floor_transfer, seed 2, 2026-12-02: rerun_view/out/m3), its stance and the
+    # left hand's pose, the trunk bowed 97 degrees in that plan. The same 16 starts and the same staged lead, then the
+    # refreshes with the last preference off (the least human posture cost) and as the planner runs them: median bow
+    # 118 -> 98 degrees.
+    from cutamp.optimization.ik.projection import (
+        GN_ITERS,
+        GN_START_ITERS,
+        GN_START_STAGES,
+        POSTURE_REFRESHES,
+        gn_project_balanced,
+        gn_project_staged,
+        settled_posture,
+    )
+    from cutamp.optimization.objective.posture_cost import standing_posture
+    from cutamp.optimization.objective.step_costs import forward_lean
+
+    m = load_model("t2")
+    world = reach_world(m, 0.0)
+    try:
+        def rows(x):
+            return torch.tensor(x, dtype=torch.float32, device="cuda").expand(16, -1, -1).contiguous()
+
+        stances = rows([[0.50173, 0.30028, 0.123153], [0.784488, -0.091919, -0.363253]])
+        target = rows([[-0.405457, 0.010778, -0.914051, 0.875054], [0.048079, -0.998295, -0.033098, 0.165784],
+                       [-0.912849, -0.057367, 0.404247, 0.114747], [0.0, 0.0, 0.0, 1.0]])
+        torch.manual_seed(0)
+        noise = 0.1 * torch.randn(16, len(m.joint_names), device=world.device)
+        noise[0] = 0
+        noise[:, :3] *= 0.1
+        q0 = standing_posture(m, stances).to(noise) + noise
+        off = gn_project_staged(world, q0, target, "left", stances, GN_START_ITERS, GN_START_STAGES)
+        for _ in range(POSTURE_REFRESHES):
+            off = gn_project_balanced(world, off, target, "left", stances=stances, iters=GN_ITERS).to(off)
+        on = settled_posture(world, q0, target, "left", stances)
+        bow_off, bow_on = (forward_lean(q, stances, m).rad2deg().median().item() for q in (off, on))
+    finally:
+        del world
+        gc.collect()
+        torch.cuda.empty_cache()
+    print(f"T2 saved floor pick, median bow of 16 starts: {bow_off:.0f} deg, refreshes upright last {bow_on:.0f} deg")
+    assert 0 < bow_on < bow_off
 
 
 def record_file(m):

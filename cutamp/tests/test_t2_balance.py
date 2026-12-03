@@ -329,11 +329,11 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
 @needs_graspgenx
 def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     # A NaN joint gives a NaN hip height, which balance.functional_limits reads as upright, its widest region (the
-    # guard against a device-side assert). The row must still fail, and nothing may raise. The plan's starting
-    # particles on the T2 (zero_step_plan) have a row that passes the planner's own check (final_rows: the constraint
-    # checker on the plan's costs); with a NaN knee at its first pick or place it is no longer among the valid rows,
-    # and its balance constraint (FunctionalStability) flags that posture. The motion's balance gate rejects a path
-    # with a NaN frame by its own error (the soles' check, its first), not by a crash.
+    # guard against a device-side assert). The row must still fail, and nothing may raise. The plan's particles on the
+    # T2 (zero_step_plan, seed 1, after one refresh: 3 of 64) have a row that passes the planner's own check
+    # (final_rows: the constraint checker on the plan's costs); with a NaN knee at its first pick or place it is no
+    # longer among the valid rows, and its balance constraint (FunctionalStability) flags that posture. The motion's
+    # balance gate rejects a path with a NaN frame by its own error (the soles' check, its first), not by a crash.
     from curobo.types import JointState
 
     from cutamp.domain.constraints import FunctionalStability
@@ -345,10 +345,11 @@ def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     from cutamp.tests.conftest import clone_particles, default_checker, zero_step_plan
 
     w, names = t2_world, list(t2_world.model.joint_names)
-    plan = zero_step_plan(w, enable_visualizer=False)
+    plan = zero_step_plan(w, seed=1, enable_visualizer=False)
+    plan.refresh(plan.particles)
     reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
     valid = [row.index for row in final_rows(plan, clone_particles(plan.particles), reducer, checker).rows]
-    assert valid, "no starting row passes: the test needs one to spoil"
+    assert valid, "no row passes: the test needs one to spoil"
     row, key = valid[0], next(k for k in plan.gap_of if plan._holds_hand(k))
     spoiled = clone_particles(plan.particles)
     with torch.no_grad():
