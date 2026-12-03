@@ -120,3 +120,12 @@ def test_set_rrt_draw_wraps_the_rrts_own_draw():
     torch.testing.assert_close(out, own + 14)
     assert seen == [(1, 4)]
 
+
+def test_what_the_rrt_draw_relies_on_is_pinned():
+    """The draw set_rrt_draw installs relies on three cuRobo functions: the dispatcher it wraps, the growth loop that
+    calls it once a step, and the uniform batch being ``[B, S, D]`` inside the joint limits. A cuRobo that changes
+    any of them fails at import."""
+    import cutamp._curobo_internals as ci
+
+    rrt = "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner."
+    assert {rrt + n for n in ("_generate_proposal_batch", "_run_growth_steps", "_sample_batched")} <= set(ci._PINNED_SOURCES)

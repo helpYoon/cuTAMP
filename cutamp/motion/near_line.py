@@ -19,6 +19,7 @@ import torch
 from curobo.types import JointState
 
 from cutamp.robots.model import RobotModel
+from cutamp.utils.common import sole_matrices
 
 
 def near_line_samples(uniform: torch.Tensor, starts: torch.Tensor, goals: torch.Tensor, step: int,
@@ -49,10 +50,7 @@ def sole_shares(kinematics, model: RobotModel, lows: torch.Tensor, highs: torch.
     delta = 1e-3
     q = home + delta * torch.cat([torch.zeros_like(home)[None], torch.eye(len(home)).to(home)])  # home, then a row a joint
     poses = kinematics.compute_kinematics(JointState.from_position(q, joint_names=names)).tool_poses
-    corners = []
-    for frame in model.sole_frames:
-        m = poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(len(q), 4, 4).to(box)
-        corners.append(m[:, None, :3, 3] + box @ m[:, :3, :3].transpose(-1, -2))
-    corners = torch.cat(corners, dim=1)  # [D + 1, 8, 3]
+    soles = sole_matrices(poses, model.sole_frames, len(q)).to(box)  # [D + 1, 2, 4, 4]
+    corners = (soles[..., None, :3, 3] + box @ soles[..., :3, :3].transpose(-1, -2)).flatten(1, 2)  # [D + 1, 8, 3]
     lever = (corners[1:] - corners[:1]).norm(dim=-1).amax(dim=-1) / delta
     return (width / (lever * (highs - lows)).clamp_min(1e-12)).clamp(max=1.0)

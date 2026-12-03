@@ -60,8 +60,9 @@ _PINNED_SOURCES = {
     # runs, the executors an optimizer makes (none when eager), the executor reset, the optimizer's carried iteration
     # state and the planner's and its RRT's seed resets (reset_planner); the seed fit and the interval it needs, the
     # solver's first interval and the judged one, and plan_cspace, which fits before every solve (time_moving_starts);
-    # the RRT's sample draw and the growth loop that calls it once a step with each lane's start, goal and the step
-    # counted through the extension steps (set_rrt_draw).
+    # the RRT's sample draw, the growth loop that calls it once a step with each lane's start, goal and the step
+    # counted through the extension steps, and the uniform batch it hands on, [B, S, D] inside the joint limits
+    # (set_rrt_draw).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -96,6 +97,7 @@ _PINNED_SOURCES = {
     "curobo._src.motion.motion_planner:MotionPlanner.plan_cspace": "77951b145742",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._generate_proposal_batch": "45e7337ef284",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._run_growth_steps": "e623d3db40d7",
+    "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._sample_batched": "ccf5ed03dc40",
 }
 
 _KERNEL_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cutamp", "nvrtc")
