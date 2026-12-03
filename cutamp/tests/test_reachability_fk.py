@@ -144,3 +144,67 @@ def test_t2_samples_keep_their_soles():
             assert position.max() <= SOLE_POS_TOL_M and angle.max() <= SOLE_ANGLE_TOL_RAD
     for arm in ("left", "right"):
         assert accepted.get((arm, "standing"), 0) > 0, accepted
+
+
+@needs_cuda
+def test_the_growth_fills_cells_with_postures_that_pass_the_checks():
+    """From a few draws, on coarse cells: each hand gets more cells, down to the floor, one posture a cell, and every
+    posture passes the map's own checks with its contact point where the batch says; no posture leans back (the T1's
+    draws never do)."""
+    from cutamp.robots import REAL_LEGS
+    from cutamp.task_planning.reachability import canonical_stance
+    from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
+
+    voxel = 0.06
+    sampler = HandMapSampler(REAL_LEGS, samples=256, seed=3)
+    local = canonical_stance(sampler.home_soles)[0]
+    draws = sampler.map_stance(local)
+    goals, on_soles = sampler.cfg.to_device(_sole_transforms(local)), sampler.cfg.to_device(local)
+    grown = sampler.grow(local, draws, voxel=voxel)
+    assert [(b["arm"], b["posture"]) for b in grown] == [("left", "grown"), ("right", "grown")]
+    for batch in grown:
+        cells = np.floor(batch["points"] / voxel).astype(int)
+        drawn = np.concatenate([b["points"] for b in draws if b["arm"] == batch["arm"]])
+        drawn = {tuple(c) for c in np.floor(drawn / voxel).astype(int)}
+        assert len({tuple(c) for c in cells}) == len(cells) > 3 * len(drawn)
+        assert drawn <= {tuple(c) for c in cells}
+        assert cells[:, 2].min() == 0
+        q = sampler.cfg.to_device(batch["q"])
+        valid, points, margin = sampler._accepted(q, batch["arm"], goals, on_soles)
+        assert margin.min() > -1e-5 and valid.float().mean() >= 0.999  # rounding at the limits
+        np.testing.assert_allclose(points.cpu(), batch["points"], atol=1e-4)
+        assert (q[:, sampler.base_index[3]] - sampler.home[sampler.base_index[3]]).min() > -1e-2
+
+
+@needs_cuda
+@pytest.mark.parametrize("turn, grows", [(0.05, True), (-0.05, False)])
+def test_a_growth_step_may_not_lean_the_trunk_further_back(monkeypatch, turn, grows):
+    """A step that only pitches the trunk, with every other check passed: forward it fills cells, back it fills none."""
+    import torch
+
+    from cutamp.robots import REAL_LEGS
+    from cutamp.utils import reachability_fk
+    from cutamp.utils.reachability_fk import HandMapSampler
+
+    sampler = HandMapSampler(REAL_LEGS, samples=64, seed=3)
+    standing = [b for b in sampler.map_stance(sampler.home_soles) if b["posture"] == "standing"]
+    moved = set()
+
+    def pitched(world, q, target, arms, **kwargs):
+        q = q.clone()
+        if arms not in moved:  # one step an arm, then the hands stay where they are
+            q[:, sampler.base_index[3]] += turn
+        moved.add(arms)
+        return q
+
+    def contact_only(q, arm, goals, on_soles):
+        points = sampler._contact(sampler._fk(sampler.kin, q), arm)
+        return torch.ones(len(q), dtype=torch.bool, device=q.device), points, torch.zeros(len(q), device=q.device)
+
+    monkeypatch.setattr(reachability_fk, "gn_project_balanced", pitched)
+    monkeypatch.setattr(sampler, "_accepted", contact_only)
+    grown = sampler.grow(sampler.home_soles, standing, voxel=0.015)
+    for batch, drawn in zip(grown, standing):
+        assert batch["arm"] == drawn["arm"]
+        cells = len({tuple(c) for c in np.floor(drawn["points"] / 0.015).astype(int)})
+        assert (len(batch["q"]) > cells) == grows

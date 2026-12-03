@@ -15,9 +15,11 @@ from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 from yourdfpy import URDF
 
-from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
-from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
-from cutamp.robots import curobo_cfg, get_kinematics
+from cutamp.optimization.objective.balance import functional_region_planes, hand_poses, margin_from_support_planes
+from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced
+from cutamp.problem.tamp_world import TAMPWorld
+from cutamp.problem.utils import TAMPEnvironment, load_env, resolve_env_path
+from cutamp.robots import curobo_cfg, get_kinematics, load_container
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.model import _span, hip_height_percent, load_sweep_volume
 from cutamp.stepping.step_set import source_urdf
@@ -43,6 +45,10 @@ POSTURES = {
 }
 SOLE_POS_TOL_M = 0.0003
 SOLE_ANGLE_TOL_RAD = 0.001
+GROWTH_VOXEL_M = 0.015  # the growth's cells (build_reach_map.py saves coarser ones)
+GROWTH_EXTENT_M = 2.4   # its grid: this far from the stance frame's origin on x and y, and this high
+GROWTH_BATCH = 4096     # hand targets per IK call
+LEAN_ROUNDING_RAD = 1e-4
 
 
 def _sole_transforms(soles):
@@ -76,6 +82,15 @@ def _hand_hulls(model, locked_joints):
         points = np.concatenate(vertices)
         hulls[arm] = points[ConvexHull(points).vertices]
     return hulls, assets
+
+
+def floor_world(model):
+    """``model`` at home over nothing but the floor (``blocks_t1``'s), without grasps: the world the growth's IK reads."""
+    floor = [obj for obj in load_env(resolve_env_path("blocks_t1")).statics if obj.name == "floor"]
+    cfg = DeviceCfg()
+    return TAMPWorld(env=TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()),
+                     device_cfg=cfg, robot=load_container(model, cfg),
+                     q_init=torch.as_tensor(model.home, dtype=torch.float32, device=cfg.device), grasps={})
 
 
 class HandMapSampler:
@@ -241,17 +256,44 @@ class HandMapSampler:
         # The minimum height over a mesh is attained at one of its convex hull vertices.
         return z_row[:, 3] + (z_row[:, :3] @ self.gripper_hulls[arm].T).amin(1)
 
-    @torch.no_grad()
-    def map_stance(self, soles):
-        """Return accepted witnesses in the supplied stance-local coordinates, one batch per arm and posture."""
+    def _accepted(self, q, arm, goals, on_soles):
+        """The map's checks on the confs ``q`` ``[n, dof]``, ``arm`` the hand whose contact point is read, the soles to be
+        at ``goals`` ``[2, 4, 4]`` = ``on_soles`` ``[2, 3]`` (x, y, yaw): ``(valid [n], contact points [n, 3], balance
+        margins [n])``."""
+        lower, upper = self.cfg.to_device(self.limits)
+        state = self._fk(self.kin, q)
+        spheres = state.robot_spheres
+        self.self_cost.setup_batch_tensors(len(q), 1)
+        collision = self.self_cost.forward(spheres).reshape(len(q), -1).amax(1)
+        min_height = (spheres[..., 2] - spheres[..., 3]).reshape(len(q), -1).amin(1)
+        xy = state.robot_com.reshape(len(q), 4)[:, :2]
+        # The planner's own balance requirement, at each sample's hip height.
+        margin = margin_from_support_planes(xy, *functional_region_planes(
+            on_soles.expand(len(q), 2, 3), self.sole_box, hip_height_percent(self.model, q)))
+        feet = self._feet(state)
+        pos_error = (feet[:, :, :3, 3] - goals[:, :3, 3]).norm(dim=-1).amax(1)
+        # The Frobenius distance of rotations is 2 sqrt(2) sin(angle/2).
+        rot_error = (feet[:, :, :3, :3] - goals[:, :3, :3]).norm(dim=(-2, -1)).amax(1)
+        valid = ((q >= lower - 1e-7) & (q <= upper + 1e-7)).all(1)
+        valid &= (collision == 0) & (min_height >= 0) & (margin >= 0)
+        for hand in self.gripper_hulls:
+            valid &= self._gripper_clearance(state, hand) >= 0
+        valid &= (pos_error <= SOLE_POS_TOL_M) & (rot_error <= 2*np.sqrt(2)*np.sin(SOLE_ANGLE_TOL_RAD/2))
+        return valid, self._contact(state, arm), margin
+
+    def _stance(self, soles):
+        """``soles`` (left and right x, y, yaw) checked, as the sole frames ``[2, 4, 4]`` and as themselves ``[2, 3]``,
+        on the device."""
         soles = np.asarray(soles, dtype=float)
         if soles.shape != (2, 3) or not np.isfinite(soles).all():
             raise ValueError("soles must contain finite left/right x, y, yaw")
-        transforms = _sole_transforms(soles)
-        goals = self.cfg.to_device(transforms)
-        on_soles = self.cfg.to_device(soles)                               # [2, 3]: each sole's x, y, yaw
+        return self.cfg.to_device(_sole_transforms(soles)), self.cfg.to_device(soles)
+
+    @torch.no_grad()
+    def map_stance(self, soles):
+        """Return accepted witnesses in the supplied stance-local coordinates, one batch per arm and posture."""
+        goals, on_soles = self._stance(soles)
         batches = []
-        lower, upper = self.cfg.to_device(self.limits)
         for posture, seed in POSTURES.items():
             posture_q = self._planted_pose(goals, seed)
             if posture_q is None:
@@ -259,26 +301,91 @@ class HandMapSampler:
             for arm in ("left", "right"):
                 chunks = []
                 for q in self._arm_samples(posture_q, arm).split(4096):
-                    state = self._fk(self.kin, q)
-                    spheres = state.robot_spheres
-                    self.self_cost.setup_batch_tensors(len(q), 1)
-                    collision = self.self_cost.forward(spheres).reshape(len(q), -1).amax(1)
-                    min_height = (spheres[..., 2] - spheres[..., 3]).reshape(len(q), -1).amin(1)
-                    xy = state.robot_com.reshape(len(q), 4)[:, :2]
-                    # The planner's own balance requirement, at each sample's hip height.
-                    margin = margin_from_support_planes(xy, *functional_region_planes(
-                        on_soles.expand(len(q), 2, 3), self.sole_box, hip_height_percent(self.model, q)))
-                    feet = self._feet(state)
-                    pos_error = (feet[:, :, :3, 3] - goals[:, :3, 3]).norm(dim=-1).amax(1)
-                    # The Frobenius distance of rotations is 2 sqrt(2) sin(angle/2).
-                    rot_error = (feet[:, :, :3, :3] - goals[:, :3, :3]).norm(dim=(-2, -1)).amax(1)
-                    valid = ((q >= lower - 1e-7) & (q <= upper + 1e-7)).all(1)
-                    valid &= (collision == 0) & (min_height >= 0) & (margin >= 0)
-                    for hand in self.gripper_hulls:
-                        valid &= self._gripper_clearance(state, hand) >= 0
-                    valid &= (pos_error <= SOLE_POS_TOL_M) & (rot_error <= 2*np.sqrt(2)*np.sin(SOLE_ANGLE_TOL_RAD/2))
-                    points = self._contact(state, arm)
+                    valid, points, margin = self._accepted(q, arm, goals, on_soles)
                     chunks.append(tuple(x[valid].cpu().numpy() for x in (points, q, margin)))
                 points, configs, margins = (np.concatenate(a) for a in zip(*chunks))
                 batches.append({"arm": arm, "posture": posture, "points": points, "q": configs, "margin": margins})
         return batches
+
+    @torch.no_grad()
+    def grow(self, soles, batches, voxel=GROWTH_VOXEL_M):
+        """The witnesses of ``batches`` (:meth:`map_stance`'s, on the same ``soles``) grown over cells of ``voxel``
+        metres with the planner's IK: one batch per arm, posture ``grown``, one witness a cell, the batches' cells
+        included.
+
+        From a cell's witness the hand moves, its turn kept, until its contact point is at the centre of an empty
+        neighbour, by one :func:`~cutamp.optimization.ik.projection.gn_project_balanced`, ``GROWTH_BATCH`` targets a
+        call. Where the result passes the map's checks (:meth:`_accepted`) and leans the trunk no further back than the
+        witness, or than home where that one leans forward, it fills the cell its contact point landed in. Each side of
+        each cell is tried once, so the growth ends by itself."""
+        goals, on_soles = self._stance(soles)
+        world = floor_world(self.model)
+        pitch, home_pitch = self.base_index[3], float(self.home[self.base_index[3]])
+        half = round(GROWTH_EXTENT_M / voxel)
+        size = torch.tensor([2*half, 2*half, half], device=self.device)
+        origin = torch.tensor([half, half, 0], device=self.device)
+        sides = torch.cat((torch.eye(3, device=self.device), -torch.eye(3, device=self.device))).long()
+
+        def cells_of(points):
+            return (points.double() / voxel).floor().long() + origin
+
+        def inside(cells):
+            return ((cells >= 0) & (cells < size)).all(1)
+
+        def key(cells):
+            return (cells[:, 0] * size[1] + cells[:, 1]) * size[2] + cells[:, 2]
+
+        def first_of_each(keys):
+            """The rows of ``keys`` that are the first with their value."""
+            order = keys.argsort(stable=True)
+            new = torch.ones_like(keys, dtype=torch.bool)
+            new[1:] = keys[order][1:] != keys[order][:-1]
+            return order[new]
+
+        grown = []
+        for arm in ("left", "right"):
+            q, points, margin = (torch.cat([self.cfg.to_device(b[name]) for b in batches if b["arm"] == arm])
+                                 for name in ("q", "points", "margin"))
+            cells = cells_of(points)
+            if not inside(cells).all():
+                raise ValueError("a witness lies outside the growth's grid (GROWTH_EXTENT_M)")
+            rows = first_of_each(key(cells))
+            q, points, margin, cells = q[rows], points[rows], margin[rows], cells[rows]
+            filled = torch.zeros(int(size.prod()), dtype=torch.bool, device=self.device)
+            filled[key(cells)] = True
+            front = torch.arange(len(q), device=self.device)
+            while len(front):
+                targets = (cells[front, None] + sides).reshape(-1, 3)
+                sources = front.repeat_interleave(len(sides))
+                empty = inside(targets)
+                empty[empty.clone()] = ~filled[key(targets[empty])]
+                sources, targets = sources[empty], targets[empty]
+                found = []
+                for source, target in zip(sources.split(GROWTH_BATCH), targets.split(GROWTH_BATCH)):
+                    still = ~filled[key(target)]
+                    source, target = source[still], target[still]
+                    if not len(source):
+                        continue
+                    pose = hand_poses(world, q[source], (arm,))
+                    centre = (target - origin + 0.5) * voxel
+                    pose[:, :3, 3] += (centre - points[source]).to(pose)
+                    moved = gn_project_balanced(world, q[source], pose, (arm,),
+                                                stances=on_soles.expand(len(source), 2, 3)).to(q)
+                    valid, at, clear = self._accepted(moved, arm, goals, on_soles)
+                    valid &= (moved[:, pitch] - home_pitch
+                              >= (q[source, pitch] - home_pitch).clamp(max=0) - LEAN_ROUNDING_RAD)
+                    landed = cells_of(at)
+                    valid &= inside(landed)
+                    rows = valid.nonzero()[:, 0]
+                    rows = rows[~filled[key(landed[rows])]]
+                    rows = rows[first_of_each(key(landed[rows]))]
+                    filled[key(landed[rows])] = True
+                    found.append((moved[rows], at[rows], clear[rows], landed[rows]))
+                known = len(q)
+                if found:
+                    q, points, margin, cells = (torch.cat((old, *new)) for old, new in zip(
+                        (q, points, margin, cells), zip(*found)))
+                front = torch.arange(known, len(q), device=self.device)
+            grown.append({"arm": arm, "posture": "grown", "points": points.cpu().numpy(), "q": q.cpu().numpy(),
+                          "margin": margin.cpu().numpy()})
+        return grown
