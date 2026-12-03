@@ -96,13 +96,14 @@ def test_scene_pick_and_place_geometry_use_each_pose_once():
     assert TargetRegion.place("left", obj, SimpleNamespace(dims=(1, 1, 0.02), pose=[0, 0, 0.5, *tilt])).center is None
 
 
-def test_nominal_build_samples_one_stance_for_both_arms_and_crouch(tmp_path, monkeypatch):
+def test_nominal_build_samples_one_stance_and_saves_the_growth(tmp_path, monkeypatch):
+    """The builder draws at the home stance, grows those draws and saves the growth's cells, at the file's cell size."""
     import sys
     from types import SimpleNamespace
 
     from cutamp.scripts.build_reach_map import build_map
 
-    sampled = []
+    sampled, postures = [], ["standing", "crouch"]
 
     class Sampler:
         home_soles = HOME
@@ -112,18 +113,26 @@ def test_nominal_build_samples_one_stance_for_both_arms_and_crouch(tmp_path, mon
 
         def map_stance(self, soles):
             sampled.append(soles.copy())
-            return [
-                {"arm": arm, "posture": posture, "points": [[0.1, 0.2, 0.3]], "q": [[0.1]], "margin": [0.06]}
-                for arm in ("left", "right")
-                for posture in ("standing", "crouch")
-            ]
+            return [{"arm": arm, "posture": posture, "points": np.array([[0.1, 0.2, 0.3]])}
+                    for arm in ("left", "right") for posture in postures]
 
-    monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk", SimpleNamespace(HandMapSampler=Sampler))
+        def grow(self, soles, batches):
+            np.testing.assert_array_equal(soles, sampled[-1])
+            assert len(batches) == 4
+            return [{"arm": arm, "posture": "grown", "points": np.array([[0.1, 0.2, 0.3], [0.1, 0.2, 0.34]])}
+                    for arm in ("left", "right")]
+
+    monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk",
+                        SimpleNamespace(HandMapSampler=Sampler, GROWTH_VOXEL_M=0.015))
     path = tmp_path / "nominal.npz"
-    build_map(path, REAL_LEGS, 10, 7, 0.015, "cuda")
+    build_map(path, REAL_LEGS, 10, 7, 0.03, "cuda")
     assert len(sampled) == 1
     saved = ReachMap.load(path)
-    assert [r["posture"] for r in saved.layers(HOME, "right")] == ["standing", "crouch"]
+    layer, = saved.layers(HOME, "right")
+    assert layer["posture"] == "grown" and layer["ijk"].tolist() == [[3, 6, 10], [3, 6, 11]]
+    postures.remove("crouch")
+    with pytest.raises(RuntimeError, match="standing and crouching"):
+        build_map(path, REAL_LEGS, 10, 7, 0.03, "cuda")
 
 
 def random_pairs(n, seed):

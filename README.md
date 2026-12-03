@@ -82,7 +82,9 @@ The learned step model has its own folder, [`models/t1_landing/`](models/t1_land
 logical CUDA device 0 every `reik_interval` Adam steps on the particles'
 commands, where its landings and their slope enter the costs.
 The nominal hand reach map,
-`cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`, guides the plan search.
+`cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`, guides the plan search:
+the 3 cm cells each hand reaches from the home feet with the mass centre inside
+the functional stability region.
 
 > **bfm_wm is not public yet.** The step model is a frozen
 > export from bfm_wm, the repository that trains the T1 controller and its world
@@ -95,7 +97,7 @@ To verify the shipped files, run this from the repository root:
 
 ```bash
 sha256sum -c <<'EOF'
-66ed719ad91a3def0ddccf17061bf830e2cd768cb8f053eaa9b365b7a374198d  cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz
+ab93726b7341aefd187bf4a60ab555a46403c7673a7f481f0b90f7a8b6eeb89b  cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz
 2f8002e1dcf16957a7f64d37aacb89ca10e3a579cfc1c1756d154381b90f6c47  models/t1_landing/landing-seed3.pt
 EOF
 ```
@@ -425,8 +427,11 @@ provenance.
   `write_mujoco_fixture.py` writes `mujoco_fixture.npz` (MuJoCo's FK, masses,
   inertias and soft limits on bfm_wm's `t1.xml`), which the tests check the
   model against. `t1-nominal-hand-map.npz` is the hand reach map from the
-  home stance that the landing options read (`python -m cutamp.scripts.build_reach_map
-  build` rebuilds it under `data/`).
+  home stance that the landing options read. `python -m cutamp.scripts.build_reach_map
+  build` draws random postures, grows them with the planner's IK into the cells
+  they miss (a step may not lean the trunk further back) and writes the map under
+  `data/`, in about 3 minutes. Build it again after a change to the collision
+  spheres, the balance region or the projection IK.
 - **[`assets/t1_description/`](cutamp/robots/assets/t1_description/)** —
   cuTAMP's gripper: `gripper.urdf` (the links and joints the builder appends
   to each hand, weightless) and its 10 STL `meshes/`. Its collision spheres
@@ -847,8 +852,8 @@ from bfm_wm (its README gives the provenance and the sha256), the step set
 `cutamp/robots/assets/t2_31dof/t2-nominal-hand-map.npz`. The step set is
 rebuilt with `python -B -m cutamp.scripts.build_step_set --robot t2` (about
 8 minutes), the reach map with `python -m cutamp.scripts.build_reach_map
-build --robot t2`, which writes under `data/t2-reachability/` and reads the
-hands' meshes from booster_assets (below).
+build --robot t2` (about 4 minutes), which writes under `data/t2-reachability/`
+and reads the hands' meshes from booster_assets (below).
 Planning reads none of Booster's meshes. The viewer reads them from a
 booster_assets checkout at `$BOOSTER_ASSETS`, else `~/booster_assets`, and
 without them shows the robot's frames, with one warning;
