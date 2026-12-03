@@ -51,6 +51,22 @@ def test_approach_targets():
         assert is_vertical(_hand(x, (0.0, 1.0, 0.0), (0.4, 0.1, 0.55))) is vertical, tilt
 
 
+def test_line_directions():
+    # The straight segments of the default targets: None is the goal hand's own +x. A top-down pick and place run
+    # along the hand both ways; a side pick lifts straight up and a side place comes straight down.
+    from cutamp.motion.approach import line_directions
+
+    top = _hand((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (0.40, 0.10, 0.55))
+    side = _hand((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.40, 0.10, 0.55))
+    assert line_directions(top, "pick") == (None, None) and line_directions(top, "place") == (None, None)
+    insert, leave = line_directions(side, "pick")
+    assert insert is None and torch.equal(leave, torch.tensor([0.0, 0.0, 1.0]))
+    insert, leave = line_directions(side, "place")
+    assert leave is None and torch.equal(insert, torch.tensor([0.0, 0.0, -1.0]))
+    with pytest.raises(ValueError):
+        line_directions(side, "push")
+
+
 def _ceiling(z):
     """A made-up scene: everything above ``z`` is solid, and a sphere's depth is how far its top is above ``z``."""
     return lambda s: torch.relu(s[..., 2] + s[..., 3] - z).sum(-1)

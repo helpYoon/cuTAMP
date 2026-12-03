@@ -181,40 +181,105 @@ class PredictedSteppedMotion:
         return self.adapter.planner(source.tensors[:6])[1]
 
     def approach(self, op, particle, ik_tol):
-        """The pre and post postures of pick or place ``op`` on ``stance``, from its posture ``particle[q]``, which
-        the loop's last refresh left on that stance and which is taken as it is: the planner's IK
-        projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the hand to each of the two
-        approach targets, balance and feet first, and the put-back closes the hand and the feet
-        (:func:`~cutamp.optimization.ik.held.put_back`). Its collision row is on (the static scene and the robot
-        itself: cuRobo cannot plan to a posture in contact), its preferences off, so only the projection's levels 1
-        and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
-        them, never do. Raises where either leaves the hand or a sole outside ``ik_tol``, or ends in contact with the
-        static scene or the robot itself."""
-        from cutamp.motion.approach import approach_targets, is_vertical
+        """``(q_pre, q_post, insert_direction, leave_direction, guided)``: the pre and post postures of pick or place
+        ``op`` on ``stance``, the world direction ``[3]`` its straight insert and its straight leave run along (None:
+        along the goal hand's own +x), and a record of each pose that was moved.
+
+        The postures come from ``particle[q]``, which the loop's last refresh left on that stance and which is taken
+        as it is: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes
+        the hand to each of the two approach targets (:func:`~cutamp.motion.approach.approach_targets`), balance and
+        feet first, and the put-back closes the hand and the feet (:func:`~cutamp.optimization.ik.held.put_back`).
+        Its collision row is on (the static scene and the robot itself: cuRobo cannot plan to a posture in contact),
+        its preferences off, so only the projection's levels 1 and 2 run here, each on the model's human posture
+        weights; the preference levels, the posture's last among them, never do.
+
+        A posture left in contact gets its target moved: the hand's spheres are rigid with the target, so no posture
+        clears them, and :func:`~cutamp.motion.approach.clear_shift` translates them at that target out of the static
+        scene, with the object's spheres where that pose carries the object (a pick's post, a place's pre; the
+        object's pose is the hand's with the grasp). The target keeps its rotation, and the same solve reaches it.
+        Its straight segment then runs along the line between the solved pose and the grasp or place pose, which
+        must keep the open hand off the object (:func:`~cutamp.motion.approach.hand_meets_object`) where the hand
+        moves without it, and be within ``VERTICAL_CONE`` of vertical where it carries it: the support's collision is
+        off there, so nothing else would notice the object dragged along it. ``guided`` has one dict a moved pose:
+        ``pose`` ("pre" or "post"), ``moved`` (m, the target's move), ``line`` (m, the segment's length) and ``angle``
+        (rad, from the default line).
+
+        Raises where a solve leaves the hand or a sole outside ``ik_tol``, where a posture ends in contact with the
+        static scene or the robot itself, or where a moved pose's line fails a check above."""
+        from cutamp.motion.approach import (approach_targets, clear_shift, hand_meets_object, line_directions,
+                                            near_vertical)
         from cutamp.optimization.ik import held
-        from cutamp.optimization.ik.projection import collision_penetration, gn_project_balanced
+        from cutamp.optimization.ik.projection import GN_COLL_MARGIN, collision_penetration, gn_project_balanced
+        from cutamp.utils.common import grasp_7dof_to_mat4x4, transform_spheres
 
         self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
         q = particle[op.arg("q")].reshape(1, -1)
         hand = hand_poses(self.world, q, arm)[0]
-        targets = torch.stack(approach_targets(hand, kind))
+        default = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
-        linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
-                                     preferences=False).to(q)
-        linked = held.put_back(world, linked, stances, targets, arm)[0]
-        # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
-        miss = held.held_rows(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
-        reached = ((miss[:, 0, 0] <= ik_tol.pos) & (miss[:, 0, 1] <= ik_tol.rot)
-                   & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
-        if not reached.all():
-            raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
-        # A hand pose can itself put the hand's own spheres in the scene, which no posture clears. The motion stage
-        # accepts no frame in contact (_motion_collisions), so such a keyframe fails here, before cuRobo's 20 attempts.
-        spheres = world.kinematics.compute_kinematics(JointState.from_position(linked.contiguous())).robot_spheres
-        if (collision_penetration(world, spheres) > 0).any():
-            raise ValueError("Manipulation pre/post keyframe is in collision")
-        return linked[0].detach(), linked[1].detach(), is_vertical(hand)
+
+        def solve(targets):
+            """The two postures on ``targets`` and whether each is in contact."""
+            linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
+                                         preferences=False).to(q)
+            linked = held.put_back(world, linked, stances, targets, arm)[0]
+            # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
+            miss = held.held_rows(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
+            reached = ((miss[:, 0, 0] <= ik_tol.pos) & (miss[:, 0, 1] <= ik_tol.rot)
+                       & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
+            if not reached.all():
+                raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
+            spheres = world.kinematics.compute_kinematics(JointState.from_position(linked.contiguous())).robot_spheres
+            return linked, collision_penetration(world, spheres) > 0
+
+        linked, hit = solve(default)
+        directions, guided = list(line_directions(hand, kind)), []
+        if not hit.any():
+            return linked[0].detach(), linked[1].detach(), directions[0], directions[1], guided
+
+        # The motion stage accepts no frame in contact (_motion_collisions), so a keyframe that stays in contact
+        # fails here, before cuRobo's 20 attempts.
+        blocked = ValueError("Manipulation pre/post keyframe is in collision")
+        frame = world.tool_frame_for_arm(arm)
+        world_from_obj = (hand @ torch.inverse(world.tool_from_ee[frame])
+                          @ torch.inverse(grasp_7dof_to_mat4x4(particle[op.arg("grasp")]).to(hand)))
+        obj = transform_spheres(world.get_collision_spheres(op.arg("obj")), world_from_obj)
+        carries = (kind == "place", kind == "pick")  # which of pre, post holds the object
+        targets = default.clone()
+        for k in hit.nonzero().flatten().tolist():
+            body = transform_spheres(world.hand_spheres(arm), default[k])
+            if carries[k]:
+                carried = obj.clone()
+                carried[:, :3] += default[k, :3, 3] - hand[:3, 3]
+                body = torch.cat([body, carried])
+            shift = clear_shift(world.collision_fn, body, GN_COLL_MARGIN)
+            if shift is None or not shift.any():  # boxed in, or the contact is not the hand's: no target clears it
+                raise blocked
+            targets[k, :3, 3] += shift.to(targets)
+            if not (targets[k, :3, 3] - hand[:3, 3]).norm() > 1e-6:
+                raise ValueError("A guided pre/post pose leaves no line to the grasp")
+        again, still = solve(targets)
+        if (still & hit).any():
+            raise blocked
+        linked = torch.where(hit[:, None], again, linked)
+        palms = hand_poses(self.world, linked, arm)
+        for k in hit.nonzero().flatten().tolist():
+            start, end = (palms[0], hand) if k == 0 else (hand, palms[1])
+            line = end[:3, 3] - start[:3, 3]
+            length = line.norm()
+            if carries[k]:
+                away = (line if k == 1 else -line) / length  # from the grasp or place pose toward this pose
+                if not near_vertical(-away):
+                    raise ValueError("A guided line would drag the carried object along its support")
+            elif hand_meets_object(world.hand_spheres(arm), start, end, obj):
+                raise ValueError("The open hand meets the object on its straight line")
+            was = hand[:3, 3] - default[0, :3, 3] if k == 0 else default[1, :3, 3] - hand[:3, 3]
+            guided.append({"pose": ("pre", "post")[k], "moved": float((targets[k] - default[k])[:3, 3].norm()),
+                           "line": float(length),
+                           "angle": float(torch.acos((line @ was / (length * was.norm())).clamp(-1, 1)))})
+            directions[k] = (line / length).detach().float().cpu()
+        return linked[0].detach(), linked[1].detach(), directions[0], directions[1], guided
 
     def get_planner(self):
         world = self.world

@@ -14,12 +14,14 @@
 Supported T1 motions connect full-body endpoint configurations. The balance gate checks each segment:
   - Arm ops after steps first try a direct, planted motion between the approved configurations.
     On obstructed paths, cuRobo can route around the obstacle with both arms in collision checking.
-  - Pick and place: three segments along the grasp's axis. An approach, everything enabled, to the
+  - Pick and place: three segments. An approach, everything enabled, to the
     pre conf; a straight insert to the gate-approved particle conf with the grasp object or the placement surface
     disabled; and a straight leave, a pick's lift or a place's back-out (the released object disabled), to the post
-    conf. The pre and post confs come from cuTAMP's balance-aware GN (``_approach_confs``), the straight segments
-    hold the hand on their line (``_line_motion``) and FK checks it (``check_line``). A non-vertical approach
-    (``grasps.is_vertical``) lifts straight up after a pick and comes in from above to a place.
+    conf. The pre and post confs and each straight segment's direction come from
+    ``PredictedSteppedMotion.approach``; the straight segments hold the hand on their line (``_line_motion``) and FK
+    checks it (``check_line``). By default the lines run along the grasp's axis, and a non-vertical approach
+    (``approach.is_vertical``) lifts straight up after a pick and comes in from above to a place; a pre or post pose
+    the scene blocks is moved clear, and its segment runs along the line that gives.
   - Retract plans to the particle's retract conf, with no obstacle disabled.
 
 Each plan entry carries its op index, its phase and its gripper event (``solve_curobo``'s ``segment``).
@@ -519,7 +521,8 @@ def solve_curobo(
         self_collision_kin_config=planner.kinematics.get_self_collision_config(),
     ))
 
-    approach = {}  # each pick's and place's (q_pre, q_post, vertical), from step_motion.approach as it comes
+    # Each pick's and place's (q_pre, q_post, insert_direction, leave_direction, guided), from step_motion.approach.
+    approach = {}
 
     # The initial state: particles are in the planner's joint order (the module docstring).
     last_js = JointState.from_position(best_particle["left_q0"].clone().reshape(1, -1),
@@ -532,7 +535,6 @@ def solve_curobo(
     accum_plans: List[dict] = []
     gate_stats: List[dict] = []
 
-    up, down = torch.tensor([0.0, 0.0, 1.0]), torch.tensor([0.0, 0.0, -1.0])  # a straight lift's, a drop-in's line
 
     def segment(ground_op, idx, arm, conf, phase, *, disable=None, gripper=None, line=False, direction=None):
         # One segment of ground_op (index idx) from last_js to conf (_plan_arm_to_conf, disabling the obstacle
@@ -649,23 +651,24 @@ def solve_curobo(
             obj_name, grasp_name, q_name = ground_op.values
             obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
             q_grasp = best_particle[q_name].clone()
-            q_pre, q_post, vertical = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction, _ = approach[idx]
 
             # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
             # target block disabled so gripper-block contact at the grasp isn't rejected; gripper-table and
             # gripper-other-block collision stay enforced. The block attaches AT the grasp conf, tracked from
             # there by inverse(obj_from_grasp).
             segment(ground_op, idx, arm, q_pre, "approach")
-            segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True)
+            segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True,
+                    direction=insert_direction)
             _attach_object(planner, obj_name, last_js, arm, frame=world.tool_frame_for_arm(arm))
             held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
-            segment(ground_op, idx, arm, q_post, "lift", line=True, direction=None if vertical else up)
+            segment(ground_op, idx, arm, q_post, "lift", line=True, direction=leave_direction)
 
         elif metadata.action_type == "place":
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
             world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
             q_place = best_particle[q_name].clone()
-            q_pre, q_post, vertical = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction, _ = approach[idx]
 
             # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the
             # pre conf are checked against the statics here.
@@ -684,14 +687,14 @@ def solve_curobo(
             # placement before the back-out, which disables it.
             segment(ground_op, idx, arm, q_pre, "approach")
             segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
-                    direction=None if vertical else down)
+                    direction=insert_direction)
             obj_to_current_pose[obj_name] = world_from_obj_target
             held.pop(arm, None)
             _detach_object(planner, obj_name, arm)
             planner.scene_collision_checker.update_obstacle_pose(
                 name=obj_name, w_obj_pose=Pose.from_matrix(world_from_obj_target),
             )
-            segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True)
+            segment(ground_op, idx, arm, q_post, "back_out", disable=obj_name, line=True, direction=leave_direction)
 
         else:
             raise NotImplementedError(f"Unsupported operator {ground_op.operator.name}")
@@ -702,6 +705,8 @@ def solve_curobo(
     metrics["supported_motion_sources"] = dict(collections.Counter(
         entry["motion_source"] for entry in accum_plans if "motion_source" in entry
     ))
+    # Every pre or post pose that was moved out of contact, with its op (step_motion.approach).
+    metrics["guided_approach_poses"] = [{"op_idx": idx, **pose} for idx, entry in approach.items() for pose in entry[4]]
     if gate_stats:
         metrics["traj_com_min_margin"] = min(g["com_min_margin"] for g in gate_stats)
         metrics["traj_zmp_min_margin"] = min(g["zmp_min_margin"] for g in gate_stats)

@@ -70,6 +70,19 @@ def approach_targets(world_from_ee: torch.Tensor, kind: Literal["pick", "place"]
     return pre.clone(), post.clone()
 
 
+def line_directions(world_from_ee: torch.Tensor,
+                    kind: Literal["pick", "place"]) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """``(insert, leave)``: the world direction ``[3]`` each straight segment of ``approach_targets``' poses runs
+    along, None where it runs along the goal hand's own +x. A pick whose approach is not vertical lifts straight up,
+    and such a place comes straight down."""
+    vertical, up = is_vertical(world_from_ee), torch.tensor([0.0, 0.0, 1.0])
+    if kind == "pick":
+        return None, None if vertical else up
+    if kind == "place":
+        return None if vertical else -up, None
+    raise ValueError(f"kind must be 'pick' or 'place', got {kind!r}")
+
+
 def clear_shift(collision_fn: Callable[[torch.Tensor], torch.Tensor], spheres: torch.Tensor,
                 margin: float) -> Optional[torch.Tensor]:
     """``[3]``: the world translation that takes the rigid world-frame ``spheres`` ``[S, 4]``, each grown by

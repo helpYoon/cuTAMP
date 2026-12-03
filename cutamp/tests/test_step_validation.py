@@ -388,16 +388,18 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     grasp = mat4x4_to_grasp_7dof(wrist @ torch.linalg.inv(tool))
     stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     for op in (LeftPick, LeftPlace):
-        action = op.ground({p.name: p.name for p in op.parameters} | stance)
+        action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | stance)
         posture = q[0].clone()
         particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
-        pre, post, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
+        pre, post, _, _, guided = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
+        assert guided == []
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
             soles = predictor.model.feet(adapter.physical(pose[None]))[0][0]
             torch.testing.assert_close(soles, motion.stance, atol=0.002, rtol=0)
         torch.testing.assert_close(particle["grasp"], grasp)
-    # A pre or post posture in contact fails here: the motion stage accepts no frame in contact.
+    # A pre or post posture in contact that no move of its target clears (a depth with no gradient) fails here: the
+    # motion stage accepts no frame in contact.
     scene = world.collision_fn
     try:
         world.collision_fn = lambda spheres: scene(spheres) + 1.0
@@ -405,6 +407,162 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
             motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
     finally:
         world.collision_fn = scene
+
+
+def _approach_case(rollout_scene, object_along_hand=0.20):
+    """A pick or place posture on a landing, as the approach test above makes it, with a real object: block2, its
+    frame turned as the world's, ``object_along_hand`` m from the wrist along the hand's approach (0.20 m is past the
+    fingertips, clear of the open hand and the floor). Returns ``(motion, world, q, wrist, tol, make)``:
+    ``make(op) -> (action, particle)``. The fixture's hand points 29 degrees off straight down, so its pre and post
+    targets are both 5 cm back along the hand. ``world.get_object_pose`` raises: the approach must take the object's
+    pose from the hand and the grasp."""
+    from cutamp.motion.step_preview import PredictedSteppedMotion
+    from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.optimization.objective.judging import IKTol
+    from cutamp.utils.common import mat4x4_to_grasp_7dof
+
+    predictor, adapter, world, _, start, command = rollout_scene
+    with torch.no_grad():
+        step = predictor.rollout(start, "L", command).steps[0]
+    motion = object.__new__(PredictedSteppedMotion)
+    motion.world = motion.neutral_world = world
+    motion.deadline = motion.last_state = None
+    motion.stance = step.achieved[0].clone()
+    q = adapter.planner(step.terminal.tensors[:6])[0]
+    wrist = hand_poses(world, q, "left")[0]
+    world_from_obj = torch.eye(4).to(wrist)
+    world_from_obj[:3, 3] = wrist[:3, 3] + object_along_hand * wrist[:3, 0]
+    tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
+    grasp = mat4x4_to_grasp_7dof(torch.linalg.inv(world_from_obj) @ wrist @ torch.linalg.inv(tool))
+    names = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}
+
+    def make(op):
+        action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | names)
+        return action, {"q": q[0].clone(), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
+
+    def no_world_pose(name):
+        raise AssertionError("the approach read the object's pose from the world")
+
+    world.get_object_pose = no_world_pose
+    return motion, world, q, wrist, IKTol(0.005, 0.05, 0.005, 0.05), make
+
+
+def _box_by_the_hand(wrist):
+    """A made-up obstacle's depth function: a box fixed in the world, given in the grasp hand's frame (x the
+    approach): x -115 to -75 mm, y 58 to 130 mm, z -60 to 60 mm. It sits beside the forearm, 11 mm clear of the hand
+    at the grasp; 5 cm back along the hand, the back of the hand is 10 mm inside its near face."""
+    lo, hi = wrist.new_tensor([-0.115, 0.058, -0.06]), wrist.new_tensor([-0.075, 0.13, 0.06])
+    centre, half = (lo + hi) / 2, (hi - lo) / 2
+
+    def depth(spheres):
+        d = (((spheres[..., :3] - wrist[:3, 3]) @ wrist[:3, :3]) - centre).abs() - half
+        distance = d.clamp_min(0).norm(dim=-1) + d.max(dim=-1).values.clamp_max(0)
+        return torch.relu(spheres[..., 3] - distance).sum(-1)
+
+    return depth
+
+
+@needs_cuda
+def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(rollout_scene):
+    from cutamp.domain.t1_domain import LeftPick, LeftPlace
+    from cutamp.motion.approach import approach_targets, line_directions
+    from cutamp.motion.step_preview import APPROACH_ITERS
+    from cutamp.optimization.ik import held
+    from cutamp.optimization.ik.projection import gn_project_balanced
+
+    get_pose = rollout_scene[2].get_object_pose
+    try:
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        for op, kind in ((LeftPick, "pick"), (LeftPlace, "place")):
+            pre, post, insert, leave, guided = motion.approach(*make(op), tol)
+            assert guided == [] and (insert, leave) == line_directions(wrist, kind) == (None, None)
+            # The solve as it was before a pose in contact was guided: the same targets, the same two calls.
+            targets = torch.stack(approach_targets(wrist, kind))
+            stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
+            was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,
+                                      preferences=False).to(q)
+            was = held.put_back(world, was, stances, targets, "left")[0]
+            torch.testing.assert_close(torch.stack((pre, post)), was, atol=1e-6, rtol=0)
+    finally:
+        rollout_scene[2].get_object_pose = get_pose
+
+
+@needs_cuda
+def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
+    import cutamp.motion.approach as approach_module
+    from curobo.types import JointState
+    from cutamp.domain.t1_domain import LeftPick, LeftPlace
+    from cutamp.optimization.ik.projection import collision_penetration
+    from cutamp.optimization.objective.balance import hand_poses
+
+    world = rollout_scene[2]
+    scene, get_pose, shift_fn = world.collision_fn, world.get_object_pose, approach_module.clear_shift
+    counts = []
+
+    def counted(collision_fn, spheres, margin):
+        counts.append(spheres.shape[0])
+        return shift_fn(collision_fn, spheres, margin)
+
+    try:
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        box = _box_by_the_hand(wrist)
+        world.collision_fn = lambda spheres: scene(spheres) + box(spheres)
+        approach_module.clear_shift = counted
+        hand_n, obj_n = world.hand_spheres("left").shape[0], world.get_collision_spheres("block2").shape[0]
+        for op, carried in ((LeftPick, (False, True)), (LeftPlace, (True, False))):
+            counts.clear()
+            pre, post, insert, leave, guided = motion.approach(*make(op), tol)
+            # Both poses are guided; the one that carries the object is shifted with the object's spheres.
+            assert [g["pose"] for g in guided] == ["pre", "post"]
+            assert counts == [hand_n + obj_n * c for c in carried]
+            postures = torch.stack((pre, post))
+            spheres = world.kinematics.compute_kinematics(JointState.from_position(postures.contiguous())).robot_spheres
+            assert (collision_penetration(world, spheres) == 0).all()
+            # The box pushes the hand sideways, away from its near face (the hand's -y), by its 10 mm depth and
+            # the 5 mm margin; each segment's line is the solved pose's own, 17 degrees off the hand's axis.
+            palms = hand_poses(world, postures, "left")[:, :3, 3]
+            for k, (g, direction) in enumerate(zip(guided, (insert, leave))):
+                moved = palms[k] - (wrist[:3, 3] - 0.05 * wrist[:3, 0])
+                assert 0.010 < g["moved"] < 0.020 and float(moved @ -wrist[:3, 1]) > 0.8 * g["moved"]
+                assert 0.045 < g["line"] < 0.060 and 0.15 < g["angle"] < 0.45
+                line = wrist[:3, 3] - palms[k] if k == 0 else palms[k] - wrist[:3, 3]
+                torch.testing.assert_close(direction, (line / line.norm()).cpu(), atol=1e-5, rtol=0)
+                assert direction.device.type == "cpu" and direction.dtype == torch.float32
+    finally:
+        world.collision_fn, world.get_object_pose, approach_module.clear_shift = scene, get_pose, shift_fn
+
+
+@needs_cuda
+def test_approach_fails_named_where_guiding_cannot_help(rollout_scene):
+    import cutamp.motion.approach as approach_module
+    from cutamp.domain.t1_domain import LeftPick
+
+    world = rollout_scene[2]
+    scene, get_pose, shift_fn = world.collision_fn, world.get_object_pose, approach_module.clear_shift
+    try:
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        box = _box_by_the_hand(wrist)
+        world.collision_fn = lambda spheres: scene(spheres) + box(spheres)
+        # The moved pose is out of the arm's reach.
+        approach_module.clear_shift = lambda fn, spheres, margin: spheres.new_tensor([0.0, 0.0, 1.5])
+        with pytest.raises(ValueError, match="cannot reach"):
+            motion.approach(*make(LeftPick), tol)
+        # The moved pose is the grasp pose itself: no line is left.
+        approach_module.clear_shift = lambda fn, spheres, margin: 0.05 * wrist[:3, 0]
+        with pytest.raises(ValueError, match="no line"):
+            motion.approach(*make(LeftPick), tol)
+        # The line that carries the object runs more sideways than up: the shift, then 8 cm forward.
+        forward = wrist.new_tensor([1.0, 0.0, 0.0])
+        approach_module.clear_shift = lambda fn, spheres, margin: shift_fn(fn, spheres, margin) + 0.08 * forward
+        with pytest.raises(ValueError, match="drag the carried object"):
+            motion.approach(*make(LeftPick), tol)
+        # The object sits in the open hand's way: at the wrist.
+        approach_module.clear_shift = shift_fn
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.0)
+        with pytest.raises(ValueError, match="open hand meets the object"):
+            motion.approach(*make(LeftPick), tol)
+    finally:
+        world.collision_fn, world.get_object_pose, approach_module.clear_shift = scene, get_pose, shift_fn
 
 
 @needs_cuda
