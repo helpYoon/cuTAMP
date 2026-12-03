@@ -46,11 +46,12 @@ import numpy as np
 import torch
 import yourdfpy
 from curobo.config_io import load_yaml
+from scipy.spatial.transform import Rotation
 
 from cutamp.robots import load_container, load_model
-from cutamp.robots.model import RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
+from cutamp.robots.model import CURVE_PATH, RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
+from cutamp.task_planning.reachability import _rot, stance_frame
 
-CURVE_PATH = Path(__file__).parents[1] / "robots" / "assets" / "human_reach_curve.json"
 ARM = "right"  # the arm that reaches; the people's reaches are one-handed, mirrored to it (targets)
 #: Bins 0 to 7 are fitted; bin 8 (1.5 arm lengths and beyond, a reach with a full stretch and a deep bend) is reported,
 #: not fitted: the what-if's choice (t2_reach_whatif.py, FIT_BINS).
@@ -121,6 +122,25 @@ def arm_length(urdf, model: RobotModel, samples: int = 4000, seed: int = 0) -> f
         at = links(urdf, model, [cfg[n] for n in model.joint_names], trunk=np.eye(4))
         best = max(best, float(np.linalg.norm(at["tool"] - at["shoulder"])))
     return best
+
+
+def standing_shoulders(model: RobotModel) -> dict:
+    """Per arm, its shoulder's ``[x, y]`` at home in the frame of the home stance, metres: what the plan search carries
+    with the feet to measure a reach from (:class:`~cutamp.robots.model.ComfortReach`)."""
+    urdf = planner_urdf(model)
+    at = links(urdf, model, model.home)  # leaves the URDF at home
+    trunk = trunk_pose_from_q(model, torch.tensor(model.home, dtype=torch.float64)[None])[0].numpy()
+    extra = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["extra_links"]
+    soles = []
+    for frame in model.sole_frames:
+        x, y, z, qw, qx, qy, qz = extra[frame]["fixed_transform"]
+        fixed = np.eye(4)
+        fixed[:3, :3], fixed[:3, 3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix(), (x, y, z)
+        sole = trunk @ urdf.get_transform(extra[frame]["parent_link_name"], LINKS[model.robot]["trunk"]) @ fixed
+        soles.append([sole[0, 3], sole[1, 3], math.atan2(sole[1, 0], sole[0, 0])])
+    frame = stance_frame(np.array(soles))
+    return {arm: ((at[name][:2] - frame[:2]) @ _rot(-frame[2])).tolist()
+            for arm, name in (("left", "ls"), ("right", "rs"))}
 
 
 def _yaw_deg(left_minus_right) -> float:
@@ -544,6 +564,7 @@ def main():
         "cut": rows[CUT_BIN]["cost"],
         "misfit": misfit,
         "arm_length_m": _geometry(model)[0],
+        "shoulders_m": standing_shoulders(model),  # the comfort line's (RobotModel.comfort)
         "table": [{k: v for k, v in r.items() if k != "q"} for r in rows],
         "curve_sha1": hashlib.sha1(CURVE_PATH.read_bytes()).hexdigest(),
         "posture_sha1": posture_sha1(json.loads(raw)),  # the weights it was measured on (read_posture_cut)

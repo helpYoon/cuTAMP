@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, NamedTuple, Optional, Tuple
 
+import numpy as np
 import roma
 import torch
 
@@ -18,6 +19,10 @@ from curobo.config_io import load_yaml
 from curobo.types import DeviceCfg
 
 from cutamp.robots.envelope import Envelope
+
+#: How people share a standing reach between the arm and the trunk, by distance (BONES-SEED, 768 reaches at table to
+#: chest height with the feet planted).
+CURVE_PATH = Path(__file__).parent / "assets" / "human_reach_curve.json"
 
 
 class Support(NamedTuple):
@@ -38,6 +43,14 @@ class StepFacts:
     travel: Tuple[float, float]          # m
     sole_gap: float                      # m between the two sole rectangles
     lag: int                             # the nominal actuator delay, physics substeps
+
+
+@dataclass(frozen=True)
+class ComfortReach:
+    """How far people reach with the arm alone, on this robot (:func:`comfort_line`)."""
+    shoulders: Dict[str, Tuple[float, float]]  # arm -> its standing shoulder's x, y in the standing stance's frame
+    #                                      (cutamp.task_planning.reachability.stance_frame), metres
+    metres: float                        # the comfortable horizontal distance from that shoulder to the target
 
 
 @dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
@@ -85,6 +98,8 @@ class RobotModel:
     posture_cut: Optional[float]         # the posture cost of the farthest natural human reach (1.3 to 1.5 arm
     #                                      lengths), from the fit's record of those weights (read_posture_cut); None
     #                                      where that record is missing, unreadable or of other weights (require_cut)
+    comfort: Optional[ComfortReach] = None  # the comfort line of a reach, from the same record and the human reach
+    #                                      curve (read_comfort); None where the record gives no shoulders
 
     @property
     def can_step(self) -> bool:
@@ -197,6 +212,28 @@ def checked_posture_cut(path: Path, robot: str) -> Optional[float]:
     try:
         return read_posture_cut(path, robot)
     except ValueError:
+        return None
+
+
+def comfort_line() -> float:
+    """How far, horizontally and in arm lengths, people's hands are from the standing shoulder where they stop using the
+    arm alone: at a straight-line distance of 0.9 arm lengths, read off the human reach curve (``CURVE_PATH``) by
+    interpolating between its bins. About 0.79. The straight line itself says nothing about a low target, which is
+    beyond 0.9 from any stance."""
+    bins = json.loads(CURVE_PATH.read_text())["bins"]
+    flat = [math.hypot(*b["target_vec_arm_lengths"][:2]) for b in bins]
+    return float(np.interp(0.9, [b["target_arm_lengths"] for b in bins], flat))
+
+
+def read_comfort(path: Path) -> Optional[ComfortReach]:
+    """The comfort line of the robot whose human posture file is ``path``: the standing shoulders of its fit record
+    (:func:`posture_fit_path`) and :func:`comfort_line` times the record's arm length. None where the record is missing,
+    unreadable or has no shoulders: the robot then plans without the line."""
+    try:
+        record = json.loads(posture_fit_path(path).read_text())
+        shoulders = {arm: (float(x), float(y)) for arm, (x, y) in record["shoulders_m"].items()}
+        return ComfortReach(shoulders, comfort_line() * float(record["arm_length_m"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 

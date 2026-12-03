@@ -46,6 +46,7 @@ from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent:
     Support,
     _span,
     checked_posture_cut,
+    read_comfort,
     read_human_posture,
     hip_height,
     hip_height_percent,
@@ -183,6 +184,7 @@ def _load_real_legs() -> RobotModel:
         mesh_root=T1_29DOF_DIR,
         posture_weights=read_human_posture(cfg_path.parent / "human_posture.json", names, (left_arm, right_arm)),
         posture_cut=checked_posture_cut(cfg_path.parent / "human_posture.json", "t1"),
+        comfort=read_comfort(cfg_path.parent / "human_posture.json"),
     )
 
 

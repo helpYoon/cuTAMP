@@ -13,7 +13,15 @@ from pathlib import Path
 from curobo.config_io import load_yaml
 
 from cutamp.robots.envelope import Envelope
-from cutamp.robots.model import RobotModel, StepFacts, Support, _span, checked_posture_cut, read_human_posture
+from cutamp.robots.model import (
+    RobotModel,
+    StepFacts,
+    Support,
+    _span,
+    checked_posture_cut,
+    read_comfort,
+    read_human_posture,
+)
 
 T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
 SIDES = ("left", "right")
@@ -85,4 +93,5 @@ def load_t2() -> RobotModel:
         posture_weights=read_human_posture(cfg_path.parent / "human_posture.json", names,
                                            (_span(names, arms["left"]), _span(names, arms["right"]))),
         posture_cut=checked_posture_cut(cfg_path.parent / "human_posture.json", "t2"),
+        comfort=read_comfort(cfg_path.parent / "human_posture.json"),
     )

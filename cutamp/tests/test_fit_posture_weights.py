@@ -25,6 +25,7 @@ from cutamp.scripts.fit_posture_weights import (
     reach_postures,
     reach_world,
     settle_reaches,
+    standing_shoulders,
     table,
     targets,
 )
@@ -278,6 +279,45 @@ def test_a_stale_or_missing_record_lets_the_model_load_and_its_cut_is_refused(tm
     assert "human_posture_fit.json" in message and what in message
     assert f"python -B cutamp/scripts/fit_posture_weights.py --robot {robot} --keep-weights" in message
     assert "git restore" in message
+
+
+# ---- The comfort line of a reach ----------------------------------------------------------------------------------
+
+def test_the_comfort_line_is_the_horizontal_distance_at_a_straight_line_of_0_9():
+    from cutamp.robots.model import comfort_line
+
+    near, far = [b for b in json.loads(CURVE_PATH.read_text())["bins"] if b["target_arm_lengths"] in (0.852, 0.957)]
+    flat = [math.hypot(*b["target_vec_arm_lengths"][:2]) for b in (near, far)]
+    assert comfort_line() == pytest.approx(flat[0] + (0.9 - 0.852) / (0.957 - 0.852) * (flat[1] - flat[0]), rel=1e-12)
+    assert 0.78 < comfort_line() < 0.80  # not 0.9, which is the straight line
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_the_model_carries_its_standing_shoulders_and_the_comfortable_metres(robot):
+    from cutamp.robots.model import comfort_line
+
+    m = load_model(robot)
+    record = json.loads(record_file(m).read_text())
+    assert m.comfort.metres == pytest.approx(comfort_line() * record["arm_length_m"], rel=1e-12)
+    assert {arm: list(xy) for arm, xy in m.comfort.shoulders.items()} == record["shoulders_m"]
+    now = standing_shoulders(m)
+    for arm, xy in record["shoulders_m"].items():
+        assert now[arm] == pytest.approx(xy, abs=1e-6)
+    (lx, ly), (rx, ry) = m.comfort.shoulders["left"], m.comfort.shoulders["right"]
+    assert ly > 0.05 and lx == pytest.approx(rx, abs=2e-3) and ly == pytest.approx(-ry, abs=2e-3)
+
+
+@pytest.mark.parametrize("case", ["missing", "unreadable", "no_shoulders"])
+def test_without_shoulders_in_the_record_the_model_has_no_comfort_line(tmp_path, monkeypatch, case):
+    folder = asset_copy(tmp_path, "t2")
+    record = folder / "human_posture_fit.json"
+    if case == "no_shoulders":
+        data = json.loads(record.read_text())
+        del data["shoulders_m"]
+        record.write_text(json.dumps(data))
+    else:
+        spoil(folder, case)
+    assert model_from(monkeypatch, "t2", folder).comfort is None
 
 
 def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(tmp_path, monkeypatch):
