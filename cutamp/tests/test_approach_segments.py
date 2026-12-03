@@ -51,6 +51,42 @@ def test_approach_targets():
         assert is_vertical(_hand(x, (0.0, 1.0, 0.0), (0.4, 0.1, 0.55))) is vertical, tilt
 
 
+def _ceiling(z):
+    """A made-up scene: everything above ``z`` is solid, and a sphere's depth is how far its top is above ``z``."""
+    return lambda s: torch.relu(s[..., 2] + s[..., 3] - z).sum(-1)
+
+
+def test_clear_shift():
+    from cutamp.motion.approach import SHIFT_STEPS, clear_shift
+
+    balls = torch.tensor([[0.0, 0.0, 0.50, 0.02], [0.1, 0.0, 0.47, 0.02]])
+    # Clear with the margin to spare: no move.
+    assert torch.equal(clear_shift(_ceiling(0.60), balls, 0.005), torch.zeros(3))
+    # The first ball's top is 20 mm inside: both move straight down together until it is 5 mm clear.
+    shift = clear_shift(_ceiling(0.50), balls, 0.005)
+    torch.testing.assert_close(shift, torch.tensor([0.0, 0.0, -0.025]), atol=1e-6, rtol=0)
+    # In contact everywhere with no gradient: None.
+    assert clear_shift(lambda s: s[..., 3].sum(-1) * 0 + 1.0, balls, 0.005) is None
+    # A gradient that never gets clear: None after SHIFT_STEPS shifts, SHIFT_STEPS + 1 queries.
+    calls = []
+
+    def never(s):
+        calls.append(1)
+        return (s[..., 2] * 0 + 1.0).sum(-1) + 1e-3 * s[..., 0].sum(-1)
+
+    assert clear_shift(never, balls, 0.005) is None and len(calls) == SHIFT_STEPS + 1
+
+
+def test_hand_meets_object():
+    from cutamp.motion.approach import hand_meets_object
+
+    hand = torch.tensor([[0.0, 0.0, 0.0, 0.01]])
+    start = _hand((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0))
+    end = _hand((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.1, 0.0, 0.0))
+    assert hand_meets_object(hand, start, end, torch.tensor([[0.05, 0.015, 0.0, 0.01]]))      # 5 mm overlap mid-line
+    assert not hand_meets_object(hand, start, end, torch.tensor([[0.05, 0.025, 0.0, 0.01]]))  # 5 mm clear
+
+
 def test_check_line():
     # A straight 5 cm insert: a straight path passes; a 6 mm sideways bulge, a 2 mm backtrack and a stop 6 mm short
     # each raise, naming the frame; 4 mm, 0.5 mm and 4 mm pass.

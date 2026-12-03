@@ -350,6 +350,23 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
 
 
 @needs_cuda
+def test_clear_shift_lifts_a_ball_out_of_the_real_floor(rollout_scene):
+    """cuRobo's sign and gradient on a real scene: a ball 3 mm into blocks_t1's floor (top at z = 0), a metre from the
+    goal pad, moves straight up until it is the margin clear."""
+    from cutamp.motion.approach import clear_shift
+
+    world = rollout_scene[2]
+    ball = world.device_cfg.to_device([[0.0, 1.0, 0.017, 0.02]])
+    assert float(world.collision_fn(ball[None, None].contiguous())) > 0
+    shift = clear_shift(world.collision_fn, ball, 0.005)
+    assert shift is not None and shift[2] > 0.007 and shift[:2].abs().max() < 1e-3
+    moved = ball.clone()
+    moved[:, :3] += shift
+    moved[:, 3] += 0.005
+    assert float(world.collision_fn(moved[None, None].contiguous())) == 0
+
+
+@needs_cuda
 def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_landing(rollout_scene):
     from cutamp.optimization.objective.balance import hand_poses
     from cutamp.optimization.objective.judging import IKTol
