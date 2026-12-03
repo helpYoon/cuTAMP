@@ -3,10 +3,11 @@
 import numpy as np
 import pytest
 
+from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.task_planning import landing_options
 from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
-from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options
+from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, comfortable, load_landing_options
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 
@@ -220,3 +221,70 @@ def test_allowed_joins_the_sole_rule_and_the_maps_reach():
     mask, answered = search.allowed(pairs, low, pick=True)
     assert not answered and mask.tolist() == [False, True]  # the sole rule holds without a map answer
     assert search.allowed(pairs, low, pick=False)[0].all()  # a place has no sole rule
+
+
+# ---- What a pick or place keeps inside the comfort line -----------------------------------------------------------
+
+def stances_at(*xs):
+    """``HOME`` moved forward by each of ``xs`` metres: ``[k, 2, 3]``."""
+    return np.array(HOME) + np.array([[[x, 0.0, 0.0]] for x in xs])
+
+
+def line_at(metres):
+    """A comfort line at ``metres``, both shoulders over the stance's middle."""
+    return ComfortReach({"left": (0.0, 0.0), "right": (0.0, 0.0)}, metres)
+
+
+def test_a_place_may_use_any_spot_its_object_fits_on():
+    from types import SimpleNamespace
+
+    def box(*dims):
+        return SimpleNamespace(dims=dims, pose=(0.5, 0.0, 0.0, 1, 0, 0, 0))
+
+    pad = box(0.45, 0.30, 0.02)
+    assert TargetRegion.place("left", box(0.10, 0.04, 0.2), pad).spots == pytest.approx((0.205, 0.13))  # any yaw: 0.02
+    assert TargetRegion.place("left", box(0.50, 0.50, 0.2), pad).spots == (0.0, 0.0)
+    assert TargetRegion.pick("left", pad).spots == (0.0, 0.0)
+
+
+def test_the_distance_goes_to_the_nearest_spot():
+    def distance(center, yaw=0.0):
+        goal = TargetRegion("left", (*center, 0.5), (0.5, 0.3, 0.1), yaw=yaw, spots=(0.2, 0.1))
+        return comfortable(stances_at(0.0), goal, np.array([True]), line_at(0.35))[1]
+
+    assert distance((0.5, 0.0)) == pytest.approx(0.3)
+    assert distance((0.5, 0.0), yaw=np.pi / 2) == pytest.approx(0.4)
+    assert distance((0.5, 0.5)) == pytest.approx(0.5)  # the corner at (0.3, 0.4)
+    assert distance((0.1, 0.05)) == 0.0
+
+
+def test_the_distance_starts_at_the_acting_shoulder_of_a_turned_stance():
+    quarter = np.pi / 2  # soles 0.2 m apart about (1, 2), facing +y: the left sole is on -x
+    pair = np.array([[[0.9, 2.0, quarter], [1.1, 2.0, quarter]]])
+    line = ComfortReach({"left": (0.05, 0.10), "right": (0.05, -0.10)}, 0.35)
+    # 0.05 ahead is +y; the left shoulder is 0.10 to the left, at (0.9, 2.05), the right one at (1.1, 2.05).
+    for arm, shoulder in (("left", (0.9, 2.05)), ("right", (1.1, 2.05))):
+        goal = TargetRegion(arm, (0.8, 2.4, 0.5), (0.1, 0.1, 0.1))
+        got = comfortable(pair, goal, np.array([True]), line)[1]
+        assert got == pytest.approx(np.hypot(shoulder[0] - 0.8, shoulder[1] - 2.4), abs=1e-12)
+
+
+def test_the_comfortable_landings_are_kept_where_there_are_any():
+    pairs, goal = stances_at(0.3, 0.2, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))  # 0.2, 0.3, 0.5 m
+
+    def kept(metres, mask=(True, True, True)):
+        out, distance = comfortable(pairs, goal, np.array(mask), line_at(metres))
+        return out.tolist(), pytest.approx(distance)
+
+    assert kept(0.35) == ([True, True, False], 0.2)
+    assert kept(0.10) == ([True, True, True], 0.2)  # none is inside the line
+    assert kept(0.35, (False, False, True)) == ([False, False, True], 0.5)  # only stances that reach count
+
+
+def test_without_a_line_a_box_or_a_landing_nothing_is_dropped():
+    pairs, goal = stances_at(0.3, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))
+    every, none = np.array([True, True]), np.array([False, False])
+    for args in ((goal, every, None), (TargetRegion("left", None, None), every, line_at(0.35)),
+                 (goal, none, line_at(0.35))):
+        mask, distance = comfortable(pairs, *args)
+        assert mask is args[1] and distance is None

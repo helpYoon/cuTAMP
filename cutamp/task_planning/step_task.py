@@ -24,7 +24,7 @@ from cutamp.sampling import steps
 from cutamp.sampling.steps import StanceSet
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
-from cutamp.task_planning.landing_options import TargetRegion
+from cutamp.task_planning.landing_options import TargetRegion, carried
 from cutamp.task_planning.reachability import _rot, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
@@ -200,7 +200,7 @@ class StepTask:
         """The metres from ``arm``'s resting palm, carried to each stance of the set ``anchor``, to ``point``, averaged
         over the set."""
         local, z = self.palms[arm]
-        xy = _carried(anchor, local)
+        xy = carried(anchor.pairs.numpy(), local)
         return float(np.linalg.norm(np.c_[xy, np.full(len(xy), z)] - point, axis=1).mean())
 
     def _reach_distance(self, stances, target):
@@ -210,7 +210,7 @@ class StepTask:
         comfort = self.world.model.comfort
         if comfort is None or target.center is None:
             return None
-        shoulders = _carried(stances, np.asarray(comfort.shoulders[target.arm]))
+        shoulders = carried(stances.pairs.numpy(), np.asarray(comfort.shoulders[target.arm]))
         return float(np.median(np.linalg.norm(shoulders - target.center[:2], axis=1)))
 
     def scene(self, state):
@@ -298,12 +298,6 @@ class StepTask:
             else:
                 yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, answered=None,
                                             count=None, reach_distance=None))
-
-
-def _carried(stances, local):
-    """The point ``local`` (x, y) of the stance frame, at each stance of the set ``stances``: ``[k, 2]``, world."""
-    frame = stance_frame(stances.pairs.numpy())
-    return frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
 
 
 def _replace(node, **changes):

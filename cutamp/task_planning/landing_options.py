@@ -1,6 +1,7 @@
 """What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach
-map reaches a pick or place target, and whether a sole stands on a pick object. A robot that cannot step has no map,
-and is asked only the second (:class:`StandingOptions`).
+map reaches a pick or place target, whether a sole stands on a pick object, and which stances a pick or place keeps
+inside the comfort line (:func:`comfortable`). A robot that cannot step has no map, and is not asked the first
+(:class:`StandingOptions`).
 
 World geometry uses meters and radians, with left/right sole poses in that order.
 """
@@ -51,7 +52,9 @@ def _local_bounds(geometry):
 
 @dataclass(frozen=True)
 class TargetRegion:
-    """Upright world box; unknown center or extent leaves the estimate unresolved."""
+    """Upright world box; unknown center or extent leaves the estimate unresolved. ``spots`` are the half extents, in the
+    box's own axes, of the rectangle about the center in which the object's middle can be: a point for a pick, for a
+    place the surface less the object's smaller half width (the object may be turned)."""
 
     arm: str
     center: tuple | None
@@ -59,6 +62,7 @@ class TargetRegion:
     yaw: float = 0.0
     solid_pick: bool = False
     coarse: bool = False
+    spots: tuple = (0.0, 0.0)
 
     @classmethod
     def pick(cls, arm, geometry):
@@ -91,6 +95,7 @@ class TargetRegion:
             # A mesh AABB or tilted plane does not establish a usable flat top.
             return cls(arm, None, None)
         height = bounds[1, 2] - bounds[0, 2]
+        half = float((bounds[1, :2] - bounds[0, :2]).min()) / 2
         center = (*patch.center[:2], patch.center[2] + (patch.size[2] + height) / 2)
         return cls(
             arm,
@@ -98,6 +103,7 @@ class TargetRegion:
             (*patch.size[:2], height),
             patch.yaw,
             coarse=getattr(geometry, "dims", None) is None,
+            spots=tuple(max(float(side) / 2 - half, 0.0) for side in patch.size[:2]),
         )
 
     def __post_init__(self):
@@ -111,6 +117,28 @@ class TargetRegion:
             if v.shape != (3,) or not np.isfinite(v).all() or (name == "size" and np.any(v <= 0)):
                 raise ValueError(f"invalid target {name}")
             object.__setattr__(self, name, tuple(v))
+
+
+def carried(pairs, local):
+    """The point ``local`` (x, y) of the stance frame, at each of the sole pairs ``[k, 2, 3]``: ``[k, 2]``, world."""
+    frame = stance_frame(pairs)
+    return frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
+
+
+def comfortable(pairs, target, mask, comfort):
+    """``(mask [k], distance)``: which of the sole pairs ``[k, 2, 3]`` a pick or place of ``target`` keeps, of those in
+    ``mask``, the ones it can be done from, and the metres it then reaches. A pair's distance is horizontal, from the
+    acting arm's shoulder, where the standing robot has it on that pair, to the nearest of the target's ``spots``. Where
+    some are inside the comfort line (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), only those are kept, else
+    all of them; the distance is the smallest of those kept. Without a line, a target's box or a pair in ``mask``:
+    ``mask`` and ``None``."""
+    if comfort is None or target.center is None or not mask.any():
+        return mask, None
+    offset = (carried(pairs, np.asarray(comfort.shoulders[target.arm])) - target.center[:2]) @ _rot(-target.yaw)
+    distance = np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
+    near = mask & (distance <= comfort.metres)
+    kept = near if near.any() else mask
+    return kept, float(distance[kept].min())
 
 
 class _HandIndex:
