@@ -3,9 +3,12 @@ heuristic. A state is the symbolic facts and a set of stances: every sole pair t
 produced, as drawn legal landings (:class:`cutamp.sampling.steps.StanceSet`). A step is an action like any other,
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
 is offered when the hand-reach map reaches its target from some stance of the set, and keeps only those stances. A
-step costs 1 and every other action 0. Plans come out fewest steps first; among those, the ones with a map answer for
-every target, then the one whose picking hands rest nearer their objects, then the one with the largest reach
-margin: the stances its picks and places keep, on average.
+step costs 1, and so does a long reach: a pick or place whose target is beyond the robot's comfort line
+(:class:`cutamp.robots.model.ComfortReach`, where people stop using the arm alone) from the typical stance it keeps. So
+the search takes a step where that brings a target inside the line. Every other action costs 0. Plans come out cheapest
+first; among those, the ones with a map answer for every target, then the one with fewer long reaches, then the one
+whose picking hands rest nearer their objects, then the one with the largest reach margin: the stances its picks and
+places keep, on average.
 """
 
 from dataclasses import dataclass, field
@@ -31,7 +34,8 @@ _FOOT = {"LeftStep": "L", "RightStep": "R"}
 class SearchNode(_Node):
     """A state reached by a path of actions: ``state`` (the facts), ``parent`` and ``operator`` as in ``_Node``, and
 
-    - ``g``: steps taken;
+    - ``g``: the cost so far, the steps taken plus the long reaches;
+    - ``long_reaches``: the picks and places on the path whose target is beyond the comfort line;
     - ``stances``: the set of stances the steps so far could have produced, ``None`` on a step until it leaves the
       queue (:meth:`StepTask.successors` builds it then);
     - ``anchor``: the set at the last pick or place, or at the start;
@@ -39,8 +43,9 @@ class SearchNode(_Node):
     - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the anchor of
       that pick, to its object, averaged over the anchor, summed over the picks;
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
-    - ``target``, ``answered``, ``count``: the target of the pick or place that led here, whether the map had an
-      answer for it (a bool) and the number of stances of the set it kept, else ``None``;
+    - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
+      the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from
+      them (:meth:`StepTask._reach_distance`), else ``None``;
     - ``h``: the heuristic, as ``StepTask`` sets it;
     - ``margin``: on a node that completes the plan, the mean number of stances its picks and places kept (the
       plan's reach margin); ``inf`` on every other node;
@@ -49,6 +54,7 @@ class SearchNode(_Node):
     """
 
     g: int = 0
+    long_reaches: int = 0
     stances: StanceSet | None = None
     anchor: StanceSet | None = None
     history: tuple = ()
@@ -57,6 +63,7 @@ class SearchNode(_Node):
     target: TargetRegion | None = None
     answered: bool | None = None
     count: int | None = None
+    reach_distance: float | None = None
     h: float = 0.0
     margin: float = inf
     key: tuple = field(default=(), repr=False)
@@ -64,10 +71,14 @@ class SearchNode(_Node):
 
     @property
     def after(self):
-        """What orders nodes with equally many steps: no missing map answer first, then the nearer hands, then the
-        largest reach margin. An unfinished node carries minus infinity there, so it leaves the queue before a
+        """What orders nodes of equal cost: no missing map answer first, then fewer long reaches, then the nearer hands,
+        then the largest reach margin. An unfinished node carries minus infinity there, so it leaves the queue before a
         finished plan it ties with, and every plan that ties is found before one of them is handed out."""
-        return (self.missing_reach, self.approach, -self.margin)
+        return (self.missing_reach, self.long_reaches, self.approach, -self.margin)
+
+    @property
+    def steps_taken(self):
+        return sum(name in _FOOT.values() for name in self.history)
 
     def _actions(self):
         """The nodes of the path from the start, in order."""
@@ -96,6 +107,10 @@ class SearchNode(_Node):
     def reach_counts(self):
         """Per pick or place on the path: how many stances of the set it kept."""
         return tuple(node.count for node in self._actions() if node.target is not None)
+
+    def reach_distances(self):
+        """Per pick or place on the path: the metres to its target (``reach_distance``)."""
+        return tuple(node.reach_distance for node in self._actions() if node.target is not None)
 
     def targets(self):
         """The target of each pick and place on the path, in order."""
@@ -183,10 +198,19 @@ class StepTask:
     def _approach(self, anchor, arm, point):
         """The metres from ``arm``'s resting palm, carried to each stance of the set ``anchor``, to ``point``, averaged
         over the set."""
-        frame = stance_frame(anchor.pairs.numpy())
         local, z = self.palms[arm]
-        xy = frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
+        xy = _carried(anchor, local)
         return float(np.linalg.norm(np.c_[xy, np.full(len(xy), z)] - point, axis=1).mean())
+
+    def _reach_distance(self, stances, target):
+        """The horizontal metres from the acting arm's shoulder, where the standing robot has it on each stance of the
+        set ``stances``, to the middle of ``target``'s box: the median over the set. ``None`` for a target without a box
+        and for a robot without a comfort line."""
+        comfort = self.world.model.comfort
+        if comfort is None or target.center is None:
+            return None
+        shoulders = _carried(stances, np.asarray(comfort.shoulders[target.arm]))
+        return float(np.median(np.linalg.norm(shoulders - target.center[:2], axis=1)))
 
     def scene(self, state):
         """The foot scene of a step from ``state`` (:func:`cutamp.sampling.steps.foot_scene`): the statics and the
@@ -198,12 +222,14 @@ class StepTask:
     def _built(self, node):
         """``node``, a step without a set, with its set: its parent's, kept clear of the step's scene where this is the
         first step since a pick or place but not the plan's first (:func:`cutamp.sampling.steps.entering`), then
-        stepped by its foot as the plan's step number ``g - 1`` (:func:`cutamp.sampling.steps.stepped`)."""
+        stepped by its foot (:func:`cutamp.sampling.steps.stepped`). The step's number among the plan's steps seeds its
+        draws, as in the sampler, which rebuilds the sets from the steps alone: a long reach does not count."""
         scene = self.scene(node.state)
         stances = node.parent.stances
-        if node.g > 1 and node.history[-2] not in _FOOT.values():
+        number = node.steps_taken - 1
+        if number and node.history[-2] not in _FOOT.values():
             stances = steps.entering(stances, scene, self.foot_half)
-        stances = steps.stepped(stances, node.history[-1], self.seed, node.g - 1, scene, self.foot_half,
+        stances = steps.stepped(stances, node.history[-1], self.seed, number, scene, self.foot_half,
                                 self.world.model)
         return _replace(node, stances=stances)
 
@@ -241,7 +267,7 @@ class StepTask:
                 side = _FOOT[op.operator.name]
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + 1, stances=None,
-                    history=(*node.history, side), target=None, answered=None, count=None))
+                    history=(*node.history, side), target=None, answered=None, count=None, reach_distance=None))
             elif meta.is_actionable:
                 name, pick = op.arg("obj"), meta.action_type == "pick"
                 if pick:
@@ -257,15 +283,24 @@ class StepTask:
                 point = self.pick_point(name) if pick else None
                 if point is not None:
                     approach += self._approach(node.anchor, meta.arm, point)
+                distance = self._reach_distance(stances, target)
+                long = distance is not None and distance > self.world.model.comfort.metres
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 yield self._scored(_replace(
-                    node, state=state, parent=node, operator=op, stances=stances, anchor=stances,
-                    approach=approach, history=(*node.history, label), missing_reach=node.missing_reach or not answered,
-                    target=target, answered=answered, count=count))
+                    node, state=state, parent=node, operator=op, g=node.g + long, stances=stances, anchor=stances,
+                    long_reaches=node.long_reaches + long, approach=approach, history=(*node.history, label),
+                    missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,
+                    reach_distance=distance))
             else:
                 yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, answered=None,
-                                            count=None))
+                                            count=None, reach_distance=None))
+
+
+def _carried(stances, local):
+    """The point ``local`` (x, y) of the stance frame, at each stance of the set ``stances``: ``[k, 2]``, world."""
+    frame = stance_frame(stances.pairs.numpy())
+    return frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
 
 
 def _replace(node, **changes):

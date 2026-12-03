@@ -173,16 +173,23 @@ graph LR
 ```
 
 1. **Task planning** — The plan search (`plan_search`), an A* search over picks,
-   places and steps, hands out plans fewest steps first. A step is an action of
-   its own; each foot may step once before each pick or place. A search node
+   places and steps, hands out plans cheapest first. A step is an action of
+   its own and costs 1; each foot may step once before each pick or place. A pick
+   or place also costs 1 when its target is beyond the robot's comfort line, so
+   the search takes a step where that brings the target inside it. The line is
+   the horizontal distance from the shoulder at which people stop reaching with
+   the arm alone, 0.79 arm lengths by the BONES-SEED reaches in
+   `human_reach_curve.json` (`read_comfort` in `robots/model.py`); the typical
+   stance the pick or place keeps is the one measured. A search node
    carries the set of sole pairs its steps could have produced: a step replaces
    the set by the legal landings, clear of the scene's objects, among 8,192
    uniform draws from it by the run's seed (`sampling/steps.py`), and a pick or
    place keeps the pairs from which the hand-reach map reaches its target (all
    of them where the map has no answer for it) and, for a pick, with no sole on
    the object. A pick or place that keeps no pair is not offered, so a plan the
-   map cannot reach is refused. Among plans with equally many steps, those with
-   a map answer for every target come first, then the one whose picking hands
+   map cannot reach is refused. Among plans of equal cost, those with
+   a map answer for every target come first, then the one with fewer reaches
+   beyond the comfort line, then the one whose picking hands
    rest nearer their objects, then the one with the largest reach margin (the
    stances its picks and places keep, on average).
 2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
@@ -574,7 +581,7 @@ provenance.
   (`grasps.py`).
 
 - [`task_planning/`](cutamp/task_planning/) — the symbolic layer:
-  `plan_search.py` (the plan search, `plan_search`: fewest steps first),
+  `plan_search.py` (the plan search, `plan_search`: fewest steps and long reaches first),
   `astar.py` (a generic A* that keeps yielding goals),
   `step_task.py` (the search's task: steps as actions, reach as the
   precondition of a pick or place),

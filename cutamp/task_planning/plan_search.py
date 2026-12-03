@@ -23,9 +23,10 @@ class RankedPlan:
     (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's own feet
     (:func:`cutamp.sampling.steps.draw_step_paths`); for a robot that cannot step it is the search's
     :class:`StandingOptions`, which has no map, and the plan has no steps for the sampler to rebuild.
-    ``arm_approach_m`` is the search's arm tie-break. ``pairs`` is, per pick and place, how many stances of the
-    search's set it kept, for the run's record; ``seed`` is the run's seed, which the sets were drawn by, in the
-    search and again in the sampler."""
+    ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and place, how
+    many stances of the search's set it kept, ``reach_m`` the metres to its target from them
+    (``StepTask._reach_distance``), and ``long_reaches`` how many of them lie beyond the comfort line. ``seed`` is
+    the run's seed, which the sets were drawn by, in the search and again in the sampler."""
 
     skeleton: PlanSkeleton
     orders: tuple[str, ...]
@@ -34,6 +35,8 @@ class RankedPlan:
     reach: tuple = ()
     landing_options: LandingOptions | StandingOptions | None = None
     pairs: tuple = ()
+    reach_m: tuple = ()
+    long_reaches: int = 0
     seed: int = 0
 
     @property
@@ -48,12 +51,12 @@ class RankedPlan:
 
 def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None,
                 step_operators=all_t1_step_operators):
-    """Ranked plans, best first (fewest steps, then a map answer for every target, then the nearer picking
-    hands, then the largest reach margin), from the feet ``incoming``, over ``operators`` and
-    ``step_operators`` (none for a robot that cannot step), with ``options`` (:class:`LandingOptions`, or
-    :class:`StandingOptions` for a robot that cannot step) for the hand-reach map, and the steps' sets of stances
-    drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to the
-    foot orders already yielded with it."""
+    """Ranked plans, best first (fewest steps and long reaches together, then a map answer for every target, then fewer
+    long reaches, then the nearer picking hands, then the largest reach margin), from the feet ``incoming``, over
+    ``operators`` and ``step_operators`` (none for a robot that cannot step), with ``options``
+    (:class:`LandingOptions`, or :class:`StandingOptions` for a robot that cannot step) for the hand-reach map, and
+    the steps' sets of stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and
+    places handed out so far to the foot orders already yielded with it."""
     task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline, step_operators=step_operators)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()
@@ -64,4 +67,5 @@ def plan_search(options, world, operators, incoming, *, admitted, seed, deadline
             continue
         seen.add(orders)
         yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(), reach=node.reach_answers(),
-                         landing_options=options, pairs=node.reach_counts(), seed=seed)
+                         landing_options=options, pairs=node.reach_counts(), reach_m=node.reach_distances(),
+                         long_reaches=node.long_reaches, seed=seed)

@@ -1,5 +1,6 @@
 """The plan search's task: steps as actions, reach as the precondition of a pick or a place."""
 
+import dataclasses
 from itertools import islice
 from math import cos, dist, inf, sin
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 import torch
 
 from cutamp.domain import t1_domain
+from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.sampling import steps
 from cutamp.task_planning.astar import astar
@@ -27,10 +29,13 @@ def two_landings(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (c, torch.zeros(2, dtype=torch.float64)))
 
 
-def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.1, 0.1, 0.1), junk=None, seed=0):
+def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.1, 0.1, 0.1), junk=None, seed=0,
+         comfort=None):
     """A task to put ``block`` on ``table`` (by default at the block's own pose), with the hands of ``arms`` reaching
     ``CELLS`` from any stance and the other hand unmapped. ``junk`` is the pose of a second movable the goal does not
-    mention."""
+    mention. ``comfort`` is the robot's comfortable reach in metres, from shoulders over the stance's middle; by default
+    it has no comfort line."""
+    line = None if comfort is None else ComfortReach({"left": (0.0, 0.0), "right": (0.0, 0.0)}, comfort)
     poses = {"block": block, "table": block if table is None else table, "junk": junk}
     things = {name: SimpleNamespace(name=name, pose=(*pose, 1, 0, 0, 0), dims=dims)
               for name, pose in poses.items() if pose}
@@ -48,7 +53,7 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
         get_object=lambda name: things[name],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
         movables=[things[name] for name in ("block", "junk") if name in things], statics=[things["table"]],
-        get_object_pose=pose_of, model=REAL_LEGS, stance_soles=soles,
+        get_object_pose=pose_of, model=dataclasses.replace(REAL_LEGS, comfort=line), stance_soles=soles,
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=CELLS, q=[[0.0]] * 2, margin=[0.06] * 2)
@@ -264,8 +269,8 @@ def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypa
 def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
     task = make()
     plan = next(astar(task))
-    assert plan.after == (False, plan.approach, -1)  # its pick and its place each keep the standing pair: mean 1
-    assert task.initial_node.after == (False, 0.0, -inf)
+    assert plan.after == (False, 0, plan.approach, -1)  # its pick and its place each keep the standing pair: mean 1
+    assert task.initial_node.after == (False, 0, 0.0, -inf)
 
 
 def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch):
@@ -278,3 +283,75 @@ def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch)
     assert first.foot_orders() == ("R", "L") and first.reach_counts() == (2, 2)
     assert second.foot_orders() == ("L", "R") and second.reach_counts() == (1, 2)
     assert first.g == second.g and first.approach == second.approach
+
+
+# ---- A reach beyond the comfort line costs a step -----------------------------------------------------------------
+# A block 0.34 m away is in the mapped reach from home (its box starts at 0.29, the cells are at 0.30) and, 0.28 m
+# away, from NEAR; from FAR (0.22 m) it is not.
+
+def test_a_step_is_taken_to_bring_a_long_reach_inside_the_line():
+    plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.30)))
+    assert plan.foot_orders() in (("L", "none"), ("R", "none"))  # without the step the pick and the place cost 2
+    assert (plan.g, plan.steps_taken, plan.long_reaches) == (1, 1, 0)
+    assert plan.reach_distances() == pytest.approx((0.28, 0.28))
+
+
+def test_a_reach_inside_the_line_takes_no_step():
+    plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.36)))
+    assert (plan.foot_orders(), plan.g, plan.long_reaches) == (("none", "none"), 0, 0)
+    assert plan.reach_distances() == pytest.approx((0.34, 0.34))
+
+
+def test_where_no_step_brings_the_target_inside_the_line_the_fewest_steps_win():
+    plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.10)))
+    assert (plan.foot_orders(), plan.g, plan.long_reaches) == (("none", "none"), 2, 2)
+
+
+def test_of_plans_with_equal_cost_the_one_with_fewer_long_reaches_comes_first():
+    # The pick is inside the line and the place, 0.34 m away, is not: a step before the place costs what it saves.
+    plans = list(islice(astar(make(block=(0.30, 0.0, 0.55), table=(0.34, 0.0, 0.55), comfort=0.32)), 12))
+    assert plans[0].foot_orders() in (("none", "L"), ("none", "R"))
+    assert (plans[0].g, plans[0].long_reaches) == (1, 0)
+    assert any((p.g, p.long_reaches) == (1, 1) and p.foot_orders() == ("none", "none") for p in plans)
+
+
+def test_a_long_reach_does_not_shift_the_draws_of_a_later_step(monkeypatch):
+    drawn, real = [], steps.stepped
+    monkeypatch.setattr(steps, "stepped", lambda *a: drawn.append(a[3]) or real(*a))  # a[3] is the step's number
+    task = make(block=(0.34, 0.0, 0.55), comfort=0.10)
+    held = follow(task, task.initial_node, "LeftMoveFree", "LeftPick", "LeftRetractHolding")
+    assert (held.g, held.steps_taken, held.long_reaches) == (1, 0, 1)
+    follow(task, held, "LeftStep", "LeftMoveHolding")
+    assert drawn == [0]  # the plan's first step, as the sampler counts it
+
+
+def test_the_first_step_after_a_long_reach_starts_the_plans_steps(monkeypatch):
+    # Only a step that is not the plan's first enters a scene it did not start from; a long reach before it is no step.
+    entered = []
+    monkeypatch.setattr(steps, "entering", lambda stances, *a: entered.append(1) or stances)
+    task = make(block=(0.34, 0.0, 0.55), comfort=0.10)
+    held = follow(task, task.initial_node, "LeftMoveFree", "LeftPick", "LeftRetractHolding")
+    follow(task, held, "LeftStep", "LeftMoveHolding")
+    assert entered == []
+
+
+def test_the_reach_distance_follows_a_turned_stance_and_a_target_without_a_centre_has_none():
+    from cutamp.sampling.steps import StanceSet
+    from cutamp.task_planning.landing_options import TargetRegion
+
+    task = make(comfort=0.3)
+    shoulders = {"left": (0.05, 0.10), "right": (0.05, -0.10)}
+    task.world.model = dataclasses.replace(task.world.model, comfort=ComfortReach(shoulders, 0.3))
+    quarter = 1.5707963267948966  # soles 0.2 m apart about (1, 2), facing +y: the left sole is on -x
+    pair = torch.tensor([[[0.9, 2.0, quarter], [1.1, 2.0, quarter]]], dtype=torch.float64)
+    target = TargetRegion("left", (0.8, 2.4, 0.5), (0.1, 0.1, 0.1))
+    # The left shoulder is 0.05 ahead (+y) and 0.10 to the left (-x): at (0.9, 2.05).
+    stances = StanceSet.start(pair)
+    assert task._reach_distance(stances, target) == pytest.approx(dist((0.9, 2.05), (0.8, 2.4)), abs=1e-12)
+    assert task._reach_distance(stances, TargetRegion("left", None, None)) is None
+
+
+def test_without_a_comfort_line_no_reach_costs_anything():
+    plan = next(astar(make(block=(0.34, 0.0, 0.55))))
+    assert (plan.foot_orders(), plan.g, plan.long_reaches) == (("none", "none"), 0, 0)
+    assert plan.reach_distances() == (None, None)

@@ -76,7 +76,7 @@ def test_a_standing_start_scene_is_refused_on_a_robot_that_cannot_step(harness, 
 
 def _standing_task(block):
     """The search on the T2's soles with no step operators, for putting a 5 cm block at ``block`` on a 5 cm table at
-    the same place. The world has no ``model``: a search that never steps reads no step facts."""
+    the same place. Its ``model`` has no step facts, which a search that never steps does not read."""
     things = {name: SimpleNamespace(name=name, pose=(*block, 1, 0, 0, 0), dims=(0.05, 0.05, 0.05))
               for name in ("block", "table")}
     world = SimpleNamespace(
@@ -84,6 +84,7 @@ def _standing_task(block):
         goal_state=frozenset([t1_domain.On.ground("block", "table")]),
         get_object=things.__getitem__, movables=[things["block"]], statics=[things["table"]],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
+        model=SimpleNamespace(comfort=None),
     )
     return StepTask(landing_options.StandingOptions(load_model("t2")), world, t1_domain.all_t1_operators, HOME,
                     seed=0, step_operators=())
@@ -148,7 +149,7 @@ def test_grasps_are_made_once_per_hand_description(harness, monkeypatch, robot, 
 
     skeleton = [_pick("block", "left"), _pick("cup", "right"), _pick("block", "right")]
     proposal = SimpleNamespace(skeleton=skeleton, orders=("none",) * 3, step_count=0, cost=(0, 0), arm_approach_m=0.0,
-                               reach=(True,) * 3, pairs=(1,) * 3)
+                               reach=(True,) * 3, pairs=(1,) * 3, reach_m=(None,) * 3, long_reaches=0)
     monkeypatch.setattr(alg, "grasp_sets", grasp_sets)
     monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
     monkeypatch.setattr(alg, "_refine_step_schedule", lambda *a, **kw: PlanResult([], None, "unresolved"))
