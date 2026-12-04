@@ -39,13 +39,23 @@ def controller_facts(metadata):
     as the :class:`LandingPredictor` attributes that hold them: ``context_dim``; ``context_center`` and
     ``context_scale`` (normalized = (raw - center) / scale); ``context_slices`` (name -> slice); ``nominal_raw``
     (bfm_wm's evaluation context, raw units); ``clock_range`` (control ticks); ``standing`` (trunk height m, pitch
-    rad)."""
+    rad); ``action_scale`` (rad per action unit, one per joint of the bundle's ``joint_names``: a joint's target is
+    its home angle plus the scale times the action), or None for a bundle whose export did not record it (every
+    format-2 bundle, and the format-3 models/t2_landing/landing-t2hk-h4.pt)."""
     facts = metadata if metadata["format"] == 3 else FORMAT_2
     context = facts["context"]
     center, scale, raw = tuple(context["center"]), tuple(context["scale"]), tuple(facts["nominal_raw"])
     if not len(center) == len(scale) == len(raw):
         raise ValueError(f"A context of {len(center)} centers, {len(scale)} scales and {len(raw)} nominal values")
+    action_scale = metadata.get("action_scale")
+    if action_scale is not None:
+        action_scale = tuple(float(s) for s in action_scale)
+        if len(action_scale) != len(metadata["joint_names"]):
+            raise ValueError(f"An action scale of {len(action_scale)} numbers for {len(metadata['joint_names'])} joints")
+        if not all(math.isfinite(s) and s > 0 for s in action_scale):
+            raise ValueError(f"An action scale that is not finite and positive: {list(action_scale)}")
     return {
+        "action_scale": action_scale,
         "context_dim": len(center),
         "context_center": center,
         "context_scale": scale,
@@ -292,7 +302,7 @@ class LandingPrediction:
 class LandingPredictor:
     """A robot's frozen step model (formats 2 and 3). The controller's facts are read from the bundle
     (:func:`controller_facts`): ``context_dim``, ``context_center``, ``context_scale``, ``context_slices``,
-    ``nominal_raw``, ``clock_range``, ``standing``."""
+    ``nominal_raw``, ``clock_range``, ``standing``, ``action_scale``."""
 
     def __init__(self, bundle: Path, device="cuda", *, use_cuda_graph=False):
         device = torch.device(device)
@@ -345,10 +355,19 @@ class LandingPredictor:
         return torch.cat((joints - self.model.home_joints, rates, body_w, -R[:, 2, :], latest), -1)
 
     def hold_start(self, physical):
-        """A HOLD-ready state at ``physical`` (p, R, v, w, joints, rates): no previous actions, its observation as the
-        whole history, a zero clock."""
+        """A HOLD-ready state at ``physical`` (p, R, v, w, joints, rates): its observation as the whole history, a
+        zero clock, and as both previous actions the action whose joint targets are the posture itself, ``(joints -
+        home) / action_scale``. A robot that reaches a hold was just commanded near its posture; its true last
+        commands are not known here, and this is the estimate of them that needs the posture alone (the formula of
+        bfm_wm's ``--reset_aprev_ref``, src/env.py, which the step controllers' own training did not use: their
+        resets left zeros). A bundle that records no action scale gives zero previous actions ("the last targets were
+        the home joints"): the same at the home joints, where the standing start is, and wrong for a hold that starts
+        anywhere else."""
         _, R, _, w, joints, rates = physical
-        previous = joints.new_zeros(len(joints), 2 * joints.shape[-1])
+        if self.action_scale is None:
+            previous = joints.new_zeros(len(joints), 2 * joints.shape[-1])
+        else:
+            previous = ((joints - self.model.home_joints) / joints.new_tensor(self.action_scale)).repeat(1, 2)
         history = self.observation(R, w, joints, rates, previous)[:, None].repeat(1, self.metadata["history_ticks"], 1)
         return (*physical, previous, history, joints.new_zeros(len(joints), 8))
 

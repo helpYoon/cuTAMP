@@ -9,8 +9,10 @@ import torch
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.robots.t2 import T2_STEP
 from cutamp.stepping.landing_predictor import (
+    FORMAT_2,
     LandingPredictor,
     LandingState,
+    controller_facts,
     landing_errors,
     nominal_landing_dynamics,
     prediction_precision,
@@ -54,6 +56,49 @@ def test_the_t2_file_loads_with_its_own_facts(t2):
     assert t2.metadata["format"] == 3
     assert t2.context_dim == 134 and t2.clock_range == (40, 70)
     assert len(t2.metadata["joint_names"]) == 31 == t2.model.home_joints.numel()
+
+
+def test_the_action_scale_is_read_when_a_file_records_it():
+    """A file's ``action_scale`` (rad per action unit, one per joint) is the predictor's; a file without it gives
+    None; one of the wrong length, or with a number that is not finite and positive, is refused."""
+    record = {**FORMAT_2, "format": 3, "joint_names": ["a", "b", "c"]}
+    assert controller_facts(record)["action_scale"] is None
+    assert controller_facts({"format": 2, "joint_names": ["a", "b", "c"]})["action_scale"] is None
+    assert controller_facts({**record, "action_scale": [0.3, 0.25, 0.2]})["action_scale"] == (0.3, 0.25, 0.2)
+    with pytest.raises(ValueError, match=r"2 numbers for 3 joints"):
+        controller_facts({**record, "action_scale": [0.3, 0.25]})
+    for bad in (0.0, -0.3, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="finite and positive"):
+            controller_facts({**record, "action_scale": [0.3, bad, 0.2]})
+
+
+@needs_cuda
+def test_a_hold_starts_with_the_action_that_holds_its_posture(t2, monkeypatch):
+    """With an action scale, both previous actions of a hold's start are ``(joints - home) / scale`` (the last
+    targets were on the posture), in the state and in the newest-action columns of its observation history: zero at
+    the home joints, as without one, and not zero away from them."""
+    J = t2.model.home_joints.numel()
+    scale = torch.linspace(0.2, 0.35, J).tolist()  # the test's own numbers, one per joint
+    monkeypatch.setattr(t2, "action_scale", tuple(scale))
+    p, R, v, w, q, qd = t2.standing_pose(2)
+    q = q.clone()
+    q[1] += torch.linspace(-0.4, 0.4, J, device=q.device)  # row 0 at home, row 1 away from it
+    state = t2.hold_start((p, R, v, w, q, qd))
+    want = (q - t2.model.home_joints) / q.new_tensor(scale)
+    assert not want[0].any() and want[1].abs().max() > 1.0
+    assert torch.allclose(state[6], torch.cat((want, want), -1), atol=1e-6)
+    history = state[7]
+    assert history.shape[1] == t2.metadata["history_ticks"]
+    assert torch.allclose(history[:, :, -J:], want[:, None].expand(-1, history.shape[1], -1), atol=1e-6)
+
+
+@needs_cuda
+def test_a_hold_without_an_action_scale_starts_with_zero_previous_actions(t2, monkeypatch):
+    """A file that records no action scale cannot form the holding action: its holds start as they always did."""
+    monkeypatch.setattr(t2, "action_scale", None)
+    p, R, v, w, q, qd = t2.standing_pose(1)
+    state = t2.hold_start((p, R, v, w, q + 0.3, qd))
+    assert not state[6].any() and not state[7][:, :, -q.shape[1]:].any()
 
 
 @needs_cuda
