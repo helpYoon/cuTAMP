@@ -151,21 +151,26 @@ def test_skip_pathless_rrt_reuses_a_pathless_calls_seeds_until_the_next_planning
     ask = lambda: planner._get_graph_seed_trajectories(None, goals)
     assert torch.equal(ask(), goals + 1) and torch.equal(ask(), goals + 2)
     found[0] = False
-    pathless, again = ask(), ask()
+    pathless = ask()
+    kept = pathless.clone()
+    pathless.zero_()  # cuRobo returns its seeds in a buffer its next fit writes over: the held ones are a copy
+    again = ask()
     assert asked == [True, True, False]
-    assert torch.equal(again, pathless) and again is not pathless
-    again += 1  # what the caller does to its seeds does not reach the held ones
-    assert torch.equal(ask(), pathless)
+    assert torch.equal(again, kept)
+    again += 1  # nor does what the caller does to the seeds it gets reach the held ones
+    assert torch.equal(ask(), kept)
     planner._last_graph_call_telemetry = []  # cuRobo's _reset_graph_telemetry, at the start of a planning call
     ask()
     assert asked == [True, True, False, False]
 
 
 def test_what_skipping_a_pathless_rrt_relies_on_is_pinned():
-    """skip_pathless_rrt relies on three cuRobo functions: the seed request it wraps, the planning call that asks it
-    once a try, and the reset that starts each planning call with a new list of RRT call records."""
+    """skip_pathless_rrt relies on five cuRobo functions: the seed request it wraps, the planning call that asks it
+    once a try, the reset that starts each planning call with a new list of RRT call records, a record's success
+    meaning a path on any lane, and the merge that fits a lane without a path to the straight line."""
     import cutamp._curobo_internals as ci
 
-    planner = "curobo._src.motion.motion_planner:MotionPlanner."
-    assert {planner + n for n in ("_get_graph_seed_trajectories", "_reset_graph_telemetry", "plan_cspace")} <= set(
-        ci._PINNED_SOURCES)
+    module = "curobo._src.motion.motion_planner:"
+    relied = ("MotionPlanner._get_graph_seed_trajectories", "MotionPlanner._reset_graph_telemetry",
+              "MotionPlanner.plan_cspace", "GraphCallTelemetry.from_result", "_merge_graph_seed_trajectories_eager")
+    assert {module + n for n in relied} <= set(ci._PINNED_SOURCES)

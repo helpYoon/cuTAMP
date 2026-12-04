@@ -90,8 +90,9 @@ def _plan_arm_to_conf(
     gripper-block / held-block-surface contact isn't rejected. Returns the
     cuRobo result; raises ``RuntimeError`` if it fails.
 
-    One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded,
-    each with one finetune pass). On the fork, which made 5, calling it again with the same start and goal returned
+    One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, until an RRT
+    call finds no path, after which the rest start from that call's straight-line seeds:
+    ``_curobo_internals.skip_pathless_rrt``; each with one finetune pass). On the fork, which made 5, calling it again with the same start and goal returned
     the same trajectory (blocks_t1: 54 of 54 repeats bit-identical, none succeeded).
     """
     target_js = JointState.from_position(conf.reshape(1, -1), joint_names=list(planner.kinematics.joint_names))
@@ -365,7 +366,7 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     (:func:`_soles_on_stance`) is built again with the trunk's six base joints in the correction beside the legs.
     That is the bow to the floor: the trunk's joint-space line is one no leg posture inside the joint limits can
     follow, so the trunk leaves the line and the legs come off their limits (on the T2's floor reaches the soles were
-    4.7 to 55 mm off the stance with the legs alone, 0.2 to 1.2 mm with the trunk, 2026-12-03). A path whose legs hold
+    4 to 256 mm off the stance with the legs alone, 0.2 to 1.7 mm with the trunk, 2026-12-03). A path whose legs hold
     the soles is not given the trunk and stays as it was, to the bit.
 
     Its duration is the speed-limit one: unit peak joint speed, at least 0.5 s, rounded up to the frame grid. Given
@@ -425,10 +426,10 @@ def _direct_curve(start, target, kin, model, dt, count, trunk=False):
     goals[..., :3, :3] = first[..., :3, :3] @ roma.rotvec_to_rotmat(turn * s)
     # Each six-joint leg can correct its sole without affecting the wrist or the other arm; the trunk moves both.
     joints = range(len(model.joint_names))
-    legs = list(joints[model.legs]) + (list(joints[model.base]) if trunk else [])
-    cols = torch.tensor(legs, device=q.device)
+    corrected = list(joints[model.legs]) + (list(joints[model.base]) if trunk else [])
+    cols = torch.tensor(corrected, device=q.device)
     lower, upper = kin.get_joint_limits().position[:, cols].to(q)
-    identity = torch.eye(len(legs), dtype=torch.float64, device=q.device)
+    identity = torch.eye(len(corrected), dtype=torch.float64, device=q.device)
     every = torch.ones_like(q)
     curve = q.clone()
     for _ in range(5):

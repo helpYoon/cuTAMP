@@ -377,7 +377,9 @@ def get_t1_motion_planner(
       solve ``TRAJOPT_INITIAL_ITERS``;
     - times a trajectory that starts while the robot still moves at its own interval (``time_moving_starts``);
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM, and has it draw its
-      samples near the straight line between the two postures, the arms first (``motion/near_line.py``).
+      samples near the straight line between the two postures, the arms first (``motion/near_line.py``);
+    - stops asking that RRT, within one ``plan_cspace`` call, once a call of it has found no path: the remaining
+      attempts start from that call's straight-line seeds (``skip_pathless_rrt``).
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
     COM projects outside the functional stability region of the stance ``initial_soles`` (``[2, 3]``, left then right

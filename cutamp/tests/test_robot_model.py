@@ -369,12 +369,15 @@ def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_w
     assert rejected.value.check == "com"
 
 
+DIRECT_PATHS = Path(__file__).parent / "fixtures/t2_direct_paths.json"
+
+
 def _direct_request(world, name):
     """``(start state, target, stance)`` of the captured direct-path request ``name`` (fixtures/t2_direct_paths.json),
     on ``world``'s device."""
     from curobo.types import JointState
 
-    case = json.loads((Path(__file__).parent / "fixtures/t2_direct_paths.json").read_text())[name]
+    case = json.loads(DIRECT_PATHS.read_text())[name]
     start, target, stance = (torch.tensor(case[k], device=world.device) for k in ("start", "target", "stance"))
     rest = [torch.tensor(case[k], device=world.device)[None] if k in case else torch.zeros_like(start)[None]
             for k in ("velocity", "acceleration")]
@@ -412,6 +415,9 @@ def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, "floor_bow")
     kin = _stepped_stance_kinematics(w, stance)
+    # The joint limits are the ones the run corrected within: the trunk's base range follows the stance.
+    ran = torch.tensor(json.loads(DIRECT_PATHS.read_text())["floor_bow"]["limits"], device=w.device)
+    torch.testing.assert_close(kin.get_joint_limits().position, ran)
     with pytest.raises(RuntimeError) as rejected:
         ms._supported_segment_gate(w, ms._direct_supported_path(js, target, kin, m, dt), stance)
     assert rejected.value.check == "soles"
@@ -426,6 +432,23 @@ def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(
     torch.testing.assert_close(path.velocity[0], js.velocity[0])
     torch.testing.assert_close(q[-1], target)
     torch.testing.assert_close(path.velocity[-1], torch.zeros_like(target))
+
+
+@needs_cuda
+def test_a_floor_bow_given_more_time_keeps_the_trunk_in_the_correction(t2_world, monkeypatch):
+    # A path that needs more time for its ZMP is sampled again on more frames. The floor bow's is corrected by the
+    # same joints there, the trunk's among them, so its soles stay on the stance.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.objective import balance
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "floor_bow")
+    kin = _stepped_stance_kinematics(w, stance)
+    fast = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    monkeypatch.setattr(balance, "least_balanced_time_scale", lambda *args, **kwargs: 1.5)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    assert len(path.position) == 1 + math.ceil(1.5 * (len(fast.position) - 1))
+    assert ms._soles_on_stance(w, ms._model_frames(w, path), stance)
 
 
 @needs_cuda
