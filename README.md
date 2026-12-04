@@ -871,7 +871,7 @@ uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks_t1 --surface_
 
 The T2 steps through the T1's code path, on its own stepping files
 (`T2_STEP` in `cutamp/robots/t2.py`, with the source of each number):
-the learned step model `models/t2_landing/landing-t2hk-h4.pt`, exported
+the learned step model `models/t2_landing/landing-all-s1-landC.pt`, exported
 from bfm_wm (its README gives the provenance and the sha256), the step set
 `cutamp/robots/assets/t2_31dof/step_set.npz` and the hand reach map
 `cutamp/robots/assets/t2_31dof/t2-nominal-hand-map.npz`. The step set is

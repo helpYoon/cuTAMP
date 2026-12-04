@@ -29,8 +29,8 @@ SIDES = ("left", "right")
 #: The T2's stepping facts (its model's ``step``). The command ranges are the box bfm_wm's T2 step controller was
 #: trained on (bfm_wm e5b476a).
 T2_STEP = StepFacts(
-    # experiments/export_landing.py --robot t2, of bfm_wm logs/t2hk_land_h4/ckpt_004000.pt (models/t2_landing/README.md)
-    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt",
+    # experiments/export_landing.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt (models/t2_landing/README.md)
+    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",
     step_set=T2_31DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t2
     reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build --robot t2
     x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x

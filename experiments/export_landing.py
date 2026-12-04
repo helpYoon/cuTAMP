@@ -47,11 +47,12 @@ ROBOTS = {
                 "assets/t1/t1_description/urdf/T1_29dof.urdf",
                 ("robot/t1.py", "assets/t1/t1_description/urdf/T1_29dof.urdf", "assets/t1/mujoco/t1_actuators.npz"),
                 "data/t1-reachability/landing-accuracy/landing-seed3.pt"),
-    "t2": Robot("robot.t2_measured", "logs/t2hk_land_h4/ckpt_004000.pt",
-                "6166fe3e6a429c85bd46fa06c664f1e5a970576de8eca76a4ef1e72e960cb74a",
+    # The checkpoint was trained in a copy of bfm_wm (models/t2_landing/README.md); put it at this path to re-export.
+    "t2": Robot("robot.t2_measured", "logs/all_s1_landC/ckpt_004000.pt",
+                "b7b216d946fb10dc4eb36b565a5439fe0acbd718410397c0aec424ed05d55ecb",
                 None,
                 ("robot/t2.py", "robot/t2_measured.py", "robot/t1.py", "assets/t2/t2_description/mjcf/t2.xml"),
-                "models/t2_landing/landing-t2hk-h4.pt"),
+                "models/t2_landing/landing-all-s1-landC.pt"),
 }
 
 
@@ -193,6 +194,8 @@ def export(robot_name, bfm_root, output):
         "cuda_index": 0,
         "checkpoint_sha256": robot.sha256,
         "joint_names": list(model.spec.joint_names),
+        # rad per action unit, in joint_names' order: a hold's previous actions are (q - home) / action_scale
+        "action_scale": model.spec.action_scale_list(),
         "history_ticks": model.hist,
         "control_dt": model.wm.dt,
         "context": {"center": model.layout.center.tolist(), "scale": model.layout.scale.tolist(),

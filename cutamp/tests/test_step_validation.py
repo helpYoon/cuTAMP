@@ -9,7 +9,7 @@ from cutamp.robots.t1 import REAL_LEGS
 from cutamp.stepping.step_validation import StepStateAdapter
 from cutamp.tests.conftest import needs_cuda
 
-T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-t2hk-h4.pt"
+T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt"
 
 
 @pytest.fixture(scope="module")
