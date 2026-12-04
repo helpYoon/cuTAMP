@@ -359,23 +359,16 @@ def _select_idle_arm_route(path, names, dt, collides):
 
 
 def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=None):
-    """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints are
-    corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals (:func:`_direct_curve`).
-
-    Given ``world`` and the segment's ``stance``, a path that fails the balance gate's planted-soles test
-    (:func:`_soles_on_stance`) is built again with the trunk's six base joints in the correction beside the legs.
-    That is the bow to the floor: the trunk's joint-space line is one no leg posture inside the joint limits can
-    follow, so the trunk leaves the line and the legs come off their limits (on the T2's floor reaches the soles were
-    4 to 256 mm off the stance with the legs alone, 0.2 to 1.7 mm with the trunk, 2026-12-03). A path whose legs hold
-    the soles is not given the trunk and stays as it was, to the bit.
+    """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose legs and trunk
+    are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals and the mass centre on the
+    straight line between its places at the two ends (:func:`_direct_curve`).
 
     Its duration is the speed-limit one: unit peak joint speed, at least 0.5 s, rounded up to the frame grid. Given
-    ``world`` and ``stance``, it is the larger of that and the least duration at which every frame's ZMP
+    ``world`` and the segment's ``stance``, it is the larger of that and the least duration at which every frame's ZMP
     is inside the functional stability region at its hip height, in closed form from the speed-limit path's frames
-    (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, corrected by the same
-    joints, sampled on more frames. A path already inside comes out unchanged; one whose mass centre leaves the region
-    is not stretched, since no duration helps. The balance gate still checks the path, and a path it fails goes to
-    cuRobo."""
+    (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, corrected the same way,
+    sampled on more frames. A path already inside comes out unchanged; one whose mass centre leaves the region is not
+    stretched, since no duration helps. The balance gate still checks the path, and a path it fails goes to cuRobo."""
     from cutamp.optimization.objective.balance import least_balanced_time_scale
 
     q0 = start.position.reshape(-1)
@@ -384,23 +377,33 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     path = _direct_curve(start, target, kin, model, dt, count)
     if world is None:
         return path
-    trunk = not _soles_on_stance(world, _model_frames(world, path), stance)
-    if trunk:
-        path = _direct_curve(start, target, kin, model, dt, count, trunk=True)
     scale = least_balanced_time_scale(world, _model_frames(world, path), stance)
     if not 1.0 < scale < math.inf:
         return path
-    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)), trunk=trunk)
+    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)))
 
 
-def _direct_curve(start, target, kin, model, dt, count, trunk=False):
-    """The direct path from ``start`` to ``target`` on ``count`` frames ``dt`` apart: a minimum-jerk curve whose leg
-    joints are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg
-    closure, not the planner's IK projection: both hands' joints stay on the curve, and so does the trunk unless
-    ``trunk``, which puts its six base joints in the correction beside the legs (the hands then move with it). The
-    steps keep the corrected joints inside ``kin``'s joint limits, so a leg joint on its limit at an endpoint stays on
-    it rather than being pushed past. ``kin`` is a kinematics that also gives Jacobians (``world.kinematics_jac``),
-    with the planner's joint limits."""
+def _direct_curve(start, target, kin, model, dt, count):
+    """The direct path from ``start`` to ``target`` on ``count`` frames ``dt`` apart: a minimum-jerk joint curve whose
+    leg joints and the trunk's six base joints are corrected, by a few damped Gauss-Newton steps, to keep both soles
+    on their goals and, in the freedom the soles leave, the mass centre (x, y) on the straight line between its places
+    at the two ends, at the rest-to-rest minimum-jerk share of the way that the soles' goals use. Both hands' joints
+    stay on the curve (the hands move with the trunk). The mass centre gives way where a joint limit stops it and
+    inside the taper at each end.
+
+    The joint curve alone carries the mass centre between two balanced postures on a curved route, which left the
+    functional stability region or brought the ZMP outside it on 9 of the 93 direct paths of the T2's floor sweep; on
+    the line all 9 passed and none of the others was lost (2026-12-03). The region is convex, so a line between two
+    points inside it stays inside, no nearer a side than the nearer end; and where the mass centre moves along a line
+    its acceleration, and so the cart-table ZMP (Kajita et al., ICRA 2003), lies on that line too. The planted soles
+    use up the legs' twelve joints, so the mass centre needs the trunk's: the legs alone also left the soles 4 to
+    256 mm off the stance on the bows to the floor, where no leg posture inside the joint limits follows the trunk's
+    joint-space line.
+
+    This is not the planner's IK projection: the soles come first here and the mass centre has a place to be, not a
+    region to stay in. The steps keep the corrected joints inside ``kin``'s joint limits, so a leg joint on its limit
+    at an endpoint stays on it rather than being pushed past. ``kin`` is a kinematics that also gives Jacobians and
+    the mass centre (``world.kinematics_jac``), with the planner's joint limits."""
     from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 
     q0 = start.position.reshape(-1)
@@ -424,25 +427,54 @@ def _direct_curve(start, target, kin, model, dt, count, trunk=False):
     goals[..., :3, 3] = torch.lerp(first[..., :3, 3], last[..., :3, 3], s)
     turn = roma.rotmat_to_rotvec(first[..., :3, :3].mT @ last[..., :3, :3])
     goals[..., :3, :3] = first[..., :3, :3] @ roma.rotvec_to_rotmat(turn * s)
-    # Each six-joint leg can correct its sole without affecting the wrist or the other arm; the trunk moves both.
     joints = range(len(model.joint_names))
-    corrected = list(joints[model.legs]) + (list(joints[model.base]) if trunk else [])
-    cols = torch.tensor(corrected, device=q.device)
+    cols = torch.tensor(list(joints[model.legs]) + list(joints[model.base]), device=q.device)
     lower, upper = kin.get_joint_limits().position[:, cols].to(q)
-    identity = torch.eye(len(corrected), dtype=torch.float64, device=q.device)
+    identity = torch.eye(len(cols), dtype=torch.float64, device=q.device)
     every = torch.ones_like(q)
+
+    def soles_and_centre(curve):
+        """The soles' residual (goal minus current) and Jacobian, and the mass centre (x, y) with its Jacobian, read
+        as the posture IK reads it: by autograd through the kinematics (``projection.gn_project_balanced``)."""
+        q_g = curve.detach().requires_grad_(True)
+        with torch.enable_grad():
+            state = fk(q_g)
+            com = state.robot_com[..., :2].reshape(count, 2)
+            # Clone: cuRobo's backward writes into a reused buffer.
+            jx = torch.autograd.grad(com[:, 0].sum(), q_g, retain_graph=True)[0].clone()
+            jy = torch.autograd.grad(com[:, 1].sum(), q_g)[0].clone()
+        with torch.no_grad():
+            residual, jac = _sole_residual_and_jacobian(state, sole_idx, goals, every)
+        return residual, jac[:, :, cols].double(), com.detach(), torch.stack([jx, jy], dim=1)[:, :, cols].double()
+
     curve = q.clone()
-    for _ in range(5):
-        residual, jac = _sole_residual_and_jacobian(fk(curve), sole_idx, goals, every)  # goal minus current
-        if residual.abs().max() < 0.0001:
+    line = None
+    steps = 5  # three sufficed on the T2's floor reaches, bows 284 mm off their soles among them (2026-12-03)
+    for step in range(steps):
+        residual, J, com, Jc = soles_and_centre(curve)
+        if line is None:  # the curve's ends are the given states
+            line = torch.lerp(com[:1], com[-1:], s[:, :, 0])
+        off = (line - com).double().unsqueeze(-1)
+        if residual.abs().max() < 0.0001 and off.abs().max() < 0.0001:
             break
-        J = jac[:, :, cols].double()
-        delta = torch.linalg.solve(J.mT @ J + 0.00005 * identity, J.mT @ residual.double().unsqueeze(-1)).squeeze(-1)
+        inv = torch.linalg.inv(J.mT @ J + 0.00005 * identity)
+        delta = inv @ J.mT @ residual.double().unsqueeze(-1)
+        # Then the mass centre, inside the soles' null space ``free``, on every step but the last. The mass centre's
+        # step may ask a joint past its limit; the clamp below cuts that joint's share of a step whose other shares
+        # assumed it, and the soles pay (the T1's ankle pitch is on its limit at home: an arm reach left its soles
+        # 0.13 mm off). The last step is the soles' alone, so they have the last word. Keeping a joint on its limit
+        # out of the mass centre's step instead holds the soles too, but a joint that reaches its limit on the way
+        # then drops out from one frame to the next: on two bows of the T2's floor sweep that kink took the knee to
+        # 1.7 and 1.9 times its jerk limit (2026-12-03).
+        if step < steps - 1:
+            free = identity - inv @ J.mT @ J
+            A = Jc @ free
+            delta = delta + free @ A.mT @ torch.linalg.solve(A @ A.mT + 1e-8 * identity[:2, :2], off - Jc @ delta)
         # Each step is projected onto the limits; the next one re-linearizes there. Holding a joint on its limit out of
-        # the solve instead lets the leg's other joints take up the whole sole error, but near a straight knee they
-        # do it fast: on the T2's floor inserts that broke the acceleration or jerk limit on 10 of the 11 that keep
-        # them without the limits (2026-12-01).
-        curve[:, cols] = (curve[:, cols] + delta.clamp(-0.18, 0.18).to(curve)).clamp(lower, upper)
+        # the soles' solve instead lets the leg's other joints take up the whole sole error, but near a straight knee
+        # they do it fast: on the T2's floor inserts that broke the acceleration or jerk limit on 10 of the 11 that
+        # keep them without the limits (2026-12-01).
+        curve[:, cols] = (curve[:, cols] + delta.squeeze(-1).clamp(-0.18, 0.18).to(curve)).clamp(lower, upper)
     # Taper the correction at each boundary so the polynomial's measured incoming velocity is preserved.
     taper = (t / 0.08).clamp(max=1) * ((1 - t) / 0.08).clamp(max=1)
     taper = taper.square() * (3 - 2 * taper)
