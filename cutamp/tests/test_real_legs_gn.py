@@ -215,12 +215,14 @@ def test_collision_penetration_has_the_checkers_zero_set(real_world):
 
 
 @needs_cuda
-def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan):
+def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan, monkeypatch):
     # Noisy stance-rooted confs that stand balanced in self-contact, each aiming at its own hand pose, so only the
     # collision row has work to do: the starting projection's iterations take them out of contact (cuRobo's kernel)
     # with the hand, the soles and the CoM held. Without the row they all stay in contact. One conf of 56 starts with
     # its hand, wrist and forearm up to 69 mm inside the thigh and stays 7 mm in, its hand off its pose, since the wrist's
-    # and shank's spheres were fitted (2026-11-26).
+    # and shank's spheres were fitted (2026-11-26). The blind call runs with the lean's limit lifted: bringing a noisy
+    # trunk back inside it takes one of the confs out of contact by itself.
+    import cutamp.optimization.ik.projection as projection
     from cutamp.optimization.ik.projection import gn_project_balanced
     arm = _first_pick(real_world, real_plan)[0]
     torch.manual_seed(0)
@@ -237,6 +239,7 @@ def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan):
     assert float(pos[clear].max()) <= POS_TOL and float(rot[clear].max()) <= ROT_TOL
     _assert_soles_held(real_world, q)
     assert bool(balanced(real_world, q).all())
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
     blind = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10, collision=False)
     assert bool((_self_collision(real_world, blind) > 0).all())
 

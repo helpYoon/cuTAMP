@@ -64,6 +64,16 @@ GN_COM_MARGIN = 0.005
 # as the CoM is driven GN_COM_MARGIN inside its edge: a solver margin that absorbs the linearization error, not
 # a clearance a plan must keep. No band ahead of contact: a pick's palm sits 2-3 mm from its own block.
 GN_COLL_MARGIN = 0.005
+#: The furthest a posture's trunk may lean back (:func:`cutamp.optimization.objective.step_costs.forward_lean`,
+#: negative), radians: a limit, held at level 1 and read by the checker (``NoLeanBack``). 10 degrees: of 3,796 human
+#: reaches to targets in front with the feet planted (BONES-SEED), 99 % lean back under 5.1 degrees and 2 exceed 10;
+#: the backward leans in that data reach targets behind, which the planner steps to. Before it, 27 to 45 % of a T2
+#: floor plan's postures folded back over 30 degrees where the part lay to the side, and passed every check
+#: (2026-12-04; the user: "ban from folding back in the IK stage").
+GN_LEAN_BACK = math.radians(10)
+# A trunk past GN_LEAN_BACK (or that a step would take past it) is driven this far inside it, as the CoM and the
+# penetration are inside theirs: a solver margin for the linearization, radians.
+GN_LEAN_MARGIN = 0.005
 
 
 @lru_cache(maxsize=None)
@@ -228,8 +238,8 @@ def _prioritized_step(jac_com, com, active, com_target, jac, r, damping, jac_sol
     """One two-level step (Siciliano-Slotine form). Level 1 moves the active
     CoM axes to ``com_target`` with minimum norm, closes the soles' residual
     (``jac_sole`` ``[B, 12, dof]`` and ``r_sole`` ``[B, 12]``), whose rows are
-    always active, and, given the collision row ``jac_coll`` ``[B, 1, dof]`` and ``r_coll`` ``[B, 1]`` (zeroed by
-    the caller where inactive), moves the penetration by ``r_coll``; level 2 is
+    always active, and, given the collision row and the lean limit's ``jac_coll`` ``[B, 1-2, dof]`` and ``r_coll``
+    ``[B, 1-2]`` (zeroed by the caller where inactive), moves the penetration and the lean by ``r_coll``; level 2 is
     damped GN on the pose residual inside the null space of level 1. Inactive
     CoM rows are zeroed, so they drop out of both levels.
 
@@ -239,7 +249,7 @@ def _prioritized_step(jac_com, com, active, com_target, jac, r, damping, jac_sol
     float32 left 3 with a sole 1.5-12 mm off the stance after a call, float64
     none over 0.35 mm.
 
-    Returns ``(dq1, dq2, ja)``: ``ja`` is level 1's rows ``[B, 14-15, dof]`` (float64), for
+    Returns ``(dq1, dq2, ja)``: ``ja`` is level 1's rows ``[B, 14-16, dof]`` (float64), for
     :func:`_centring_step`."""
     dtype = jac.dtype
     a = active.to(dtype)
@@ -385,18 +395,29 @@ def _upright_rows(q, free, heading, standing, model):
     points back to upright from any tilt, where a sine's turns past 90 degrees. Row 1 is the base's yaw from
     ``standing`` ``[B, dof]``'s, the stance's heading plus home's yaw, the short way round
     (:func:`~cutamp.optimization.objective.posture_cost.posture_offset`)."""
+    yaw = model.joint_names.index("base_j_yaw")
+    bow, lean = _forward_lean_row(q, free, heading, model)
+    turn = torch.zeros_like(bow)
+    turn[:, 0, yaw] = free[:, yaw].to(turn)
+    return torch.cat([bow, turn], 1), -torch.stack([lean, posture_offset(q, standing, model)[:, yaw]], -1)
+
+
+def _forward_lean_row(q, free, heading, model):
+    """``(row [B, 1, dof], lean [B])``, float64: the forward lean of ``q`` ``[B, dof]`` on the stance heading
+    ``heading`` ``[B]`` (:func:`cutamp.optimization.objective.step_costs.forward_lean`) and its slope in the base's
+    pitch and roll on the columns ``free`` leaves: :func:`_upright_rows`' row 0, and the row level 1 holds the lean's
+    limit with (``GN_LEAN_BACK``)."""
     f64 = torch.float64
-    pitch, roll, yaw = (model.joint_names.index(f"base_j_{axis}") for axis in ("pitch", "roll", "yaw"))
+    pitch, roll = (model.joint_names.index(f"base_j_{axis}") for axis in ("pitch", "roll"))
     p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
     a, z = h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()
     da = (h.cos() * r.cos() * p.cos(), -h.cos() * r.sin() * p.sin() - h.sin() * r.cos())       # d/dpitch, d/droll
     dz = (-r.cos() * p.sin(), -r.sin() * p.cos())
     n = a * a + z * z
-    rows = torch.zeros(free.shape[0], 2, free.shape[1], device=free.device, dtype=f64)
+    row = torch.zeros(free.shape[0], 1, free.shape[1], device=free.device, dtype=f64)
     for k, col in enumerate((pitch, roll)):
-        rows[:, 0, col] = (z * da[k] - a * dz[k]) / n * free[:, col].to(f64)
-    rows[:, 1, yaw] = free[:, yaw].to(f64)
-    return rows, -torch.stack([torch.atan2(a, z) - model.home_lean[0], posture_offset(q, standing, model)[:, yaw]], -1)
+        row[:, 0, col] = (z * da[k] - a * dz[k]) / n * free[:, col].to(f64)
+    return row, torch.atan2(a, z) - model.home_lean[0]
 
 
 def _fraction_that_fits(base, extra):
@@ -582,10 +603,25 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         in_contact = pen > 0
         coll_target = (-GN_COLL_MARGIN - pen) * in_contact
         jac_pen = jac_pen * in_contact.unsqueeze(-1)
-    # The preference levels (with ``centre``) change none of levels 1-2's active or frozen sets, so ``step12`` is
-    # bitwise the step levels 1-2 take without them: the CoM's pushes and the frozen joints are all tested on levels
-    # 1-2's step. A preference's own step can still carry the CoM past a side, so a row takes the levels above alone
-    # where it would (``leaves``, linear, as the pushes are tested), as the caller's contact test does where the step
+    # The lean's limit, one more level-1 row where the call knows the stance's heading: held where the trunk leans
+    # back past GN_LEAN_BACK or a round's step carries it there (linear), and driven GN_LEAN_MARGIN inside. Off, the
+    # row is zero. The step tested is the one the row would take and the whole one, preferences included
+    # (``steps``): held, the row clips a step at the limit, and every level still moves the other joints. Refusing a
+    # preference step that crosses (``leaves``) is not enough: a T1 near reach that passes 10.5 degrees back on its
+    # way upright had every preference step refused and stalled 8.8 degrees back (2026-12-04). So the lean's row is
+    # the one part of level 1's active set the preferences can change.
+    limit_lean = heading is not None and model is not None
+    if limit_lean:
+        lean_row, lean = _forward_lean_row(q, torch.ones_like(q), heading, model)
+        lean_row, lean = (lean_row * col_mask.unsqueeze(1)).to(jac.dtype), lean.to(jac.dtype).unsqueeze(-1)
+        lean_held = lean < -GN_LEAN_BACK
+
+        def lean_after(s):
+            return lean + (lean_row @ s.unsqueeze(-1)).squeeze(-1)
+    # The preference levels (with ``centre``) change none of levels 1-2's planes or frozen sets, so with the lean's
+    # row off ``step12`` is bitwise the step levels 1-2 take without them: the CoM's pushes and the frozen joints are
+    # all tested on levels 1-2's step. A preference's own step can still carry the CoM past a side, so a row takes
+    # the levels above alone where it would (``leaves``, linear, as the pushes are tested), as the caller's contact test does where the step
     # would end in contact (:func:`gn_project_balanced`), and where the row is in contact: there the collision row
     # pushes the hand off its target to clear it, and a preference builds on a posture the hand then has to leave. On
     # a noisy self-contact conf the two alternated for a whole 10-iteration call, the clearing step 18-23 mm off the
@@ -602,12 +638,48 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         s = scale.to(x.dtype)
         return x * (s.unsqueeze(1) if s.dim() == 2 and x.dim() == 3 else s)
 
+    def com_after(s):
+        return com + (jac_com @ s.unsqueeze(-1)).squeeze(-1)
+
+    def steps():
+        """``(step, step3, step12, whole)`` of the round's levels: the step a row takes, the one without the last two
+        preference levels, levels 1-2's alone, and every level's whether or not the row takes it."""
+        step12 = _scaled_step(q, dq1, dq2, lower, upper)
+        if not centre:
+            return step12, step12, step12, step12
+        step = _scaled_step(q, dq1, dq2, lower, upper, dq3)
+
+        def leaves(s):
+            """``[N, 1]`` bool: ``s`` carries the CoM past a bound, or the trunk back past its limit, that levels
+            1-2's step leaves it inside (linear)."""
+            past = _plane_violations(normals, bounds, com_after(s)) > 0
+            past &= _plane_violations(normals, bounds, com_after(step12)) <= 0
+            past = past.any(-1, keepdim=True)
+            if limit_lean:
+                past = past | ((lean_after(s) < -GN_LEAN_BACK) & (lean_after(step12) >= -GN_LEAN_BACK))
+            return past
+
+        skip = in_contact | leaves(step)
+        step3 = torch.where(skip, step12, step)
+        # The CoM's level and the posture's below it are the last ones, so the whole step is the one tested: a row
+        # whose side lean alone would carry the CoM out still takes it together with the pull back, and a row whose
+        # whole step would takes ``step3``. The posture's level has no contact test of its own: where the whole step
+        # ends in contact, the caller's test takes ``step3`` too.
+        step4 = _add_scaled(q, _add_scaled(q, step, dq4, lower, upper), dq5, lower, upper)
+        skip = in_contact | leaves(step4)
+        return torch.where(skip, step3, step4), step3, step12, step4
+
     f64 = torch.float64
     free = torch.ones_like(q)
     free3 = free4 = free5 = free
     for _ in range(3):
         fc = free.unsqueeze(1)
         row_coll = (None, None) if coll is None else (cols(jac_pen * fc), coll_target)
+        if limit_lean:
+            lean_j = cols(lean_row * fc) * lean_held.unsqueeze(-1)
+            lean_t = (GN_LEAN_MARGIN - GN_LEAN_BACK - lean) * lean_held
+            row_coll = (lean_j, lean_t) if coll is None else (torch.cat([row_coll[0], lean_j], 1),
+                                                              torch.cat([row_coll[1], lean_t], 1))
         rows, v, held = _region_balance_rows(normals, bounds, seen, at_com, jac_com)
         dq1, dq2, ja = _prioritized_step(cols(rows * fc), v, held, -GN_COM_MARGIN, cols(jac * fc), r, damping,
                                          cols(jac_sole * fc), r_sole, *row_coll)
@@ -651,35 +723,16 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
         blocked &= free.bool()
         seen = torch.maximum(seen, _plane_violations(normals, bounds, com_lin))
+        if limit_lean:
+            taken, _, _, whole = steps()
+            lean_held = lean_held | (torch.minimum(lean_after(taken), lean_after(whole)) < -GN_LEAN_BACK)
         free = free * ~blocked
         if centre:
             free3 = free3 * free * ~_lower_level_blocked(q, (dq1, dq2), dq3, lower, upper)
             free4 = free4 * free3 * ~_lower_level_blocked(q, (dq1, dq2, dq3), dq4, lower, upper)
             free5 = free5 * free4 * ~_lower_level_blocked(q, (dq1, dq2, dq3, dq4), dq5, lower, upper)
 
-    step12 = _scaled_step(q, dq1, dq2, lower, upper)
-    if not centre:
-        return step12, step12, step12
-    step = _scaled_step(q, dq1, dq2, lower, upper, dq3)
-
-    def com_after(s):
-        return com + (jac_com @ s.unsqueeze(-1)).squeeze(-1)
-
-    def leaves(s):
-        """``[N, 1]`` bool: ``s`` carries the CoM past a bound that levels 1-2's step leaves it inside (linear)."""
-        past = _plane_violations(normals, bounds, com_after(s)) > 0
-        past &= _plane_violations(normals, bounds, com_after(step12)) <= 0
-        return past.any(-1, keepdim=True)
-
-    skip = in_contact | leaves(step)
-    step3 = torch.where(skip, step12, step)
-    # The CoM's level and the posture's below it are the last ones, so the whole step is the one tested: a row whose
-    # side lean alone would carry the CoM out still takes it together with the pull back, and a row whose whole step
-    # would takes ``step3``. The posture's level has no contact test of its own: where the whole step ends in contact,
-    # the caller's test takes ``step3`` too.
-    step4 = _add_scaled(q, _add_scaled(q, step, dq4, lower, upper), dq5, lower, upper)
-    skip = in_contact | leaves(step4)
-    return torch.where(skip, step3, step4), step3, step12
+    return steps()[:3]
 
 
 def stance_sole_goals(stances: torch.Tensor) -> torch.Tensor:
@@ -723,7 +776,9 @@ def gn_project_balanced(
        world-frame object spheres per row, the objects where the rollout puts them at that conf; ``None``: none)
        and with itself (one row on :func:`collision_penetration`, active where it is positive and driven
        ``GN_COLL_MARGIN`` past contact), since Adam's collision costs never move a covered conf
-       (``collision=False`` drops the row).
+       (``collision=False`` drops the row); and the trunk leaning back no further than ``GN_LEAN_BACK`` along the
+       row's stance heading (one row, held where the lean is past the limit or the row's step, preferences
+       included, would carry it there, and driven ``GN_LEAN_MARGIN`` inside it: a step is clipped at the limit).
     2. Least squares on the pose residual in whatever freedom level 1 leaves (``position_only``: on its position
        alone, the hand's turn free).
     3. to 5. With the collision row on and ``preferences``, on every iteration but the last, a plan's preferences in the order of its

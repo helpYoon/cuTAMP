@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, StepCommand, StepTests
+from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, NoLeanBack, StepCommand, StepTests
 from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.judging import all_satisfied
@@ -112,6 +112,7 @@ def _endpoints(plan, masks, n):
     for key, value in masks[StepCommand.type].items():
         ep[:, int(key[len("gap"):key.index("_")])] &= value.reshape(n, -1).all(1)
     ep &= masks[StepTests.type]["refresh_tests"][:, None]
+    ep &= masks[NoLeanBack.type]["lean_back"][:, None]
     m, retract_index, placed_count = -1, 0, {}
     timeline = [op for op in plan.arm_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")]
     for t, op in enumerate(timeline):

@@ -18,6 +18,7 @@ from cutamp.domain.constraints import (
     StablePlacement,
     Collision,
     Motion,
+    NoLeanBack,
     StepCommand,
     StepTests,
 )
@@ -39,6 +40,8 @@ default_constraint_to_mult = {
     # The pass-or-fail tests read from the world model's rollout at each refresh: read by the checker,
     # nothing added to the loss.
     StepTests.type: {"refresh_tests": 0.0},
+    # The trunk's lean back past its limit: held by the IK projection, read by the checker, nothing added to the loss.
+    NoLeanBack.type: {"lean_back": 0.0},
 }
 
 
@@ -74,6 +77,8 @@ default_constraint_to_tol = {
     FunctionalStability.type: {"default": COM_TOL},
     StepCommand.type: {"default": 0.0},
     StepTests.type: {"refresh_tests": 0.0},
+    # Radians past projection.GN_LEAN_BACK; the projection drives a trunk GN_LEAN_MARGIN inside it.
+    NoLeanBack.type: {"lean_back": 0.0},
 }
 
 

@@ -356,12 +356,14 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     # it), so its search offers plans without steps only, and of those the first only (first_schedules, as the
     # pick-only tests bound theirs): the pick of block3 with the left hand alone. (Its later plans move block2 first,
     # and the fourth plans with the cut.) real_world's scene, its grasps made at 128 as real_world's are, 64
-    # particles, seed 0. The cut is set to 13.75, a test setting (the T1's own is 19.55 since 2026-12-02, under which
-    # this plans at once): only grasp 3 (13.53) is under it, and its approach is given no motion, so the plan fails
+    # particles, seed 0. The cut is set to 13.0, a test setting (the T1's own is 19.55 since 2026-12-02, under which
+    # this plans at once): only grasp 2 (12.48) is under it, and its approach is given no motion, so the plan fails
     # with the cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps the cut
-    # left out, 5, 2, 4, 0) plans. The missing motion is a test setting since 2026-12-03: until then grasp 3's pre and
+    # left out, 3, 5, 4) plans. Until the IK's lean-back limit (2026-12-04) the setting was 13.75 with grasp 3 (13.53)
+    # alone under it: with the limit grasp 2 settles cheaper (14.89 to 12.48) and grasp 0 (20.42) is not reached.
+    # The missing motion is a test setting since 2026-12-03: until then grasp 3's pre and
     # post postures were solved with the IK's collision row off and ended in contact, so cuRobo found no motion; with
-    # the row on they are clear and grasp 3 plans. The approach of the grasp dealt first (the one under the cut) is
+    # the row on they are clear and it plans. The approach of the grasp dealt first (the one under the cut) is
     # made to raise here instead. Three rows' motions a try (a test setting, as test_search_loop's).
     # With one plan and three motion tries this proves the name for a one-plan search only: that the lifted tries come
     # after every plan of a search of several is proven by the CPU loop test above
@@ -391,7 +393,7 @@ def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkey
     monkeypatch.setattr(PredictedSteppedMotion, "approach", no_motion_under_the_cut)
     first_schedules(monkeypatch, 1)
     monkeypatch.setattr(alg, "load_model",
-                        lambda robot: dataclasses.replace(load(robot), step=None, posture_cut=13.75))
+                        lambda robot: dataclasses.replace(load(robot), step=None, posture_cut=13.0))
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
     monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
     monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)

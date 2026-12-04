@@ -52,3 +52,9 @@ class StepTests(Constraint):
 
     def __init__(self, q_stand, q_land, sole_l, sole_r):
         super().__init__(q_stand, q_land, sole_l, sole_r)
+
+
+class NoLeanBack(Constraint):
+    """At every posture: the trunk leans back no further than the limit the IK projection holds
+    (``cutamp.optimization.ik.projection.GN_LEAN_BACK``, from human reaches; the lean is
+    ``cutamp.optimization.objective.step_costs.forward_lean``). Read by the checker, nothing added to the loss."""

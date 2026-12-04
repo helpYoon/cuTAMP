@@ -5,6 +5,7 @@ import pytest
 import roma
 import torch
 
+from cutamp.optimization.ik import projection
 from cutamp.optimization.ik.projection import (
     GN_COM_MARGIN,
     GN_DAMPING,
@@ -110,13 +111,16 @@ def test_rotmat_to_rotvec_matches_roma_bitwise():
 
 
 @pytest.mark.parametrize("coll", [False, True])
-def test_balanced_step_moves_no_pinned_column(coll):
+def test_balanced_step_moves_no_pinned_column(coll, monkeypatch):
     stack, _ = _synthetic(0, coll=coll)
     (step, step3, step12), col_mask = _step(stack), stack[7]
     assert torch.all(step[col_mask == 0] == 0)
     assert torch.any(step[col_mask == 1] != 0)  # not vacuous: the free columns move
-    # The preference levels run beside the collision row only, and change none of the active sets above them: levels
-    # 1-2's step is bitwise the one they take without them, and a row in contact takes levels 1-2's alone.
+    # The preference levels run beside the collision row only, and change none of the planes or frozen sets above
+    # them: levels 1-2's step is bitwise the one they take without them, and a row in contact takes levels 1-2's
+    # alone. The lean's limit is lifted for this: its row is held on the whole step, so a preference can switch it on.
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
+    step, step3, step12 = _step(stack)
     assert torch.equal(step3, step12) != coll and torch.equal(step, step3) != coll
     if coll:
         assert torch.equal(step12, _step(stack[:-1] + (False,))[0])
@@ -237,16 +241,19 @@ def test_the_side_lean_row_reads_the_heading():
     assert not d[:, [i for i in range(dof) if i not in UPRIGHT]].any()
 
 
-def test_with_a_heading_the_side_lean_comes_before_the_centring():
+def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     # A stepped plan's lower levels, in the order its plans are ranked by: level 3 the side lean, level 4 the CoM toward
     # the centre in what the side lean leaves, then level 5 the least human posture cost in what both leave (``d4``
     # holds levels 4 and 5). Levels 1-2 are as without the heading; no lower level moves the soles or the hand; levels
     # 4-5 keep the side lean where level 3 put it; and the whole step crosses no plane that levels 1-2's leaves the CoM
-    # inside.
+    # inside. The lean's limit is lifted: it is the one thing levels 1-2 read the heading for, and these rows' random
+    # trunks are past it.
     from unittest import mock
 
     from cutamp.optimization.ik import projection
     from cutamp.optimization.objective.step_costs import side_lean
+
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
 
     stack, _ = _synthetic(0, coll=True)
     q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
@@ -446,9 +453,11 @@ def test_the_upright_rows_go_the_short_way_round():
 def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
     # The last level in its upright form against the same call with its target zeroed: where it moves a row it lowers
     # bow^2 + turn^2, and it moves neither the soles, the hand, the CoM nor the side lean. Projected once, seed 1's
-    # rows move the soles up to 1 mm: the damping is small and some rows have almost no freedom left.
+    # rows move the soles up to 1 mm: the damping is small and some rows have almost no freedom left. The lean's limit is
+    # lifted: where the last level alone decides whether a step crosses it, the two calls differ by the level above too.
     from cutamp.optimization.ik import projection
 
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
     stack, _ = _synthetic(seed, coll=True)
     q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
     heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
@@ -497,3 +506,71 @@ def test_a_posture_is_upright_last_in_its_refreshes_only(monkeypatch):
     monkeypatch.setattr("cutamp.optimization.objective.balance.hand_poses", lambda *a: torch.eye(4)[None])
     projection.settled_posture(None, torch.zeros(1, 3), torch.eye(4)[None], "left", None)
     assert seen == [(5, False)] * 8 + [(3, True)] * 12
+
+
+def _lean_step(lean, pull=0.0, limit=True):
+    """``_balanced_step``'s levels 1-2 on rows standing on a stance of heading 0 with the trunk leaning ``lean``
+    ``[B]`` (radians from home's, negative back; on that heading the lean is the base's pitch less home's), no balance,
+    sole or collision row acting, and the hand asking the base's pitch for ``pull`` more. Returns each row's lean
+    after the step. ``limit`` False: the call without a heading, which has no lean row."""
+    from cutamp.optimization.ik.projection import _balanced_step
+
+    dof, B, pitch = len(REAL_LEGS.joint_names), len(lean), UPRIGHT[0]
+    q = torch.zeros(B, dof)
+    q[:, pitch] = lean + REAL_LEGS.home_lean[0]
+    jac, r = torch.zeros(B, 6, dof), torch.zeros(B, 6)
+    if pull:
+        jac[:, 0, pitch], r[:, 0] = 1.0, pull
+    on = dict(heading=torch.zeros(B), model=REAL_LEGS) if limit else {}
+    step = _balanced_step(q, r, jac, torch.zeros(B, 2, dof), torch.zeros(B, 2), -3 * torch.ones(dof),
+                          3 * torch.ones(dof), torch.ones(B, dof), torch.zeros(B, 12, dof), torch.zeros(B, 12),
+                          _rectangle_region(HALF, B), **on)[2]
+    return lean + step[:, pitch]
+
+
+def test_a_trunk_leaning_back_past_the_limit_is_brought_back_to_it():
+    # Level 1 holds the backward lean at GN_LEAN_BACK (10 degrees, the human reach data's bound): a row 0.25 rad back
+    # ends GN_LEAN_MARGIN inside it in one step, one 1 rad back (a fold) moves toward it by the step box.
+    from cutamp.optimization.ik.projection import GN_LEAN_BACK, GN_LEAN_MARGIN, GN_STEP_CLAMP
+
+    assert GN_LEAN_BACK == pytest.approx(math.radians(10))
+    after = _lean_step(torch.tensor([-0.25, -1.0]))
+    assert float(after[0]) == pytest.approx(-(GN_LEAN_BACK - GN_LEAN_MARGIN), abs=1e-5)
+    assert float(after[1]) == pytest.approx(-1.0 + GN_STEP_CLAMP, abs=1e-5)
+
+
+def test_the_hand_cannot_pull_the_trunk_back_past_the_limit():
+    # A trunk 0.1 rad back, inside the limit, whose hand asks the base to pitch 0.3 rad further back: without the
+    # limit the step takes it to 0.25 rad back; with it the row is held at the limit. A pull forward is not changed.
+    from cutamp.optimization.ik.projection import GN_LEAN_BACK, GN_LEAN_MARGIN
+
+    lean = torch.tensor([-0.1])
+    assert float(_lean_step(lean, pull=-0.3, limit=False)) == pytest.approx(-0.25, abs=1e-5)
+    assert float(_lean_step(lean, pull=-0.3)) == pytest.approx(-(GN_LEAN_BACK - GN_LEAN_MARGIN), abs=1e-5)
+    torch.testing.assert_close(_lean_step(lean, pull=0.3), _lean_step(lean, pull=0.3, limit=False), rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("coll", [False, True])
+def test_no_step_carries_a_trunk_back_past_the_limit(coll, monkeypatch):
+    # On the synthetic rows, preferences on with ``coll``: none of the three steps a caller may take carries a trunk
+    # that is inside the limit past it, nor one past it further back (linear, as the row is held), and every free
+    # trunk past it comes back. Without the limit some steps do both: the rows are not vacuous. A step that would
+    # cross is clipped at the limit, not refused: refused, a posture whose way upright passes the limit stalls there.
+    from cutamp.optimization.ik.projection import GN_LEAN_BACK, _forward_lean_row
+
+    stack, _ = _synthetic(3, coll=coll)
+    q = stack[0]
+    row, lean = _forward_lean_row(q, torch.ones_like(q), torch.zeros(len(q)), REAL_LEGS)
+    row, inside = row[:, 0] * stack[7].to(row.dtype), lean >= -GN_LEAN_BACK
+
+    def counts(steps):
+        after = [lean + (row * s.to(row.dtype)).sum(-1) for s in steps]
+        return ([int((inside & (a < -GN_LEAN_BACK - 1e-6)).sum()) for a in after],
+                [int((~inside & (a < lean - 1e-6)).sum()) for a in after],
+                [int((~inside & (a > lean + 1e-6)).sum()) for a in after])
+
+    crossing, further, back = counts(_step(stack))
+    assert crossing == further == [0, 0, 0] and min(back) >= 20, (crossing, further, back)
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
+    crossing, further, _ = counts(_step(stack))
+    assert min(crossing) >= 2 and min(further) >= 4, (crossing, further)

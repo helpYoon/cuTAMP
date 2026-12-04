@@ -1072,3 +1072,38 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
         r, _ = held.held_rows(plan.world, p[op.arg("q")], table[op.arg("q")], targets[j], op.operator.metadata.arm)
         rows = r.isfinite().all(1)
         assert float(r[rows].abs().amax(1).median()) < 1e-4            # metres and radians: on the hand and the feet
+
+
+def test_the_lean_back_row_has_settings():
+    # Read by the checker at tolerance 0, nothing added to the loss: the projection holds the limit.
+    assert default_constraint_to_tol["NoLeanBack"]["lean_back"] == 0.0
+    assert default_constraint_to_mult["NoLeanBack"]["lean_back"] == 0.0
+
+
+@needs_cuda
+def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
+    # The cost's NoLeanBack row is each particle's worst backward lean past GN_LEAN_BACK over its postures, and the
+    # checker fails a particle on it: a pick posture tipped 20 degrees back fails, the plan's own postures pass. The
+    # posture is tipped after the rollout, whose put-back is the projection and brings it back inside the limit.
+    import math
+
+    from cutamp.optimization.ik.projection import GN_LEAN_BACK
+    from cutamp.optimization.objective.step_costs import forward_lean
+
+    plan = make_plan(stepped_call)
+    p, model = plan.particles, plan.world.model
+    pitch = list(model.joint_names).index("base_j_pitch")
+    with torch.no_grad():
+        rollout = plan.rollout(p)
+        name = rollout["conf_params"][0]
+        table = plan.stance_table(p)
+        p[name][0, pitch] -= forward_lean(p[name][:1], table[name][:1], model)[0] + math.radians(20)
+        cost = plan(rollout, p)
+        q = torch.stack([p[n] for n in rollout["conf_params"]], 1)
+        stances = torch.stack([plan.stance_table(p)[n] for n in rollout["conf_params"]], 1)
+        want = (-forward_lean(q, stances, model) - GN_LEAN_BACK).clamp_min(0).amax(1)
+    row = cost["NoLeanBack"]["values"]["lean_back"]
+    torch.testing.assert_close(row, want.to(row))
+    assert float(row[0]) > math.radians(5) and not bool(row[1:].any())
+    mask = stepped_call["checker"].get_full_mask(cost)["NoLeanBack"]["lean_back"]
+    assert not bool(mask[0]) and bool(mask[1:].all())

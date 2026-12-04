@@ -228,11 +228,14 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     assert n > 0
     print(f"T2 floor pick: {metrics['total_steps']} step(s), skeleton {metrics['final_plan_skeleton']}")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    # No posture of the plan leans back more than 30 degrees (step_costs.forward_lean; positive is a bow). With the
-    # weights before the 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it
-    # bows forward 103 to 109. The 30 degrees is a choice: far from both, not a limit on the robot.
+    # No posture of the plan leans back past the limit the IK projection holds and the checker reads
+    # (projection.GN_LEAN_BACK, 10 degrees; step_costs.forward_lean, positive is a bow). With the weights before the
+    # 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it bows forward 103
+    # to 109, and since 2026-12-04 the limit bans the fold.
+    from cutamp.optimization.ik.projection import GN_LEAN_BACK
+
     lean = metrics["forward_lean_rad"]
-    assert min(lean) >= math.radians(-30), [round(math.degrees(x), 1) for x in lean]
+    assert min(lean) >= -GN_LEAN_BACK, [round(math.degrees(x), 1) for x in lean]
     world = seen["world"]
     torques = world.segment_torques
     lower, upper = world.kinematics.get_joint_limits().position

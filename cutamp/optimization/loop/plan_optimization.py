@@ -39,7 +39,8 @@ from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import StandIn, _each, command_rows, refresh_gap
 from cutamp.sampling.steps import NoStartingPath
 from cutamp.stepping.step_validation import StepStateAdapter, validate_step_geometry
-from cutamp.domain.constraints import StepCommand, StepTests
+from cutamp.domain.constraints import NoLeanBack, StepCommand, StepTests
+from cutamp.optimization.ik.projection import GN_LEAN_BACK
 from cutamp.utils.common import check_deadline
 
 
@@ -671,6 +672,9 @@ class PlanOptimization:
         soft["rank"] = plan_rank(tilt, worst)
         bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model)
         soft["score"] = plan_score(tilt, worst, bow.abs().amax(1))
+        # The lean's limit, for the checker: the worst backward lean past it over the particle's postures.
+        cost[NoLeanBack.type] = {"type": "constraint",
+                                 "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
         self.weights.apply(cost)
         soft["cost_at_start_weights"] = self.weights.total_at_start(
