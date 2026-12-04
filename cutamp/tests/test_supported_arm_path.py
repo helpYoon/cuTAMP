@@ -72,6 +72,21 @@ def test_a_direct_path_inside_at_its_speed_limit_keeps_its_duration_and_frames(r
 
 
 @needs_cuda
+def test_a_short_direct_path_takes_the_time_its_jerk_limit_needs(real_world):
+    # The left arm 0.27 rad down from home, from rest: the speed-limit duration is 0.525 s, where the minimum-jerk
+    # curve's end jerk (60 x move / duration^3) is 1.12 times the 100 rad/s^3 limit. The path takes the time the
+    # limit needs instead.
+    home = torch.tensor(REAL_LEGS.home)
+    end = home.clone()
+    end[REAL_LEGS.left_arm.start] -= 0.27
+    path = _from_rest(real_world, home, end)
+    limits = real_world.kinematics_jac.get_joint_limits()
+    cols = [path.joint_names.index(name) for name in limits.joint_names]
+    assert (path.jerk[:, cols].abs() <= limits.jerk[1] + 1e-5).all()
+    assert len(path.position) <= 24  # 0.55 s on the frame grid, 0.575 with a frame for rounding: no longer than needed
+
+
+@needs_cuda
 def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
     # The closed form's least duration for the back-out, against the same curve built at every frame count from the
     # speed-limit one up and judged by the gate's measure (every frame's ZMP inside the functional region): the least

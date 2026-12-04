@@ -363,7 +363,8 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals and the mass centre on the
     straight line between its places at the two ends (:func:`_direct_curve`).
 
-    Its duration is the speed-limit one: unit peak joint speed, at least 0.5 s, rounded up to the frame grid. Given
+    Its duration is the speed-limit one: unit peak joint speed and, from rest, every joint inside ``kin``'s jerk
+    limit, at least 0.5 s, rounded up to the frame grid. Given
     ``world`` and the segment's ``stance``, it is the larger of that and the least duration at which every frame's ZMP
     is inside the functional stability region at its hip height, in closed form from the speed-limit path's frames
     (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, corrected the same way,
@@ -372,8 +373,13 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     from cutamp.optimization.objective.balance import least_balanced_time_scale
 
     q0 = start.position.reshape(-1)
-    # Unit peak joint speed for the proposal. The trajectory gate uses the actual per-joint limits and dynamics.
-    count = 1 + math.ceil(max(0.5, 1.875 * float((target - q0).abs().max())) / dt)
+    # Unit peak joint speed for the proposal, and each joint's jerk limit: a rest-to-rest minimum-jerk curve over d rad
+    # in T s peaks at 60 d / T^3 at its two ends. Without it a joint moving 0.21 to 0.29 rad in the 0.5 s was 2 to
+    # 13 % over, on 8 of the short moves of four T2 floor plans (2026-12-04). The trajectory gate uses the actual
+    # per-joint limits and dynamics.
+    move = (target - q0).abs()
+    jerk_time = float((60 * move / kin.get_joint_limits().jerk[1].reshape(-1).to(move)).pow(1 / 3).max())
+    count = 1 + math.ceil(max(0.5, 1.875 * float(move.max()), jerk_time) / dt)
     path = _direct_curve(start, target, kin, model, dt, count)
     if world is None:
         return path
