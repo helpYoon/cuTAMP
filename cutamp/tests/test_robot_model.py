@@ -367,3 +367,126 @@ def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_w
     with pytest.raises(RuntimeError) as rejected:
         ms._supported_segment_gate(w, kept, stance)
     assert rejected.value.check == "com"
+
+
+DIRECT_PATHS = Path(__file__).parent / "fixtures/t2_direct_paths.json"
+
+
+def _direct_request(world, name):
+    """``(start state, target, stance)`` of the captured direct-path request ``name`` (fixtures/t2_direct_paths.json),
+    on ``world``'s device."""
+    from curobo.types import JointState
+
+    case = json.loads(DIRECT_PATHS.read_text())[name]
+    start, target, stance = (torch.tensor(case[k], device=world.device) for k in ("start", "target", "stance"))
+    rest = [torch.tensor(case[k], device=world.device)[None] if k in case else torch.zeros_like(start)[None]
+            for k in ("velocity", "acceleration")]
+    return JointState(start[None], *rest, joint_names=list(world.model.joint_names)), target, stance.reshape(2, 3)
+
+
+def _stepped_stance_kinematics(world, stance):
+    """A Jacobian kinematics with the joint limits the motion stage gives a stance a step reached
+    (step_preview.configure_stance): the source URDF's joint ranges and the stance's own base range."""
+    import copy
+
+    from curobo.kinematics import Kinematics
+
+    from cutamp.motion.step_preview import set_stance_base_limits
+    from cutamp.robots.t1 import get_t1_kinematics, t1_curobo_cfg
+    from cutamp.stepping.step_set import source_urdf
+
+    cfg = copy.deepcopy(t1_curobo_cfg(world.model))
+    kin = cfg["robot_cfg"]["kinematics"]
+    set_stance_base_limits(kin, stance.tolist(), model=world.model)
+    kin["urdf_path"] = str(source_urdf(world.model))
+    kin["cspace"]["position_limit_clip"] = [0.0] * len(kin["cspace"]["joint_names"])
+    return Kinematics(get_t1_kinematics(world.model, world.device_cfg, robot_cfg=cfg).config, compute_com=True,
+                      compute_jacobian=True)
+
+
+@needs_cuda
+def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(t2_world):
+    # reach_0_95's place approach, from upright to a deep bow: with the legs alone in the correction the soles left
+    # the stance by 4.7 mm and the balance check rejected the path for them. The trunk's six base joints are in the
+    # correction beside the legs: the path passes the whole balance check, no leg joint is left on a limit, and both
+    # ends are the given states.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "floor_bow")
+    kin = _stepped_stance_kinematics(w, stance)
+    # The joint limits are the ones the run corrected within: the trunk's base range follows the stance.
+    ran = torch.tensor(json.loads(DIRECT_PATHS.read_text())["floor_bow"]["limits"], device=w.device)
+    torch.testing.assert_close(kin.get_joint_limits().position, ran)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    stats = ms._supported_segment_gate(w, path, stance)  # or raises
+    assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
+    q = path.position
+    legs = list(range(len(m.joint_names))[m.legs])
+    lower, upper = kin.get_joint_limits().position[:, legs]
+    assert not (((q[:, legs] - lower).abs() < 1e-4) | ((q[:, legs] - upper).abs() < 1e-4)).any()  # the spike's count
+    torch.testing.assert_close(q[0], js.position[0])
+    torch.testing.assert_close(path.velocity[0], js.velocity[0])
+    torch.testing.assert_close(q[-1], target)
+    torch.testing.assert_close(path.velocity[-1], torch.zeros_like(target))
+
+
+@needs_cuda
+def test_a_floor_bow_given_more_time_keeps_its_soles(t2_world, monkeypatch):
+    # A path that needs more time for its ZMP is sampled again on more frames. The floor bow's is corrected the same
+    # way there, so its soles stay on the stance.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.objective import balance
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "floor_bow")
+    kin = _stepped_stance_kinematics(w, stance)
+    fast = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    monkeypatch.setattr(balance, "least_balanced_time_scale", lambda *args, **kwargs: 1.5)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    assert len(path.position) == 1 + math.ceil(1.5 * (len(fast.position) - 1))
+    assert ms._soles_on_stance(w, ms._model_frames(w, path), stance)
+
+
+@needs_cuda
+@pytest.mark.parametrize("name", ["floor_bow", "bow_off_balance", "raised_reach"])
+def test_a_direct_path_keeps_its_mass_centre_on_the_line_between_its_ends(t2_world, name):
+    # Between two balanced postures the joint curve alone carries the mass centre on a curved route. The direct path
+    # holds it on the straight line between its place at the start and at the end, at the curve's own minimum-jerk
+    # share of the way, with both soles on the stance and both ends the given states.
+    from curobo.types import JointState
+
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, name)
+    kin = w.kinematics_jac if name == "raised_reach" else _stepped_stance_kinematics(w, stance)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    names = list(kin.config.kinematics_config.joint_names)
+    com = kin.compute_kinematics(JointState.from_position(path.position.contiguous(), joint_names=names))
+    com = com.robot_com[..., :2].reshape(len(path.position), 2)
+    t = torch.linspace(0, 1, len(com), device=com.device, dtype=com.dtype)[:, None]
+    line = torch.lerp(com[:1], com[-1:], t.pow(3) * (10 - 15 * t + 6 * t.square()))
+    inner = ((t > 0.08) & (t < 0.92)).reshape(-1)  # the correction is tapered off over 8% of the path at each end
+    assert float((com - line)[inner].abs().max()) < 1e-4  # metres: the correction's own stop
+    assert float((com - line).norm(dim=-1).max()) < 2e-3
+    assert ms._soles_on_stance(w, ms._model_frames(w, path), stance)
+    torch.testing.assert_close(path.position[0], js.position[0])
+    torch.testing.assert_close(path.position[-1], target)
+
+
+@needs_cuda
+def test_a_bow_whose_mass_centre_left_the_region_on_the_way_passes_the_balance_check(t2_world):
+    # reach_0_85's bow to the floor, between two balanced postures: kept only on its soles, the joint curve carried the
+    # mass centre 16.4 mm outside the functional stability region on the way, the balance check failed it and the
+    # motion stage asked cuRobo. With the mass centre on the line between its ends the path passes the whole check.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "bow_off_balance")
+    kin = _stepped_stance_kinematics(w, stance)
+    ran = torch.tensor(json.loads(DIRECT_PATHS.read_text())["bow_off_balance"]["limits"], device=w.device)
+    torch.testing.assert_close(kin.get_joint_limits().position, ran)
+    stats = ms._supported_segment_gate(w, ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance),
+                                       stance)  # or raises
+    assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0

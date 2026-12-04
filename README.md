@@ -583,6 +583,12 @@ provenance.
   `guided_approach_poses` (each pre or post pose moved out of contact: its op,
   how far it moved, its line's length and angle from the default line).
 
+- [`motion/near_line.py`](cutamp/motion/near_line.py) — where cuRobo's RRT
+  looks for a path when the straight one fails: near the straight line between
+  the two postures, widening step by step (`near_line_samples`), each joint
+  spread by how far it moves a sole, so the arms go first and the legs, waist
+  and trunk only as far as the search needs (`sole_shares`).
+
 - [`motion/approach.py`](cutamp/motion/approach.py) — how the hand comes to a
   pick or a place and leaves it: the default pre and post targets and their
   lines (`approach_targets`, `line_directions`, `is_vertical`), the move that

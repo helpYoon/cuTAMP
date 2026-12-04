@@ -376,7 +376,10 @@ def get_t1_motion_planner(
     - turns cuRobo's timeopt off (its RNEA has no floor push; trajopt's own timing is kept) and gives trajopt's first
       solve ``TRAJOPT_INITIAL_ITERS``;
     - times a trajectory that starts while the robot still moves at its own interval (``time_moving_starts``);
-    - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM.
+    - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM, and has it draw its
+      samples near the straight line between the two postures, the arms first (``motion/near_line.py``);
+    - ends a ``plan_cspace`` call with the attempt whose RRT call finds no path: that attempt solves from the
+      straight line, the remaining ones are skipped (``skip_pathless_rrt``).
 
     The planner gets a soft cost penalizing trajectories whose mass-weighted
     COM projects outside the functional stability region of the stance ``initial_soles`` (``[2, 3]``, left then right
@@ -433,7 +436,13 @@ def get_t1_motion_planner(
     })
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
-    from cutamp._curobo_internals import add_extra_cost, add_success_constraint, time_moving_starts
+    from cutamp._curobo_internals import (
+        add_extra_cost,
+        add_success_constraint,
+        set_rrt_draw,
+        skip_pathless_rrt,
+        time_moving_starts,
+    )
     from cutamp.optimization.objective.balance import (
         ComOverAchievedStanceCost,
         ComOverStanceCostCfg,
@@ -459,6 +468,14 @@ def get_t1_motion_planner(
     # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.
     add_success_constraint(planner, "functional_balance", zmp.violation)
     time_moving_starts(planner)
+    from cutamp.motion.near_line import near_line_samples, sole_shares
+
+    rrt = planner.graph_planner
+    lows, highs = rrt.resources.action_bound_lows, rrt.resources.action_bound_highs
+    shares = sole_shares(rrt.resources.kinematics, model, lows, highs)
+    set_rrt_draw(planner, lambda samples, starts, goals, step: near_line_samples(
+        samples, starts, goals, step, shares, lows, highs, rrt.config.max_iterations))
+    skip_pathless_rrt(planner)
     return planner
 
 

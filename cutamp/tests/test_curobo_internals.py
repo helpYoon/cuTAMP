@@ -98,3 +98,75 @@ def test_reset_planner_skips_an_optimizer_with_no_captured_iterations():
     ci.reset_planner(planner)
     assert calls == ["seed", "graph"]
     assert all(core._continuation_state is None and core._iteration_state is None for core in cores)
+
+
+def test_set_rrt_draw_wraps_the_rrts_own_draw():
+    """The RRT's growth samples become ``draw`` of cuRobo's own batch and of the query's starts, goals and step."""
+    from types import SimpleNamespace
+
+    import cutamp._curobo_internals as ci
+
+    seen = []
+    own = torch.arange(6.0).reshape(1, 2, 3)
+
+    def original(batch_size, starts, goals, iteration):
+        seen.append((batch_size, iteration))
+        return own
+
+    planner = SimpleNamespace(graph_planner=SimpleNamespace(_generate_proposal_batch=original))
+    starts, goals = torch.zeros(1, 3), torch.ones(1, 3)
+    ci.set_rrt_draw(planner, lambda uniform, s, g, step: uniform + s[:, None] + 10 * g[:, None] + step)
+    out = planner.graph_planner._generate_proposal_batch(1, starts, goals, 4)
+    torch.testing.assert_close(out, own + 14)
+    assert seen == [(1, 4)]
+
+
+def test_what_the_rrt_draw_relies_on_is_pinned():
+    """The draw set_rrt_draw installs relies on three cuRobo functions: the dispatcher it wraps, the growth loop that
+    calls it once a step, and the uniform batch being ``[B, S, D]`` inside the joint limits. A cuRobo that changes
+    any of them fails at import."""
+    import cutamp._curobo_internals as ci
+
+    rrt = "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner."
+    assert {rrt + n for n in ("_generate_proposal_batch", "_run_growth_steps", "_sample_batched")} <= set(ci._PINNED_SOURCES)
+
+
+def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
+    """After an RRT call with no path on any lane, the same planning call's later seed requests return None without a
+    search, which plan_cspace takes as a try to skip; the pathless call's own seeds still go to its try; calls that
+    find a path are asked each time; a new planning call (a cleared record) asks again."""
+    from types import SimpleNamespace
+
+    from cutamp._curobo_internals import skip_pathless_rrt
+
+    planner, found, asked = SimpleNamespace(_last_graph_call_telemetry=[]), [True], []
+
+    def own(current_state, seed_config, goal_valid=None):
+        asked.append(found[0])
+        planner._last_graph_call_telemetry.append(SimpleNamespace(success=found[0]))
+        return seed_config + len(asked)
+
+    planner._get_graph_seed_trajectories = own
+    skip_pathless_rrt(planner)
+    goals = torch.ones(1, 2, 3)
+    ask = lambda: planner._get_graph_seed_trajectories(None, goals)
+    assert torch.equal(ask(), goals + 1) and torch.equal(ask(), goals + 2)
+    found[0] = False
+    assert torch.equal(ask(), goals + 3)  # the pathless call's own seeds: its try still solves from them
+    assert ask() is None and ask() is None
+    assert asked == [True, True, False]
+    planner._last_graph_call_telemetry = []  # cuRobo's _reset_graph_telemetry, at the start of a planning call
+    ask()
+    assert asked == [True, True, False, False]
+
+
+def test_what_skipping_a_pathless_rrt_relies_on_is_pinned():
+    """skip_pathless_rrt relies on four cuRobo functions: the seed request it wraps, the planning call that asks it
+    once a try and skips a try whose request returns None, the reset that starts each planning call with a new list
+    of RRT call records, and a record's success meaning a path on any lane."""
+    import cutamp._curobo_internals as ci
+
+    module = "curobo._src.motion.motion_planner:"
+    relied = ("MotionPlanner._get_graph_seed_trajectories", "MotionPlanner._reset_graph_telemetry",
+              "MotionPlanner.plan_cspace", "GraphCallTelemetry.from_result")
+    assert {module + n for n in relied} <= set(ci._PINNED_SOURCES)
