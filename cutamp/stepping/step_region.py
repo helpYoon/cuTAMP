@@ -7,9 +7,19 @@ one-step plan to that cell, from the standing start on an empty floor, passes th
 hold, the step model's phase checks and rows, the step's geometry). A drawn step is legal only inside it
 (:func:`cutamp.sampling.steps._legal_step`).
 
-The region is exact for a step from standing. A step from another stance is judged by the same map, an approximation
-(measured on the T2: 80 to 82 % of the two-step paths it keeps are accepted, 53 to 56 % without it). It only narrows
-where steps are drawn: the step model itself judges every step of a plan in the optimization.
+A cell too near the standing foot to be a step from standing (its travel under ``model.step.travel``) is not run and
+counts as accepted: the step model was never asked, and from another stance the same command is a full step (a foot
+closing beside the other).
+
+The region is exact for a first step from the step model's standing start (a scene with ``robot_start:
+synthetic_standing``) at the nominal actuator delay. A scene that starts from the home posture settles into its own
+hold first, and a step from another stance is judged by the same map: both are approximations (measured on the T2:
+79 to 80 % of the two-step paths it keeps are accepted, 53 to 56 % without it). It only narrows where steps are
+drawn: the step model itself judges every step of a plan in the optimization.
+
+The grid is the step set's planes inside the trained range, so a command past the last plane is outside (T2: ``|x|``
+between 0.42 and 0.43 m), and so is one in the outermost layer of cells wherever the cells on the range's face are
+rejected.
 """
 
 import hashlib
@@ -35,11 +45,14 @@ class StepRegion(NamedTuple):
 
 
 def step_region_fingerprint(model: RobotModel) -> str:
-    """The step set's fingerprint (the model's files), a colon, and the sha256 of the step model's bytes
+    """The sha256 of what the grid and the travel test are made of (the step set's fingerprint, the step set file's
+    bytes, the step facts that bound a command), a colon, and the sha256 of the step model's bytes
     (``model.step.bundle``), empty when that file is missing: a robot without its step model takes no step, and the
     plan search must still run to report that."""
-    bundle = model.step.bundle
-    return f"{step_set_fingerprint(model)}:{hashlib.sha256(bundle.read_bytes()).hexdigest() if bundle.is_file() else ''}"
+    f = model.step
+    facts = repr((f.x_max, f.y_range, f.yaw_range, f.travel, f.sole_gap, f.lag)).encode()
+    made_of = hashlib.sha256(step_set_fingerprint(model).encode() + f.step_set.read_bytes() + facts).hexdigest()
+    return f"{made_of}:{hashlib.sha256(f.bundle.read_bytes()).hexdigest() if f.bundle.is_file() else ''}"
 
 
 @lru_cache(maxsize=4)
@@ -81,7 +94,8 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
     """Computes ``model``'s step region and writes ``out_path`` (``accepted``, ``xs``, ``ys``, ``ps``,
     ``fingerprint``). Every cell of the step set's grid inside the trained range that is a reachable step from the
     standing stance (:func:`cutamp.sampling.steps._reachable_step`) is run, for each foot, as a one-step plan from the
-    step model's standing start on an empty floor, through the functions a refresh uses."""
+    step model's standing start on an empty floor, through the functions a refresh uses. A cell inside the step bound
+    that is no step from standing only because it moves the foot too little is accepted without a run."""
     from curobo.scene import Cuboid
     from curobo.types import DeviceCfg
 
@@ -93,6 +107,7 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
     from cutamp.stepping.landing_predictor import (
         LandingPredictor, LandingState, nominal_landing_dynamics, prediction_precision)
     from cutamp.stepping.stance import planar
+    from cutamp.stepping.step_bound import planner_step_bound
     from cutamp.stepping.step_validation import StepStateAdapter, validate_step_geometry
 
     grid, f = load_step_set(model), model.step
@@ -131,13 +146,17 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
             ok &= validate_step_geometry(world, adapter, pred)["valid"]
         return ok.cpu()
 
+    bound = planner_step_bound(model, torch.device("cpu"), torch.float64)
+    in_bound = bound.g(cells, torch.ones(len(cells), dtype=torch.bool)) <= 0
     accepted = np.zeros((2, len(cells)), dtype=bool)
     for side, foot in enumerate("LR"):
         reachable, _ = _reachable_step(home.expand(len(cells), -1, -1), side, cells, model)
         idx = reachable.nonzero().squeeze(1)
+        short = in_bound & ~reachable  # the travel test alone separates the two; its upper end is past the range
+        accepted[side] = short.numpy()
         for part in idx.split(8192):
             accepted[side, part.numpy()] = judge(foot, cells[part]).numpy()
         log(f"{model.robot} {foot}: {len(cells)} cells, {len(idx)} reachable from standing, "
-            f"{int(accepted[side].sum())} accepted")
+            f"{int(short.sum())} too short a step from standing, {int(accepted[side].sum())} accepted")
     np.savez_compressed(out_path, accepted=accepted.reshape(2, *shape), xs=axes[0], ys=axes[1], ps=axes[2],
                         fingerprint=np.array(step_region_fingerprint(model)))

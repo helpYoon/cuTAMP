@@ -21,15 +21,17 @@ def region(left, right):
 
 def test_a_command_is_inside_only_when_its_eight_cells_are_accepted_for_its_foot():
     left = np.zeros((5, 5, 5), dtype=bool)
-    left[1:4, 1:4, 1:4] = True
+    left[0:4, 1:4, 1:4] = True  # longer along x than along yaw, so swapped axes show
     r = region(left, np.zeros_like(left))
     c = torch.tensor([[0.0, 0.3, 0.0],     # the accepted block's middle
                       [0.05, 0.25, 0.05],  # between accepted cells
                       [0.15, 0.3, 0.0],    # between an accepted cell and a rejected one
-                      [0.3, 0.3, 0.0]],    # off the grid
+                      [0.3, 0.3, 0.0],     # off the grid
+                      [-0.15, 0.3, 0.0],   # in the block's first x layer
+                      [0.0, 0.3, -0.15]],  # the same distance along yaw, where the block has no such layer
                      dtype=F64)
-    assert inside(r, 0, c).tolist() == [True, True, False, False]
-    assert inside(r, 1, c).tolist() == [False, False, False, False]
+    assert inside(r, 0, c).tolist() == [True, True, False, False, True, False]
+    assert inside(r, 1, c).tolist() == [False] * 6
 
 
 def test_a_file_built_from_other_files_is_refused(tmp_path):
@@ -65,3 +67,22 @@ def test_the_t2s_region_is_the_trees_and_holds_a_short_forward_step_for_each_foo
     print(f"T2 step region: accepted share of the grid inside the trained range, left {share[0]:.2f}, right {share[1]:.2f}")
     assert (share > 0.2).all() and (share < 1.0).all()
     assert step_region.step_region_fingerprint(model) == str(np.load(f.step_region)["fingerprint"])
+
+
+def test_a_file_built_with_other_step_facts_is_refused():
+    model = load_t2()
+    lo, hi = model.step.travel
+    other = dataclasses.replace(model, step=dataclasses.replace(model.step, travel=(lo + 0.01, hi)))
+    with pytest.raises(StepRegionMismatch, match="build_step_region"):
+        load_step_region(other)
+
+
+def test_a_foot_may_close_beside_the_other_after_a_forward_step():
+    """From standing that command is too short to be a step, so the step model was never asked: the region must not
+    forbid it from a stance where it is a step."""
+    model = load_t2()
+    home = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
+    for side in (0, 1):
+        ok, landed = steps._legal_step(home, side, torch.tensor([[0.20, 0.20, 0.0]], dtype=F64), model)
+        assert ok.item()
+        assert steps._legal_step(landed, 1 - side, torch.tensor([[0.0, 0.20, 0.0]], dtype=F64), model)[0].item()
