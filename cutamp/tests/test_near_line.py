@@ -112,14 +112,15 @@ def test_planner_draws_near_the_line(t2_planner):
 
 
 @needs_cuda
-def test_the_built_planner_reuses_a_pathless_rrt_calls_seeds(t2_planner):
-    """With an RRT made to report no path, the second seed request of a planning call searches nothing and returns
-    the first one's seeds, which are what cuRobo's own second pathless call fits."""
-    from curobo.types import JointState
+def test_a_planning_call_whose_rrt_finds_no_path_solves_twice_and_stops(t2_planner):
+    """A segment no path or timing balances, with an RRT made to report no path: of the planning call's five tries the
+    first solves from the straight line, the second searches once and solves from the straight-line seeds cuRobo
+    gives a lane without a path, and the other three are skipped. The next planning call searches again."""
+    from cutamp.tests.test_zmp_cost import _plan_unbalanceable
 
-    model, _, planner = t2_planner
-    rrt, searches = planner.graph_planner, []
-    own_find = rrt.find_path
+    model, soles, planner = t2_planner
+    rrt, solver, searches, solves = planner.graph_planner, planner.trajopt_solver, [], []
+    own_find, own_solve = rrt.find_path, solver.solve_cspace
 
     def no_path(*args, **kwargs):
         result = own_find(*args, **kwargs)
@@ -127,20 +128,18 @@ def test_the_built_planner_reuses_a_pathless_rrt_calls_seeds(t2_planner):
         searches.append(1)
         return result
 
-    names = list(planner.trajopt_solver.joint_names)
-    home = torch.tensor(model.home, device=rrt.resources.action_bound_lows.device)[None]
-    start = JointState.from_position(home.clone(), joint_names=names)
-    goals = home.repeat(planner.trajopt_solver.config.num_seeds, 1)[None]
-    goals[..., names.index(model.joint_names[model.left_arm.start])] += 0.5
-    rrt.find_path = no_path
+    def solve(*args, **kwargs):
+        solves.append(1)
+        return own_solve(*args, **kwargs)
+
+    rrt.find_path, solver.solve_cspace = no_path, solve
     try:
-        planner._reset_graph_telemetry()
-        first = planner._get_graph_seed_trajectories(start, goals).clone()
-        again = planner._get_graph_seed_trajectories(start, goals)
-        assert len(searches) == 1 and torch.equal(again, first)
-        fresh = type(planner)._get_graph_seed_trajectories(planner, start, goals)  # cuRobo's own, asked again
-        assert len(searches) == 2 and torch.equal(fresh, first)
+        result = _plan_unbalanceable(planner, model, soles, max_attempts=5)
+        assert result is None or not bool(result.success.any())
+        assert (len(searches), len(solves), planner._last_planning_attempts) == (1, 2, 5)
+        _plan_unbalanceable(planner, model, soles, max_attempts=2)
+        assert len(searches) == 2
     finally:
-        rrt.find_path = own_find
+        rrt.find_path, solver.solve_cspace = own_find, own_solve
         planner._reset_graph_telemetry()
 

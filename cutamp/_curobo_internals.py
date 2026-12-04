@@ -62,10 +62,9 @@ _PINNED_SOURCES = {
     # solver's first interval and the judged one, and plan_cspace, which fits before every solve (time_moving_starts);
     # the RRT's sample draw, the growth loop that calls it once a step with each lane's start, goal and the step
     # counted through the extension steps, and the uniform batch it hands on, [B, S, D] inside the joint limits
-    # (set_rrt_draw); the seed request plan_cspace makes once a try from its second on, which appends one record per
-    # RRT call, the record's success meaning a path on any lane, the merge that fits a lane without a path to the
-    # straight line, and the reset that starts each planning call with a new list of those records
-    # (skip_pathless_rrt).
+    # (set_rrt_draw); the seed request plan_cspace makes once a try from its second on, skipping a try whose request
+    # returns None, which appends one record per RRT call, the record's success meaning a path on any lane, and the
+    # reset that starts each planning call with a new list of those records (skip_pathless_rrt).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -101,7 +100,6 @@ _PINNED_SOURCES = {
     "curobo._src.motion.motion_planner:MotionPlanner._get_graph_seed_trajectories": "58aad5fbb859",
     "curobo._src.motion.motion_planner:MotionPlanner._reset_graph_telemetry": "632a35475dbd",
     "curobo._src.motion.motion_planner:GraphCallTelemetry.from_result": "137ec47c56a5",
-    "curobo._src.motion.motion_planner:_merge_graph_seed_trajectories_eager": "5df0e10e8946",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._generate_proposal_batch": "45e7337ef284",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._run_growth_steps": "e623d3db40d7",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._sample_batched": "ccf5ed03dc40",
@@ -230,32 +228,28 @@ def set_rrt_draw(planner, draw: Callable) -> None:
 
 
 def skip_pathless_rrt(planner) -> None:
-    """Make a planning call of the MotionPlanner ``planner`` stop asking its RRT once an RRT call has found no path on
-    any lane: each later try of that planning call gets the seeds that call returned, which cuRobo fitted to the
-    straight line from the start to each goal, and so still runs the optimizer.
+    """Make a planning call of the MotionPlanner ``planner`` stop once an RRT call of it has found no path on any
+    lane: that try still solves, from the seeds cuRobo fits to the straight line for a lane without a path, and every
+    later try of the planning call is skipped (``plan_cspace`` skips a try whose seed request returns None).
 
     The near-line draw (``cutamp.motion.near_line``) is a fixed schedule around a fixed line, so a repeat draws new
     points from the same places: in 33 recorded planning calls the RRT found a path on every call or on none, 0 paths
-    in the 126 repeats after a pathless call (2026-12-03). The tries stay, since a whole skipped try
-    (``plan_cspace`` skips one whose seed request returns None) would drop its optimizer solve too.
+    in the 126 repeats after a pathless call (2026-12-03). The later tries would then solve again from the same
+    seeds, and such a solve returns the same trajectory: on the sweep and raised scenes no planning call planned on
+    a later try than its pathless one, 19 solves a failing call for nothing. The pathless try's own solve stays: a
+    planner's first solve after it is built or reset (the try before it) can fail where the same solve then plans.
 
     cuRobo appends one record per RRT call and starts every planning call with a new list of them
-    (``_reset_graph_telemetry``), so a held record is the list's last only within the planning call that made it.
+    (``_reset_graph_telemetry``), so a pathless record is the list's last only within the planning call that made it.
 
     This holds only where every try of a planning call asks with the same start and goals, as ``plan_cspace`` does,
-    the one planning call cuTAMP makes. ``plan_pose`` solves its IK again each try, so its goals change, and held
-    seeds would end at an earlier try's goals."""
+    the one planning call cuTAMP makes. ``plan_pose`` solves its IK again each try, so its goals change, and a
+    search that found nothing for one try's goals says nothing of the next."""
     own = planner._get_graph_seed_trajectories
-    held = []  # the planning call's pathless RRT record, and a copy of the seeds that call returned
 
     def seeds(*args, **kwargs):
         calls = planner._last_graph_call_telemetry
-        if held and calls and calls[-1] is held[0]:
-            return held[1].clone()
-        out = own(*args, **kwargs)
-        calls = planner._last_graph_call_telemetry
-        held[:] = [calls[-1], out.clone()] if calls and not calls[-1].success else []
-        return out
+        return None if calls and not calls[-1].success else own(*args, **kwargs)
 
     planner._get_graph_seed_trajectories = seeds
 

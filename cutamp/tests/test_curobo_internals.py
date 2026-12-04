@@ -131,9 +131,10 @@ def test_what_the_rrt_draw_relies_on_is_pinned():
     assert {rrt + n for n in ("_generate_proposal_batch", "_run_growth_steps", "_sample_batched")} <= set(ci._PINNED_SOURCES)
 
 
-def test_skip_pathless_rrt_reuses_a_pathless_calls_seeds_until_the_next_planning_call():
-    """After an RRT call with no path on any lane, the same planning call gets that call's seeds again without a
-    search; calls that find a path are asked each time; a new planning call (a cleared record) asks again."""
+def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
+    """After an RRT call with no path on any lane, the same planning call's later seed requests return None without a
+    search, which plan_cspace takes as a try to skip; the pathless call's own seeds still go to its try; calls that
+    find a path are asked each time; a new planning call (a cleared record) asks again."""
     from types import SimpleNamespace
 
     from cutamp._curobo_internals import skip_pathless_rrt
@@ -151,26 +152,21 @@ def test_skip_pathless_rrt_reuses_a_pathless_calls_seeds_until_the_next_planning
     ask = lambda: planner._get_graph_seed_trajectories(None, goals)
     assert torch.equal(ask(), goals + 1) and torch.equal(ask(), goals + 2)
     found[0] = False
-    pathless = ask()
-    kept = pathless.clone()
-    pathless.zero_()  # cuRobo returns its seeds in a buffer its next fit writes over: the held ones are a copy
-    again = ask()
+    assert torch.equal(ask(), goals + 3)  # the pathless call's own seeds: its try still solves from them
+    assert ask() is None and ask() is None
     assert asked == [True, True, False]
-    assert torch.equal(again, kept)
-    again += 1  # nor does what the caller does to the seeds it gets reach the held ones
-    assert torch.equal(ask(), kept)
     planner._last_graph_call_telemetry = []  # cuRobo's _reset_graph_telemetry, at the start of a planning call
     ask()
     assert asked == [True, True, False, False]
 
 
 def test_what_skipping_a_pathless_rrt_relies_on_is_pinned():
-    """skip_pathless_rrt relies on five cuRobo functions: the seed request it wraps, the planning call that asks it
-    once a try, the reset that starts each planning call with a new list of RRT call records, a record's success
-    meaning a path on any lane, and the merge that fits a lane without a path to the straight line."""
+    """skip_pathless_rrt relies on four cuRobo functions: the seed request it wraps, the planning call that asks it
+    once a try and skips a try whose request returns None, the reset that starts each planning call with a new list
+    of RRT call records, and a record's success meaning a path on any lane."""
     import cutamp._curobo_internals as ci
 
     module = "curobo._src.motion.motion_planner:"
     relied = ("MotionPlanner._get_graph_seed_trajectories", "MotionPlanner._reset_graph_telemetry",
-              "MotionPlanner.plan_cspace", "GraphCallTelemetry.from_result", "_merge_graph_seed_trajectories_eager")
+              "MotionPlanner.plan_cspace", "GraphCallTelemetry.from_result")
     assert {module + n for n in relied} <= set(ci._PINNED_SOURCES)

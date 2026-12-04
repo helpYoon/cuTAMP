@@ -90,9 +90,9 @@ def _plan_arm_to_conf(
     gripper-block / held-block-surface contact isn't rejected. Returns the
     cuRobo result; raises ``RuntimeError`` if it fails.
 
-    One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, until an RRT
-    call finds no path, after which the rest start from that call's straight-line seeds:
-    ``_curobo_internals.skip_pathless_rrt``; each with one finetune pass). On the fork, which made 5, calling it again with the same start and goal returned
+    One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, each with one
+    finetune pass; an attempt whose RRT finds no path is the last: ``_curobo_internals.skip_pathless_rrt``). On the
+    fork, which made 5, calling it again with the same start and goal returned
     the same trajectory (blocks_t1: 54 of 54 repeats bit-identical, none succeeded).
     """
     target_js = JointState.from_position(conf.reshape(1, -1), joint_names=list(planner.kinematics.joint_names))
