@@ -367,3 +367,76 @@ def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_w
     with pytest.raises(RuntimeError) as rejected:
         ms._supported_segment_gate(w, kept, stance)
     assert rejected.value.check == "com"
+
+
+def _direct_request(world, name):
+    """``(start state, target, stance)`` of the captured direct-path request ``name`` (fixtures/t2_direct_paths.json),
+    on ``world``'s device."""
+    from curobo.types import JointState
+
+    case = json.loads((Path(__file__).parent / "fixtures/t2_direct_paths.json").read_text())[name]
+    start, target, stance = (torch.tensor(case[k], device=world.device) for k in ("start", "target", "stance"))
+    rest = [torch.tensor(case[k], device=world.device)[None] if k in case else torch.zeros_like(start)[None]
+            for k in ("velocity", "acceleration")]
+    return JointState(start[None], *rest, joint_names=list(world.model.joint_names)), target, stance.reshape(2, 3)
+
+
+def _stepped_stance_kinematics(world, stance):
+    """A Jacobian kinematics with the joint limits the motion stage gives a stance a step reached
+    (step_preview.configure_stance): the source URDF's joint ranges and the stance's own base range."""
+    import copy
+
+    from curobo.kinematics import Kinematics
+
+    from cutamp.motion.step_preview import set_stance_base_limits
+    from cutamp.robots.t1 import get_t1_kinematics, t1_curobo_cfg
+    from cutamp.stepping.step_set import source_urdf
+
+    cfg = copy.deepcopy(t1_curobo_cfg(world.model))
+    kin = cfg["robot_cfg"]["kinematics"]
+    set_stance_base_limits(kin, stance.tolist(), model=world.model)
+    kin["urdf_path"] = str(source_urdf(world.model))
+    kin["cspace"]["position_limit_clip"] = [0.0] * len(kin["cspace"]["joint_names"])
+    return Kinematics(get_t1_kinematics(world.model, world.device_cfg, robot_cfg=cfg).config, compute_com=True,
+                      compute_jacobian=True)
+
+
+@needs_cuda
+def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(t2_world):
+    # reach_0_95's place approach, from upright to a deep bow: with the legs alone in the correction the soles leave
+    # the stance and the balance check rejects the path for them. Given the stance, the direct path lets the trunk's
+    # six base joints join the correction: the path passes the whole balance check, no leg joint is left on a limit,
+    # and both ends are the given states.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "floor_bow")
+    kin = _stepped_stance_kinematics(w, stance)
+    with pytest.raises(RuntimeError) as rejected:
+        ms._supported_segment_gate(w, ms._direct_supported_path(js, target, kin, m, dt), stance)
+    assert rejected.value.check == "soles"
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    stats = ms._supported_segment_gate(w, path, stance)  # or raises
+    assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
+    q = path.position
+    legs = list(range(len(m.joint_names))[m.legs])
+    lower, upper = kin.get_joint_limits().position[:, legs]
+    assert not (((q[:, legs] - lower).abs() < 1e-4) | ((q[:, legs] - upper).abs() < 1e-4)).any()  # the spike's count
+    torch.testing.assert_close(q[0], js.position[0])
+    torch.testing.assert_close(path.velocity[0], js.velocity[0])
+    torch.testing.assert_close(q[-1], target)
+    torch.testing.assert_close(path.velocity[-1], torch.zeros_like(target))
+
+
+@needs_cuda
+def test_a_direct_path_whose_legs_hold_the_soles_is_not_given_the_trunk(t2_world):
+    # A raised reach from home: the legs-only path keeps the soles on the stance, so given the stance the direct path
+    # is the legs-only curve on the same frames, bit for bit.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
+    js, target, stance = _direct_request(w, "raised_reach")
+    path = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt, world=w, stance=stance)
+    legs_only = ms._direct_curve(js, target, w.kinematics_jac, m, dt, len(path.position))
+    for field in ("position", "velocity", "acceleration", "jerk"):
+        assert torch.equal(getattr(path, field), getattr(legs_only, field)), field

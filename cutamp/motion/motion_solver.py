@@ -358,15 +358,23 @@ def _select_idle_arm_route(path, names, dt, collides):
 
 
 def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=None):
-    """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints alone
-    are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals (:func:`_direct_curve`).
+    """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose leg joints are
+    corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals (:func:`_direct_curve`).
+
+    Given ``world`` and the segment's ``stance``, a path that fails the balance gate's planted-soles test
+    (:func:`_soles_on_stance`) is built again with the trunk's six base joints in the correction beside the legs.
+    That is the bow to the floor: the trunk's joint-space line is one no leg posture inside the joint limits can
+    follow, so the trunk leaves the line and the legs come off their limits (on the T2's floor reaches the soles were
+    4.7 to 55 mm off the stance with the legs alone, 0.2 to 1.2 mm with the trunk, 2026-12-03). A path whose legs hold
+    the soles is not given the trunk and stays as it was, to the bit.
 
     Its duration is the speed-limit one: unit peak joint speed, at least 0.5 s, rounded up to the frame grid. Given
-    ``world`` and the segment's ``stance``, it is the larger of that and the least duration at which every frame's ZMP
+    ``world`` and ``stance``, it is the larger of that and the least duration at which every frame's ZMP
     is inside the functional stability region at its hip height, in closed form from the speed-limit path's frames
-    (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, sampled on more frames. A
-    path already inside comes out unchanged; one whose mass centre leaves the region is not stretched, since no
-    duration helps. The balance gate still checks the path, and a path it fails goes to cuRobo."""
+    (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, corrected by the same
+    joints, sampled on more frames. A path already inside comes out unchanged; one whose mass centre leaves the region
+    is not stretched, since no duration helps. The balance gate still checks the path, and a path it fails goes to
+    cuRobo."""
     from cutamp.optimization.objective.balance import least_balanced_time_scale
 
     q0 = start.position.reshape(-1)
@@ -375,19 +383,23 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     path = _direct_curve(start, target, kin, model, dt, count)
     if world is None:
         return path
+    trunk = not _soles_on_stance(world, _model_frames(world, path), stance)
+    if trunk:
+        path = _direct_curve(start, target, kin, model, dt, count, trunk=True)
     scale = least_balanced_time_scale(world, _model_frames(world, path), stance)
     if not 1.0 < scale < math.inf:
         return path
-    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)))
+    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)), trunk=trunk)
 
 
-def _direct_curve(start, target, kin, model, dt, count):
+def _direct_curve(start, target, kin, model, dt, count, trunk=False):
     """The direct path from ``start`` to ``target`` on ``count`` frames ``dt`` apart: a minimum-jerk curve whose leg
-    joints alone are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg
-    closure, not the planner's IK projection: the trunk and both hands stay on the curve. The steps keep the legs
-    inside ``kin``'s joint limits, so a leg joint on its limit at an endpoint stays on it rather than being pushed
-    past. ``kin`` is a kinematics that also gives Jacobians (``world.kinematics_jac``), with the planner's joint
-    limits."""
+    joints are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals. This is a leg
+    closure, not the planner's IK projection: both hands' joints stay on the curve, and so does the trunk unless
+    ``trunk``, which puts its six base joints in the correction beside the legs (the hands then move with it). The
+    steps keep the corrected joints inside ``kin``'s joint limits, so a leg joint on its limit at an endpoint stays on
+    it rather than being pushed past. ``kin`` is a kinematics that also gives Jacobians (``world.kinematics_jac``),
+    with the planner's joint limits."""
     from cutamp.optimization.ik.projection import _sole_residual_and_jacobian
 
     q0 = start.position.reshape(-1)
@@ -411,8 +423,9 @@ def _direct_curve(start, target, kin, model, dt, count):
     goals[..., :3, 3] = torch.lerp(first[..., :3, 3], last[..., :3, 3], s)
     turn = roma.rotmat_to_rotvec(first[..., :3, :3].mT @ last[..., :3, :3])
     goals[..., :3, :3] = first[..., :3, :3] @ roma.rotvec_to_rotmat(turn * s)
-    # Each six-joint leg can correct its sole without affecting the wrist or the other arm.
-    legs = list(range(len(model.joint_names))[model.legs])
+    # Each six-joint leg can correct its sole without affecting the wrist or the other arm; the trunk moves both.
+    joints = range(len(model.joint_names))
+    legs = list(joints[model.legs]) + (list(joints[model.base]) if trunk else [])
     cols = torch.tensor(legs, device=q.device)
     lower, upper = kin.get_joint_limits().position[:, cols].to(q)
     identity = torch.eye(len(legs), dtype=torch.float64, device=q.device)
@@ -802,19 +815,27 @@ def _check_velocity(world: TAMPWorld, js: JointState) -> None:
                           f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
 
 
+def _soles_on_stance(world, frames, stance) -> bool:
+    """Whether both soles are on ``stance`` (two sole poses x, y, yaw) at every frame of ``frames`` (the model's joint
+    order, :func:`_model_frames`), within the planted-soles tolerance (``balance.soles_planted``)."""
+    from cutamp.optimization.ik.projection import stance_sole_goals
+    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.utils.common import curobo_pose_error
+
+    soles = sole_matrices(_fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
+    goal = stance_sole_goals(stance.reshape(2, 3))
+    return bool(soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all())
+
+
 def _supported_segment_gate(world, plan, stance):
     """Check a segment at its own timing: both soles on the stance at every frame, every frame's mass centre and ZMP
     inside the functional stability region at its hip height (``balance.functional_margins``), every torque (with the
     floor's push) within its effort and every speed within its limit. Returns its least CoM and ZMP margins (m), else
     raises a ``_gate_error`` naming the check."""
-    from cutamp.optimization.ik.projection import stance_sole_goals
-    from cutamp.optimization.objective.balance import _fk_state, functional_margins
-    from cutamp.utils.common import curobo_pose_error
+    from cutamp.optimization.objective.balance import functional_margins
 
     frames = _model_frames(world, plan)
-    soles = sole_matrices(_fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
-    goal = stance_sole_goals(stance.reshape(2, 3))
-    if not soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all():
+    if not _soles_on_stance(world, frames, stance):
         raise _gate_error("soles", "Supported motion leaves the achieved stance")
     com, zmp = (float(m.min()) for m in functional_margins(world, frames, stance))
     if not com >= 0:
