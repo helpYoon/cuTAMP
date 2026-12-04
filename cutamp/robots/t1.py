@@ -110,6 +110,7 @@ HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
 T1_STEP = StepFacts(
     bundle=Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt",
     step_set=T1_29DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py
+    step_region=T1_29DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py
     reach_map=T1_29DOF_DIR / "t1-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build
     x_max=0.33,
     y_range=(0.14, 0.48),
