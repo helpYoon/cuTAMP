@@ -129,3 +129,43 @@ def test_what_the_rrt_draw_relies_on_is_pinned():
 
     rrt = "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner."
     assert {rrt + n for n in ("_generate_proposal_batch", "_run_growth_steps", "_sample_batched")} <= set(ci._PINNED_SOURCES)
+
+
+def test_skip_pathless_rrt_reuses_a_pathless_calls_seeds_until_the_next_planning_call():
+    """After an RRT call with no path on any lane, the same planning call gets that call's seeds again without a
+    search; calls that find a path are asked each time; a new planning call (a cleared record) asks again."""
+    from types import SimpleNamespace
+
+    from cutamp._curobo_internals import skip_pathless_rrt
+
+    planner, found, asked = SimpleNamespace(_last_graph_call_telemetry=[]), [True], []
+
+    def own(current_state, seed_config, goal_valid=None):
+        asked.append(found[0])
+        planner._last_graph_call_telemetry.append(SimpleNamespace(success=found[0]))
+        return seed_config + len(asked)
+
+    planner._get_graph_seed_trajectories = own
+    skip_pathless_rrt(planner)
+    goals = torch.ones(1, 2, 3)
+    ask = lambda: planner._get_graph_seed_trajectories(None, goals)
+    assert torch.equal(ask(), goals + 1) and torch.equal(ask(), goals + 2)
+    found[0] = False
+    pathless, again = ask(), ask()
+    assert asked == [True, True, False]
+    assert torch.equal(again, pathless) and again is not pathless
+    again += 1  # what the caller does to its seeds does not reach the held ones
+    assert torch.equal(ask(), pathless)
+    planner._last_graph_call_telemetry = []  # cuRobo's _reset_graph_telemetry, at the start of a planning call
+    ask()
+    assert asked == [True, True, False, False]
+
+
+def test_what_skipping_a_pathless_rrt_relies_on_is_pinned():
+    """skip_pathless_rrt relies on three cuRobo functions: the seed request it wraps, the planning call that asks it
+    once a try, and the reset that starts each planning call with a new list of RRT call records."""
+    import cutamp._curobo_internals as ci
+
+    planner = "curobo._src.motion.motion_planner:MotionPlanner."
+    assert {planner + n for n in ("_get_graph_seed_trajectories", "_reset_graph_telemetry", "plan_cspace")} <= set(
+        ci._PINNED_SOURCES)

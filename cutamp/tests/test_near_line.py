@@ -81,15 +81,22 @@ def test_shares_come_from_the_soles(robot):
     torch.testing.assert_close(shares[left], shares[right], atol=1e-3, rtol=0)
 
 
+@pytest.fixture(scope="module")
+def t2_planner():
+    """``(model, soles, planner)``: the T2's motion planner as the product builds it, without CUDA graphs."""
+    from cutamp.tests.test_zmp_cost import _planner
+
+    return _planner("t2", use_cuda_graph=False)
+
+
 @needs_cuda
-def test_planner_draws_near_the_line():
+def test_planner_draws_near_the_line(t2_planner):
     """The built planner's RRT draws by the rule: for a query that starts and ends at home, a first-step sample is
     no further from home than a twelfth of each joint's share of its range, and at the last nominal step an arm
     joint is spread over its limits as cuRobo draws it."""
     from cutamp.motion.near_line import sole_shares
-    from cutamp.tests.test_zmp_cost import _planner
 
-    model, _, planner = _planner("t2", use_cuda_graph=False)
+    model, _, planner = t2_planner
     rrt = planner.graph_planner
     lows, highs = rrt.resources.action_bound_lows, rrt.resources.action_bound_highs
     shares = sole_shares(rrt.resources.kinematics, model, lows, highs)
@@ -102,4 +109,38 @@ def test_planner_draws_near_the_line():
     arm = model.left_arm.start
     assert ((last - home).abs() <= reach + 1e-6).all()
     assert (last[..., arm] - home[..., arm]).abs().max() > 0.25 * (highs - lows)[arm]
+
+
+@needs_cuda
+def test_the_built_planner_reuses_a_pathless_rrt_calls_seeds(t2_planner):
+    """With an RRT made to report no path, the second seed request of a planning call searches nothing and returns
+    the first one's seeds, which are what cuRobo's own second pathless call fits."""
+    from curobo.types import JointState
+
+    model, _, planner = t2_planner
+    rrt, searches = planner.graph_planner, []
+    own_find = rrt.find_path
+
+    def no_path(*args, **kwargs):
+        result = own_find(*args, **kwargs)
+        result.success[:] = False
+        searches.append(1)
+        return result
+
+    names = list(planner.trajopt_solver.joint_names)
+    home = torch.tensor(model.home, device=rrt.resources.action_bound_lows.device)[None]
+    start = JointState.from_position(home.clone(), joint_names=names)
+    goals = home.repeat(planner.trajopt_solver.config.num_seeds, 1)[None]
+    goals[..., names.index(model.joint_names[model.left_arm.start])] += 0.5
+    rrt.find_path = no_path
+    try:
+        planner._reset_graph_telemetry()
+        first = planner._get_graph_seed_trajectories(start, goals).clone()
+        again = planner._get_graph_seed_trajectories(start, goals)
+        assert len(searches) == 1 and torch.equal(again, first)
+        fresh = type(planner)._get_graph_seed_trajectories(planner, start, goals)  # cuRobo's own, asked again
+        assert len(searches) == 2 and torch.equal(fresh, first)
+    finally:
+        rrt.find_path = own_find
+        planner._reset_graph_telemetry()
 

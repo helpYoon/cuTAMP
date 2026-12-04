@@ -434,7 +434,13 @@ def get_t1_motion_planner(
     })
     criteria[model.support.link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
-    from cutamp._curobo_internals import add_extra_cost, add_success_constraint, set_rrt_draw, time_moving_starts
+    from cutamp._curobo_internals import (
+        add_extra_cost,
+        add_success_constraint,
+        set_rrt_draw,
+        skip_pathless_rrt,
+        time_moving_starts,
+    )
     from cutamp.optimization.objective.balance import (
         ComOverAchievedStanceCost,
         ComOverStanceCostCfg,
@@ -467,6 +473,7 @@ def get_t1_motion_planner(
     shares = sole_shares(rrt.resources.kinematics, model, lows, highs)
     set_rrt_draw(planner, lambda samples, starts, goals, step: near_line_samples(
         samples, starts, goals, step, shares, lows, highs, rrt.config.max_iterations))
+    skip_pathless_rrt(planner)
     return planner
 
 
