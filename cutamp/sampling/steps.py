@@ -15,6 +15,7 @@ from torch import Tensor
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.stepping.stance import rel_pose
 from cutamp.stepping.step_bound import planner_step_bound, travel
+from cutamp.stepping.step_region import inside, load_step_region
 from cutamp.stepping.step_set import rho
 from cutamp.utils.common import action_4dof_to_mat4x4, check_deadline
 from cutamp.stepping.step_validation import obb_gap, object_box
@@ -107,18 +108,26 @@ def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
 _MIRROR = torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64)  # a left-swing command times this is the right swing
 
 
-def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
-    """``(legal [m], landed [m, 2, 3])`` for the left-swing commands ``c`` ``[m, 3]`` swinging sole ``side`` (0 left,
-    1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: a step is legal inside ``model``'s step bound on
-    its left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the trained box) and
-    with its travel inside ``model.step.travel``; ``landed`` is each pair with the swung sole where its command puts it.
-    The one test of a single step, for the sets (:func:`stepped`) and for each candidate's path
-    (:func:`draw_step_paths`)."""
+def _reachable_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
+    """``(reachable [m], landed [m, 2, 3])`` for the left-swing commands ``c`` ``[m, 3]`` swinging sole ``side`` (0
+    left, 1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: inside ``model``'s step bound on the
+    left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the trained box) and
+    with its travel inside ``model.step.travel``; ``landed`` is each pair with the swung sole where its command puts
+    it."""
     command = c * _MIRROR if side else c
     moved = travel(rel_pose(pair[:, 1 - side], pair[:, side]), command, rho(model))
     bound, (lo, hi) = planner_step_bound(model, torch.device("cpu"), torch.float64), model.step.travel
     ok = (bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= lo) & (moved <= hi)
     return ok, intended_pair(pair, side, command)
+
+
+def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
+    """``(legal [m], landed [m, 2, 3])``: a step is legal when it is reachable (:func:`_reachable_step`) and its
+    command lies inside ``model``'s step region, where the step model accepts a step of that foot from standing
+    (:mod:`cutamp.stepping.step_region`). The one test of a single step, for the sets (:func:`stepped`) and for each
+    candidate's path (:func:`draw_step_paths`)."""
+    ok, landed = _reachable_step(pair, side, c, model)
+    return ok & inside(load_step_region(model), side, c), landed
 
 
 def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_half: Tensor, model) -> StanceSet:

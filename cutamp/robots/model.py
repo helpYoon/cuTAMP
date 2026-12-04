@@ -36,6 +36,7 @@ class StepFacts:
     trained on. A command is the swung sole's pose (x, y, yaw) in the planted sole's frame."""
     bundle: Path                         # the frozen step controller and learned model
     step_set: Path                       # the kinematic step set (step_set.npz)
+    step_region: Path                    # where the step model accepts a step from standing (step_region.npz)
     reach_map: Path                      # the hand reach map
     x_max: float                         # m: |x| of the landed sole in the planted sole's frame
     y_range: Tuple[float, float]         # m, as a left swing
