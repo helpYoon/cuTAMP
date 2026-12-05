@@ -7,7 +7,7 @@ the loader keeps the T1's (`FORMAT_2`).
 
 | File | What it is |
 | --- | --- |
-| `landing-seed3.pt` | TorchScript archive: the frozen bfm_wm step policy and world model, sole forward kinematics and the deployed 50 Hz clock (10 history ticks). The planner runs it every `reik_interval` Adam steps on the particles' commands; its landings and their slope enter the costs, and nothing is run after the loop. It runs on logical CUDA device 0 and needs no bfm_wm import or simulator. |
+| `landing-seed3.pt` | TorchScript archive: the frozen bfm_wm step policy and world model, sole forward kinematics and the deployed 50 Hz clock (10 history ticks). The planner runs it every `refresh_interval` Adam steps on the particles' commands; its landings and their slope enter the costs, and nothing is run after the loop. It runs on logical CUDA device 0 and needs no bfm_wm import or simulator. |
 | `bfm-wm-notices.md` | bfm_wm's third-party notices: the MIT licenses of the BlinkMimic 2-derived code (bfm_wm's `src/`) compiled into the archive, and the terms of the motion data the controller was trained on. |
 
 ## Provenance

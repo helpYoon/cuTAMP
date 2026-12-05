@@ -106,7 +106,7 @@ def test_a_pick_whose_grasps_all_fail_the_gate_names_it(monkeypatch):
 
 # ---- The grasp choice: a standing pick's grasps dealt by human posture cost under the robot's cut ------------------
 
-#: The deal tests' cut, a test setting: the T2's own (``RobotModel.posture_cut``) when the design was written.
+#: The deal tests' cut, a test setting (the T2's own is ``RobotModel.posture_cut``).
 T2_CUT = 28.39
 
 
@@ -158,7 +158,7 @@ def test_deal_with_none_under_the_cut_takes_every_reached_grasp():
 
 def test_deal_with_none_reached_keeps_score_order():
     # No grasp reached: there is no posture to cost, so the costs (here in the other order) are not read and the
-    # candidates take today's score order.
+    # candidates take the score order.
     from cutamp.sampling.grasp_choice import deal
 
     for lifted in (False, True):
@@ -168,7 +168,7 @@ def test_deal_with_none_reached_keeps_score_order():
         assert record == {"reached": 0, "under_cut": 0, "cut_exceeded": False, "dealt": 3, "cut_lifted": False}
 
 
-# ---- The cut lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp ---------------
+# ---- The cut lifted last: natural grasp, then step, then awkward grasp -----------------------------------------------
 
 def test_deal_lifted_takes_the_grasps_the_cut_left_out():
     # Lifted, a pick deals exactly the reached grasps the cut left out, cheapest first; the first pass is unchanged.
@@ -292,10 +292,10 @@ def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness,
 @needs_cuda
 @needs_graspgenx
 def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, monkeypatch):
-    # The T2's left-hand pick of block3 (test_t2_planning's pick-only run, its settings), on a model whose
-    # cut is 0 (replaced as test_t2_balance's test_a_replaced_models_weights_are_used replaces the weights): no grasp
-    # is under it, so the candidates take the reached grasps in turn, cheapest first, and the plan's metrics say the
-    # cut was exceeded. The grasps are made at 128, as t2_scene makes them.
+    # The T2's left-hand pick of block3 on the 0.75 m table (test_t2_planning's _left_pick), on a model whose cut is
+    # 0 (alg.load_model patched to replace it): no grasp is under it, so the candidates take the reached grasps in
+    # turn, cheapest first, and the plan's metrics say the cut was exceeded. The grasps are made at 128, as t2_scene
+    # makes them.
     import dataclasses
 
     import cutamp.algorithm as alg
@@ -425,7 +425,7 @@ def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
 @needs_graspgenx
 def test_picks_costed_together_cost_what_each_costs_alone(t2_world):
     # Both picks in one solve, the second with fewer grasps (its block is filled with copies, which are dropped): each
-    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured 2026-12-01: the
+    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured: the
     # left pick's 16 costs equal bit for bit, one of the right's 16 differs by 9.6e-6 of its value. The bound of 1e-4
     # is a choice, ten times that.
     from cutamp.sampling.grasp_choice import cost_grasps

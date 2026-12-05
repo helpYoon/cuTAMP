@@ -42,18 +42,18 @@ _OBSTACLE_KINDS = ("cuboid", "capsule", "cylinder", "mesh", "voxel")
 def run_planners() -> dict:
     """The fallback cache a plan's tries share (``PredictedSteppedMotion.fallback_planner``), which this worker thread
     keeps between plans (a captured graph's replay buffers belong to its worker): the next plan resets the planner
-    the last one built and loads its own scene into it. Building one for every plan cost about 3.7 s a plan on the T2
-    (1.3 s to build it, 2.4 s to capture its graphs again; blocks at 0.75 m, 2026-12-01).
+    the last one built and loads its own scene into it. Building one for every plan costs about 3.7 s a plan on the T2
+    (1.3 s to build it, 2.4 s to capture its graphs again; blocks at 0.75 m).
 
     Each call marks the scene as not loaded, so the plan's first try loads it: the scene object may be the last
     plan's, changed since.
 
-    GPU memory: while a planner is kept its captured graphs are alive, so a run's end no longer frees torch's cuBLAS
+    GPU memory: while a planner is kept its captured graphs are alive, so a run's end does not free torch's cuBLAS
     workspaces (``cutamp.algorithm.free_cublas_workspaces``). They stop growing on their own: each graph capture
     takes a stream from torch's pool of 32, and a thread that multiplies matrices on a stream gets one 8.125 MiB
     workspace for it. Two threads do, the caller's and autograd's (the backward), so at most 2 x 32 x 8.125 = 520 MiB
-    in a process. Measured 2026-12-01: 520.00 MiB with every pair made, after which each T2 plan of blocks at 0.75 m
-    kept 0.25 MiB, as each did before a planner was kept."""
+    in a process. Measured: 520.00 MiB with every pair made, after which each T2 plan of blocks at 0.75 m kept
+    0.25 MiB."""
     if not hasattr(_PLANNERS, "cache"):
         _PLANNERS.cache = {}
     _PLANNERS.cache.pop("env", None)
@@ -125,11 +125,10 @@ APPROACH_ITERS = 10
 def sole_tracking_scale(held) -> float:
     """The motion stage's cuRobo fallback holds both soles on the stance by a pose cost at every waypoint; this is that
     cost's non-terminal scale (``ToolPoseCriteria.track_position_and_orientation``) on a stance the robot enters
-    holding ``held`` (``{arm: (object, grasp)}``): 24 with an object held, else 8. Both values came with the stepped
-    planner (412d577, 2026-11-19) with no recorded derivation; the planner factory's own 1.0
-    (``get_motion_planner``, stage 2's least passing weight on ten T1 table reaches, 2026-11-03) let the T2's soles
-    drift 2-14 mm past the gate's 5 mm on its floor motions, where 8 held 30 replayed segments within 1.06 mm (the
-    2026-11-30 diagnosis)."""
+    holding ``held`` (``{arm: (object, grasp)}``): 24 with an object held, else 8. Neither value has a recorded
+    derivation; the planner factory's own 1.0 (``get_motion_planner``, the least weight that passed on ten T1 table
+    reaches) let the T2's soles drift 2-14 mm past the gate's 5 mm on its floor motions, where 8 held 30 replayed
+    segments within 1.06 mm."""
     return 24.0 if held else 8.0
 
 
@@ -552,8 +551,8 @@ def _validate_motion_rows(rows, config, attempt, *, deadline):
     passes or the deadline; one retry budget for the plan. A row is built into its motion from its posture values
     (``row.particle``) and its ``row.motion_inputs`` (the adapter and its saved refresh) alone; a row whose values
     there are all exactly equal (:func:`_same`) to those of a row whose motion failed in this call is skipped: not
-    tried and not counted against the limit, so the tries go to distinct candidates (the user's ruling, 2026-11-30;
-    cuRobo's motion planning is not always repeatable, so a repeat try could occasionally have planned).
+    tried and not counted against the limit, so the tries go to distinct candidates, though cuRobo's motion planning
+    is not always repeatable and a repeat try could occasionally plan.
     ``motion_plan_skipped_identical`` counts the rows skipped; ``motion_plan_rank`` is the winner's place in the
     order, the skipped rows counted."""
     diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": [], "motion_plan_skipped_identical": 0}
@@ -595,5 +594,5 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
         return plan_predicted_step_motion(skeleton, row, traces, adapter, world, timer=timer, ik_tol=ik_tol,
                                           deadline=deadline, planners=planners)
 
-    with prediction_precision():  # the precision the motion stage ran at before the loop took stepped plans
+    with prediction_precision():  # the step model's FP32 matmuls, as in the loop's refreshes
         return _validate_motion_rows(rows, config, attempt, deadline=deadline)

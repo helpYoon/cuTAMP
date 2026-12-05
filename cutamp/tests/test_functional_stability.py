@@ -80,7 +80,7 @@ def test_the_limits_are_the_papers_figure_interpolated_and_clamped():
 
 
 def test_a_non_finite_hip_height_reads_as_upright():
-    """A non-finite posture's NaN hip height indexed the table (a device-side assert on the GPU, which kills the
+    """A non-finite posture's NaN hip height would index the table (a device-side assert on the GPU, which kills the
     process); it reads as upright, and such a row still fails the hand and sole checks."""
     from cutamp.optimization.objective.balance import functional_limits
 
@@ -110,8 +110,8 @@ def test_the_region_shrinks_toward_the_toes_as_the_hips_drop():
 def test_the_region_is_not_empty_on_stepped_stances():
     """Staggered, toed-out stances at random hip heights (the right foot up to 0.3 m ahead or behind, up to 0.25 m
     further out, its toes out up to 0.6 rad): each stance's region holds some of 300 random points within 0.35 m of
-    the soles' centre, and over 5000 of the 120000 lie inside in all, the bounds of the stepped-stance test Task 4
-    removed with the old region. An empty region would make every stepped stance infeasible."""
+    the soles' centre, and over 5000 of the 120000 lie inside in all. An empty region would make every stepped stance
+    infeasible."""
     from cutamp.optimization.objective.balance import (
         functional_region_planes,
         margin_from_support_planes,

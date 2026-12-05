@@ -1,4 +1,4 @@
-# T1 dual-arm robot blocks environment
+# Blocks environment for a two-armed robot (the T1 and the T2 both run it)
 # Uses LeftHandEmpty and RightHandEmpty fluents for goal state
 # Ground variant: blocks and goal pad sit on the floor (top at z = 0).
 
@@ -6,7 +6,7 @@ name: blocks
 geometries:
   cuboid:
     # Movables on the ground. Block dim = 0.05 → center at z = 0.025; lifted 6 mm so the lowest of each block's
-    # 5 mm surface spheres sits 1 mm above its support, inside the place sampler's 1-10 mm band.
+    # 5 mm surface spheres sits 1 mm above its support.
     block2:
       color: [251, 140, 0]
       dims: [0.05, 0.05, 0.05]
@@ -37,7 +37,7 @@ goal:
   # "On" needs to be in quotes because it's a YAML keyword
   - "On": [block2, goal]
   - "On": [block3, goal]
-  # T1 dual-arm robot uses arm-specific hand empty fluents
+  # Each arm has its own hand-empty fluent
   - LeftHandEmpty: []
   - RightHandEmpty: []
   - LeftCanMove: []

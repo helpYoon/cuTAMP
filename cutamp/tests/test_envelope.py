@@ -37,15 +37,15 @@ def test_route_a_start_values():
         joint_ranges={"Waist": (-0.911, 0.911), "Left_Ankle_Pitch": (-0.809, -0.2), "Right_Ankle_Pitch": (-0.809, -0.2)},
     )
     assert T1.envelope == envelope and T1.envelope.name == "route_a_start"
-    # The ankle pitches' upper end is home (the user, 2026-11-05: no shin pitches back past the home stance).
+    # The ankle pitches' upper end is home: no shin pitches back past the home stance.
     for ankle in ("Left_Ankle_Pitch", "Right_Ankle_Pitch"):
         assert envelope.joint_ranges[ankle][1] == pytest.approx(T1.home[T1.joint_names.index(ankle)],
                                                                 abs=1e-7)
 
 
 def test_load_envelope_refuses_a_misnamed_file_or_another_field(tmp_path, monkeypatch):
-    # The file's name is the one the planner asks for, and its fields are the Envelope's: a step-ranges field, deferred
-    # with the step case, is refused.
+    # The file's name is the one the planner asks for, and its fields are the Envelope's: a step-ranges field is
+    # refused.
     from cutamp.robots import envelope as envelope_module
     text = (ENVELOPES / "route_a_start.yml").read_text()
     monkeypatch.setattr(envelope_module, "ENVELOPES_DIR", tmp_path)

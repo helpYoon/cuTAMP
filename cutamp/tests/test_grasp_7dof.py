@@ -44,8 +44,8 @@ def test_frame_pins_the_top_down_grasp():  # the frame test, 5 cm block
     obj_from_G[:3, :3] = R
     obj_from_G[:3, 3] = torch.tensor([0, 0, 0.005]) - R @ torch.tensor(sv["offset_open"])  # open box centre 2 cm below the top
     obj_from_ee = obj_from_G @ T
-    # Ry(+90 deg), today's yaw-0 hand rotation. Its column 1, the closing axis, is +y_obj: the check a visual
+    # Ry(+90 deg), the yaw-0 hand rotation. Its column 1, the closing axis, is +y_obj: the check a visual
     # inspection misses, since upstream's Franka frame needs a 90 deg turn about Z.
     assert torch.allclose(obj_from_ee[:3, :3], torch.tensor([[0.0, 0, 1], [0, 1, 0], [-1, 0, 0]]), atol=1e-6)
-    old_point = obj_from_ee @ torch.tensor([0.090, 0, -0.010, 1])  # today's grasp point, in the hand frame
+    old_point = obj_from_ee @ torch.tensor([0.090, 0, -0.010, 1])  # the grasp point, in the hand frame
     assert (old_point[:3] - torch.tensor([0, 0, 0.005])).norm() < 3e-3  # the probes put it 2.2 mm from the TCP

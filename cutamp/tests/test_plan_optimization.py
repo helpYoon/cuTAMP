@@ -266,7 +266,7 @@ def _tried_in_order(metrics):
 
 def test_valid_rows_go_to_arm_motion_by_score_then_human_cost_then_rank_then_effort():
     # Rows (human_cost, score, rank, effort): A (5.0, 0.1, 0, 1.0), B (2.0, 0.9, 1, 1.0), C (2.0, 0.9, 0, 3.0),
-    # D (1.0, 0.9, 5, 1.0). By score, then human cost, then rank (the user's ruling, 2026-11-30): A, D, C, B.
+    # D (1.0, 0.9, 5, 1.0). By score, then human cost, then rank: A, D, C, B.
     # Score, rank, effort gives A, C, B, D; rank, human cost, effort gives C, A, B, D; human cost, rank, effort gives
     # D, C, B, A.
     rows = [(5.0, 0.1, 0.0, 1.0), (2.0, 0.9, 1.0, 1.0), (2.0, 0.9, 0.0, 3.0), (1.0, 0.9, 5.0, 1.0)]
@@ -280,7 +280,7 @@ def test_a_deep_fold_does_not_go_first_on_better_centring():
     # Two valid rows whose score and rank are the planner's own (plan_score, plan_rank): one upright and 12 mm off
     # centre, one folded 117 degrees forward and centred to 1 mm; neither leans to the side, and their human cost and
     # effort are equal. A strict order on balance puts the fold first (rank 0 against 2); the summed score keeps it
-    # last (40 against 2), the case plan_score's docstring records (blocks, 2026-11-25).
+    # last (40 against 2), the case plan_score's docstring records (blocks).
     import math
 
     from cutamp.optimization.objective.plan_costs import plan_rank, plan_score
@@ -992,7 +992,7 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
 @needs_cuda
 def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
     # Each pick and place posture starts as the posture the robot stands in; the starting projection takes its hand
-    # to the target with the feet on the stance (2026-11-28: the separate starting solve is gone).
+    # to the target with the feet on the stance.
     plan = make_plan(stepped_call)
     p, table, targets = plan.particles, plan.stance_table(plan.particles), plan.hand_targets(plan.particles)
     for j, (_, op) in enumerate(plan.groups):

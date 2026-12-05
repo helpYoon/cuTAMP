@@ -1,6 +1,6 @@
 """The T2 end to end: the viewer shows the run's robot, the saved plan carries its hand's shapes, and through
-``run_cutamp`` the T2 picks a block from the floor, without its stepping facts has no plan for a target out of
-standing reach, and plans the blocks scene's own two-block, two-hand task from the command line.
+``run_cutamp`` the T2 picks a block from the floor and plans the blocks scene's own two-block, two-hand task from
+the command line.
 Each ``run_cutamp`` call builds its own planning world, so no test here holds a module-scoped world: two at once run a
 24 GiB card out of memory."""
 
@@ -27,7 +27,7 @@ from cutamp.tests.test_t1_motion import _actuated
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
 #: The Revo2 hand's two shapes, each hand's six driven joints (thumb turn, thumb curl, the four fingers' curl): the
-#: open clamp it plans with and the closed one it grasps with (the design's "The hand").
+#: open clamp it plans with and the closed one it grasps with.
 OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
 CLOSED_CLAMP = (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
 
@@ -165,13 +165,11 @@ def _arm_segments(world, plan):
 @needs_graspgenx
 def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     # The left-hand pick of block3 above, in blocks as the scene ships it (`--env blocks`): the block on the
-    # floor, no table. The T2 plans it, with the motion check, within the 120 s the scene runs allow; since the T2
-    # steps, the search's first plan steps once before the pick (2026-12-02). Standing, two motion defects made this
-    # fail: the direct path's leg closure pushed a leg joint on its limit past it, so the limit check rejected the
-    # floor insert, and cuRobo's fallback held the soles too softly on a plan without steps, so they drifted past the
-    # balance gate's tolerance on the long motions to the floor (test_robot_model tests both fixes on the T2). 64
-    # particles at seed 0 (the optimizer's own step count) is the smallest of the settings tried on which the code
-    # before the two fixes found no plan (2026-12-01: all four candidates left the stance). Then
+    # floor, no table. The T2 plans it, with the motion check, within the 120 s the scene runs allow; the search's
+    # first plan steps once before the pick. 64 particles at seed 0 (the optimizer's own step count) is the smallest
+    # setting tried on which a standing plan failed without two motion fixes (all four candidates left the stance):
+    # the direct path's leg closure keeping a leg joint on its limit inside it, and cuRobo's fallback holding the
+    # soles firmly on a plan without steps (test_robot_model tests both on the T2). Then
     # test_t2_plans_the_blocks_scene_from_the_command_line's checks of every arm segment, each on the stance it stands
     # on (_arm_segments), and every frame inside the motion stage's joint limits at its tolerance.
     from cutamp.problem.utils import get_env_dir, load_env
@@ -195,9 +193,8 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     print(f"T2 floor pick: {metrics['total_steps']} step(s), skeleton {metrics['final_plan_skeleton']}")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
     # No posture of the plan leans back past the limit the IK projection holds and the checker reads
-    # (projection.GN_LEAN_BACK, 10 degrees; plan_costs.forward_lean, positive is a bow). With the weights before the
-    # 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it bows forward 103
-    # to 109, and since 2026-12-04 the limit bans the fold.
+    # (projection.GN_LEAN_BACK, 10 degrees; plan_costs.forward_lean, positive is a bow). On other posture weights the
+    # T2 folded back about 130 degrees to reach the floor; on the joint-data fit it bows forward 103 to 109.
     from cutamp.optimization.ik.projection import GN_LEAN_BACK
 
     lean = metrics["forward_lean_rad"]
@@ -221,7 +218,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 @needs_graspgenx
 @pytest.mark.slow
 def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
-    # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks
+    # Both blocks with both hands: `run_cutamp --robot t2 --env blocks
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
     # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
     # planner. Then the plan's audit on the world solve_curobo saw (soles planted, torques and speeds within

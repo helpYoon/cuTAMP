@@ -1,6 +1,6 @@
-"""Capture and replay of the Adam loop's CUDA graphs (on by default; ``--no_cuda_graphs`` turns them off), after cuRobo's ``GraphExecutor``
-(``curobo/_src/util/cuda_graph_util.py``). A graph bakes in every device address it touches, so
-:class:`CapturedGraph` checks before each replay that none has moved."""
+"""Capture and replay of the Adam loop's CUDA graphs (on by default; ``--no_cuda_graphs`` turns them off), after
+cuRobo's ``GraphExecutor`` (``curobo/_src/util/cuda_graph_util.py``). A graph bakes in every device address it
+touches, so :class:`CapturedGraph` checks before each replay that none has moved."""
 
 import weakref
 from functools import lru_cache

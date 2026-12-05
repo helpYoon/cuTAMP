@@ -147,9 +147,9 @@ def raise_surface_height(env: TAMPEnvironment, height: float) -> TAMPEnvironment
     """Elevate the manipulation surface by ``height`` metres (mutates in place).
 
     Shifts the z of every Movable and every Surface object up by ``height`` and adds a static ``table`` top,
-    ``TABLE_THICKNESS`` thick with its top at ``height``, flush with their xy box (a 5 cm overhang left blocks s0/s2
-    at h 0.5 no plannable candidate); the floor stays put. ``height == 0`` leaves the env unchanged (the ground
-    variant). Used by run_cutamp's ``--surface_height``.
+    ``TABLE_THICKNESS`` thick with its top at ``height``, flush with their xy box (with a 5 cm overhang, blocks at
+    height 0.5 had no plannable candidate on seeds 0 and 2); the floor stays put. ``height == 0`` leaves the env
+    unchanged (the ground variant). Used by run_cutamp's ``--surface_height``.
 
     A nonzero ``height`` raises ``ValueError``, before anything moves, where the env has any other static, which
     would stay behind (shelf's boards), or already has an object named ``table``.

@@ -1,7 +1,7 @@
 """Tests for the T1 robot module under cuRobo's single MotionPlanner.
 
 This file checks the robot container's two tool frames and their gripper
-spheres. It also covers the outputs of T1 runs (decision 9): the raw
+spheres. It also covers the outputs of T1 runs: the raw
 plan and the Rerun viewer.
 """
 
@@ -92,7 +92,7 @@ def _raw_plan_input():
 
 
 def test_raw_motion_plan_in_model_order():
-    # A T1 plan is saved raw (decision 9): float32 [T, 33] in the model's joint order, whatever order cuRobo's
+    # A T1 plan is saved raw: float32 [T, 33] in the model's joint order, whatever order cuRobo's
     # JointStates carry, each segment with its op, phase and gripper event.
     from cutamp.robots.t1 import T1
     from cutamp.utils.plan_processor import raw_motion_plan
@@ -157,7 +157,7 @@ yourdfpy_float = pytest.mark.filterwarnings("ignore:Conversion of an array with 
 @needs_cuda
 @yourdfpy_float
 def test_rerun_robot_t1(tmp_path):
-    # The T1 viewer (decision 9). The root's Transform3D is the base pose, the Trunk's world pose: at a tilt
+    # The T1 viewer. The root's Transform3D is the base pose, the Trunk's world pose: at a tilt
     # with pitch, roll and yaw all non-zero, cuRobo's FK of the Trunk, so a wrong order of the base's YXZ angles
     # fails (each other order is checked to differ). Every actuated URDF joint gets a value by name: the model's
     # from q, the fingers from the gripper state, the head 0; both hands then land where cuRobo puts them. A conf

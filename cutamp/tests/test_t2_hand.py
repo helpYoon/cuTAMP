@@ -113,7 +113,7 @@ def test_mid_box_is_half_the_gap(side):
 
 @needs_meshes
 @pytest.mark.parametrize("side", SIDES)
-def test_each_hands_pads_fill_its_own_boxes(side):     # Review Focus 4
+def test_each_hands_pads_fill_its_own_boxes(side):
     """Each hand is described by its own pads in its own G: its open box at the open clamp and its half-open box at
     its own half shape."""
     box, sv = _module("write_sweep_volume").box, _sweep(side)
@@ -176,7 +176,7 @@ def test_a_clamp_around_the_block_is_kept():
     assert _touch("left", *_grasp_with_block_at(gap_middle, 0.05)) == [True]
 
 
-def test_ring_and_little_fingers_alone_do_not_hold():              # Review Focus 3
+def test_ring_and_little_fingers_alone_do_not_hold():
     sweeps = _pad_sweeps("left")
     # between the ring and little pads where their sweeps start, at the open clamp: those two pads start inside the
     # cube and close out through its face; the thumb's sweep keeps 17 mm from it and the middle's 8.8 mm, more than
@@ -228,7 +228,7 @@ def test_graspgenx_gives_t2_grasps_for_a_50mm_block():
 
 @needs_cuda
 @needs_graspgenx
-def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):          # Review Focus 5
+def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):
     monkeypatch.setattr(g, "_SETS", {})  # every set below is made in this test, whatever ran before
     t1_sweep = load_sweep_volume(T1.sweep_volume["left"])
     t1 = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=t1_sweep)["block"]

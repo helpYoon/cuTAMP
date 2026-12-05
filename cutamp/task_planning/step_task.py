@@ -131,7 +131,7 @@ class SearchNode(_Node):
 
 
 def _search_key(state):
-    """Ignore facts which only record a unique binding (for example the latest T1 rest posture)."""
+    """Ignore facts which only record a unique binding (for example the latest standing posture, ``StandingAt``)."""
     return frozenset(atom for atom in state if atom.fluent.tells_states_apart)
 
 

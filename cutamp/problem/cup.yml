@@ -1,4 +1,4 @@
-# T1 cup environment (design 7.7): the procedural cup (meshes/cup.obj, revolved and watertight: 5 cm across, 10 cm tall,
+# Cup environment: the procedural cup (meshes/cup.obj, revolved and watertight: 5 cm across, 10 cm tall,
 # 4 mm wall, 5 mm base) and the goal pad, laid out like cylinder. Run at --surface_height 0.5: the cup and the pad
 # go up onto a table top (raise_surface_height).
 

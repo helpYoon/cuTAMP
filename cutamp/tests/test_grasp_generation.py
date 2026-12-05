@@ -1,5 +1,5 @@
-"""GraspGenX's grasps, made in-process for the objects a skeleton picks (``cutamp.sampling.grasps.grasp_sets``): one set per
-object shape, bit-identical in every process, and outside the run's random state and numeric settings."""
+"""GraspGenX's grasps, made in-process for the objects a skeleton picks (``cutamp.sampling.grasps.grasp_sets``): one
+set per object shape, the raw generation budget, and the setup checks that name what is missing."""
 
 import importlib.util
 import os

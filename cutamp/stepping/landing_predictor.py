@@ -90,7 +90,7 @@ def prediction_precision():
         # and silently drop its input tangents on a subsequent batch shape, so a
         # call that can differentiate runs the plain ATen path. A call entered
         # with gradients off reads values only and keeps TorchScript's fuser:
-        # a tick is 170 GPU kernels instead of 450, equal to rounding (2026-11-24).
+        # a tick is 170 GPU kernels instead of 450, equal to rounding.
         # A model's first calls run before its fused programs exist and round
         # differently (1e-7), so a process's first plan can differ from its later
         # ones. Observed: once fused, a model also runs fused when called with

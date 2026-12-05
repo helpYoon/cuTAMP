@@ -1,4 +1,4 @@
-"""The T2's first scene and its planning world, for the tests: T1's blocks scene on a 0.75 m table (``--env blocks
+"""The T2's test scene and its planning world: the blocks scene on a 0.75 m table (``--env blocks
 --surface_height 0.75``), the robot at its home, each hand with its own GraspGenX grasps.
 
 A test module takes the world by assigning the fixtures to the same names in its own namespace (pytest finds a fixture

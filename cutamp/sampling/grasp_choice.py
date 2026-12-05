@@ -8,27 +8,26 @@ within the planner's tolerances, and whose cost is at most the robot's cut (``Ro
 farthest natural human reach), are dealt to the candidates in the order of their cost; where none is under the cut, as
 in the T2's floor picks, all the reached ones are (:func:`deal`). Some grasps point
 the hand where the arm cannot reach facing forward: the T2 picked a block in front of it with its trunk turned 84
-degrees, and choosing grasps this way kept every posture's trunk turn under 15 degrees on three seeds (the what-if,
-docs/superpowers/specs/assets/2026-11-29-t2-planner-wiring/tune/weighted_ik_whatif.py, ``GRASPS=human``). The built
-planner, one run per seed (2026-11-30), keeps the T2's picks within 1.1 degrees, but its places turn up to 23.2 degrees
-(seed 0's right-hand place, as at 61bf3d5; seeds 1 and 2 at most 7.8 and 12.0).
+degrees, and choosing grasps this way kept every posture's trunk turn under 15 degrees on three seeds (a what-if). In
+the planner, one run per seed kept the T2's picks within 1.1 degrees, but its places turned up to 23.2 degrees
+(seed 0's right-hand place; seeds 1 and 2 at most 7.8 and 12.0).
 
 Only a pick made from the standing stance is costed, once per world (:func:`choose_grasps`); every other pick keeps
 the score order. :func:`standing_picks` says which picks are costed and why the others are not.
 
-The cut is lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp. Only when the
+The cut is lifted last: natural grasp, then step, then awkward grasp. Only when the
 plan search has run out of plans and none gave a motion does the planner try its plans once more with ``lift_cut``
 (``cutamp.algorithm``), and a pick then deals the reached grasps the cut left out (:func:`deal`, ``lifted``).
 
-Research it rests on (the design, docs/superpowers/specs/2026-11-30-human-posture-cost-design.md): Zhang, Kuo and
+Research it rests on: Zhang, Kuo and
 Chaffin 1998 (J Biomech 31:1035) and Zhang and Chaffin 2000 (Ergonomics 43:1314), weighted least squares reproducing
 seated reaches with one weight per body segment; Zou et al. 2011 (Digital Human Modeling symposium), a weighted joint
 displacement from a neutral posture, weights from human standing reaches; Kaminski, Bock and Gentile 1995 (Exp Brain
 Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the arm first and lean before the arm's limit;
 Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people reach. Only Sha and Thomas was read in full;
-the other five were read as abstracts only. The human data is this project's own measurement on BONES-SEED
-(docs/research_notes/human-reach-bones-seed/report.md). No published weights for arm against trunk were found: the
-weights are this project's own fit (cutamp/scripts/fit_posture_weights.py).
+the other five were read as abstracts only. The human data is this project's own measurement on BONES-SEED. No
+published weights for arm against trunk were found: the weights are this project's own fit
+(cutamp/scripts/fit_posture_weights.py).
 """
 
 from time import monotonic
@@ -56,7 +55,7 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     """The :class:`GraspCosts` of each of ``picks``, ``(obj_pose [4, 4], arm, grasps [K, 7])``: an object's pose, the
     arm picking it and that arm's grasps of it (G in the object frame), from the posture ``q0`` ``[dof]`` on ``stance``
     ``[2, 3]`` (the soles' x, y, yaw). All picks are solved in one call, because the IK takes the same time for any
-    number of rows (two calls, one per hand, cost about 1.4 s each on 2026-12-01). The IK takes equal blocks of rows,
+    number of rows (two calls, one per hand, cost about 1.4 s each). The IK takes equal blocks of rows,
     one per arm, so a pick with fewer grasps has its block filled with copies of its last grasp, which are dropped.
 
     Each grasp's hand target is the object's pose times the grasp and the hand's tool frame in G, as
@@ -82,10 +81,9 @@ def deal(costs: GraspCosts, scores: torch.Tensor, cut: float, lifted: bool = Fal
     """``(order, record)``: the pool indices the candidates take in turn, and what the choice found.
 
     The grasps reached and costing at most ``cut``, by cost (ties in pool order). Where none is under the cut but some
-    is reached, every reached grasp, by cost, and the record says ``cut_exceeded``: the cheapest alone (until
-    2026-12-02) gave every candidate one grasp, and where its approach has no motion the plan had none. Where none is
-    reached there is no posture to cost: every grasp, by its GraspGenX score ``scores`` ``[K]``, highest first, as
-    before the choice.
+    is reached, every reached grasp, by cost, and the record says ``cut_exceeded``: the cheapest alone would give
+    every candidate one grasp, and where its approach has no motion the plan would have none. Where none is reached
+    there is no posture to cost: every grasp, by its GraspGenX score ``scores`` ``[K]``, highest first.
 
     ``lifted`` (the planner's try with the cut lifted): the reached grasps the order above leaves out, by cost (ties in
     pool order), and the record says ``cut_lifted``; where it leaves none out, the order above. The grasps a try with
@@ -117,15 +115,14 @@ def standing_picks(groups) -> list[int]:
     standing stance with the object where the world puts it (no step precedes them, and no place before them has moved
     their object). Every other pick keeps the GraspGenX score order:
 
-    - A pick after steps: held by the user's ruling of 2026-11-30 ("Hold it"). Its costing was built once (add1f56:
-      each candidate's pick costed on the stance its turn path ends on); on the T1 under its current fit it showed no
-      posture benefit, added about 2 s per stepped pick, and left the floor transfer's motion a ZMP margin of 0.4 mm
-      (49 mm before this branch). It comes back when the T1 has a usable fit or the T2 can step.
-      Tried on the stepping T2 (2026-12-02, seed 0, each candidate the cheapest grasp reached on its own stance): the
-      costing took 3.8 and 4.9 s and the plans 12.3 and 10.1 s (left, right), 7.8 and 7.1 s without it.
+    - A pick after steps: held. Costing it (each candidate's pick costed on the stance its step path ends on) was
+      tried: on the T1 under its current fit it showed no posture benefit, added about 2 s per stepped pick, and left
+      the floor transfer's motion a ZMP margin of 0.4 mm. It may come back when the T1 has a usable fit.
+      On the T2 (seed 0, each candidate the cheapest grasp reached on its own stance), the costing took 3.8 and 4.9 s
+      and the plans 12.3 and 10.1 s (left, right), 7.8 and 7.1 s without it.
     - A re-pick (a pick of an object a place before it moved): no plan makes one. The planner's one domain, for both
-      robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (``cutamp/domain/domain.py``,
-      ``_arm_operators``' pick, lines 147 and 149)."""
+      robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (the pick of
+      ``cutamp.domain.domain._arm_operators``: its preconditions and ``del_effects``)."""
     picks, placed = [], set()
     for j, (steps, op) in enumerate(groups):
         if steps:  # from here on the robot stands where the candidate's steps take it

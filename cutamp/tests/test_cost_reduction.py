@@ -49,8 +49,7 @@ def test_exact_name_multiplier_takes_precedence_over_default():
 def test_no_multiplier_when_neither_exact_nor_default_exists():
     """When neither (cost_type, name) nor (cost_type, 'default') is in
     the config, values pass through unmultiplied (multiplier == None
-    path). This is the pre-existing behavior for constraints with no
-    explicit mult (e.g. Collision)."""
+    path), as for constraints with no explicit mult (e.g. Collision)."""
     cost_config = {"OtherCostType": {"default": 99.0}}  # different type
     reducer = CostReducer(cost_config)
     cost_dict = {

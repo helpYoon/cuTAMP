@@ -147,8 +147,8 @@ def test_home_soles_flat_on_the_floor(real_world):
     assert p[:, 2].abs().max() <= 1e-6 and tilt.max() <= 1e-6, (p, tilt)
     assert abs(p[0, 1] - 0.10625) <= 1e-4 and abs(p[1, 1] + 0.10625) <= 1e-4 and abs(p[0, 0] - p[1, 0]) <= 1e-6, p
     ankles = _matrices(_fk(link_kinematics(real_world), home), ["Ankle_Cross_Left", "Ankle_Cross_Right"])
-    assert ankles[:, :2, 3].double().mean(0).abs().max() <= 1e-6, ankles[:, :3, 3]  # decision 3: today's footprint
-    assert abs(m.home[m.joint_names.index("base_j_z")] - 0.6791) <= 1e-4  # call 11: Trunk 0.6791 m above the soles
+    assert ankles[:, :2, 3].double().mean(0).abs().max() <= 1e-6, ankles[:, :3, 3]  # the ankles about the origin
+    assert abs(m.home[m.joint_names.index("base_j_z")] - 0.6791) <= 1e-4  # Trunk 0.6791 m above the soles
     fixture_names = [str(j) for j in np.load(T1_29DOF / "mujoco_fixture.npz")["joint_names"]]
     default_q = np.load(T1_29DOF / "t1_actuators.npz")["default_q"]
     body = [(name, value) for name, value in zip(m.joint_names, m.home) if not name.startswith("base_j_")]

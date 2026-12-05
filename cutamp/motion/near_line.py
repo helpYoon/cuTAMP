@@ -2,8 +2,8 @@
 first.
 
 cuRobo's RRT draws each sample uniformly over every joint's limits, the trunk and legs included, and joins the two
-postures through one such sample, so its path swings the whole body (soles a median 0.5 to 0.7 m off the stance,
-2026-12-03) and trajopt, which starts from it, keeps part of the swing. :func:`near_line_samples` pulls each uniform
+postures through one such sample, so its path swings the whole body (soles a median 0.5 to 0.7 m off the stance)
+and trajopt, which starts from it, keeps part of the swing. :func:`near_line_samples` pulls each uniform
 sample toward the line::
 
     sample_j = line_j + a * c_j * (uniform_j - line_j)

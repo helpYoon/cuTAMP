@@ -282,8 +282,8 @@ def test_a_planned_segment_is_inside_the_region_by_the_gates_measure(eager):
 
 @needs_cuda
 def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager):
-    # The ZMP is read from the transition's first RNEA pass. Through the floor-push hook as it was (one Dynamics for
-    # both passes, the first read under no_grad) this slope was 5.8 times off (the feasibility study, 2026-12-01).
+    # The ZMP is read from the transition's first RNEA pass. With one Dynamics for both passes and the first read
+    # under no_grad, this slope is 5.8 times off.
     # The stance is moved 0.3 m ahead so that every frame's ZMP is past the region's back side alone: the distance
     # is smooth there, with no corner between two sides.
     from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
@@ -314,7 +314,7 @@ def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager)
 def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
     # On the planned segment's own rollout state (cuRobo's B-spline, FK and first RNEA pass, their gradients
     # cuRobo's), the stance turned and moved ahead so that frames lie outside the region: each kernel's value and its
-    # gradient in the knots are its PyTorch reference's. Measured 2026-12-02, as a share of the largest entry: values
+    # gradient in the knots are its PyTorch reference's. Measured, as a share of the largest entry: values
     # within 2.7e-7 and gradients within 5.9e-7 (on the T1's segment 1.3e-6 and 5.9e-7).
     from cutamp.motion.floor_wrench import make_floor_wrench_fn
     from cutamp.motion.wp_balance import FloorWrench
@@ -369,7 +369,7 @@ def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
 def test_the_torques_slope_through_the_knots_counts_the_floors_push(eager, monkeypatch):
     # Trajopt's torque cost reads the second RNEA pass, whose floor push (f_ext) comes from the first. Held fixed in
     # the gradient, the slope is wrong: along the limbs-only direction it has the wrong sign on both robots (T2 -1447
-    # against +525, T1 -200.5 against +73.6, 2026-12-01).
+    # against +525, T1 -200.5 against +73.6).
     from curobo._src.robot.dynamics.dynamics import Dynamics
 
     e = eager
@@ -420,8 +420,8 @@ def test_only_the_interpolated_success_test_holds_balance(eager):
     # Trajopt's success test on the interpolated frames (the ones plan_cspace returns and the gate checks) holds the
     # mass centre and the ZMP to the functional region: zero on the planned segment's frames, positive on every frame
     # once the stance is 0.3 m ahead of them. Values are [batch, horizon, 1], as cuRobo's metrics stack them. The
-    # success test on trajopt's own frames (metrics_rollout) has no balance constraint: it failed trajectories whose
-    # interpolated frames were inside (the shelf's place approach, by up to 3 mm, 2026-12-01).
+    # success test on trajopt's own frames (metrics_rollout) has no balance constraint: one there fails trajectories
+    # whose interpolated frames are inside (the shelf's place approach, by up to 3 mm).
     e = eager
     ts = e.planner.trajopt_solver
     state = e.rollout.evaluate_action(e.knots).state
@@ -443,7 +443,7 @@ def test_only_the_interpolated_success_test_holds_balance(eager):
 @needs_cuda
 @pytest.mark.parametrize("graph", ["t2"], indirect=True)
 def test_a_segment_that_starts_while_moving_plans_at_the_first_attempt(graph):
-    # An arm motion after a step starts with the joints still moving, up to 0.16 rad/s on the T2's plans (2026-12-02).
+    # An arm motion after a step starts with the joints still moving, up to 0.16 rad/s on the T2's plans.
     # cuRobo times such a start at wrong intervals (_curobo_internals.time_moving_starts), so from this one every
     # lane failed the joint limits, where the same move from rest plans at once. The T1's plan fails without any one of
     # that function's three parts, the T2's without the last. The segment still starts at the given speed.
@@ -458,8 +458,8 @@ def test_a_segment_that_starts_while_moving_plans_at_the_first_attempt(graph):
 
 
 #: The T2's place approach on shelf (op 4, the left hand taking its block to the shelf), from home to this pre-place
-#: conf, in the model's joint order: from the T2 check runs of 2026-11-30 (t2_shelf_s0's segment 4), where at cuRobo's
-#: own pace its ZMP left the functional region by 19.0 cm and the old gate slowed it 3x.
+#: conf, in the model's joint order: from a T2 check run (t2_shelf_s0's segment 4), where at cuRobo's own pace its ZMP
+#: left the functional region by 19.0 cm.
 SHELF_PLACE_APPROACH_GOAL = (
     -0.03476, 0.03686, 0.98216, 0.12415, 0.01919, -0.33686, -0.49604, -1.34134, 0.81621, -1.28032, -0.23457, -0.10586,
     0.74904, 0.2, 1.3, 0.0, 0.5, 0.0, 0.0, 0.0, -0.20042, 0.02817, 0.0057, 0.08982, -0.02192, 0.35178, 0.1661,
@@ -472,7 +472,7 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
     # objects where they start: nothing held), returns a segment every delivered frame of which is inside the
     # functional region, by the gate's measure and by cuRobo's success test on those frames. Judged on trajopt's own
     # frames too, the call failed all 20 attempts (13 s) although its first attempt's interpolated frames were inside
-    # (CoM 2.70 cm, ZMP 1.37 cm; 2026-12-01).
+    # (CoM 2.70 cm, ZMP 1.37 cm).
     from curobo.types import DeviceCfg, JointState
 
     from cutamp.motion.motion_solver import _model_frames
@@ -506,8 +506,8 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
 
 @needs_cuda
 def test_curobo_fails_a_segment_that_cannot_be_balanced(eager):
-    # Before cuRobo's success test checked balance it returned such a segment as a success. The interpolated frames'
-    # success test fails it.
+    # A success test without balance returns such a segment as a success; the interpolated frames' success test
+    # fails it.
     e = eager
     result = _plan_unbalanceable(e.planner, e.model, e.soles, max_attempts=2)
     assert result is None or not bool(result.success.any())

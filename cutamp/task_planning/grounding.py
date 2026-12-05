@@ -110,7 +110,7 @@ def get_valid_ground_operators(
         
         def _sample_param_type(param_type: str) -> str:
             if param_type not in param_type_to_literals:
-                # For dual-arm operators, use arm prefix for conf parameters.
+                # For operators named Left* or Right* (arms and steps), use that prefix for conf parameters.
                 if arm_prefix and param_type == "conf":
                     return f"{arm_prefix}{_BASE_NAMES.get(param_type, param_type)}1"
                 return f"{_BASE_NAMES.get(param_type, param_type)}1"
@@ -127,7 +127,7 @@ def get_valid_ground_operators(
                 num = _extract_number(lit)
                 prefix_to_max[prefix] = max(prefix_to_max[prefix], num)
             
-            # For dual-arm operators with conf parameters, use the arm-specific prefix
+            # For operators named Left* or Right* with conf parameters, use that prefix
             if arm_prefix and param_type == "conf":
                 max_num = prefix_to_max.get(arm_prefix, -1)
                 return f"{arm_prefix}{base}{max_num + 1}"

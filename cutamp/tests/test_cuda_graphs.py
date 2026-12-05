@@ -1,5 +1,6 @@
-"""``cuda_graphs``: the Adam step, captured as G_step and replayed, each replay against its eager counterpart
-bitwise, on a plan without steps (:func:`~cutamp.tests.conftest.zero_step_plan`)."""
+"""``cuda_graphs``: the Adam step captured as G_step and replayed: on by default, the CLI flags that reach a run,
+the guard that refuses a replay once a buffer it reads moved, and runs that end early, on a plan without steps
+(:func:`~cutamp.tests.conftest.zero_step_plan`). Each replay against its eager twin is test_plan_optimization's."""
 
 import sys
 

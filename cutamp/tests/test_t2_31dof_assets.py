@@ -24,7 +24,7 @@ from cutamp.tests.conftest import needs_cuda
 T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
 BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
-SPHERE_COUNT = 133  # the layout the user approved on 2026-11-29: 81 on the body, 26 on each hand
+SPHERE_COUNT = 133  # the approved layout: 81 on the body, 26 on each hand
 needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
                                   reason="needs booster_assets' T2 meshes")
 # Booster's "prepare" pose, the planner's home: booster_deploy 7bb1462, booster_deploy/robots/t2.py lines 109-116.
@@ -106,7 +106,7 @@ def _motor(joint: str) -> tuple[float, float]:
 
 
 def _tools_module():
-    """``sphere_tools.py``: the meshes, the coverage measures and the fitting commands."""
+    """``sphere_tools.py``: the meshes and the coverage measures."""
     return _module("sphere_tools")
 
 
@@ -524,7 +524,7 @@ def test_home_pose_is_boosters_file():
 
 
 # The hip point's height over the soles, metres, at home and in the deepest flat-footed squat: the robot file's
-# cutamp.hip_heights as the generator wrote it on 2026-11-30, checked below by yourdfpy and by a search of the test's
+# cutamp.hip_heights as the generator wrote it, checked below by yourdfpy and by a search of the test's
 # own. Home is the URDF's offsets: the trunk at 0.9746 m leaning back 0.05 rad, the pelvis 0.2566 m below it. The
 # squat has the trunk 0.6 rad forward, the knees at their limit and the hip pitch at its own, the hips 0.25 m behind
 # the sole centre and 0.13 m below the knees.
@@ -795,7 +795,7 @@ def test_inertias_match_mujoco():
     their mass centres weighted by mass, and their inertias moved to the common centre by the parallel-axis rule.
 
     The 42 bodies that are one URDF link agree, and so does the trunk with its logo. Booster's two files DISAGREE on
-    the other twelve, and the test holds the disagreement as it stood on 2026-11-29 so that a change either way shows:
+    the other twelve, and the test holds the disagreement as measured, so that a change either way shows:
     each hand base (wrist roll link plus palm, 0.394 kg) has its mass centre 46 mm from where the URDF's two links
     put it, and each fingertip (distal link plus touch pad, 11 or 12 g) 1.6 to 5.3 mm. The masses agree. The URDF's
     composition follows its own joint origins, which the FK test confirms against MuJoCo's. For the hand bases the

@@ -9,8 +9,8 @@ from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 
 def test_block_spheres_ignore_numpy_global_state():
-    # They came from numpy's unseeded global RNG, so two runs with the same --seed planned against different
-    # blocks and diverged within a few steps.
+    # Drawn from numpy's unseeded global RNG, two runs with the same --seed would plan against different blocks and
+    # diverge within a few steps.
     block = load_env(os.path.join(get_env_dir(), "blocks.yml")).movables[0]
     state = np.random.get_state()
     try:

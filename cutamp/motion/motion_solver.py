@@ -11,9 +11,9 @@
 
 """Motion-plan solver for cuTAMP under cuRobo's single MotionPlanner.
 
-Supported T1 motions connect full-body endpoint configurations. The balance gate checks each segment:
-  - Arm ops after steps first try a direct, planted motion between the approved configurations.
-    On obstructed paths, cuRobo can route around the obstacle with both arms in collision checking.
+Supported motions, on either robot, connect full-body endpoint configurations. The balance gate checks each segment:
+  - Each arm segment first tries a direct, planted motion between the approved configurations. Where that fails a
+    check, cuRobo plans it, routing around obstacles with both arms in collision checking.
   - Pick and place: three segments. An approach, everything enabled, to the
     pre conf; a straight insert to the gate-approved particle conf with the grasp object or the placement surface
     disabled; and a straight leave, a pick's lift or a place's back-out (the released object disabled), to the post
@@ -26,8 +26,9 @@ Supported T1 motions connect full-body endpoint configurations. The balance gate
 
 Each plan entry carries its op index, its phase and its gripper event (``solve_curobo``'s ``segment``).
 
-Particles and the planner share one joint order, ``world.model.joint_names`` (``curobo._check_joint_order``); every
-planner trajectory also carries the joints the planner locks (the head, the fingers).
+Particles and the planner share one joint order, ``world.model.joint_names``
+(``cutamp.robots.curobo._check_joint_order``); every planner trajectory also carries the joints the planner locks (the
+head, the fingers).
 """
 
 import contextlib
@@ -89,9 +90,9 @@ def _plan_arm_to_conf(
     cuRobo result; raises ``RuntimeError`` if it fails.
 
     One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, each with one
-    finetune pass; an attempt whose RRT finds no path is the last: ``_curobo_internals.skip_pathless_rrt``). On the
-    fork, which made 5, calling it again with the same start and goal returned
-    the same trajectory (blocks: 54 of 54 repeats bit-identical, none succeeded).
+    finetune pass; an attempt whose RRT finds no path is the last: ``_curobo_internals.skip_pathless_rrt``). Calling
+    it again with the same start and goal returns the same trajectory (measured on a cuRobo fork that made 5 attempts a
+    call: on blocks, 54 of 54 repeats bit-identical, none succeeded).
     """
     target_js = JointState.from_position(conf.reshape(1, -1), joint_names=list(planner.kinematics.joint_names))
     # _disabled_world_obstacle no-ops on name=None. cuRobo's trajopt differentiates its cost with autograd and never
@@ -171,8 +172,8 @@ def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> No
         raise _gate_error("line", f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
 
 
-# attached_object_{left,right} extra_link names from t1_29dof.yml. Each has build_planner_model.py's
-# HELD_OBJECT_SPHERES sphere slots, which _attach_object fills.
+# attached_object_{left,right} extra_link names from the robot's YAML (t1_29dof.yml, t2_31dof.yml). Each has its
+# build_planner_model.py's HELD_OBJECT_SPHERES sphere slots, which _attach_object fills.
 _ATTACH_LINK_FOR_ARM = {
     "left": "attached_object_left",
     "right": "attached_object_right",
@@ -222,8 +223,8 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, fra
 
     A held Mesh is fit on its convex hull (``held_fit_obstacle``), the conservative shape for a held object. VOXEL's
     spheres are inscribed in the mesh, and a thin wall holds none of use: cup's 4 mm wall holds none over 2 mm, so
-    its fit fell back to 2 mm surface spheres. cuRobo takes the hull itself only when the mesh fills under 0.1 of its
-    bbox (the cup: 0.257).
+    without the hull its fit falls back to 2 mm surface spheres. cuRobo takes the hull itself only when the mesh fills
+    under 0.1 of its bbox (the cup: 0.257).
     """
     am = planner.attachment_manager
     link_name = _ATTACH_LINK_FOR_ARM[arm]
@@ -370,8 +371,8 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
 
     q0 = start.position.reshape(-1)
     # Unit peak joint speed for the proposal, and each joint's jerk limit: a rest-to-rest minimum-jerk curve over d rad
-    # in T s peaks at 60 d / T^3 at its two ends. Without it a joint moving 0.21 to 0.29 rad in the 0.5 s was 2 to
-    # 13 % over, on 8 of the short moves of four T2 floor plans (2026-12-04). The trajectory gate uses the actual
+    # in T s peaks at 60 d / T^3 at its two ends. Without it a joint moving 0.21 to 0.29 rad in the 0.5 s is 2 to
+    # 13 % over, on 8 of the short moves of four T2 floor plans. The trajectory gate uses the actual
     # per-joint limits and dynamics.
     move = (target - q0).abs()
     jerk_time = float((60 * move / kin.get_joint_limits().jerk[1].reshape(-1).to(move)).pow(1 / 3).max())
@@ -395,7 +396,7 @@ def _direct_curve(start, target, kin, model, dt, count):
 
     The joint curve alone carries the mass centre between two balanced postures on a curved route, which left the
     functional stability region or brought the ZMP outside it on 9 of the 93 direct paths of the T2's floor sweep; on
-    the line all 9 passed and none of the others was lost (2026-12-03). The region is convex, so a line between two
+    the line all 9 passed and none of the others was lost. The region is convex, so a line between two
     points inside it stays inside, no nearer a side than the nearer end; and where the mass centre moves along a line
     its acceleration, and so the cart-table ZMP (Kajita et al., ICRA 2003), lies on that line too. The planted soles
     use up the legs' twelve joints, so the mass centre needs the trunk's: the legs alone also left the soles 4 to
@@ -451,7 +452,7 @@ def _direct_curve(start, target, kin, model, dt, count):
 
     curve = q.clone()
     line = None
-    steps = 5  # three sufficed on the T2's floor reaches, bows 284 mm off their soles among them (2026-12-03)
+    steps = 5  # three sufficed on the T2's floor reaches, bows 284 mm off their soles among them
     for step in range(steps):
         residual, J, com, Jc = soles_and_centre(curve)
         if line is None:  # the curve's ends are the given states
@@ -467,7 +468,7 @@ def _direct_curve(start, target, kin, model, dt, count):
         # 0.13 mm off). The last step is the soles' alone, so they have the last word. Keeping a joint on its limit
         # out of the mass centre's step instead holds the soles too, but a joint that reaches its limit on the way
         # then drops out from one frame to the next: on two bows of the T2's floor sweep that kink took the knee to
-        # 1.7 and 1.9 times its jerk limit (2026-12-03).
+        # 1.7 and 1.9 times its jerk limit.
         if step < steps - 1:
             free = identity - inv @ J.mT @ J
             A = Jc @ free
@@ -475,7 +476,7 @@ def _direct_curve(start, target, kin, model, dt, count):
         # Each step is projected onto the limits; the next one re-linearizes there. Holding a joint on its limit out of
         # the soles' solve instead lets the leg's other joints take up the whole sole error, but near a straight knee
         # they do it fast: on the T2's floor inserts that broke the acceleration or jerk limit on 10 of the 11 that
-        # keep them without the limits (2026-12-01).
+        # keep them without the limits.
         curve[:, cols] = (curve[:, cols] + delta.squeeze(-1).clamp(-0.18, 0.18).to(curve)).clamp(lower, upper)
     # Taper the correction at each boundary so the polynomial's measured incoming velocity is preserved.
     taper = (t / 0.08).clamp(max=1) * ((1 - t) / 0.08).clamp(max=1)
@@ -790,7 +791,9 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
 
 
 def _gate_error(check: str, message: str) -> RuntimeError:
-    """Trajectory rejection with its cause in ``check``: soles, com, zmp, torque or velocity of a joint, or self_collision."""
+    """Trajectory rejection with its cause in ``check``: soles, com, zmp, ``torque <joint>`` or ``velocity <joint>``
+    (the gate's), handoff, joint_limits, self_collision, scene_collision, velocity, acceleration or jerk (the planner's
+    rate limits), or line."""
     error = RuntimeError(message)
     error.check = check
     return error

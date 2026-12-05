@@ -56,7 +56,7 @@ def test_t2_stored_weights_reproduce_the_stored_table():
 
 @needs_cuda
 def test_the_refreshes_bow_the_t2_less_at_a_saved_floor_pick():
-    # The pick of a saved T2 plan (two_steps_floor_transfer, seed 2, 2026-12-02: rerun_view/out/m3), its stance and the
+    # The pick of a saved T2 plan (two_steps_floor_transfer, seed 2: rerun_view/out/m3), its stance and the
     # left hand's pose, the trunk bowed 97 degrees in that plan. The same 16 starts and the same staged lead, then the
     # refreshes with the last preference off (the least human posture cost) and as the planner runs them: median bow
     # 118 -> 98 degrees.
@@ -230,7 +230,7 @@ def test_without_shoulders_in_the_record_the_model_has_no_comfort_region(tmp_pat
     record = folder / "human_posture_fit.json"
     if case in ("no_shoulders", "no_height"):
         data = json.loads(record.read_text())
-        if case == "no_height":  # a record from before the region was a sphere
+        if case == "no_height":  # shoulders without a height
             data["shoulders_m"] = {arm: xyz[:2] for arm, xyz in data["shoulders_m"].items()}
         else:
             del data["shoulders_m"]

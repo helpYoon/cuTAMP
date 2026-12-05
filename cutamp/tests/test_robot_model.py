@@ -23,9 +23,9 @@ CPU = DeviceCfg(device=torch.device("cpu"))
 _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
 
 #: The first and last frames, float32-exact in the model's 35 joints, of a direct insert the motion stage rejected on
-#: its joint limits in the T2's floor pick (the 2026-11-30 diagnosis: `run_cutamp --robot t2 --env blocks --seed 0`
-#: on ad4dcdf, t2_floor_probe.pkl's 'limits' record 9, LeftPick(block3, grasp1, left_q1) insert). The right hip roll
-#: is on its upper limit at both ends, the left ankle pitch on its limit at the end.
+#: its joint limits in the T2's floor pick (`run_cutamp --robot t2 --env blocks --seed 0`, t2_floor_probe.pkl's
+#: 'limits' record 9, LeftPick(block3, grasp1, left_q1) insert). The right hip roll is on its upper limit at both
+#: ends, the left ankle pitch on its limit at the end.
 FLOOR_INSERT_START = (
     0.05824710428714752, -0.07447327673435211, 0.5801569819450378, -2.0570414066314697, -0.09931093454360962,
     0.6974484324455261, 0.7028435468673706, -0.5443024635314941, 1.0427684783935547, -0.10515608638525009,
@@ -228,10 +228,9 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(t2_world, t2_planner):
 
 @needs_cuda
 def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
-    # The motion stage's cuRobo fallback holds the T2's soles on the stance a plan starts on as firmly as it holds the
-    # T1's on a stance a step reaches holding nothing (step_preview.sole_tracking_scale, which configure_stance gives
-    # that stance; test_approach_segments checks the T1's two alike). At the planner factory's scale 1 the T2's soles
-    # drifted 2-14 mm on its floor motions, past the balance gate's 5 mm.
+    # The motion stage's cuRobo fallback holds the T2's soles on the stance a plan starts on as firmly as on a stance a
+    # step reaches (step_preview.sole_tracking_scale, which configure_stance gives that stance). At the planner
+    # factory's scale 1 the T2's soles drifted 2-14 mm on its floor motions, past the balance gate's 5 mm.
     from curobo.types import ToolPoseCriteria
 
     from cutamp.motion.step_preview import PredictedSteppedMotion, sole_tracking_scale
@@ -250,14 +249,14 @@ def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
 
 @needs_cuda
 def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkeypatch):
-    # The T2's floor insert above, from rest: a leg joint on its limit at an endpoint. The direct path's leg closure
-    # used to push the right hip roll 0.84 mrad and the left ankle pitch 2.1 mrad past their limits, so the motion
-    # stage's limit check rejected an otherwise clean path. Its path now passes the motion stage's checks but balance:
-    # both soles on the stance within the gate's tolerance, every torque and speed, the joint limits at the gate's
-    # tolerance and the joint rates. The gate fails it on its mass centre, which starts 0.42 cm outside the functional
-    # stability region (measured 2026-12-01: the start conf is a planner's from before the motion held that region),
-    # so the motion stage would ask cuRobo. The collision checks are left out: this world's scene is the table's, not
-    # the floor's (the diagnosis found the path clear of both in its own scene).
+    # The T2's floor insert above, from rest: a leg joint on its limit at an endpoint. A leg closure that does not keep
+    # such a joint inside pushes the right hip roll 0.84 mrad and the left ankle pitch 2.1 mrad past their limits, and
+    # the motion stage's limit check rejects an otherwise clean path. The path passes the motion stage's checks but
+    # balance: both soles on the stance within the gate's tolerance, every torque and speed, the joint limits at the
+    # gate's tolerance and the joint rates. The gate fails it on its mass centre, which starts 0.42 cm outside the
+    # functional stability region (the start conf comes from a planner whose motion did not hold that region), so the
+    # motion stage would ask cuRobo. The collision checks are left out: this world's scene is the table's, not the
+    # floor's (the run it came from found the path clear of both in its own scene).
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
@@ -344,8 +343,8 @@ def _stepped_stance_kinematics(world, stance):
 
 @needs_cuda
 def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(t2_world):
-    # reach_0_95's place approach, from upright to a deep bow: with the legs alone in the correction the soles left
-    # the stance by 4.7 mm and the balance check rejected the path for them. The trunk's six base joints are in the
+    # reach_0_95's place approach, from upright to a deep bow: with the legs alone in the correction the soles leave
+    # the stance by 4.7 mm and the balance check rejects the path for them. The trunk's six base joints are in the
     # correction beside the legs: the path passes the whole balance check, no leg joint is left on a limit, and both
     # ends are the given states.
     from cutamp.motion import motion_solver as ms
@@ -362,7 +361,7 @@ def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(
     q = path.position
     legs = list(range(len(m.joint_names))[m.legs])
     lower, upper = kin.get_joint_limits().position[:, legs]
-    assert not (((q[:, legs] - lower).abs() < 1e-4) | ((q[:, legs] - upper).abs() < 1e-4)).any()  # the spike's count
+    assert not (((q[:, legs] - lower).abs() < 1e-4) | ((q[:, legs] - upper).abs() < 1e-4)).any()  # none on a limit
     torch.testing.assert_close(q[0], js.position[0])
     torch.testing.assert_close(path.velocity[0], js.velocity[0])
     torch.testing.assert_close(q[-1], target)
@@ -415,9 +414,9 @@ def test_a_direct_path_keeps_its_mass_centre_on_the_line_between_its_ends(t2_wor
 
 @needs_cuda
 def test_a_bow_whose_mass_centre_left_the_region_on_the_way_passes_the_balance_check(t2_world):
-    # reach_0_85's bow to the floor, between two balanced postures: kept only on its soles, the joint curve carried the
-    # mass centre 16.4 mm outside the functional stability region on the way, the balance check failed it and the
-    # motion stage asked cuRobo. With the mass centre on the line between its ends the path passes the whole check.
+    # reach_0_85's bow to the floor, between two balanced postures: kept only on its soles, the joint curve carries the
+    # mass centre 16.4 mm outside the functional stability region on the way, the balance check fails it and the
+    # motion stage asks cuRobo. With the mass centre on the line between its ends the path passes the whole check.
     from cutamp.motion import motion_solver as ms
     from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT

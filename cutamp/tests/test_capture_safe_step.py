@@ -1,5 +1,4 @@
-"""The in-loop Adam step's capture-safe prerequisites: what the eager step
-skips, and what it may sync on."""
+"""The Adam loop's rollout viewer: each conf, with each hand's gripper set."""
 
 import pytest
 

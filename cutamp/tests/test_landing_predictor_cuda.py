@@ -94,7 +94,7 @@ def test_a_hold_starts_with_the_action_that_holds_its_posture(t2, monkeypatch):
 
 @needs_cuda
 def test_a_hold_without_an_action_scale_starts_with_zero_previous_actions(t2, monkeypatch):
-    """A file that records no action scale cannot form the holding action: its holds start as they always did."""
+    """A file that records no action scale cannot form the holding action: its holds start with zero ones."""
     monkeypatch.setattr(t2, "action_scale", None)
     p, R, v, w, q, qd = t2.standing_pose(1)
     state = t2.hold_start((p, R, v, w, q + 0.3, qd))

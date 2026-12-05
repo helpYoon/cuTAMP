@@ -64,8 +64,7 @@ class NoStartingPath(ValueError):
     """The plan's stance sets kept no path to start the candidates on."""
 
 
-# The draws a step makes, of which its set keeps the legal ones: the size of the sampler's old round, 128
-# candidates times 64 paths, which is where the number came from.
+# The draws a step makes, of which its set keeps the legal ones: 128 candidates times 64 paths.
 STANCE_DRAWS = 8192
 
 

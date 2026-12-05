@@ -6,7 +6,7 @@ one Newton step on the held rows, ``dq = Jᵀ (J Jᵀ + EPS I)⁻¹ r``, taken t
 The correction prefers nothing: it does not centre, straighten or relax a posture, it only takes away the held rows'
 residual. After the backward, a posture keeps the part of its gradient that moves neither the hand nor the feet, and
 each held row's multiplier is handed on (:func:`split_gradient`): when a goal moves by ``d``, the posture put back on
-it changes the costs by ``mu · d`` (section 4.2), the gradient of :func:`stance_share` and :func:`target_share`.
+it changes the costs by ``mu · d``, the gradient of :func:`stance_share` and :func:`target_share`.
 """
 
 import torch
@@ -16,16 +16,17 @@ from cutamp.optimization.ik.projection import _pose_residual_and_jacobian, _sole
 from cutamp.stepping.stance import stance_joint_limits
 
 EPS = 1e-8  # on the diagonal of J Jᵀ, a numerical safeguard
-MAX_CORRECTION = 0.2  # rad (m for the base's x and y): the most one pass moves a joint, a safeguard on a straight-line step
+MAX_CORRECTION = 0.2  # rad (m for the base's x, y): the most a pass moves a joint, a safeguard on a straight-line step
 
 
 @torch.no_grad()
 def held_rows(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
               arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """``(r [n, m], J [n, m, dof])`` in float64 for the postures ``q`` ``[n, dof]`` on the sole pairs ``stance``
-    ``[n, 2, 3]``: goal minus current, world frame, and how it moves with ``q`` (``r`` changes by ``−J dq``). The 12 sole
-    rows are left position, left rotation vector, right position, right rotation vector; with ``target`` ``[n, 4, 4]``
-    (the tool frame of ``arm``) the hand's 6 rows come first (``m`` 18). A ``target`` needs its ``arm``."""
+    ``[n, 2, 3]``: goal minus current, world frame, and how it moves with ``q`` (``r`` changes by ``−J dq``). The 12
+    sole rows are left position, left rotation vector, right position, right rotation vector; with ``target``
+    ``[n, 4, 4]`` (the tool frame of ``arm``) the hand's 6 rows come first (``m`` 18). A ``target`` needs its
+    ``arm``."""
     if target is not None and arm is None:
         raise ValueError("a hand target needs its arm")
     kin = world.kinematics_jac
@@ -50,9 +51,10 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
              arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """``(q_new [n, dof], J [n, m, dof])``: ``q`` put back on its :func:`held_rows` by two Newton passes,
     each clamped to the joint limits (the base to the stance's reach box,
-    :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J`` (float64)
-    is the second pass's, those joints' columns zero. Each pass's correction is scaled down to ``MAX_CORRECTION``. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a
-    zero ``J``."""
+    :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J``
+    (float64) is the second pass's, those joints' columns zero. Each pass's correction is scaled down to
+    ``MAX_CORRECTION``. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a zero
+    ``J``."""
     lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
     for _ in range(2):
         r, jac = held_rows(world, q, stance, target, arm)

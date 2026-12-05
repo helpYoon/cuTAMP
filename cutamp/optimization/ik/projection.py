@@ -6,19 +6,21 @@ projects q onto that target's constraint manifold; on the 6-DOF pose residual al
     dq = J^T (J J^T + lambda I)^-1 [t* - t(q); rotvec(R* R(q)^T)]
 
 ``gn_project_balanced`` puts that residual at level 2 of a hierarchy whose level 1 holds the CoM in the stance's
-functional stability region, both soles on the stance (12 rows: the base columns are free) and the robot out of
-collision with the scene, the objects and itself (one row); below it, beside the collision row, come a plan's
-preferences in the order of its rank: the side lean toward 0, the CoM toward the support's centre, and last, while the
-start leads the hand to its target, the least human posture cost, and in the refreshes little trunk bow and turn
-(``upright_last``). Every level weighs the joints by the model's human posture weights.
+functional stability region, both soles on the stance (12 rows: the base columns are free), the robot out of
+collision with the scene, the objects and itself (one row) and the trunk's lean back within ``GN_LEAN_BACK`` (one
+row); below it, beside the collision row, come a plan's preferences in the order of its rank: the side lean toward 0,
+the CoM toward the support's centre, and last the least human posture cost, or, in the plan's refreshes, little trunk
+bow and turn (``upright_last``). Every level weighs the joints by the model's human posture weights.
 
 Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.project``, with stances), the collision
 row on in every iteration, through :func:`gn_project_staged`: at the plan's start ``GN_START_ITERS`` iterations shared
 among ``GN_START_STAGES`` calls, each aimed a step further along the way to the hand target, and at every refresh
-inside the Adam loop ``GN_ITERS`` iterations from the stored q (:func:`settled_posture` is the two in a row). Two more:
-the approach check (``motion.step_preview``, ``preferences`` off, so levels 3 to 5 never run there) and the step
-set's stance postures (``stepping.step_set``, no hand target). Its solves are the unchecked ``*_ex`` kernels, which wait on nothing
-(the Adam loop is host-launch-bound). Strictly local: a row that doesn't converge resumes at the next refresh.
+inside the Adam loop ``GN_ITERS`` iterations from the stored q. :func:`settled_posture`, the two in a row, serves the
+grasp choice (``sampling.grasp_choice``) and the posture weights' fit (``scripts.fit_posture_weights``). Three more:
+the approach check (``motion.step_preview``, ``preferences`` off, so levels 3 to 5 never run there), the step set's
+stance postures (``stepping.step_set``, no hand target) and the hand reach map's builder (``utils.reachability_fk``).
+Its solves are the unchecked ``*_ex`` kernels, which wait on nothing (the Adam loop is host-launch-bound). Strictly
+local: a row that doesn't converge resumes at the next refresh.
 """
 
 import math
@@ -38,11 +40,11 @@ from cutamp.optimization.objective.posture_cost import posture_offset, posture_s
 GN_ITERS = 3
 #: The iterations at a plan's start, where each pick and place posture begins as the posture the robot stands in and
 #: the projection takes its hand to the target. 40: on the six scenes over six seeds, 60 gave the same count of
-#: valid candidates at the start (2026-11-28); a refresh, whose postures already reach, takes ``GN_ITERS``.
+#: valid candidates at the start; a refresh, whose postures already reach, takes ``GN_ITERS``.
 GN_START_ITERS = 40
 #: The stages the starting projection leads each hand to its target in (``GN_START_ITERS`` shared among them): on the
 #: two stepping scenes over six seeds, 8 stages planned in 8.4 and 7.0 s (median), 4 in 9.8 and 9.4 s, one in 11.9 and
-#: 10.0 s (2026-11-28).
+#: 10.0 s.
 GN_START_STAGES = 8
 # Levenberg damping on JJ^T. Units mix metres/radians; at mm/mrad residuals
 # the conditioning effect dominates and the bias is negligible.
@@ -52,7 +54,7 @@ GN_DAMPING = 1e-4
 # (18 cm pose error), UNclamped steps overshoot to 45+ cm while clamped
 # descent converges linearly at ~0.7x error/iter. mm-scale refresh drift
 # never saturates it, so warm-start convergence stays effectively quadratic;
-# corrections big enough to ride the clamp take more iterations (the init's 30) or a later refresh.
+# corrections big enough to ride the clamp take more iterations (the start's GN_START_ITERS) or a later refresh.
 GN_STEP_CLAMP = 0.15
 # A CoM past a side of its balance region (or that a step
 # would push past one) is driven this far inside that side, absorbing ~2-4 mm of
@@ -67,9 +69,8 @@ GN_COLL_MARGIN = 0.005
 #: The furthest a posture's trunk may lean back (:func:`cutamp.optimization.objective.plan_costs.forward_lean`,
 #: negative), radians: a limit, held at level 1 and read by the checker (``NoLeanBack``). 10 degrees: of 3,796 human
 #: reaches to targets in front with the feet planted (BONES-SEED), 99 % lean back under 5.1 degrees and 2 exceed 10;
-#: the backward leans in that data reach targets behind, which the planner steps to. Before it, 27 to 45 % of a T2
-#: floor plan's postures folded back over 30 degrees where the part lay to the side, and passed every check
-#: (2026-12-04; the user: "ban from folding back in the IK stage").
+#: the backward leans in that data reach targets behind, which the planner steps to. Without it, 27 to 45 % of a T2
+#: floor plan's postures folded back over 30 degrees where the part lay to the side, and passed every check.
 GN_LEAN_BACK = math.radians(10)
 # A trunk past GN_LEAN_BACK (or that a step would take past it) is driven this far inside it, as the CoM and the
 # penetration are inside theirs: a solver margin for the linearization, radians.
@@ -101,9 +102,10 @@ def self_sphere_overlaps(kin, spheres):
 def collision_penetration(world, spheres: torch.Tensor, movables: Optional[torch.Tensor] = None) -> torch.Tensor:
     """``[N]``: the summed linear penetration depth (m) of the robot's ``spheres`` ``[N, S, 4]`` (an FK of
     ``world.kinematics`` or one of its sites; differentiable) with the static scene (``world.collision_fn``),
-    with ``movables`` ``[N, M, 4]`` (world-frame object spheres, :func:`cutamp.optimization.loop.rollout.movable_spheres_fn`)
-    and with itself. Zero exactly where the constraint checker's three terms are (``robot_to_world``,
-    ``robot_to_movables`` at the default activation 0 and ``self_collision``): the self term sums
+    with ``movables`` ``[N, M, 4]`` (world-frame object spheres,
+    :func:`cutamp.optimization.loop.rollout.movable_spheres_fn`) and with itself. Zero exactly where the constraint
+    checker's terms on the robot are (``robot_to_world``, the robot's sphere overlap in ``{t}_movables`` and
+    ``self_collision``): the self term sums
     ``relu(r_i + r_j - d)`` over the kernel's pairs, which is positive where the kernel's ``(r_i + r_j)^2 - d^2``
     is, and has a gradient on every penetrating pair, not only the deepest."""
     spheres = spheres.reshape(spheres.shape[0], -1, 4)
@@ -243,26 +245,26 @@ def _prioritized_step(jac_com, com, active, com_target, jac, r, damping, jac_sol
     damped GN on the pose residual inside the null space of level 1. Inactive
     CoM rows are zeroed, so they drop out of both levels.
 
-    Both levels run in float64: cuRobo turns TF32 matmuls on, and the 14-row
-    Gram (condition number ~1e3) amplified their ~1e-3 relative error into
+    Both levels run in float64: cuRobo turns TF32 matmuls on, and level 1's
+    Gram (up to 16 rows, condition number ~1e3) amplified their ~1e-3 relative error into
     level 2's null space. On 64 balanced blocks pick confs reaching 3 cm,
     float32 left 3 with a sole 1.5-12 mm off the stance after a call, float64
     none over 0.35 mm.
 
-    Returns ``(dq1, dq2, ja)``: ``ja`` is level 1's rows ``[B, 14-16, dof]`` (float64), for
-    :func:`_centring_step`."""
+    Returns ``(dq1, dq2, ja)``: ``ja`` is level 1's rows ``[B, 14-16, dof]`` (float64), for the levels below
+    (:func:`_null_space_step`, :func:`_posture_step`)."""
     dtype = jac.dtype
     a = active.to(dtype)
     ja = jac_com * a.unsqueeze(-1)                                  # [B, 2, dof]
     t1 = (com_target - com) * a
     extra = [(j, t) for j, t in ((jac_sole, r_sole), (jac_coll, r_coll)) if j is not None]
     f64 = torch.float64
-    ja = torch.cat([ja, *(j for j, _ in extra)], dim=1).to(f64)      # [B, 14-15, dof]
+    ja = torch.cat([ja, *(j for j, _ in extra)], dim=1).to(f64)      # [B, 14-16, dof]
     t1 = torch.cat([t1, *(t for _, t in extra)], dim=1).to(f64)
     jac, r, damping = jac.to(f64), r.to(f64), damping.to(f64)
     # Batched LU stays in cuBLAS's sync-free kernels up to 16 x 16, so these inverses capture.
     gram = ja @ ja.transpose(-1, -2) + 1e-6 * torch.eye(ja.shape[1], device=jac.device, dtype=jac.dtype)
-    ja_pinv = ja.transpose(-1, -2) @ torch.linalg.inv_ex(gram)[0]   # [B, dof, 14-15]
+    ja_pinv = ja.transpose(-1, -2) @ torch.linalg.inv_ex(gram)[0]   # [B, dof, 14-16]
     dq1 = (ja_pinv @ t1.unsqueeze(-1)).squeeze(-1)
     eye_dof = torch.eye(jac.shape[-1], device=jac.device, dtype=jac.dtype)
     jn = jac @ (eye_dof - ja_pinv @ ja)                             # [B, 6, dof]
@@ -286,7 +288,7 @@ def _null_space_off(ja, jac, extra=None):
     level 1 is near-singular (a singular value ~2e-4) and level 3 has no exact freedom left, that step moved the hand
     up to 0.4 m per step. Float64, as levels 1-2, with ``eps`` 1e-9: the leak into any row of ``A`` is at most
     ``sqrt(eps) / 2`` per unit step; there it was under 1.5e-5 against 1.3e-3 at levels 1-2's 1e-6, and at 1e-12 the
-    16-row inverse lost 1.5e-2 to rounding (2026-11-06)."""
+    16-row inverse lost 1.5e-2 to rounding."""
     f64, eps = torch.float64, 1e-9
 
     def eye(n):
@@ -325,8 +327,8 @@ def _null_space_step(ja, jac, rows, target, extra=None, damping=None):
 
     With it held the rows are projected twice. Where a row has almost no freedom left, the trace that the projection's
     ``eps`` lets through is not small beside so small a damping: one projection moved the soles up to 1 mm and the CoM
-    up to 2.4 mm in a step, two 1e-6 or less on all but 2 of 1,536 random rows (the worst 1.2e-4 rad of side lean,
-    2026-12-02).
+    up to 2.4 mm in a step, two 1e-6 or less on all but 2 of 1,536 random rows (the worst 1.2e-4 rad of side
+    lean).
 
     The level's own solve is on its Schur complement too, ``M = rows N rows^T`` (``N`` twice with the damping held): its
     rows then move by ``M (M + damping)^-1`` of ``target``, whose eigenvalues are below 1, so they never pass it."""
@@ -362,8 +364,8 @@ def _centring_step(ja, jac, jac_com, com_lin, extra):
 
     Without the level, GN's minimum-norm steps leave the CoM wherever level 1 stops it, at the region's edge: GN IK's
     blocks first picks sat at a median 0.95 (x) and 0.96 (|y|) of the way out, with the base slid 0.12-0.18 m
-    sideways onto one leg, and trajopt's move there from home needed 1.06-1.37 of the Left_Ankle_Roll's effort
-    (2026-11-06).
+    sideways onto one leg, and trajopt's move there from home needed 1.06-1.37 of the Left_Ankle_Roll's
+    effort.
 
     ``extra`` ``[B, e, dof]`` puts the level below another one, whose rows those are: the step is then in their null
     space too (:func:`_null_space_step`)."""
@@ -373,11 +375,11 @@ def _centring_step(ja, jac, jac_com, com_lin, extra):
 
 def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     """``(rows [B, 1, dof], target [B, 1])``, float64: the side lean a stepped plan's preferences read
-    (:func:`cutamp.optimization.objective.plan_costs.side_lean`, the trunk's up axis along the left of the stance heading ``heading`` ``[B]``),
-    linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus its
-    value there. The lean is measured from home's up axis turned to ``heading``, as the plan's is: ``home`` is home's
-    pitch and roll (the model's ``home_lean``), and its roll's part is a constant. The forward bow has no row: those
-    preferences leave it free."""
+    (:func:`cutamp.optimization.objective.plan_costs.side_lean`, the trunk's up axis along the left of the stance
+    heading ``heading`` ``[B]``), linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns
+    ``free`` leaves, and minus its value there. The lean is measured from home's up axis turned to ``heading``, as the
+    plan's is: ``home`` is home's pitch and roll (the model's ``home_lean``), and its roll's part is a constant. The
+    forward bow has no row: those preferences leave it free."""
     f64 = torch.float64
     pitch, roll = cols
     p, r, h = q[:, pitch].to(f64), q[:, roll].to(f64), heading.to(f64)
@@ -545,8 +547,8 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     It runs on ``jac``, ``jac_com``, ``jac_sole`` and ``coll``'s Jacobian already masked by ``col_mask``. Every op is
     row-wise, so a row's step doesn't depend on which deps share the call.
 
-    ``scale`` ``[dof]``, or ``[N, dof]`` with a row's own (float64; ``None``: ones), weighs the joints in every level's least squares: each Jacobian's
-    columns are multiplied by it (a joint of weight ``w`` has scale ``1 / sqrt(w)``,
+    ``scale`` ``[dof]``, or ``[N, dof]`` with a row's own (float64; ``None``: ones), weighs the joints in every level's
+    least squares: each Jacobian's columns are multiplied by it (a joint of weight ``w`` has scale ``1 / sqrt(w)``,
     :func:`~cutamp.optimization.objective.posture_cost.posture_scale`) and each level's step by it on the way back, so
     a level's minimum-norm step is the one of least ``sum w dq^2``. Level 1's rows stay in the scaled columns, where
     the levels below read them.
@@ -575,7 +577,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     measured as :func:`~cutamp.optimization.objective.posture_cost.posture_offset` does on ``model``. With
     ``upright_last`` level 5 is the trunk's bow and turn toward 0 instead (:func:`_upright_rows`), its damping held at
     ``GN_DAMPING``: a damping that grows with the residual divides the step by about 1 plus the squared angles, and left
-    the T2's saved floor postures at a median bow of 117 degrees, against 91 with it held (2026-12-02)."""
+    the T2's saved floor postures at a median bow of 117 degrees, against 91 with it held."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
     # Two active sets, re-solved three times: the region's planes the CoM is past
@@ -608,7 +610,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     # row is zero. The step tested is the one the row would take and the whole one, preferences included
     # (``steps``): held, the row clips a step at the limit, and every level still moves the other joints. Refusing a
     # preference step that crosses (``leaves``) is not enough: a T1 near reach that passes 10.5 degrees back on its
-    # way upright had every preference step refused and stalled 8.8 degrees back (2026-12-04). So the lean's row is
+    # way upright had every preference step refused and stalled 8.8 degrees back. So the lean's row is
     # the one part of level 1's active set the preferences can change.
     limit_lean = heading is not None and model is not None
     if limit_lean:
@@ -621,14 +623,14 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     # The preference levels (with ``centre``) change none of levels 1-2's planes or frozen sets, so with the lean's
     # row off ``step12`` is bitwise the step levels 1-2 take without them: the CoM's pushes and the frozen joints are
     # all tested on levels 1-2's step. A preference's own step can still carry the CoM past a side, so a row takes
-    # the levels above alone where it would (``leaves``, linear, as the pushes are tested), as the caller's contact test does where the step
-    # would end in contact (:func:`gn_project_balanced`), and where the row is in contact: there the collision row
-    # pushes the hand off its target to clear it, and a preference builds on a posture the hand then has to leave. On
-    # a noisy self-contact conf the two alternated for a whole 10-iteration call, the clearing step 18-23 mm off the
-    # hand target and level 2's step back into the contact, ending 7.5 mm off, where without the lower levels it
-    # converged (2026-11-06). Each lower level's own frozen set (``free3`` inside ``free``, ``free4`` inside
-    # ``free3``, ``free5`` inside ``free4``) is the joints its step pushes past a limit; freezing them in a level
-    # above would let a lower level take a joint from it.
+    # the levels above alone where it would (``leaves``, linear, as the pushes are tested), as the caller's contact
+    # test does where the step would end in contact (:func:`gn_project_balanced`), and where the row is in contact:
+    # there the collision row pushes the hand off its target to clear it, and a preference builds on a posture the
+    # hand then has to leave. On a noisy self-contact conf the two alternated for a whole 10-iteration call, the
+    # clearing step 18-23 mm off the hand target and level 2's step back into the contact, ending 7.5 mm off, where
+    # without the lower levels it converged. Each lower level's own frozen set (``free3`` inside ``free``, ``free4``
+    # inside ``free3``, ``free5`` inside ``free4``) is the joints its step pushes past a limit; freezing them in a
+    # level above would let a lower level take a joint from it.
     def cols(x):
         """``x diag(scale)`` in ``x``'s dtype: a Jacobian onto the scaled columns, or a level's step in them back onto
         the joints'. Levels 1-2 scale in their inputs' float32 and the levels below in float64, each level's own
@@ -764,76 +766,62 @@ def gn_project_balanced(
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
     row on its own stance ``stances`` ``[N, 2, 3]`` (the left then the right sole as (x, y, yaw) in the world).
+    Returns ``[N, dof]`` projected joint positions, clamped to the joint limits. Convergence is NOT guaranteed.
 
-    Each step is a hierarchy (Kanoun et al. T-RO 2011; Escande et al. IJRR 2014):
+    Each step is a hierarchy (Kanoun et al. T-RO 2011; Escande et al. IJRR 2014), each level in whatever freedom the
+    levels above it leave:
 
-    1. Balance, feet and contact. The CoM (world x, y) inside the row's functional stability region
+    1. Balance, feet, contact and lean. The CoM (world x, y) inside the row's functional stability region
        (:func:`~cutamp.optimization.objective.balance.functional_region_planes` at the row's present hip height,
        rebuilt at every iteration without gradient; its sides by
        :func:`~cutamp.optimization.objective.balance.support_region_sides`), ``GN_COM_MARGIN`` inside a side it
        holds; both soles on the stance (:func:`stance_sole_goals`), since the free base and leg columns would
-       otherwise slide them; and the robot out of collision with the static scene, with ``movables`` (``[N, M, 4]``
+       otherwise slide them; the robot out of collision with the static scene, with ``movables`` (``[N, M, 4]``
        world-frame object spheres per row, the objects where the rollout puts them at that conf; ``None``: none)
        and with itself (one row on :func:`collision_penetration`, active where it is positive and driven
-       ``GN_COLL_MARGIN`` past contact), since Adam's collision costs never move a covered conf
-       (``collision=False`` drops the row); and the trunk leaning back no further than ``GN_LEAN_BACK`` along the
-       row's stance heading (one row, held where the lean is past the limit or the row's step, preferences
-       included, would carry it there, and driven ``GN_LEAN_MARGIN`` inside it: a step is clipped at the limit).
-    2. Least squares on the pose residual in whatever freedom level 1 leaves (``position_only``: on its position
-       alone, the hand's turn free).
-    3. to 5. With the collision row on and ``preferences``, on every iteration but the last, a plan's preferences in the order of its
-       rank (:func:`~cutamp.optimization.objective.plan_costs.plan_rank`), each in whatever freedom the levels above leave:
-       the side lean toward 0, across the row's stance heading (the mean of its two soles' yaws,
-       :func:`_side_lean_row`), measured from home's trunk angle (``world.model.home_lean``), as the plan's is; the
-       CoM toward the support's centre
-       (:func:`~cutamp.optimization.objective.balance.physical_support_centroid`, :func:`_centring_step`), so a conf
-       doesn't stay edge-parked where level 1 stopped its CoM; and last the least human posture cost
-       (:func:`~cutamp.optimization.objective.posture_cost.posture_cost`, :func:`_posture_step`), every free joint
-       toward the standing posture on the row's stance, or, with ``upright_last``, the trunk's bow and turn toward 0
-       (:func:`_upright_rows`). A row in contact, or whose step would end
-       in contact or (linearly) with the CoM past a side that levels 1-2 left it inside, takes the levels above
-       alone (an FK per iteration tests the step's end): the collision row is blind outside contact, so a
-       preference would take a conf back into a contact the row had just cleared. The call serves these in place
-       of Adam's small moves (2026-11-25).
+       ``GN_COLL_MARGIN`` past contact), since Adam's collision costs never move a covered conf (``collision=False``
+       drops the row); and the trunk leaning back no further than ``GN_LEAN_BACK`` along the stance heading (one
+       row, held where the lean or the row's step, preferences included, would pass the limit, and driven
+       ``GN_LEAN_MARGIN`` inside it: a step is clipped at the limit).
+    2. Least squares on the pose residual (``position_only``: on its position alone, the hand's turn free).
+    3. to 5. With the collision row on and ``preferences``, on every iteration but the last, a plan's preferences in
+       the order of its rank (:func:`~cutamp.optimization.objective.plan_costs.plan_rank`): the side lean toward 0
+       across the stance heading (the mean of the soles' yaws; :func:`_side_lean_row`, measured from home's trunk
+       angle ``world.model.home_lean``, as the plan's is); the CoM toward the support's centre
+       (:func:`_centring_step`), so a conf doesn't stay at the edge where level 1 stopped its CoM; and last the
+       least human posture cost (:func:`_posture_step`), every free joint toward the standing posture on the row's
+       stance, or, with ``upright_last``, the trunk's bow and turn toward 0 (:func:`_upright_rows`). The call serves
+       these in place of Adam's small moves. A row in contact, or whose step would end in contact or (linearly) with
+       the CoM past a side, or the trunk past its limit, that levels 1-2 left it inside, takes the levels above alone
+       (an FK of each step's end, every iteration, tests the contact): the collision row is blind outside contact, so
+       a preference would take a conf back into a contact the row had just cleared.
 
     No lower level changes the active or frozen sets of the levels above it, and the last iteration's level 2 closes
     the hand's second-order drift from their last step. An unreachable target therefore returns the closest balanced
-    pose, not an unbalanced exact one, and its leftover pose error is what the kinematic cost hands to the placement.
+    pose, not an unbalanced exact one.
 
-    Every level weighs the joints by the model's human posture weights (``world.model.posture_weights``, through
-    :func:`~cutamp.optimization.objective.posture_cost.posture_scale`): each level's step is the one of least
-    weighted norm, so a reach is shared among the joints as people share it. The closing step below is unweighted.
-    ``weights`` ``[N, dof]`` gives each row its own joint weights in the model's place (the fit of the weights settles
-    many weight sets in one call, cutamp/scripts/fit_posture_weights.py); the standing posture stays the model's.
+    Every level weighs the joints by the model's human posture weights
+    (:func:`~cutamp.optimization.objective.posture_cost.posture_scale`), so its step is the one of least weighted norm
+    and a reach is shared among the joints as people share it; ``weights`` ``[N, dof]`` gives each row its own (the
+    weights' fit settles many weight sets in one call), the standing posture staying the model's.
 
-    Beyond the hierarchy:
-    - steps are scaled into the ``GN_STEP_CLAMP`` box (level 1 first, then
-      the largest fraction of level 2 that fits, then of the levels below), not clipped per joint, so
-      they keep their direction;
-    - damping grows with the squared residual (Levenberg-Marquardt), which
-      keeps steps sane where the levels conflict;
-    - the CoM's and the penetration's Jacobians come from autograd through cuRobo's FK, so each
-      iteration costs about three iterations on the pose residual alone.
+    Steps are scaled into the ``GN_STEP_CLAMP`` box (level 1 first, then the largest fraction of each level below
+    that fits), not clipped per joint, so they keep their direction, and inside the joint limits
+    (:func:`~cutamp.stepping.stance.stance_joint_limits`, the base box from the row's own soles; crossing joints
+    frozen, then each level scaled), so the final clamp cuts nothing that would move the soles. The damping grows
+    with the squared residual (Levenberg-Marquardt), which keeps steps sane where the levels conflict. The call ends
+    with the unweighted :func:`_sole_closing_step`, which closes the soles' second-order drift of a saturated last
+    step without moving the hand. Together they hold the soles within 0.1 mm after each call on the blocks scene's
+    pick confs, out-of-reach targets included. The CoM's and the penetration's Jacobians come from autograd through
+    cuRobo's FK, so an iteration costs about three on the pose residual alone.
 
-    Every level's step also stays inside the joint limits
-    (:func:`~cutamp.stepping.stance.stance_joint_limits`, the base box from the row's own soles; crossing joints frozen, then
-    each level scaled), so the final clamp cuts nothing that would move the soles, and the call ends with
-    :func:`_sole_closing_step`, which closes the soles' residual that the last
-    iteration leaves (second-order drift of a saturated step) without moving
-    the hand. Together they hold the soles within 0.1 mm after each call on
-    the blocks scene's pick confs, out-of-reach targets included.
+    ``arms`` holds one arm per IK dep (a bare ``str`` is one): rows are ``len(arms)`` equal dep-major blocks, block
+    ``i`` on ``arms[i]``'s tool frame, with the other arm's columns frozen, so that hand rides with the trunk.
 
-    ``arms`` holds one arm per IK dep (a bare ``str`` is one): rows are
-    ``len(arms)`` equal dep-major blocks, block ``i`` on ``arms[i]``'s tool
-    frame, with the other arm's columns frozen, so that hand rides with the trunk.
-
-    For the step set's builder (:mod:`cutamp.stepping.step_set`), which solves stances alone: ``world_from_ee`` ``None`` with
-    ``arms`` ``()`` is no hand target (level 2 empty; only the base and leg columns move), ``sole_goals``
-    (``[N, 2, 4, 4]``) puts the soles on these frames instead of the stance's planted ones (its lifted sole), and
-    ``balance=False`` drops the CoM rows (its sets without a balance test).
-
-    Returns ``[N, dof]`` projected joint positions, clamped to the joint
-    limits. Convergence is NOT guaranteed.
+    For the step set's builder (:mod:`cutamp.stepping.step_set`), which solves stances alone: ``world_from_ee``
+    ``None`` with ``arms`` ``()`` is no hand target (level 2 empty; only the base and leg columns move),
+    ``sole_goals`` (``[N, 2, 4, 4]``) puts the soles on these frames instead of the stance's planted ones (its lifted
+    sole), and ``balance=False`` drops the CoM rows (its sets without a balance test).
     """
     from cutamp.optimization.objective.balance import functional_region_planes, physical_support_centroid, support_region_sides
     from cutamp.robots.model import hip_height_percent
@@ -900,8 +888,8 @@ def gn_project_balanced(
             coll = (pen_g.detach().unsqueeze(-1), (jpen * col_mask).unsqueeze(1)) if collision else None
             # Levels 3 to 5 run beside the collision row, whose contact tests below them need, and not on the last
             # iteration: a lower level's second-order drift moves the hand (about 3 mm per 0.3 rad step on noisy
-            # self-contact confs, measured 2026-11-06 on the centring, now level 4), which the next iteration's level 2
-            # closes and the last would leave.
+            # self-contact confs, measured on the centring level), which the next iteration's level 2 closes and the
+            # last would leave.
             centre = collision and preferences and it < iters - 1
             step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
                                                  region, coll=coll, centre=centre, upright=upright, heading=heading,
@@ -924,8 +912,7 @@ def gn_project_balanced(
 
 
 #: The calls of ``GN_ITERS`` iterations after the staged start that settle a posture (:func:`settled_posture`): the
-#: what-if's choice (docs/research_notes/human-reach-bones-seed/t2_reach_whatif.py, line 114, ``refreshes=12``),
-#: not derived.
+#: choice of the T2 human-reach what-if study (``refreshes=12``), not derived.
 POSTURE_REFRESHES = 12
 
 
@@ -945,10 +932,9 @@ def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=N
     """:func:`gn_project_balanced` from ``q`` toward ``target`` in ``stages`` calls of ``iters // stages`` iterations,
     the target of each a step further along the way from where the hand is (:func:`between`), the last on ``target``
     itself; one call of ``iters`` with ``stages`` 1, a refresh, the only one whose last preference is little trunk bow
-    and turn (``upright_last``): in the lead too, it folded T2 standing floor picks backward (2026-12-02). A hand far
-    from its target is led there in stages: aimed straight at a target half a metre away, the projection stalled with
-    the hand 12 to 45 cm short on a third of a stepped plan's starting postures (2026-11-28). Returns ``[N, dof]`` in
-    ``q``'s dtype."""
+    and turn (``upright_last``): in the lead too, it folded T2 standing floor picks backward. A hand far from its
+    target is led there in stages: aimed straight at a target half a metre away, the projection stalled with the hand
+    12 to 45 cm short on a third of a stepped plan's starting postures. Returns ``[N, dof]`` in ``q``'s dtype."""
     from cutamp.optimization.objective.balance import hand_poses
 
     start, new = hand_poses(world, q, arms).to(target) if stages > 1 else None, q

@@ -58,7 +58,7 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
                         archive=op._FeasibleArchive({"x": x}, *torch.zeros(3, 3)), judge=torch.tensor(True))
     assert body()[0][2] == 0.25                     # the published total, its row that is not a number skipped
     published["at_start"], x.grad = None, None
-    assert body()[0][2] == 801.0                    # without it, the weighted total, as before
+    assert body()[0][2] == 801.0                    # without it, the weighted total
 
 
 def test_a_step_that_is_not_judged_leaves_the_record_alone():

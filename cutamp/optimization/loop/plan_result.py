@@ -35,8 +35,8 @@ class PlanRow:
 
     @property
     def order(self) -> tuple[float, float, float, float]:
-        """The arm-motion check's order of valid rows, smaller first (the user, 2026-11-30): score, human_cost, rank,
-        joint_effort. The summed score (``plan_score``) comes first: it keeps a deep fold from winning on centring."""
+        """The arm-motion check's order of valid rows, smaller first: score, human_cost, rank, joint_effort. The
+        summed score (``plan_score``) comes first: it keeps a deep fold from winning on centring."""
         return self.metrics["score"], self.metrics["human_cost"], self.metrics["rank"], self.metrics["joint_effort"]
 
 
@@ -84,9 +84,9 @@ def _evidence(adapter, predictions):
 
 
 def _endpoints(plan, masks, n):
-    """``[n, gaps]`` bool: each pick or place's requirements met, as today's stepped route attributes them, with
+    """``[n, gaps]`` bool: each pick or place's requirements met, as the stepped route attributes them, with
     the balance row, the retract sole rows on their gap, each ``gap{j}_`` command row on gap ``j`` and the refresh
-    tests on every gap."""
+    tests and the lean-back limit on every gap."""
     ep = torch.ones(n, len(plan.groups), dtype=torch.bool, device=plan.incoming.device)
     retracts = plan.cost_function.retract_info
     for key, value in masks[KinematicConstraint.type].items():

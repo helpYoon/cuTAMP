@@ -107,7 +107,7 @@ def test_the_worlds_stance_as_sole_goals(real_world):
 def test_a_moved_stance_gives_the_moved_posture(real_world, real_plan):
     # Every joint 0.01 rad inside its limits first: GN blocks a joint at its limit by the sign of its step, which on a
     # joint exactly at the limit (most of the plan's starting rows, at the ankle cap) moving the scene's float32
-    # rounding can flip; then the two calls take different steps (2026-11-25: 8 of 60 rows, 0.048 rad).
+    # rounding can flip; then the two calls take different steps (8 of 60 rows, 0.048 rad).
     arm, _, q0 = _first_pick(real_world, real_plan)
     lower, upper = real_world.joint_limits
     q0 = torch.minimum(torch.maximum(q0, lower + 0.01), upper - 0.01)
@@ -152,11 +152,10 @@ def test_a_posture_follows_a_foot_that_moved(real_world, real_plan):
 def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
     # Tilted 0.3 rad further sideways: the side lean's level takes the sideways tilt out, and the whole tilt ends below
     # the tilted start's. The forward bow has no level of its own: the last one weighs it with the T1's fitted weights
-    # toward the standing posture (medians 0.767 to 0.732 rad on them, 2026-11-30; at weights of 1 the whole tilt grew,
-    # 0.804 to 0.820 rad). The whole tilt is compared by its mean since the IK's lean-back limit changed the plan's
-    # pick confs (2026-12-04): 0.795 to 0.781 rad, two of the four distinct confs ending less tilted and two more
-    # (their bow grows 0.007 and 0.027 rad as the 0.3 rad sideways tilt goes), so the median, 0.762 to 0.768, no longer
-    # falls. The limit itself is not active in these projections: lifted for them, the numbers are the same.
+    # toward the standing posture (at weights of 1 the whole tilt grew, 0.804 to 0.820 rad). The whole tilt is
+    # compared by its mean: 0.795 to 0.781 rad, two of the four distinct confs ending less tilted and two more (their
+    # bow grows 0.007 and 0.027 rad as the 0.3 rad sideways tilt goes), so the median, 0.762 to 0.768, does not fall.
+    # The IK's lean-back limit is not active in these projections: lifted for them, the numbers are the same.
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets = _poses(real_world, q0, real_world.tool_frame_for_arm(arm))
     stances = _home(real_world, len(q0))

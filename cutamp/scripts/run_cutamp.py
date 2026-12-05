@@ -9,7 +9,8 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Run cuTAMP on blocks, e.g. ``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
+"""Run cuTAMP on a scene (``--env``, blocks by default), e.g.
+``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
 
 import logging
 import pickle
@@ -71,8 +72,7 @@ def cutamp_demo(
         else:
             out_path = Path(save_plan)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        # The plan is saved raw, in its model's joint order, until stage 6's schema 4 (decision 9). See
-        # cutamp/utils/plan_processor.py.
+        # The plan is saved raw, in its model's joint order. See cutamp/utils/plan_processor.py.
         from cutamp.robots import load_model
         from cutamp.utils.plan_processor import raw_motion_plan
         processed = raw_motion_plan(curobo_plan, load_model(config.robot))

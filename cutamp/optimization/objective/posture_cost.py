@@ -1,15 +1,13 @@
 """The human posture cost: each joint's move from the standing posture, squared, times a weight fitted to human reach
 data (``human_posture.json`` beside each robot's cuRobo YAML, :attr:`RobotModel.posture_weights`). All float64.
 
-Research it rests on (the design, docs/superpowers/specs/2026-11-30-human-posture-cost-design.md): Zhang, Kuo and
-Chaffin 1998 (J Biomech 31:1035) and Zhang and Chaffin 2000 (Ergonomics 43:1314), weighted least squares reproducing
-seated reaches with one weight per body segment; Zou et al. 2011 (Digital Human Modeling symposium), a weighted joint
-displacement from a neutral posture, weights from human standing reaches; Kaminski, Bock and Gentile 1995 (Exp Brain
-Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the arm first and lean before the arm's limit;
-Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people reach. Only Sha and Thomas was read in full;
-the other five were read as abstracts only. The human data is this project's own measurement on BONES-SEED
-(docs/research_notes/human-reach-bones-seed/report.md). No published weights for arm against trunk were found: the
-weights are this project's own fit (cutamp/scripts/fit_posture_weights.py).
+Research it rests on: Zhang, Kuo and Chaffin 1998 (J Biomech 31:1035) and Zhang and Chaffin 2000 (Ergonomics
+43:1314), weighted least squares reproducing seated reaches with one weight per body segment; Zou et al. 2011 (Digital
+Human Modeling symposium), a weighted joint displacement from a neutral posture, weights from human standing reaches;
+Kaminski, Bock and Gentile 1995 (Exp Brain Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the
+arm first and lean before the arm's limit; Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people
+reach. The human data is this project's own measurement on BONES-SEED. No published weights for arm against trunk
+were found: the weights are this project's own fit (cutamp/scripts/fit_posture_weights.py).
 """
 
 from functools import lru_cache
@@ -42,7 +40,7 @@ def standing_posture(model: RobotModel, stances: torch.Tensor) -> torch.Tensor:
 
     The shift and the turn are exact. The tilt is turned as a small-angle vector, first-order in the tilt: exact on
     the T1, whose home lean is zero, and at h = 0; on the T2 (home's trunk 0.05 rad back), over every heading, within
-    1.7e-5 rad of home's turned up axis, its yaw within 6.3e-4 rad of the turned pose's (measured 2026-12-02)."""
+    1.7e-5 rad of home's turned up axis, its yaw within 6.3e-4 rad of the turned pose's (measured)."""
     stances = stances.to(torch.float64)
     names = model.joint_names
     home = torch.tensor(model.home, dtype=torch.float64, device=stances.device)
@@ -71,6 +69,7 @@ def posture_offset(q: torch.Tensor, standing: torch.Tensor, model: RobotModel) -
 
 
 def posture_cost(q: torch.Tensor, stances: torch.Tensor, model: RobotModel) -> torch.Tensor:
-    """``[B]``: the sum over joints of ``weight * posture_offset ** 2``, ``q`` ``[B, dof]`` on ``stances`` ``[B, 2, 3]``."""
+    """``[B]``: the sum over joints of ``weight * posture_offset ** 2``, ``q`` ``[B, dof]`` on ``stances``
+    ``[B, 2, 3]``."""
     d = posture_offset(q, standing_posture(model, stances), model)
     return (d ** 2 / posture_scale(model, d.device) ** 2).sum(-1)

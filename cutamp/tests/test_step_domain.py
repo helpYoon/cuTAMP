@@ -1,4 +1,4 @@
-"""Grounded T1 manipulation gaps and backward-compatible arm bindings."""
+"""Steps grounded into the gaps of a manipulation plan, and a plan without steps keeping its arm bindings and names."""
 
 from itertools import product
 

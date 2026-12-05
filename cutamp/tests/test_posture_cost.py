@@ -12,7 +12,7 @@ from cutamp.robots import load_model
 from cutamp.robots.model import read_human_posture
 
 # The fifteen weights of cutamp/robots/assets/t2_31dof/human_posture.json (the T2's fit to people's postures at their
-# reaches, cutamp/scripts/fit_posture_weights.py --robot t2, 2026-12-01; its record is human_posture_fit.json beside it).
+# reaches, cutamp/scripts/fit_posture_weights.py --robot t2; its record is human_posture_fit.json beside it).
 T2_W = {"base_x": 291.0580395604671, "base_y": 0.011046310554876345, "base_z": 114.21036484910579,
         "base_pitch": 4.767387898052473, "base_roll": 2.9841475051064412, "base_yaw": 0.039705067415646854,
         "waist_yaw": 348.9750205937608, "waist_roll": 1.606792961819778, "waist_pitch": 2.2994863021897207,
@@ -20,7 +20,7 @@ T2_W = {"base_x": 291.0580395604671, "base_y": 0.011046310554876345, "base_z": 1
         "knee": 0.03270328471200934, "ankle_pitch": 1579.0425309010311, "ankle_roll": 0.0004053480263800364}
 T2_FILE = load_model("t2").cfg_path.parent / "human_posture.json"
 # The five weights of cutamp/robots/assets/t1_29dof/human_posture.json (the T1's fit to the BONES-SEED curve,
-# cutamp/scripts/fit_posture_weights.py --robot t1, 2026-11-30; its record is human_posture_fit.json beside it).
+# cutamp/scripts/fit_posture_weights.py --robot t1; its record is human_posture_fit.json beside it).
 T1_W = {"trunk_turn": 3.6925385030814373, "trunk_bend": 1.0983415363593365, "trunk_shift": 0.48575286860415184,
         "waist_turn": 4.059992130008181, "legs": 0.7209967547038043}
 F64 = torch.float64

@@ -1,5 +1,5 @@
 """The RRT's near-line draw: the rule that pulls cuRobo's uniform samples toward the start-goal line, and each joint's
-share of today's spread, from how far the joint moves a sole."""
+share of the uniform spread, from how far the joint moves a sole."""
 
 import pytest
 import torch
@@ -54,8 +54,8 @@ def test_start_equal_to_goal():
 @needs_cuda
 @pytest.mark.parametrize("robot", ["t1", "t2"])
 def test_shares_come_from_the_soles(robot):
-    """c = min(1, sole width / (lever range)): an arm joint moves no sole and keeps today's spread; the trunk's x
-    moves a sole metre for metre; a hip pitch swings the sole on the whole leg; left and right agree."""
+    """c = min(1, sole width / (lever range)): an arm joint moves no sole and keeps the uniform spread; the trunk's
+    x moves a sole metre for metre; a hip pitch swings the sole on the whole leg; left and right agree."""
     from curobo.types import DeviceCfg
 
     from cutamp.motion.near_line import sole_shares

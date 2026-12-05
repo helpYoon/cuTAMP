@@ -156,8 +156,8 @@ def test_an_object_given_no_grasps_has_no_candidates(real_world, monkeypatch):
 
 @needs_cuda
 def test_pick_pool_is_every_grasp_the_hand_can_take(real_world):
-    # No approach cone (user, 2026-11-08: "Top grasps are not always a good grasp"): each pick judges every grasp
-    # grasp_candidates keeps, top or side, from any direction. With the cone, the blocks scene's pools were 222 and 221.
+    # No approach cone (top grasps are not always good grasps): each pick judges every grasp grasp_candidates keeps,
+    # top or side, from any direction.
     from cutamp.sampling.grasps import pick_pools
 
     skeleton, _, _ = _first_plan(real_world)

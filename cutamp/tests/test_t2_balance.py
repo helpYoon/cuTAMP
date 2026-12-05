@@ -1,7 +1,6 @@
 """Balance on the T2: the lean is measured from home's trunk angle, not from vertical (the T2's home stands with the
 trunk pitched 0.05 rad back), and the hip height is the pelvis's hip point carried through the waist's three joints
-(``RobotModel.hip_chain``). On the T1, home's lean is zero and the chain is empty, so its numbers are what they were,
-bit for bit."""
+(``RobotModel.hip_chain``). On the T1, home's lean is zero and the chain is empty."""
 
 import dataclasses
 import math
@@ -180,9 +179,8 @@ def test_the_t2s_hip_height_goes_through_the_waist():
 
 
 def test_trajopts_balance_cost_pushes_where_the_t2s_transfers_rocked_back():
-    """cuRobo's hand transfers on the T2 carried the mass centre 61 to 67 mm behind the stance's centre, where the
-    cost on the old keyframe region (the soles' outline less 25 mm, then its 20 mm band: 62.9 mm) had only begun. On
-    the functional stability region at home's hip height the region ends 0.610 x 0.10791 = 0.0658251 m behind the
+    """cuRobo's hand transfers on the T2 carried the mass centre 61 to 67 mm behind the stance's centre. On the
+    functional stability region at home's hip height the region ends 0.610 x 0.10791 = 0.0658251 m behind the
     centre, so the barrier starts at 45.8 mm: 40 mm behind is free, 55 mm behind costs (0.02 - 0.0108251)^2."""
     from types import SimpleNamespace
 
@@ -228,8 +226,8 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     # The left hand's own home pose: already reached, so every move the IK makes is a preference's. No level pulls the
     # trunk toward vertical, where the 0.05 rad back would be pulled out: the side lean is measured from home's lean and
     # the last level pulls every joint toward home. Home's CoM sits 14.5 mm behind the support's centre; the centring
-    # takes it there, sharing the move among the joints by their weights, 6 mrad of it in the trunk's bend
-    # (2026-11-30). So the pitch stays nearer home's lean than upright.
+    # takes it there, sharing the move among the joints by their weights, 6 mrad of it in the trunk's bend. So the
+    # pitch stays nearer home's lean than upright.
     ip = _col(m, "base_j_pitch")
     out = gn_project_balanced(w, q, hand_poses(w, q, "left"), "left", stances=stances)
     pitch = out[0, ip].item()
@@ -237,7 +235,7 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     assert abs(pitch - m.home_lean[0]) < abs(pitch)
     # The last level pulls the pitch to home's lean: with the centring (the only move it shares) patched out, from
     # home's lean and from upright the pitch ends on home's lean within 0.005 rad (-0.0500 and -0.0486; -0.0036 from
-    # upright with the last level zeroed, 2026-11-30).
+    # upright with the last level zeroed).
     monkeypatch.setattr(projection, "_centring_step",
                         lambda ja, jac, *_, **__: torch.zeros(jac.shape[0], jac.shape[-1], dtype=torch.float64,
                                                               device=jac.device))

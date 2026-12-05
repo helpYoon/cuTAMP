@@ -1,7 +1,7 @@
 """The planning model type every robot plans on, :class:`RobotModel`, and what is read from one alone: the trunk's
 pose and the hip height of a conf, the hand's GraspGenX description, its tool transforms and its tool links' spheres.
 
-Each robot's module builds its model from its own files (``cutamp.robots.t1.T1``).
+Each robot's module builds its model from its own files (``cutamp.robots.t1.T1``, ``cutamp.robots.t2.load_t2``).
 """
 
 import hashlib
@@ -246,7 +246,8 @@ def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
     The floating base's six joints (x, y, z, pitch, roll, yaw) chain ``base_link_z`` -> ``base_link_pitch``
     (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
     (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with
-    R = Ry(pitch) Rx(roll) Rz(yaw). Use to anchor the URDF visualization at the planned base pose.
+    R = Ry(pitch) Rx(roll) Rz(yaw). The viewer anchors the URDF at it, and the posture fit
+    (``cutamp/scripts/fit_posture_weights.py``) places the trunk by it.
     """
     q = torch.as_tensor(q, dtype=torch.float64)
     base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]

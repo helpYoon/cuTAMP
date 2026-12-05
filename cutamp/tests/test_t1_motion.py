@@ -1,7 +1,7 @@
 """Motion planning on the T1 with planted feet and the torque checks: the floor's push on
 every trajopt transition, SegmentTorques against trajopt's own torques, trajopt's success test leaving torque to the
-balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. blocks end
-to end on the T1 is test_motion_anchor's."""
+balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. A whole plan
+end to end is test_t2_planning's, on the T2."""
 
 import functools
 import math
@@ -69,7 +69,7 @@ def _transition_torques(tm, js) -> torch.Tensor:
 
 @needs_cuda
 def test_static_home_torques(real_world):
-    # 7.4a's feet-on-the-floor statics at home (section 11's scratch run): each knee -4.57 N m and each ankle pitch
+    # The feet-on-the-floor statics at home: each knee -4.57 N m and each ankle pitch
     # +3.92 N m, and the floor leaves the six base joints nothing.
     names = list(real_world.model.joint_names)
     torques = real_world.segment_torques
@@ -84,8 +84,8 @@ def test_static_home_torques(real_world):
 
 @needs_cuda
 def test_planner_hooks_every_trajopt_transition(real_world, planner):
-    # Stage 2's first install missed the metrics transitions: the success test then saw legs in the air. Every
-    # trajopt transition carries the floor's push, and at rest at home it leaves the base joints nothing.
+    # Every trajopt transition carries the floor's push, the metrics ones too (without it the success test sees legs
+    # in the air), and at rest at home it leaves the base joints nothing.
     transitions = _transitions(planner)
     assert len(transitions) >= 4
     assert all("compute_augmented_state" in vars(tm) and tm.robot_model.compute_com for tm in transitions)
@@ -104,7 +104,7 @@ def test_planner_hooks_every_trajopt_transition(real_world, planner):
 @needs_cuda
 def test_trajopt_success_test_leaves_torque_to_the_gate(planner):
     # With timeopt off, trajopt times each segment at the fastest pace its speed, acceleration and jerk caps allow.
-    # A success test bounding torque there dropped segments that fit slower: at h 0.2 (2026-11-09), every segment
+    # A success test bounding torque there drops segments that fit slower: at h 0.2, every segment
     # dropped on torque fit at half speed. The success test (the metrics rollouts: trajopt's horizon and the
     # interpolated re-check) bounds every joint's position, speed, acceleration and jerk but no torque, the gate checks
     # every effort, and trajopt's cost still penalizes torque.
@@ -324,7 +324,7 @@ def test_t1_zmp_matches_multibody_reference(real_world):
     # elbow bends 0.8, the base re-solved so that the end conf stands on the stance (its Trunk pitched 0.35 rad and
     # yawed -0.4). Every link moves and spins. The gate's CoM and multibody ZMP, from the plan's own velocities and
     # accelerations as the gate takes them, match the float64 first-principles ones at every frame, at rest and at the
-    # acceleration peaks, where the ZMP runs 9 cm from the CoM. Measured 2026-11-07: the CoM within 1.0e-8 m and the
+    # acceleration peaks, where the ZMP runs 9 cm from the CoM. Measured: the CoM within 1.0e-8 m and the
     # ZMP within 2.7e-5 m of the reference, against tolerances of 2e-4 and 3e-4 m.
     from cutamp.optimization.objective.balance import com_zmp_in_support
     from cutamp.motion.motion_solver import _model_frames
@@ -357,9 +357,8 @@ def test_t1_zmp_matches_multibody_reference(real_world):
 @needs_cuda
 def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
     # The hips bow 0.25 rad and back in 1.5 s, the soles on the stance. Every frame's mass centre stays inside the
-    # functional stability region at its hip height, and the ZMP stays more than 2 cm inside the soles' hull, inside
-    # the gate's old region (the hull moved in by 2 cm), but leaves the functional region (by 1.59 cm, measured
-    # 2026-12-01). The gate rejects it on the ZMP.
+    # functional stability region at its hip height, and the ZMP stays more than 2 cm inside the soles' hull but
+    # leaves the functional region (by 1.59 cm, measured). The gate rejects it on the ZMP.
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import (
         fk_state, com_zmp_in_support, functional_margins, physical_support_margin,
@@ -382,8 +381,8 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
 @needs_cuda
 def test_a_direct_path_outside_the_functional_region_goes_to_curobo(real_world, planner, monkeypatch):
     # A retract from home to the hips bowed 0.4 rad, at rest, the soles on the stance: there the mass centre is 3.58 cm
-    # inside the gate's old region and 1.09 cm outside the functional one (measured 2026-12-01). The direct path fails
-    # the gate on its mass centre (no duration brings it in), so the motion stage asks cuRobo, as it does for a
+    # inside the soles' hull moved in by 2 cm and 1.09 cm outside the functional region (measured). The direct path
+    # fails the gate on its mass centre (no duration brings it in), so the motion stage asks cuRobo, as it does for a
     # colliding one. cuRobo is stubbed: its success test would fail every attempt at this conf.
     from cutamp.motion import motion_solver as ms
     asked, rejected, gate = [], [], ms._supported_segment_gate
@@ -411,8 +410,8 @@ def test_an_idle_arm_swap_that_breaks_balance_keeps_curobos_arm(real_world, plan
     # cuRobo's path for a right-hand retract (stubbed): the hips bow 0.35 rad and back in 6 s while the idle left arm
     # swings 0.75 rad back and returns, a counterweight. The motion stage swaps an idle arm's detour for its direct
     # return, which here leaves the mass centre 0.55 cm and the ZMP 0.74 cm outside the functional region (inside the
-    # gate's old one), where cuRobo's own path keeps them 0.62 and 0.42 cm inside (measured 2026-12-01). So cuRobo's
-    # own arm motion is kept. The direct path is made to fail the gate: its soles lifted 5 cm.
+    # soles' hull moved in by 2 cm), where cuRobo's own path keeps them 0.62 and 0.42 cm inside (measured). So
+    # cuRobo's own arm motion is kept. The direct path is made to fail the gate: its soles lifted 5 cm.
     from cutamp.motion import motion_solver as ms
     names = list(real_world.model.joint_names)
     curobos = _there_and_back(real_world, {"Left_Hip_Pitch": -0.35, "Right_Hip_Pitch": -0.35,

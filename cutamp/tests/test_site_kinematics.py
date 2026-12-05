@@ -25,7 +25,7 @@ def test_site_kinematics_are_dedicated(real_world):
 def test_same_shape_sites_keep_their_grads(real_world):
     # Two same-shape FK calls on one instance before backward corrupt the first's gradient; sites keep them apart.
     # cuRobo v0.9.0's FK backward sums sphere gradients with float atomics, so a repeated call differs in the last
-    # bits (up to 3e-5 on |g| <= 420, 2026-11-06); the corrupted gradient is off by its own size (491).
+    # bits (up to 3e-5 on |g| <= 420); the corrupted gradient is off by its own size (491).
     from curobo.kinematics import Kinematics
     from curobo.types import JointState
     world = real_world

@@ -22,9 +22,9 @@ class OperatorMetadata:
                        that require IK solving. True for Pick, Place operators.
         is_motion: Whether this operator represents a motion between configurations
                    (MoveFree, MoveHolding, Retract*).
-        arm: Which arm this operator uses ("left", "right", or None).
-        action_type: The type of action ("pick", "place"); for motion ops it is
-                     "retract" (Retract*) or None (plain MoveFree/MoveHolding).
+        arm: Which arm this operator uses ("left", "right", or None: the steps).
+        action_type: The type of action: "pick", "place", "step" (LeftStep, RightStep),
+                     "retract" (Retract*), or None (plain MoveFree/MoveHolding).
     """
     is_actionable: bool = False
     is_motion: bool = False
@@ -51,7 +51,7 @@ class Fluent:
     name: str
     parameters: Sequence[Parameter] = field(default_factory=list)
 
-    # A unique bookkeeping fact can bind an action without distinguishing BFS states.
+    # A unique bookkeeping fact can bind an action without telling search states apart (step_task._search_key).
     tells_states_apart: bool = True
 
     def __call__(self, *parameters: Parameter) -> "Fluent":

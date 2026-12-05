@@ -57,7 +57,7 @@ BLOCKS_T1_ACTIONS = (("LeftPick", "block3"), ("RightPick", "block2"), ("LeftPlac
 
 
 def skeleton_through(initial, goal, *actions):
-    """The T1 task plan from ``initial`` to ``goal`` whose picks and places are ``actions`` in order, each an
+    """The task plan from ``initial`` to ``goal`` whose picks and places are ``actions`` in order, each an
     ``(operator name, object)`` pair, with the arm motions grounded before, between and after them. No steps, and no
     reach test: a test names the plan it wants."""
     from collections import deque
@@ -165,7 +165,7 @@ def _free_cuda_between_tests():
     two heavy tests in one process OOM a 24 GiB card. Gated on reserved
     memory, and on the test having grown it, so the light tests skip the
     gc.collect() tax, also while a module's world is alive (376 teardowns
-    took 133 s when only the level was read, 2026-12-01). A
+    took 133 s when only the level was read). A
     failed test's exception, which pytest keeps in ``sys.last_*``, is
     dropped first: its traceback holds the test's locals."""
     cuda = torch.cuda.is_available()
@@ -173,7 +173,7 @@ def _free_cuda_between_tests():
     yield
     # A worker keeps its cuRobo fallback planner between plans (step_preview.run_planners). A test's is not carried
     # into the next test: kept, its memory would hold every later test over the gate below, and each would pay the
-    # collection (733 teardowns took 247 s, 2026-12-01).
+    # collection (733 teardowns took 247 s).
     preview = sys.modules.get("cutamp.motion.step_preview")
     if preview is not None:
         getattr(preview._PLANNERS, "cache", {}).clear()
@@ -414,8 +414,8 @@ _INT_VIEW = {torch.float32: torch.int32, torch.float64: torch.int64, torch.float
 
 #: torch.testing.assert_close's float32 tolerances: what ``close`` comparisons allow. The plan's Adam step is not bit
 #: for bit repeatable even eagerly: cuRobo's kinematics backward sums with shared-memory atomicAdd
-#: (kinematics_backward_kernel.cuh:180-215), one posture gradient element off by 7.5e-9 on 2026-11-25. The graph and
-#: lockstep tests compare at these (the user's ruling, 2026-11-25).
+#: (kinematics_backward_kernel.cuh:180-215), one posture gradient element off by 7.5e-9. The graph and lockstep tests
+#: compare at these.
 F32_RTOL, F32_ATOL = 1.3e-6, 1e-5
 
 

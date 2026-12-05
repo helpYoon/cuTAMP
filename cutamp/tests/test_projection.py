@@ -154,7 +154,7 @@ def test_gn_project_balanced_keeps_com_in_and_closes_pose(real_world):
     # Without its CoM level, GN trades the CoM for the pose, so it ends closer to
     # the far target and, on most rows, outside the polygon: level 1 is what holds the CoM. Under the ankle cap
     # (shins never pitch back past home) one row of the 8 ends inside without it too, at the pose error it has with
-    # it (0.349 m, seen 2026-11-06): its joint limits stop it first. So half the rows, and the ones that leave.
+    # it (0.349 m): its joint limits stop it first. So half the rows, and the ones that leave.
     with pytest.MonkeyPatch.context() as m:
         _without_com_level(m)
         q3 = gn_project_balanced(world, q0, far, "left", stances=world_stances(world, len(q0)), iters=30)

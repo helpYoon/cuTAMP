@@ -7,10 +7,12 @@ the cuRobo functions the patches wrap, and those whose behavior cuTAMP relies on
 v0.9.0 source they were written against, so an upgrade fails loudly instead of running with half-applied fixes.
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
-``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function), ``Dynamics``,
-``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also balance), ``SceneCollision``,
-``SceneCollisionCfg`` and ``CollisionBuffer`` (utils/collision), and ``init_warp`` and ``get_warp_device_stream``
-(motion/wp_balance, whose Warp kernels are launched the way cuRobo's own cost kernels are).
+``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function, motion_solver,
+utils/reachability_fk), ``Dynamics``, ``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also
+balance), ``SceneCollision`` and ``SceneCollisionCfg`` (utils/collision, step_preview), ``CollisionBuffer``
+(utils/collision, motion_solver), ``AttachmentManager`` (step_preview), and ``init_warp`` and
+``get_warp_device_stream`` (motion/wp_balance, whose Warp kernels are launched the way cuRobo's own cost kernels are).
+This module's own are ``RobotState``, ``UrdfRobotParser`` and ``launch_kinematics_link_wrench_backward``.
 
 Documented public-API constraints (no helper needed; noted here so the next
 upgrade audit catches them):
@@ -50,7 +52,8 @@ _PINNED_SOURCES = {
     # sha1[:12] of the source at CUROBO_COMMIT of each cuRobo function a patch here wraps or whose behavior cuTAMP
     # relies on: the parser's link parameters (_patch_mass_floor); the transition's augmented state and its Dynamics
     # factory (set_external_wrench_fn); cuRobo's warp stream per launch (_patch_warp_streams); FK reads compute_com on
-    # every call (install_floor_wrench flips it); RNEA's f_ext layout, reused torque buffer, lazy f_ext gradient buffer
+    # every call (install_floor_wrench flips it); FK's link-wrench backward kernel and its arguments
+    # (sphere_position_vjp); RNEA's f_ext layout, reused torque buffer, lazy f_ext gradient buffer
     # and buffer sizing, and the transition's resizing of its Dynamics (set_external_wrench_fn); the solver's rollout
     # list (install_floor_wrench); the cost manager's six hardcoded costs (add_extra_cost); the metrics rollouts'
     # constraint managers, a positive constraint failing its frame, and success needing both rollouts' feasibility
@@ -157,8 +160,7 @@ def add_success_constraint(planner, name: str, fn: Callable) -> None:
     both its own trajectory and its interpolated one is (``TrajOptResultProcessor._process_candidate_metrics``); it
     ranks seeds and retries attempts on that, so ``plan_cspace`` goes on to its next attempt. The test on trajopt's
     own frames (``metrics_rollout``) does not get it: those are not what is executed, and held to it, the shelf's
-    place approach failed 20 attempts on own frames up to 3 mm outside while its interpolated frames were inside
-    (2026-12-01)."""
+    place approach failed 20 attempts on own frames up to 3 mm outside while its interpolated frames were inside."""
     manager = planner.trajopt_solver.additional_metrics_rollouts["interpolated_rollout"].metrics_constraint_manager
 
     def with_constraint(state, cost_collection=None, goal=None, _compute=manager.compute_costs, **kwargs):
@@ -179,13 +181,13 @@ def time_moving_starts(planner) -> None:
     it fits the seeds (``BSplineTimeOptimalSeedFitterCfg.trajectory_dt``) and where it first estimates their pace
     (``_solve_impl``'s ``_seed_dt_buffer``), and the interval of the optimization where it re-times the result
     (``_process_optimization_result``, which corrects that for a moving start only with timeopt on, and
-    get_motion_planner turns that off). The trajectories' own sample interval is 0.045-0.14 s. So joint jerk,
-    acceleration and position limits failed near the start. The seeds are fitted from rest, whose first knots are the
-    same at any interval; each solve's first pace is estimated at the interval the fit needs (``plan_cspace`` fits
-    before every solve); and a result's interval is lengthened to what it needs at that interval's own first knots. On
-    2026-12-02, with joints at 0.05-0.15 rad/s and three attempts, 12 of 12 arm moves from home planned on the T2 (2
-    without the last part) and 11 of 12 on the T1 (5); of 19 pick approaches recorded right after a step on the T2, all
-    failing before, 12 plan."""
+    get_motion_planner turns that off). The trajectories' own sample interval is 0.045-0.14 s. So, unpatched, joint
+    jerk, acceleration and position limits fail near the start. The seeds are fitted from rest, whose first knots are
+    the same at any interval; each solve's first pace is estimated at the interval the fit needs (``plan_cspace`` fits
+    before every solve); and a result's interval is lengthened to what it needs at that interval's own first knots.
+    With joints at 0.05-0.15 rad/s and three attempts, 12 of 12 arm moves from home planned on the T2 (2 without the
+    last part) and 11 of 12 on the T1 (5); of 19 pick approaches recorded right after a step on the T2, all failing
+    unpatched, 12 plan."""
     from curobo.types import JointState
 
     fitter, solver = planner.graph_seed_fitter, planner.trajopt_solver
@@ -234,7 +236,7 @@ def skip_pathless_rrt(planner) -> None:
 
     The near-line draw (``cutamp.motion.near_line``) is a fixed schedule around a fixed line, so a repeat draws new
     points from the same places: in 33 recorded planning calls the RRT found a path on every call or on none, 0 paths
-    in the 126 repeats after a pathless call (2026-12-03). The later tries would then solve again from the same
+    in the 126 repeats after a pathless call. The later tries would then solve again from the same
     seeds, and such a solve returns the same trajectory: on the sweep and raised scenes no planning call planned on
     a later try than its pathless one, 19 solves a failing call for nothing. The pathless try's own solve stays: a
     planner's first solve after it is built or reset (the try before it) can fail where the same solve then plans.
@@ -304,8 +306,8 @@ def set_external_wrench_fn(transition, fn: Callable) -> None:
     state keeps as ``free_joint_torque`` (a :class:`FloorRobotState`; the floor's wrench: the ZMP cost reads it).
     Gradients flow through both passes and ``f_ext``, so the torques' slope counts the floor's push and the ZMP's is
     exact. The second pass has its own Dynamics because a Dynamics keeps one torque buffer and one forward cache, which
-    a second call on it overwrites before the first call's backward reads them; read that way the ZMP's slope was 5.8
-    times off (2026-12-01). It is made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size),
+    a second call on it overwrites before the first call's backward reads them; read that way the ZMP's slope is 5.8
+    times off. It is made as cuRobo makes the first (``_create_dynamics``, at the transition's batch size),
     kept as ``transition.floor_dynamics``, and sized with the first wherever cuRobo sizes that one
     (``update_batch_size`` calls its ``setup_batch_size``) or grows it (a call larger than its buffers), its ``f_ext``
     gradient buffer included: a call that fits the first's buffers fits its, so it never reallocates a buffer a
@@ -404,7 +406,7 @@ def _tree_digest(path: str) -> str:
 
 def _patch_kernel_disk_cache() -> None:
     """Keep the cubins cuRobo compiles on disk, in ``_KERNEL_CACHE_DIR``. cuRobo keeps its NVRTC kernels in memory only
-    (``CudaCoreKernelCache.compiled_kernels``), so every process recompiled its ~29 on the first plan, 3.35-3.9 s.
+    (``CudaCoreKernelCache.compiled_kernels``), so every process recompiles its ~29 on the first plan, 3.35-3.9 s.
     ``_compile_kernel`` imports ``cuda.core.Program`` on each call, so a subclass takes its place there. A cubin is
     keyed on all that goes into it: the source, every ProgramOptions field (its repr shows only name and arch), the
     kernel names, every file under the include paths, and the cuda.core and NVRTC versions, so an edited header or a
@@ -481,13 +483,13 @@ def _keep_tuned_kernels() -> None:
     cuRobo compiles with coordinate-descent tuning (``get_torch_compile_options``), and inductor saves each kernel's
     tuned config. On a hit in inductor's graph cache, torch 2.9.1 reloads each kernel as a static autotuner whose
     recheck of those configs (``CachingAutotuner.recheck_autotune_cache``) keeps a saved config only for a kernel
-    with more than one candidate, so cuRobo's single-candidate kernels were tuned again in every process: 11 on the
+    with more than one candidate, so cuRobo's single-candidate kernels are tuned again in every process: 11 on the
     T2's first motion-stage solve, 2.3 s. With static launching off, inductor loads each kernel from its source,
     where the saved config is read (``check_autotune_cache``). Tuning times its candidates, so its pick can change
-    from process to process (3 of those 11 kernels did between two runs); a process now keeps the last pick.
+    from process to process (3 of those 11 kernels did between two runs); with this, a process keeps the last pick.
 
     The price: a kernel launched outside a captured CUDA graph goes through Triton's launcher, not the static one.
-    On the T2 (blocks at 0.75 m, seed 0, 2026-12-01) the two kernel launches of trajopt's eager rollout took 24.1 us
+    On the T2 (blocks at 0.75 m, seed 0) the two kernel launches of trajopt's eager rollout took 24.1 us
     per warm call against 22.9 us with static launching (300 calls), and the run's 248 uncaptured launches after each
     kernel's first took 3.7 ms against 3.4 ms; the first calls, where tuning happens, took 2.08 s against 3.02 s."""
     import torch._inductor.config

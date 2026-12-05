@@ -158,7 +158,7 @@ def free_cublas_workspaces() -> bool:
 
     torch keeps an 8.125 MiB workspace for each CUDA stream a matrix multiply has run on, until the process ends, and
     cuRobo records each CUDA graph on a new stream from torch's pool (``GraphExecutor._initialize_cuda_graph``), so
-    each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last (2026-12-01). A captured graph bakes in the
+    each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last. A captured graph bakes in the
     workspace of the stream it was captured on, so any live one keeps them all: the cuRobo fallback planner a worker
     keeps between plans (``cutamp.motion.step_preview.run_planners``) does, and the workspaces then stop at one for
     each of torch's 32 pooled streams and each of the two threads that multiply on them, 520 MiB. The heap is
@@ -301,7 +301,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
             gc.collect()
             gc.freeze()
 
-    # The cut is lifted last (the user's ruling, 2026-11-30): natural grasp, then step, then awkward grasp. A plan tried
+    # The cut is lifted last: natural grasp, then step, then awkward grasp. A plan tried
     # with the cut that gave no accepted row, where a costed pick reached grasps the cut left out, is held; only when
     # the search has run out with no plan accepted and the deadline not passed is each held plan tried once more, in
     # the order held, with the cut lifted (sampling.grasp_choice.deal). It is not a second search.

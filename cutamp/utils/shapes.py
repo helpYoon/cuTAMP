@@ -37,8 +37,8 @@ def sample_greedy_surface_spheres(
     start_time = time.perf_counter()
     mesh = obj.get_trimesh_mesh()  # in the object's frame: cuRobo applies obj.pose only with transform_with_pose=True
 
-    # Sample surface. The fixed seed makes the spheres part of the task's geometry: unseeded, trimesh draws from
-    # numpy's global RNG, which nothing seeds, so every process planned against different spheres.
+    # Sample surface. The fixed seed makes the spheres part of the task's geometry: unseeded, trimesh would draw from
+    # numpy's global RNG, which nothing seeds, so every process would plan against different spheres.
     n_samples = max(n_spheres, n_samples)
     n_pts = trimesh.sample.sample_surface(mesh, n_samples, seed=0)[0]
     cloud = trimesh.PointCloud(n_pts)

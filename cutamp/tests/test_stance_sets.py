@@ -221,8 +221,8 @@ def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets
 @pytest.mark.parametrize("robot", ["t1", "t2"])
 def test_the_squat_seeds_stand_on_the_floor(robot):
     """Every start of the step set's builder, home and the three squats, stands both soles flat on the floor. On the T1
-    the squats' joints are the typed rule's (knee k, hip and ankle pitch -k/2); their heights, now computed, are printed
-    beside the typed ones they replace (not asserted: those put the soles under the floor)."""
+    the squats' joints are the typed rule's (knee k, hip and ankle pitch -k/2); their computed heights are printed
+    beside the typed ones (not asserted: the typed heights put the soles under the floor)."""
     from curobo.kinematics import Kinematics
 
     from cutamp.robots import get_kinematics, load_model

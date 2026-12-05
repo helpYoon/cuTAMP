@@ -1,6 +1,6 @@
 """Each pick and place as an approach, a straight insert and a leave along the grasp's axis: the pre and
 post hand targets, the FK line check, the active hand's criteria row and the held block's gap to the floor the lift
-starts from. The blocks scene's segments end to end are test_motion_anchor's plan audit."""
+starts from. A whole plan's segments end to end are test_t2_planning's plan audit, on the T2."""
 
 import math
 
@@ -196,7 +196,7 @@ def _row_is(rows, frame, criteria) -> bool:
 @needs_cuda
 def test_line_motion_restores_the_row(planner):
     # Inside _line_motion the active hand's row is the line; the other hand's and the soles' rows never change. After
-    # a normal exit, and after an exception inside the block, the hand's row is t1's terminal-only hand tracking again.
+    # a normal exit, and after an exception inside the block, the hand's row is back to terminal-only hand tracking.
     from curobo.types import ToolPoseCriteria
     from cutamp.motion.motion_solver import _line_motion
 
@@ -263,12 +263,6 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
         assert not bool(feasible(q))
     finally:
         empty_hands()
-
-
-def _sole_rows(world, planner) -> list:
-    """``planner``'s sole rows: ``_criteria_rows`` cut to ``world``'s sole frames, in their order."""
-    return [{name: x[[frames.index(f) for f in world.model.sole_frames]] for name, x in stack.items()}
-            for frames, stack in _criteria_rows(planner)]
 
 
 def _preview(world, planners):

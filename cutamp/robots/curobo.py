@@ -156,19 +156,18 @@ TRAJOPT_POSITION_BOUND_WEIGHT = 1e6
 """Trajopt's joint-position bound cost weight, cuRobo's 1e4 times 100. The bound is a soft cost there (active within
 1% of a joint's range of it) and the success test a hard one; home's ankle pitch is the envelope's cap, so every
 return to home ends on it, and at 1e4 paths crossed it mid-motion (by up to 0.014 rad) and failed: 12 of 15 blocks
-cases planned, 15 of 15 at 1e6 (2026-11-06)."""
+cases planned, 15 of 15 at 1e6."""
 
 TRAJOPT_INITIAL_ITERS = 100
 """L-BFGS iterations in trajopt's first solve: cuRobo v0.8's budget (v0.9.0's is 50). On the five blocks cases
-v0.9.0 planned worst (timeopt off), 50 planned 4 of 5 and 100 all 5, with 16 candidates for 19 (2026-11-06)."""
+v0.9.0 planned worst (timeopt off), 50 planned 4 of 5 and 100 all 5, with 16 candidates for 19."""
 
 
 TRAJOPT_ZMP_WEIGHT = 5.0e5
 """Weight of trajopt's ZMP cost (``ZmpOverAchievedStanceCost``), the CoM cost's own. A tuning choice, not a balance
 limit: the cost pushes toward the functional region and trajopt's success test holds every interpolated frame to it.
-Of three weights tried on the T2 (shelf at seed 0, cup at 0.75 m at seed 0, blocks at 0.75 m at seed 2; 2026-12-01
-feasibility study, ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_zmp_cost/runs/table.txt``, no
-success test then), cuRobo's own trajectories left the region on 8 of 16 segments at 5e4 (worst by 5.26 cm), on 1 at
+Of three weights tried on the T2 (shelf at seed 0, cup at 0.75 m at seed 0, blocks at 0.75 m at seed 2, without the
+balance success test), cuRobo's own trajectories left the region on 8 of 16 segments at 5e4 (worst by 5.26 cm), on 1 at
 5e5 (the shelf, by 0.01 cm) and on 2 at 5e6 (the shelf, worst by 1.71 cm); 3 of 19 calls needed more than one cuRobo
 attempt at 5e5, 6 of 16 at 5e6."""
 
@@ -188,10 +187,10 @@ def _trajopt_optimizer_dict() -> dict:
 
 def _trajopt_metrics_dict() -> dict:
     """cuRobo's metrics YAML for trajopt's success test, without its torque bound. With timeopt off, trajopt judges a
-    segment at the fastest pace its speed, acceleration and jerk caps allow, so a torque bound there dropped segments
-    that fit slower: at h 0.2 (2026-11-09), every segment dropped on torque fit at half speed, when the balance gate
-    still slowed segments. The gate now checks every effort at the segment's own timing (on 2026-12-01 no segment of
-    the T1's four scenes or the T2's five at seed 0 failed it there); trajopt's cost still penalizes torque."""
+    segment at the fastest pace its speed, acceleration and jerk caps allow, so a torque bound there drops segments
+    that fit at a slower pace (at h 0.2, every segment dropped on torque fit at half speed). The balance gate checks
+    every effort at the segment's own timing (no segment of the T1's four scenes or the T2's five at seed 0 failed it
+    there); trajopt's cost still penalizes torque."""
     from curobo.config_io import join_path, resolve_config
     from curobo.content import get_task_configs_path
 
@@ -209,7 +208,7 @@ def get_motion_planner(
     initial_soles: torch.Tensor,
     robot_cfg=None,
 ) -> MotionPlanner:
-    """Single MotionPlanner for the T1, with every joint free, the base included.
+    """Single MotionPlanner for ``model``'s robot, with every joint free, the base included.
 
     The planner also:
 
@@ -221,9 +220,10 @@ def get_motion_planner(
     - holds every interpolated frame's CoM and ZMP to the functional stability region in trajopt's success test
       (``ZmpOverAchievedStanceCost.violation``; the frames returned and gated, not trajopt's own), so an unbalanced
       trajectory is not a success and ``plan_cspace`` goes on to its next attempt;
-    - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, stage 2's verified
-      weight; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``), tracks the hands at the
-      terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM cost's support frame);
+    - holds both soles on the stance at every waypoint (pose tracking at non-terminal scale 1.0, the least weight that
+      passed on ten T1 table reaches; the motion stage's fallback holds them at ``step_preview.sole_tracking_scale``),
+      tracks the hands at the terminal only, and leaves the ``stance`` frame untracked (it is world-fixed, and the CoM
+      cost's support frame);
     - turns cuRobo's timeopt off (its RNEA has no floor push; trajopt's own timing is kept) and gives trajopt's first
       solve ``TRAJOPT_INITIAL_ITERS``;
     - times a trajectory that starts while the robot still moves at its own interval (``time_moving_starts``);
@@ -263,7 +263,7 @@ def get_motion_planner(
         # its timing; trajopt's own timing is kept, and the balance gate checks it.
         enable_timeopt=False,
         # cuRobo's GPU bidirectional RRT seeds the graph-seeded attempts (create's default is its PRM). On the 8
-        # check cases (2026-11-09) its paths led to a plan on 2 of 2 tries, the PRM's on 1 of 3; trajopt refines
+        # check cases its paths led to a plan on 2 of 2 tries, the PRM's on 1 of 3; trajopt refines
         # every seed either way. Its samples are a fixed Halton sequence, so same-seed runs repeat.
         graph_planner_algorithm="rrt",
     )
@@ -301,10 +301,8 @@ def get_motion_planner(
     )
 
     # A barrier on the trajectory's CoM: zero inside the stance's functional stability region less COM_INSIDE_MARGIN,
-    # quadratic past it, at weight 5e5 (tuned on the simplified model, branch ablation-baseline, and kept on the real
-    # legs). The region is the one the planner's postures are held to; until 2026-11-30 it was the keyframe support
-    # region (looser, except by up to 2 mm on a few staggered stepped stances), and cuRobo's hand transfers on the T2
-    # rocked the trunk back until the CoM reached it.
+    # quadratic past it, at weight 5e5 (tuned on the simplified T1 model, branch ablation-baseline). The region is the
+    # one the planner's postures are held to.
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
     cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
                                      initial_soles, model)

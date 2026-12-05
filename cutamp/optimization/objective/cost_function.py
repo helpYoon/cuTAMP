@@ -96,8 +96,8 @@ class CostFunction:
         # own: an instance rewrites its output and gradient buffers on every call of one shape.
         self.retract_self_collision_cost_fn = SelfCollisionCost(self_collision_config) if self.retract_info else None
 
-        # Compute the AABB and surface z-position for the surfaces the plan places on. Also precompute the static per-surface placement grouping used by
-        # stable_placement_costs: ordered (obj, placement_param) pairs, each
+        # Compute the AABB and surface z-position for the surfaces the plan places on. Also precompute the static
+        # per-surface placement grouping used by stable_placement_costs: ordered (obj, placement_param) pairs, each
         # object's sphere count, and the per-sphere → per-object index map
         # (sphere counts are static).
         self.surface_to_aabb = {}
@@ -241,9 +241,9 @@ class CostFunction:
         return {obj.name: (poses[obj.name], _local_box(obj, poses[obj.name])) for obj in self.world.movables}
 
     def _body_spheres(self, kp, arm: str) -> torch.Tensor:
-        """The indices of the robot's spheres outside ``arm``'s hand (:func:`~cutamp.stepping.step_validation.payload_body_ids`):
-        what an object that arm carries is checked against. Found once per arm and kept: finding them waits on the
-        device, and a selection by a mask does too."""
+        """The indices of the robot's spheres outside ``arm``'s hand
+        (:func:`~cutamp.stepping.step_validation.payload_body_ids`): what an object that arm carries is checked
+        against. Found once per arm and kept: finding them waits on the device, and a selection by a mask does too."""
         if arm not in self._body_ids:
             from cutamp.stepping.step_validation import payload_body_ids
 

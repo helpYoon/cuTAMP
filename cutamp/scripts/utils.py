@@ -32,8 +32,8 @@ default_constraint_to_mult = {
     StablePlacement.type: {"*_support": 2.0},
     TRAJECTORY_LENGTH: {"traj_length": 1e-3},
     # FunctionalStability penalty values are O(1e-4 to 1e-3) in m²; 10 is the weight its rows start at in Adam's
-    # loss (plan_costs.start_weight), set to match the hand's pos_err (mult 1.0 × value O(1e-2)) back when that row
-    # was in the loss. "default" applies to every per-conf name — relies on CostReducer's (type, "default") fallback.
+    # loss (plan_costs.start_weight), set to the scale of the hand's pos_err (mult 1.0 × value O(1e-2)). "default"
+    # applies to every per-conf name — relies on CostReducer's (type, "default") fallback.
     FunctionalStability.type: {"default": 10.0},
     # A stepped plan's commands: the travel range and step bound rows (step_refresh.command_rows).
     StepCommand.type: {"default": 1.0},
@@ -49,7 +49,7 @@ default_constraint_to_tol = {
     Collision.type: {"default": 1e-3},
     # cuRobo v0.9.0's defaults (MotionPlannerCfg.create's position_tolerance and orientation_tolerance):
     # https://github.com/NVlabs/curobo/blob/v0.9.0/curobo/_src/motion/motion_planner_cfg.py#L137-L138
-    # Can lower position for high precision, but should be fine for now.
+    # Can lower position for high precision.
     # sole_*: the soles against the stance, on the hand's tolerances; the balance gate holds
     # every trajectory frame to the same two.
     KinematicConstraint.type: {

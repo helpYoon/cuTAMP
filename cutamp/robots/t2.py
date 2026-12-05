@@ -33,15 +33,16 @@ SIDES = ("left", "right")
 #: Toes-out runs to 100 degrees, where the step tests stop passing from standing (the box's edge is 50). Against
 #: bfm_wm's simulator, on 2,048 chains of 3 to 4 legal steps, the step model predicts a step's landing to 2.4 cm at
 #: the 95th percentile for turns of 30 to 50 degrees and to 2.9-3.4 cm for 50 to 100 degrees, with no fall; the 12
-#: sweep scenes all plan, 8 % sooner over two seeds (2026-12-05).
+#: sweep scenes all plan, 8 % sooner than with toes-out at 50 over two seeds.
 #: Toes-in stays at the box's 20 degrees: past it the stance is pigeon-toed, and allowed to 50 the sweep scenes
-#: planned no sooner (2026-12-04 and 2026-12-05, two seeds each).
+#: planned no sooner (two seeds each).
 T2_STEP = StepFacts(
     # experiments/export_landing.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt (models/t2_landing/README.md)
     bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",
     step_set=T2_31DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t2
     step_region=T2_31DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py --robot t2
-    reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build --robot t2
+    # cutamp/scripts/build_reach_map.py build --robot t2 --map <this file> (without --map it writes under data/)
+    reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",
     x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x
     y_range=(0.12, 0.58),  # bfm_wm robot/t2.py LANDING_OVERRIDES box_y
     yaw_range=(math.radians(-20.0), math.radians(100.0)),  # toes-in: bfm_wm src/landing.py LandingCfg box_yaw; toes-out: above

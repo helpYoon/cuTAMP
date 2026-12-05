@@ -124,8 +124,9 @@ class _FeasibleArchive:
 
 def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the score
-    (:func:`cutamp.optimization.objective.plan_costs.plan_score`), the rank (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort
-    the plan's cost publishes (2026-11-25)."""
+    (:func:`cutamp.optimization.objective.plan_costs.plan_score`), the rank
+    (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort the plan's cost
+    publishes."""
     soft = cost_dict["soft"]
     return soft["score"], soft["rank"], soft["effort"]
 
@@ -199,9 +200,9 @@ class _EarlyStop:
     ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock: the
     motion stage tries a plan's valid rows lowest score first (``PlanRow.order``: score, then human cost, rank and
     joint effort), so neither the count of valid particles nor the loss changes which it tries first. Once that plan
-    has rank 0, no unit of side lean
-    or off centre left, the loop ends at once: it does not wait for the forward lean, the last preference, to fall
-    further (user, 2026-11-25). A plan of rank 0 that is not the best one, such as a centred fold, ends nothing.
+    has rank 0, no unit of side lean or off centre left, the loop ends at once: it does not wait for the forward lean,
+    the last preference, to fall further. A plan of rank 0 that is not the best one, such as a centred fold, ends
+    nothing.
     """
 
     # ponytail: calibrated on one blocks trace; revisit if varying-heights traces disagree.
@@ -432,7 +433,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     # The current state was last judged on a stand-in, so every archived state goes back.
     archive.restore(particles)
     # The last refresh: final_rows reads the world model's values. No command moves after it, so
-    # it measures no slope: the particles' own rows only, without their nudged copies (2026-11-24).
+    # it measures no slope: the particles' own rows only, without their nudged copies.
     plan.refresh(particles, slopes=False)
     with torch.no_grad():
         # A put-back on the refreshed values: the postures final_rows judges, which its own put-back moves again.

@@ -14,7 +14,7 @@ from cutamp.robots.t1 import T1
 from cutamp.tests.conftest import needs_cuda
 from cutamp.tests.test_t1_model import hips_crossed
 
-#: The IK's success tolerances, and the balance gate's sole drift (decision 5).
+#: The IK's success tolerances, and the balance gate's sole drift.
 POS_TOL, ROT_TOL = 0.005, 0.05
 
 
@@ -58,8 +58,7 @@ def _noisy_start(world, batch_size: int, arm, noise_std: float) -> torch.Tensor:
     ``noise_std`` rad on the body and ``arm`` (None: both arms), clamped to the joint limits; the other arm keeps
     ``q_init``. The model's root is the trunk, so that noise would swing the soles. The stance is the noise's root
     instead: the legs draw each pitch once per pair and hold roll and yaw, and the base is re-solved so that the first
-    sole sits on its stance pose (:func:`_stand_on_the_stance`). The planner's GN IK drew its starts so before every
-    plan went through the stepped route (2026-11-25)."""
+    sole sits on its stance pose (:func:`_stand_on_the_stance`)."""
     model = world.model
     seed = world.q_init.unsqueeze(0).expand(batch_size, -1).clone()
     noise = torch.randn(batch_size, seed.shape[-1], device=seed.device) * noise_std

@@ -1,11 +1,9 @@
 """Grasps. ``grasp_sets`` makes each object shape's grasps with GraspGenX, in this process, when a
 skeleton first picks the object; the model loads once, on a background thread (``start_sampler_load``) when motion
-planning is on, else on the first call. Init chooses among them, after ``drop_grasps`` removes those the hand can't
-take. The motion solver's grasp geometry: each pick and place approaches along the grasp's axis and leaves the same
-way, or lifts and comes in from above.
-
-``world_from_ee`` is the hand's tool frame (``model.tool_frames``; the T1's ``*_base_link``), whose +x is GraspGenX's
-approach axis (G's +z). The knobs are search settings, not robot limits.
+planning is on, else on the first call. ``drop_grasps`` and ``pads_touch`` are the hand's checks
+(``TAMPWorld.grasp_candidates`` keeps the grasps over ``GRASP_GATE`` that pass them and clear the static scene), and
+``pick_pools`` gives each pick those its hand can take. How the hand comes to a grasp and leaves it is in
+``cutamp.motion.approach``.
 """
 
 from __future__ import annotations
@@ -96,7 +94,7 @@ default threshold for a confident grasp."""
 GRASP_PROPOSALS = 2048
 """The grasps the planner asks GraspGenX for, per object shape and hand description, before any check; not tied to the
 number of candidates. Most fail the hand's checks: of the 75 x 15 mm part's 128 proposals one per T2 hand was left, of
-2048 26 (left) and 34 (right). GraspGenX takes 0.13 s for 2048 and 0.08 s for 128 (RTX 4090, 2026-12-02)."""
+2048 26 (left) and 34 (right). GraspGenX takes 0.13 s for 2048 and 0.08 s for 128 on an RTX 4090."""
 
 GRASP_SEED = 0
 """Seeds each shape's surface sample, and every generator right before GraspGenX runs: every process, and a cold

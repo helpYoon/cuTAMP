@@ -1,5 +1,5 @@
-"""goal_in_xy's fixed-order per-object sum (``cost_function._per_object_sum``), which replaced
-``scatter_add_``: its CUDA atomics made goal_in_xy vary run to run."""
+"""goal_in_xy's fixed-order per-object sum (``cost_function._per_object_sum``), not ``scatter_add_``, whose CUDA
+atomics would make goal_in_xy vary run to run."""
 
 
 import torch

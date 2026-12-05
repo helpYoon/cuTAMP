@@ -321,8 +321,7 @@ def least_balanced_time_scale(world, frames, stance) -> float:
     with it the floor's wrench (``SegmentTorques.floor``), is ``w0 + (w1 - w0) u`` at ``u = 1 / s^2``: ``w1`` at the
     frames' own timing, ``w0`` standing still. Each region side's ``n . zmp <= b``, times ``F_z > 0``, is linear in the
     wrench, so in ``u``, and so is ``F_z > 0`` itself; the largest ``u <= 1`` meeting every one is the answer. The
-    frames are judged where they are: a path built at another duration samples other points of it. Ported from the
-    2026-12-01 feasibility study's ``min_uniform_slowdown``."""
+    frames are judged where they are: a path built at another duration samples other points of it."""
     from curobo.types import JointState
 
     from cutamp.robots.model import hip_height_percent
@@ -462,8 +461,8 @@ def functional_limits(hip_percent: torch.Tensor) -> torch.Tensor:
     """``[..., 3]``: the functional stability limits forward, sideways and backward, each a share (0 to 1) of the way
     from the support's centre to its edge, at hip heights ``hip_percent`` ``[...]`` (0 the deepest squat, 100
     upright; values outside are clamped). Linear between the table's heights, so it has a slope in the hip height. A
-    non-finite hip height (from a non-finite posture) reads as upright: as a NaN index it was a device-side assert that
-    killed the process; such a row still fails the hand and sole checks."""
+    non-finite hip height (from a non-finite posture) reads as upright: as a NaN index it would be a device-side assert
+    that kills the process; such a row still fails the hand and sole checks."""
     table = _functional_table(hip_percent.device, hip_percent.dtype)
     hip_percent = torch.nan_to_num(hip_percent, nan=100.0, posinf=100.0, neginf=100.0)
     x = (hip_percent / 10).clamp(0, 10)

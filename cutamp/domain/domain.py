@@ -15,7 +15,7 @@ The TAMP domain of a two-armed humanoid that steps (both robots plan on it).
 This domain uses generic parameter names (q, q_start, q_end, traj) instead of
 arm-prefixed names (left_q, right_q). The arm information is encoded in the
 fluent/operator names (LeftAt vs RightAt, LeftPick vs RightPick), not in the
-parameter names. This keeps the domain compatible with the existing task planner.
+parameter names, so the planner reads either arm's actions by the same names (``GroundOperator.arg``).
 One factory builds each arm's fluents and one its operators, so the two sides stay mirror images.
 """
 
@@ -222,7 +222,8 @@ STEP_OPERATORS = [LeftStep, RightStep]
 def get_initial_state(movables: Sequence[str] = (), surfaces: Sequence[str] = ()) -> State:
     """Ground the initial state of the TAMP domain.
     
-    Note: left_q0 is the initial left arm configuration, right_q0 is the initial right arm configuration.
+    Note: left_q0 and right_q0 are the left and right arms' starting configurations, each the whole robot's initial
+    posture; left_q0 is also the standing posture (StandingAt).
     The fluent (LeftAt vs RightAt) determines which arm the configuration belongs to.
     """
     initial_state = {

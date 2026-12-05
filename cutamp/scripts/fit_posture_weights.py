@@ -12,9 +12,8 @@ people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batc
 with people's own postures at their reaches (``human_reach_postures.json``, :func:`reach_postures`: the T2's, from
 bfm_wm's retargeted BONES-SEED clips; the file records its sources) is fitted to those instead: each reach's full hand
 pose settled from standing in the ground scene (:func:`settle_reaches`), its base, waist and leg joints compared with
-the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). Ported
-from the what-if ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_fold/joint_fit2.py``. The cut is
-bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of a full stretch) for either.
+the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). The cut
+is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of a full stretch) for either.
 A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step set's fingerprint
 hashes); every run writes its record, the cut, the misfit and the table, into
 ``human_posture_fit.json`` beside it, with the sha1 of the weights it was measured on
@@ -23,9 +22,8 @@ hashes); every run writes its record, the cut, the misfit and the table, into
 file's own weights and leaves the weights file alone, so re-measuring a robot never makes its step set stale. Both
 modes run where the record is missing or stale (:func:`load`).
 
-Ported from ``docs/research_notes/human-reach-bones-seed/t2_reach_whatif.py`` (its ``Robot``: the arm length, the
-links, ``measure``, the targets and the loss; its Nelder-Mead fit, one weight set a solve, is replaced by the batched
-CMA-ES), on the planner's own IK with nothing patched, for both robots.
+The arm length, the links, ``measure``, the targets and the loss are ported from an earlier what-if study ("the
+what-if" below), on the planner's own IK with nothing patched, for both robots.
 
 usage (GPU, under the lock): python -B cutamp/scripts/fit_posture_weights.py --robot t1|t2 [--keep-weights]
 """
@@ -54,7 +52,7 @@ from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 ARM = "right"  # the arm that reaches; the people's reaches are one-handed, mirrored to it (targets)
 #: Bins 0 to 7 are fitted; bin 8 (1.5 arm lengths and beyond, a reach with a full stretch and a deep bend) is reported,
-#: not fitted: the what-if's choice (t2_reach_whatif.py, FIT_BINS).
+#: not fitted: the what-if's choice.
 FIT_BINS = 8
 CUT_BIN = 7  # 1.3 to 1.5 arm lengths: the farthest reach people make short of a full stretch
 #: The links measured, the URDF joints' child links: the shoulders' and the hips' (left, right), the neck's, the
@@ -297,7 +295,7 @@ def tables(world, model: RobotModel, weight_sets) -> list:
 
 
 # --- The joint-data misfit, for a robot with people's postures at their reaches (reach_postures: the T2's) ---
-#: A reach counts as reached within 5 mm and 0.05 rad of the hand's pose: the what-if's (joint_fit2.py), not derived.
+#: A reach counts as reached within 5 mm and 0.05 rad of the hand's pose: the what-if's, not derived.
 REACHED_M, REACHED_RAD = 0.005, 0.05
 
 
@@ -450,10 +448,9 @@ def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float
 POPULATION, MAX_EVALS = 64, 4096
 #: The joint-data fit's budget (a robot with people's postures at its reaches, the T2): 128 generations of 64 weight
 #: sets, about 7 minutes at 3.2 s a generation. Its ftol stop rarely fires (a generation's best is noisier than
-#: 0.05), so the budget is its practical end. The reason is the what-if's misfit curve (joint_fit_A.log, round 8):
-#: 72.6 at all ones; the best 20.57 at generation 10, 19.39 at 64, 18.84 at 100, 18.70 at 200, 18.63 at 302. After
-#: 100 generations it has all but about 0.2 of what it reaches at 302. A choice (2026-12-01), not derived; the
-#: nine-bin fit keeps MAX_EVALS.
+#: 0.05), so the budget is its practical end. The reason is the what-if's misfit curve: 72.6 at all ones; the best
+#: 20.57 at generation 10, 19.39 at 64, 18.84 at 100, 18.70 at 200, 18.63 at 302. After 100 generations it has all but
+#: about 0.2 of what it reaches at 302. A choice, not derived; the nine-bin fit keeps MAX_EVALS.
 JOINT_MAX_EVALS = 128 * POPULATION
 
 
@@ -461,12 +458,13 @@ def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = P
     """``{group: weight}`` of ``human_posture.json``'s groups that best fit people: CMA-ES (:func:`cma_es`) in
     log-weight from 0 (every weight 1) with step 1.5, each generation's ``popsize`` weight sets valued in one batched
     solve, until the population is within 0.05 in log-weight or ``max_evals`` sets are spent (by default
-    :data:`MAX_EVALS`, or :data:`JOINT_MAX_EVALS` for the joint-data fit). The start, the step and the 0.05 are the earlier Nelder-Mead fit's (the what-if's settings, not derived). For a robot with people's
-    postures at their reaches (:func:`reach_postures`, the T2), the misfit to them (:func:`settle_reaches`,
-    :func:`joint_misfits`; ``world`` must be the ground scene, which ``settle_reaches`` checks), and the search also ends when its generations' best misfits
-    over the last ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own
-    0.05 again, a choice); for one without (the T1), the nine-bin misfit (:func:`tables`, :func:`loss`; ``world``
-    :func:`reach_world`), as before."""
+    :data:`MAX_EVALS`, or :data:`JOINT_MAX_EVALS` for the joint-data fit). The start, the step and the 0.05 are the
+    what-if's settings, not derived. For a robot with people's postures at their reaches (:func:`reach_postures`, the
+    T2), the misfit to them (:func:`settle_reaches`, :func:`joint_misfits`; ``world`` must be the ground scene, which
+    ``settle_reaches`` checks), and the search also ends when its generations' best misfits over the last
+    ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own 0.05 again, a
+    choice); for one without (the T1), the nine-bin misfit (:func:`tables`, :func:`loss`; ``world``
+    :func:`reach_world`)."""
     names = list(json.loads(posture_file(model).read_text())["groups"])
     people = reach_postures(model)
     generations = []
@@ -503,7 +501,7 @@ def print_table(rows, curve: dict, misfit: float, label: str) -> None:
 
 
 def load(robot: str):
-    """``(model, world)``: the robot's model and :func:`reach_world` on it, which :func:`main` measures. Neither reads
+    """``(model, world)``: the robot's model and :func:`reach_world` on it, which :func:`main` measures. Neither needs
     the fit's record (the model loads without a cut where the record is missing or stale), so a robot whose record is
     missing, stale or never written can be measured."""
     model = load_model(robot)

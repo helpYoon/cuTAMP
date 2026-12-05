@@ -1,5 +1,5 @@
 """The plan ``--save_plan`` writes: :func:`raw_motion_plan` saves a ``solve_curobo`` plan as planned, schema
-``"stage4-raw"``, until stage 6's schema-4 export. See its docstring for the layout."""
+``"stage4-raw"``. See its docstring for the layout."""
 
 from __future__ import annotations
 
@@ -14,12 +14,12 @@ if TYPE_CHECKING:
     from cutamp.robots.model import RobotModel
 
 
-# raw_motion_plan's schema_version: a plan as planned, until stage 6's schema 4.
+# raw_motion_plan's schema_version: a plan as planned.
 RAW_SCHEMA_VERSION = "stage4-raw"
 
 
 def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> Dict[str, Any]:
-    """A ``solve_curobo`` plan as planned (decision 9), until stage 6's schema-4 export::
+    """A ``solve_curobo`` plan as planned::
 
         {
             "schema_version": "stage4-raw",
@@ -35,16 +35,20 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 "position": [T, n],                  # float32, in joint_names order
                 "velocity": [T, n],
                 "acceleration": [T, n],
+                "head": [T, 2],                      # the two head angles: a step's as predicted, else held
+                "motion_source": str,                # an arm motion's only: what made it ("curobo", ...)
                 # Step entries carry their source, the frozen policy and world model.
                 # A swing record also carries its foot, command, landing errors and hold ticks.
             }],
             # Each hand's shapes, for whoever executes the plan: its driven finger joints (the planner locks them, so
             # they are not among joint_names), and their values open (as planned) and closed (a "close" event's).
             "hand_shapes": {"joint_names": {"left": [...], "right": [...]}, "open": [...], "closed": [...]},
+            # Only with a step from the frozen policy and world model:
+            "motion_validation": "model_predicted",
+            "head_joint_names": list(model.head_joints),
         }
 
-    The joint positions use the planner's columns. Predicted trajectories also preserve the two head angles
-    in a separate per-frame array. Their motion_validation is model_predicted. A segment
+    The joint positions use the planner's columns; the head, which the planner locks, has its own array. A segment
     without native velocities or accelerations raises rather than having them fabricated."""
     names = list(model.joint_names)
 

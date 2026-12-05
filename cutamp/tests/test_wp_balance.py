@@ -21,7 +21,7 @@ STANCES = {
     "staggered": [[0.15, 0.1, 0.2], [-0.1, -0.12, 0.2]],
 }
 #: The most a kernel may differ from the float64 reference, as a share of the largest entry of the same column (the
-#: last axis: a joint, a coordinate). Measured 2026-12-02 on these frames (both robots, all stances), the kernels are
+#: last axis: a joint, a coordinate). Measured on these frames (both robots, all stances), the kernels are
 #: at most 4.0e-7 off in value and 1.9e-6 in gradient, the float32 PyTorch reference itself 3.3e-7 and 2.2e-6; a
 #: wrong term is of order 1.
 VALUE_RTOL, GRADIENT_RTOL = 5e-6, 5e-5

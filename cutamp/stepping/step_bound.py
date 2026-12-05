@@ -1,7 +1,7 @@
 """The hard bound of a step: every landing the planner optimizes stays reachable by the legs.
 
 Torch only, fixed loop counts, no host syncs: every method can be recorded in a CUDA graph; its constants are built
-once, in ``__init__``, on the device. Ported from the study's ``step_bound.py`` and ``step_bound2.py``.
+once, in ``__init__``, on the device.
 
 A command ``c = (x, y, yaw)`` is the pose of the swung sole in the planted sole's frame. The grid is for a left swing; a
 right swing is evaluated on the mirror image ``(x, -y, -yaw)`` (the legs are left-right symmetric up to 0.014 rad in the

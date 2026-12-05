@@ -88,7 +88,8 @@ def action_4dof_to_mat4x4(action_4dof: torch.Tensor) -> torch.Tensor:
 def grasp_7dof_to_mat4x4(grasp: torch.Tensor) -> torch.Tensor:
     """Convert a grasp ``[..., 7]`` = ``[x, y, z, qw, qx, qy, qz]`` (cuRobo's wxyz order) to ``[..., 4, 4]``.
 
-    The pose is the gripper frame G in the object frame. The quaternion is not normalized: the loader stores unit ones.
+    The pose is the gripper frame G in the object frame. The quaternion is not normalized: a ``GraspSet`` holds unit
+    ones.
     """
     if grasp.shape[-1] != 7:
         raise ValueError(f"Expected last dimension to be 7, got shape {grasp.shape}")

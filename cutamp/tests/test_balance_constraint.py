@@ -116,7 +116,7 @@ def test_compute_com_polygon_penalties_is_differentiable(real_world):
     """The shared helper must return tensors that carry an autograd
     connection back to the input joint positions. This is the property
     that makes the hard FunctionalStability constraint actually usable as an
-    Adam gradient source (the prior (~mask).float() lost this)."""
+    Adam gradient source."""
     from cutamp.optimization.objective.balance import COM_TOL, compute_com_polygon_penalties
 
     world = real_world
@@ -151,7 +151,7 @@ def test_compute_com_polygon_penalties_is_differentiable(real_world):
 def test_compute_com_polygon_penalties_grads_match_per_conf(real_world):
     """With several confs, each conf's gradient must equal its gradient
     computed alone. world.kinematics keeps FK outputs and backward state in
-    buffers shared by same-shape calls, so one FK call per conf left every
+    buffers shared by same-shape calls, so one FK call per conf would leave every
     backward but the last reading the last call's link transforms."""
     import torch
     from cutamp.optimization.objective.balance import compute_com_polygon_penalties

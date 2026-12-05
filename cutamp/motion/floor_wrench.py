@@ -96,7 +96,7 @@ def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str]
     cuRobo gives each rollout two transitions: its cost's (``transition_model``) and its metrics'
     (``metrics_transition_model``, which the success test runs); the interpolated re-check runs on the
     extra metrics rollouts. All of them get the hook, and their FK computes the CoM (the split reads it, and so
-    does the planner's CoM cost). The IK solver keeps RNEA's single pass (7.4a) and no CoM; the RRT runs no RNEA.
+    does the planner's CoM cost). The IK solver keeps RNEA's single pass and no CoM; the RRT runs no RNEA.
     Raises ``ValueError`` if a transition has no dynamics.
     """
     from cutamp._curobo_internals import set_external_wrench_fn
@@ -122,8 +122,7 @@ def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str]
 
 class SegmentTorques:
     """cuRobo's two RNEA passes with the floor's push, as trajopt's transitions run them, on a plan's frames: the
-    balance gate's torque check, which with the speed limits sets each segment's pace; and the floor's
-    wrench from the first pass (``floor``), the gate's ZMP.
+    balance gate's torque check; and the floor's wrench from the first pass (``floor``), the gate's ZMP.
 
     It runs on ``config``, ``model``'s KinematicsCfg (``TAMPWorld.kinematics``'s, which
     :func:`cutamp.robots.curobo.get_kinematics` builds and checks the joint order of). Calling it on a ``plan_js``

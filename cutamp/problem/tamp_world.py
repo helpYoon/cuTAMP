@@ -98,7 +98,7 @@ class TAMPWorld:
         self._obj_to_aabb: Dict[str, torch.Tensor] = {}
 
         # Arm-home end-effector positions in world frame: each tool frame's (model.tool_frames) home position, which
-        # the plan search (task_planning/plan_search.py) reads.
+        # the plan search (task_planning/step_task.py) reads.
         home_js = JointState.from_position(
             self._q_init.to(self.kinematics.device_cfg.device).unsqueeze(0)
         )
@@ -110,7 +110,7 @@ class TAMPWorld:
             for arm in ("left", "right")
         }
 
-        # A fixed-feet action locks both planted soles to the supplied initial configuration.
+        # The standing stance: both soles' poses at the initial configuration (stance_soles).
         stance_ks = home_ks
         self._stance_soles: torch.Tensor = sole_matrices(stance_ks.tool_poses, self.model.sole_frames).detach()
 
@@ -283,8 +283,8 @@ class TAMPWorld:
         also fills ``tool_jacobians`` ``[b, h, num_tool_frames, 6, dof]``
         (rows 0-2 linear / 3-5 angular, world frame; verified against finite
         differences). Separate instance because the flag is
-        baked into the kernel buffers at construction. Used by the GN reIK
-        refresh (``cutamp/optimization/ik/projection.py``).
+        baked into the kernel buffers at construction. Used by the IK
+        projection (``cutamp/optimization/ik/projection.py``) and the motion solver.
         """
         if self._kinematics_jac is None:
             self._kinematics_jac = Kinematics(self.kinematics.config, compute_com=True, compute_jacobian=True)
@@ -294,7 +294,8 @@ class TAMPWorld:
     def segment_torques(self) -> SegmentTorques:
         """cuRobo's two RNEA passes with the floor's push on a plan's frames
         (:class:`cutamp.motion.floor_wrench.SegmentTorques`, lazily built): the balance gate's torque, speed and ZMP
-        (``floor``) checks, which set each segment's pace."""
+        (``floor``) checks, which each segment must pass; the ZMP also times a direct path
+        (``balance.least_balanced_time_scale``)."""
         if self._segment_torques is None:
             self._segment_torques = SegmentTorques(self.model, self.kinematics.config)
         return self._segment_torques

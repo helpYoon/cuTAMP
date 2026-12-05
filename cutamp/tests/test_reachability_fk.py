@@ -72,7 +72,7 @@ def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(mon
     state = sampler._fk(sampler.kin, q)
     spheres = state.robot_spheres
     assert (spheres[..., 2] - spheres[..., 3]).min() > 0
-    # A previous lowest-hand witness: the left finger penetrates the floor by 0.885 mm.
+    # A recorded lowest-hand witness: the left finger penetrates the floor by 0.885 mm.
     np.testing.assert_allclose(sampler._gripper_clearance(state, "left").item(), -.000885, atol=1e-6)
     assert sampler._gripper_clearance(state, "right").item() > 0
     monkeypatch.setattr(sampler, "_arm_samples", lambda pose, arm: torch.stack([pose, q]))
@@ -86,9 +86,9 @@ def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(mon
 @needs_cuda
 def test_the_general_base_solve_equals_the_t1s_closed_form():
     """On the T1, whose one waist joint is a yaw about a vertical axis through the hip point, the base solve that
-    keeps the soles where the posture put them gives the base of the closed-form counter-rotation it replaced: 64
-    draws at the deep squat's hinge (trunk pitch 0.6), to 1e-6 m and 1e-6 rad, against that method's recorded
-    values (fixtures/t1_waist_counter_rotation.json; before its removal every posture matched to 2.4e-7)."""
+    keeps the soles where the posture put them gives the base of the closed-form counter-rotation: 64 draws at the
+    deep squat's hinge (trunk pitch 0.6), to 1e-6 m and 1e-6 rad, against that method's recorded values
+    (fixtures/t1_waist_counter_rotation.json, which the solve matched to 2.4e-7)."""
     import json
     from pathlib import Path
 

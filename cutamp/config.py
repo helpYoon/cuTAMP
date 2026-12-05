@@ -32,8 +32,8 @@ class TAMPConfiguration:
     # A best plan of rank 0 (no unit of side lean or off centre left) stops the loop at once. 0 disables both.
     # Each particle's best valid state is kept regardless of this setting.
     # Default 50, still above the max record gap of 35 on the blocks traces
-    # it was calibrated on. On a full 1000-step raised-surface run (2026-08-05)
-    # no record came after step 50, and on 15 blocks problems (2026-11-07)
+    # it was calibrated on. On a full 1000-step raised-surface run
+    # no record came after step 50, and on 15 blocks problems
     # patience 150 ran 177-687 steps only to restore the same snapshot: the
     # same plans as 50, at 2-3.5x the loop time.
     early_stop_patience: int = 50
@@ -45,39 +45,37 @@ class TAMPConfiguration:
 
     # Every refresh_interval Adam steps the plan refreshes (PlanOptimization.refresh): the world model runs at the
     # current commands, and each pick and place posture goes through the balance-first IK projection
-    # (gn_project_balanced) on the stance it then stands on, the CoM in the support region, both soles on the stance
-    # and the robot clear of collision first, the pose least squares inside it. A plan's particles are judged only
-    # on the Adam step right after a refresh.
+    # (gn_project_balanced) on the stance it then stands on: the CoM in the functional stability region, both soles
+    # on the stance, the robot clear of collision and the trunk leaning back no further than its limit first, the pose
+    # least squares inside it. A plan's particles are judged only on the Adam step right after a refresh.
     refresh_interval: int = 5
-    # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), put-back included (2026-11-24), and run the
-    # landing model on its own graph. Default ON (2026-10-31). A failed capture ends the run: no
+    # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), put-back included, and run the
+    # landing model on its own graph. A failed capture ends the run: no
     # switch to eager. The refresh and the Adam update stay eager.
     cuda_graphs: bool = True
-
-    ## Task Planning
 
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
-    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order, the
-    # user, 2026-11-30): the score (whole units of the worst side lean, off centre and forward lean, added), then the
+    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the
+    # score (whole units of the worst side lean, off centre and forward lean, added), then the
     # human posture cost of the row's worst pick or place posture, then the rank (whole units of side lean, then of
     # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a row identical to one
-    # whose motion failed is skipped and not counted (the user, 2026-11-30).
+    # whose motion failed is skipped and not counted.
     # Mitigates per-particle trajopt failures that look feasible but never converge.
-    # 10 (the user, 2026-11-05): a stage 3 gate run on the T1 first planned on its 6th candidate.
+    # 10: a gate run on the T1 first planned on its 6th candidate.
     motion_plan_max_retries: int = 10
 
     ## Visualizer Args
-    # Whether to use visualizer, if set to False a Mock is used
+    # Whether to use the Rerun visualizer; if False, the no-op Visualizer is used
     enable_visualizer: bool = True
 
     ## Logging Args
     # Root directory for logging experiments
     experiment_root: str = "/tmp/cutamp-experiments"
 
-    # The weight of the centring preference in the Adam objective; positive. Pick and place postures are always
-    # solved centred and plans always chosen centre-first. IK uses its own calibrated pose/CoM ratio.
+    # The weight of the centring preference (the off-centre soft cost) in the Adam objective; positive. The IK
+    # projection centres pick and place postures by its own priority level (level 4), which this weight does not set.
     com_center_weight: float = 1.0
 
 

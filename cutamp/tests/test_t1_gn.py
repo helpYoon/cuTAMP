@@ -219,9 +219,9 @@ def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan, mo
     # Noisy stance-rooted confs that stand balanced in self-contact, each aiming at its own hand pose, so only the
     # collision row has work to do: the starting projection's iterations take them out of contact (cuRobo's kernel)
     # with the hand, the soles and the CoM held. Without the row they all stay in contact. One conf of 56 starts with
-    # its hand, wrist and forearm up to 69 mm inside the thigh and stays 7 mm in, its hand off its pose, since the wrist's
-    # and shank's spheres were fitted (2026-11-26). The blind call runs with the lean's limit lifted: bringing a noisy
-    # trunk back inside it takes one of the confs out of contact by itself.
+    # its hand, wrist and forearm up to 69 mm inside the thigh and stays 7 mm in, its hand off its pose. The blind
+    # call runs with the lean's limit lifted: bringing a noisy trunk back inside it takes one of the confs out of
+    # contact by itself.
     import cutamp.optimization.ik.projection as projection
     from cutamp.optimization.ik.projection import gn_project_balanced
     arm = _first_pick(real_world, real_plan)[0]

@@ -1,6 +1,5 @@
-"""COM-anchored pick/place terminals (plan_cspace to the conf), and blocks end to end on the T1 through
-cutamp_demo: its segments and their phase tags, planted soles, torques and speeds, straight lines, saved raw plan, and
-balance metrics against its exported frames."""
+"""COM-anchored pick/place terminals: a pick or place is planned with plan_cspace to its conf, and cuRobo's own
+success decides."""
 from types import SimpleNamespace
 
 import pytest
@@ -71,14 +70,4 @@ def test_plan_arm_to_conf_raises_on_failure(monkeypatch):
     with pytest.raises(RuntimeError, match="cspace-anchored"):
         ms._plan_arm_to_conf(fp, torch.zeros(33), "LAST", disable_obstacle=None, ground_op="OP")
     assert fp.n == 1  # no repeat: the same start and goal plan the same way
-
-
-def _sole_errors(world, q: torch.Tensor):
-    """``([T, 2] m, [T, 2] rad)``: each sole's pose error at the confs ``q`` ``[T, dof]`` against the stance."""
-    from cutamp.optimization.objective.balance import fk_state
-    from cutamp.utils.common import curobo_pose_error
-    ks = fk_state(world, q)
-    soles = torch.stack([ks.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
-                         for f in world.model.sole_frames], dim=1)
-    return curobo_pose_error(soles, world.stance_soles.expand_as(soles))
 

@@ -1,5 +1,5 @@
 """
-T1 Robot Module — Single-MotionPlanner Humanoid Support for cuTAMP
+T1 Robot Module: the Booster T1's planning model
 ================================================================================
 
 The planning model of the Booster T1, ``T1`` (a :class:`~cutamp.robots.model.RobotModel`): bfm_wm's
@@ -24,7 +24,7 @@ from typing import Dict, Tuple
 from curobo.config_io import load_yaml
 
 from cutamp.robots.envelope import load_envelope
-from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent: re-exported, under their old names)
+from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent: re-exported)
     RobotModel,
     StepFacts,
     Support,
@@ -83,13 +83,14 @@ HIP_POINT_IN_TRUNK = (0.0625, 0.0, -0.1155)
 #: tests/test_functional_stability.py recomputes both.
 HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
 
-#: The T1's stepping facts. The command ranges are the box the step controller was trained on (bfm_wm's
-#: src/landing.py ``LandingCfg``: ``box_x``, ``box_y``, ``box_yaw``, ``travel``, ``sole_gap``).
+#: The T1's stepping facts. The command ranges, its step range, are the box of bfm_wm's src/landing.py ``LandingCfg``
+#: (``box_x``, ``box_y``, ``box_yaw``, ``travel``, ``sole_gap``).
 T1_STEP = StepFacts(
     bundle=Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt",
-    step_set=T1_29DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py
-    step_region=T1_29DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py
-    reach_map=T1_29DOF_DIR / "t1-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build
+    step_set=T1_29DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t1
+    step_region=T1_29DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py --robot t1
+    # cutamp/scripts/build_reach_map.py build --robot t1 --map <this file> (without --map it writes under data/)
+    reach_map=T1_29DOF_DIR / "t1-nominal-hand-map.npz",
     x_max=0.33,
     y_range=(0.14, 0.48),
     yaw_range=(math.radians(-20.0), math.radians(50.0)),

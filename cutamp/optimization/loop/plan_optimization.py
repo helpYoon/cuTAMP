@@ -134,7 +134,8 @@ def _clearances(check, n, blocks, device):
     """A gap's geometry verdict and clearances over its refresh's rows: ``blocks`` blocks of ``n``, the particles' own
     rows, then one block per nudged command number. ``check(rows)`` is :func:`validate_step_geometry` on the rows
     ``rows`` of that rollout. The own rows are always checked; a particle's copies only where its own row has a
-    clearance above ``CLEARANCE``, else they take its own row's values, so its clearances get no slope. Returns ``(valid [n], penetration {name: [blocks * n]})``."""
+    clearance above ``CLEARANCE``, else they take its own row's values, so its clearances get no slope. Returns
+    ``(valid [n], penetration {name: [blocks * n]})``."""
     own = check(torch.arange(n, device=device))
     penetration = {name: value.repeat(blocks) for name, value in own["penetration"].items()}
     violating = (torch.stack(tuple(own["penetration"].values()), 1) > CLEARANCE).any(1).nonzero().flatten()
@@ -346,8 +347,8 @@ class PlanOptimization:
 
         def check(chosen):
             # The geometry of those rows of the rollout, each in its own particle's scene. per_copy first: it lays a
-            # pose out row by row, as this check received every pose before, where a held pose (an inverse) comes
-            # column by column and a product's last bit follows that layout.
+            # pose out row by row, where a held pose (an inverse) comes column by column, and a product's last bit
+            # follows that layout.
             return validate_step_geometry(
                 self.world, self.adapter, _each(checked, lambda x: x[chosen]),
                 object_poses={name: per_copy(pose)[chosen] for name, pose in objects.items()},
@@ -399,10 +400,10 @@ class PlanOptimization:
         retract postures put back (:meth:`put_back`) on the pair it stands on, so the next gap's hold starts from the
         retract put back. ``q_land``, ``sole_to`` and the postures are written in place; ``standin``, ``last``,
         ``checks`` and ``tests_ok`` follow. Each gap's pick or place posture goes through
-        the IK projection on its new stance (:meth:`project`, 2026-11-25). Without ``slopes`` every gap is run on the
+        the IK projection on its new stance (:meth:`project`). Without ``slopes`` every gap is run on the
         particles' own rows only, the stand-in's and the checks' slopes stay as they were and the postures are put
         back without the projection: for the loop's last refresh, after which no command moves and nothing is judged
-        again, so no slope is read and each posture stays the one that was judged (2026-11-24)."""
+        again, so no slope is read and each posture stays the one that was judged."""
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
             objects, _, held_before = targets_of_values(self.groups, self.world, self.pools, particles)
@@ -479,11 +480,12 @@ class PlanOptimization:
 
     def project(self, particles: dict, gaps: Iterable[int], iters: int = GN_ITERS, stages: int = 1) -> None:
         """Without a gradient, the pick and place postures of ``gaps`` through the planner's IK projection
-        (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`, 2026-11-25), all in one call (the start's; a refresh hands over
-        one gap at a time), each on its stand-in stance and hand target, with the scene's objects where that pick or
-        place has them: balance and feet, then the hand, then the side lean toward 0, then the CoM toward the centre,
-        then last, at the start, the least human posture cost (every joint toward the standing posture, each by its
-        weight) and, at a refresh, little trunk bow and turn; Adam's small moves reach these only over many refreshes.
+        (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`), all in one call (the start's; a refresh hands
+        over one gap at a time), each on its stand-in stance and hand target, with the scene's objects where that pick
+        or place has them: balance, feet, contact and the lean-back limit, then the hand, then the side lean toward 0,
+        then the CoM toward the centre, then last, at the start, the least human posture cost (every joint toward the
+        standing posture, each by its weight) and, at a refresh, little trunk bow and turn; Adam's small moves reach
+        these only over many refreshes.
         Then :meth:`put_back` on the same gaps: the hand and feet exact, each ``J`` kept. A row with anything not finite
         keeps its posture, and a retract, which has no hand target, is only put back. With ``stages`` above 1 (the
         start's, where the hand begins far away) the ``iters`` are shared among that many calls, the target of each a
@@ -500,7 +502,7 @@ class PlanOptimization:
                 fine = _finite_rows(row)
                 if not fine.any():
                     continue
-                first = fine.nonzero()[0]  # a batched solve cannot take a row that is not finite: it takes a copy of one
+                first = fine.nonzero()[0]  # a batched solve cannot take a non-finite row: it takes a copy of one
                 rows.append([torch.where(fine.view(-1, *[1] * (x.ndim - 1)), x, x[first]) for x in row])
                 names.append(name), arms.append(self.groups[j][1].operator.metadata.arm), fines.append(fine)
             if names:
@@ -512,8 +514,9 @@ class PlanOptimization:
 
     def rollout(self, particles: dict) -> Rollout:
         """:meth:`put_back` on every posture, then the arm skeleton's rollout (:attr:`rollout_fn`): what an evaluation
-        outside the loop's Adam steps reads, and :func:`~cutamp.optimization.loop.plan_result.final_rows`. The loop's own step body calls the two itself, with
-        the backward and :meth:`hand_on` after them, and is recorded whole as a GPU graph."""
+        outside the loop's Adam steps reads, and :func:`~cutamp.optimization.loop.plan_result.final_rows`. The loop's
+        own step body calls the two itself, with the backward and :meth:`hand_on` after them, and is recorded whole as
+        a GPU graph."""
         self.put_back(particles)
         return self.rollout_fn(particles)
 
@@ -586,19 +589,18 @@ class PlanOptimization:
                                                                    self.world.get_aabb(op.arg("surface"))))
 
     def __call__(self, rollout, particles: dict) -> dict:
-        """The cost the Adam loop reads: today's cost on the stand-in's stances, the balance cost as the
-        shortfall itself, the retracts' feet, the commands' rows, the last refresh's tests (read by the checker only),
-        the step's checks on their straight lines in the commands (``StepChecks``) and, as the soft cost's
-        only values, the preferences over the pick and place postures, each in its unit: side
-        lean (:func:`side_lean`), off centre and joint effort (:func:`joint_effort`); beside them, detached, each
-        particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and forward lean, the first key of
-        the order a plan's valid rows are tried in, ``PlanRow.order``, 2026-11-30), its ``rank`` (:func:`plan_rank`),
-        its worst ``effort`` and
-        ``cost_at_start_weights``, the total with
-        every requirement at its starting weight and the check lines at weight 1, which the stop rule's countdown reads
-        before any particle is valid. Every requirement row carries its weight per particle
-        (:class:`RequirementWeights`); the hand and feet rows weigh zero: they are held, not
-        costs, and the checker still reads them."""
+        """The cost the Adam loop reads: the arm skeleton's cost (:class:`CostFunction`) on the stand-in's stances,
+        its balance requirement as the barrier :func:`~cutamp.optimization.objective.balance.com_barrier` (nonzero from
+        ``COM_INSIDE_MARGIN`` inside the region), the retracts' feet, the commands' rows, the last refresh's tests
+        (read by the checker only), the lean-back limit (``NoLeanBack``), the step's checks on their straight lines in
+        the commands (``StepChecks``) and, as the soft cost's only values, the preferences over the pick and place
+        postures, each in its unit: side lean (:func:`side_lean`), off centre and joint effort (:func:`joint_effort`);
+        beside them, detached, each particle's ``score`` (:func:`plan_score`: its worst side lean, off centre and
+        forward lean, the first key of the order a plan's valid rows are tried in, ``PlanRow.order``), its ``rank``
+        (:func:`plan_rank`), its worst ``effort`` and ``cost_at_start_weights``, the total with every requirement at
+        its starting weight and the check lines at weight 1, which the stop rule's countdown reads before any particle
+        is valid. Every requirement row carries its weight per particle (:class:`RequirementWeights`); the hand and
+        feet rows weigh zero: they are held, not costs, and the checker still reads them."""
         table, after = self._stances(particles)
         inner = {key: value for key, value in particles.items() if key not in self.landing_confs}
         cost = self.cost_function(rollout, inner, achieved_stances=table)
@@ -660,8 +662,8 @@ def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, 
                         visualizer, deadline, lift_cut=False) -> PlanResult:
     """A plan through the Adam loop, with or without steps: its starting values, the loop with its
     refreshes, and the rows its last refresh passes, each with what the arm-motion check needs
-    (``PlanRow.motion_inputs``; :func:`cutamp.motion.step_preview.check_arm_motion`). Without steps the feet stay where the
-    robot stands, so the loop is the IK projection and Adam on the postures and placements. Every plan needs the
+    (``PlanRow.motion_inputs``; :func:`cutamp.motion.step_preview.check_arm_motion`). Without steps the feet stay where
+    the robot stands, so the loop is the IK projection and Adam on the postures and placements. Every plan needs the
     stepping model (``predictor``), else ``unavailable``.
 
     ``diagnostics["adam"]`` holds the Adam steps run, their rate over the optimizer's call, the step the loop stopped

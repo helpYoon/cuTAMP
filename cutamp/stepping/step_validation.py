@@ -133,8 +133,14 @@ class StepStateAdapter:
 
         An observed state contains its ten raw observations, two previous actions
         (newest first) and the controller's live clock and anchors. When unobserved,
-        advance a synthetic history for 50 deployed HOLD ticks, then check the actual
-        predicted body, soles and velocities against the incoming planner state.
+        a synthetic history is advanced for 50 deployed HOLD ticks from the incoming planner state.
+
+        Every row is checked for its command state (``state.tensors[8]``), zero joint-encoder offsets in ``dynamics``,
+        an observation history that matches the state and joints inside the URDF's hard limits. Without a preparation
+        (an observed state, or no ``world``), the issue state's body, soles and velocities must also match the incoming
+        planner state. With ``world``, the 50 ticks are kept as the step's preparation, which starts exactly at the
+        incoming state, and it must pass :func:`validate_step_geometry` (collisions, floor contact, sole drift and the
+        hold's balance) in place of that match.
         """
         q = q.reshape(-1, len(self.robot.joint_names))
         qd = torch.zeros_like(q) if qd is None else qd.reshape_as(q)
@@ -532,8 +538,8 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
                 if others:
                     pen["payload_movables_" + arm] = sphere_to_sphere_overlap(obj_s, torch.cat(others, 1))
                 pen["payload_floor_" + arm] = (obj_s[..., 3] - obj_s[..., 2]).amax(1).clamp_min(0)
-            # The planner's collision spheres leave out the feet. Use both physical
-            # URDF foot boxes at each tick, including the swing over floor objects.
+            # Both physical URDF foot boxes at each tick, including the swing over floor objects, against the floor,
+            # the objects, each other and the body. The feet's collision spheres are in the checks above too.
             feet = []
             for instr in world.model.sole_frames:
                 foot = link(instr).clone()

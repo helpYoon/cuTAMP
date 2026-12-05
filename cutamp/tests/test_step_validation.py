@@ -421,7 +421,7 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
         for op, kind in ((LeftPick, "pick"), (LeftPlace, "place")):
             pre, post, insert, leave = motion.approach(*make(op), tol)
             assert (insert, leave) == line_directions(wrist, kind) == (None, None)
-            # The solve as it was before a pose in contact was guided: the same targets, the same two calls.
+            # The unguided solve: the same targets, the same two calls.
             targets = torch.stack(approach_targets(wrist, kind))
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
             was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,

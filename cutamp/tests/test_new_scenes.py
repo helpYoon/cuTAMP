@@ -1,4 +1,4 @@
-"""The new scenes: shelf, cylinder and cup, the procedural cup, and the fit of their held
+"""The object scenes: shelf, cylinder and cup, the procedural cup, and the fit of their held
 objects."""
 import numpy as np
 import pytest
@@ -7,7 +7,7 @@ import yaml
 from cutamp.problem.utils import TABLE_THICKNESS, load_env, raise_surface_height, resolve_env_path
 from cutamp.tests.conftest import needs_cuda
 
-#: Each new scene and the ``--surface_height`` run_cases.sh runs it at.
+#: Each object scene and the ``--surface_height`` its scene file says it runs at.
 SCENES = {"shelf": 0.0, "cylinder": 0.5, "cup": 0.5}
 
 

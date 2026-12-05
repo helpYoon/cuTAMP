@@ -1,6 +1,6 @@
 """GPU memory across planning runs in one process. torch keeps a cuBLAS workspace (8.125 MiB) for each CUDA stream a
 matrix multiply has run on, until the process ends, and cuRobo records each CUDA graph on a new stream from torch's
-pool, so each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last (2026-12-01). A run's end frees them when
+pool, so each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last. A run's end frees them when
 no captured graph is alive (``cutamp.algorithm.free_cublas_workspaces``).
 
 Since the cuRobo fallback planner is kept between plans (``cutamp.motion.step_preview.run_planners``) its graphs stay

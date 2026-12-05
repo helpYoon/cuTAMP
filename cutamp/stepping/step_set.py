@@ -7,7 +7,7 @@ sole box from its URDF, the home width and the mid-sole from its cuRobo YAML, th
 weights from ``human_posture.json``. :func:`step_set_fingerprint` hashes those files; :func:`load_step_set` refuses an
 asset built from other ones.
 
-Method (ported from the study's ``klib.py``, ``s02_stance_set.py``, ``s06_reach.py``). The planner's own IK, the
+Method. The planner's own IK, the
 balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) with no hand target, solves a
 stance: both soles on their targets, the centre of mass inside the planner's functional stability region (at the
 posture's hip height), out of collision with itself and the floor, and, last (level 5), every free joint pulled toward
