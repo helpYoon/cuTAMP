@@ -1,2 +1,2 @@
-from .base_structs import Fluent, OperatorMetadata, Parameter, State
-from .tamp_structs import PlanSkeleton, TAMPOperator
+from .base_structs import Fluent, Operator, OperatorMetadata, Parameter, State
+from .tamp_structs import PlanSkeleton

@@ -13,22 +13,19 @@ from cutamp.task_planning.tamp_structs import Constraint
 
 
 class Collision(Constraint):
-    """This constraint is used more for typing purposes."""
+    """The robot and the held objects clear of the scene."""
 
 
 class KinematicConstraint(Constraint):
-    def __init__(self, conf, target_pose):
-        super().__init__(conf, target_pose)
+    """A pick's or place's hand at its target, the soles on their stance."""
 
 
 class Motion(Constraint):
-    def __init__(self, q_start, traj, q_end):
-        super().__init__(q_start, traj, q_end)
+    """A move's or retract's posture inside the joint limits and clear of the robot itself."""
 
 
 class StablePlacement(Constraint):
-    def __init__(self, obj, grasp, placement, surface):
-        super().__init__(obj, grasp, placement, surface)
+    """A placed object resting inside its surface's footprint."""
 
 
 class FunctionalStability(Constraint):
@@ -41,8 +38,6 @@ class StepCommand(Constraint):
     """A step's command is legal: the swing travel in the controller's range and the landing inside the step bound
     (``cutamp.optimization.loop.step_refresh.command_rows``)."""
 
-    def __init__(self, sole_from, sole_planted, sole_to):
-        super().__init__(sole_from, sole_planted, sole_to)
 
 
 class StepTests(Constraint):
@@ -50,8 +45,6 @@ class StepTests(Constraint):
     soles it reaches, and the soles clear each other and the scene on the way
     (``cutamp.stepping.step_validation``; read at each refresh, pass or fail per particle)."""
 
-    def __init__(self, q_stand, q_land, sole_l, sole_r):
-        super().__init__(q_stand, q_land, sole_l, sole_r)
 
 
 class NoLeanBack(Constraint):

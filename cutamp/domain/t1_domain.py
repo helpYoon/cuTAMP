@@ -21,8 +21,7 @@ One factory builds each arm's fluents and one its operators, so the two sides st
 
 from typing import Sequence
 
-from cutamp.task_planning import Fluent, OperatorMetadata, Parameter, TAMPOperator, State
-from cutamp.domain.constraints import KinematicConstraint, Motion, StablePlacement, StepCommand, StepTests
+from cutamp.task_planning import Fluent, Operator, OperatorMetadata, Parameter, State
 
 # Types
 Conf = "conf"
@@ -108,7 +107,7 @@ _STANCE = [LeftSoleAt(sole_l), RightSoleAt(sole_r), StandingAt(q_stand)]
 _STANCE_NAMES = (sole_l.name, sole_r.name, q_stand.name)
 
 
-def _arm_operators(arm: str) -> list[TAMPOperator]:
+def _arm_operators(arm: str) -> list[Operator]:
     """One arm's six operators, named <Arm><op>: MoveFree, MoveHolding, Pick, Place, RetractHolding, RetractFree.
 
     They use only this arm's fluents (LeftAt, LeftHandEmpty, ...), except that a move needs and clears both arms'
@@ -121,65 +120,59 @@ def _arm_operators(arm: str) -> list[TAMPOperator]:
     holding, holding_grasp = me["Holding"], me["HoldingWithGrasp"]
     just_moved, just_picked, just_placed = me["JustMoved"], me["JustPicked"], me["JustPlaced"]
 
-    move_free = TAMPOperator(
+    move_free = Operator(
         f"{s}MoveFree",
         [q_start, traj, q_end],
         preconditions=[at(q_start), empty(), can_move(), other_can_move()] + _STANCE,
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
-        constraints=[Motion(q_start, traj, q_end)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
-    move_holding = TAMPOperator(
+    move_holding = Operator(
         f"{s}MoveHolding",
         [obj, grasp, q_start, traj, q_end],
         preconditions=[at(q_start), holding(obj), holding_grasp(obj, grasp), can_move(), other_can_move()] + _STANCE,
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
-        constraints=[Motion(q_start, traj, q_end)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, arm=arm),
     )
-    pick = TAMPOperator(
+    pick = Operator(
         f"{s}Pick",
         [obj, grasp, q],
         preconditions=[at(q), empty(), IsMovable(obj), just_moved(), HasNotPickedUp(obj)] + _STANCE,
         add_effects=[holding(obj), holding_grasp(obj, grasp), just_picked(), LeftFootFresh(), RightFootFresh()],  # JustPicked triggers the retract
         del_effects=[empty(), just_moved(), HasNotPickedUp(obj)],
-        constraints=[KinematicConstraint(q, grasp)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_actionable=True, action_type="pick", arm=arm),
     )
-    place = TAMPOperator(
+    place = Operator(
         f"{s}Place",
         [obj, grasp, placement, surface, q],
         preconditions=[at(q), holding(obj), holding_grasp(obj, grasp), IsSurface(surface), just_moved()] + _STANCE,
         add_effects=[empty(), just_placed(), On(obj, surface), LeftFootFresh(), RightFootFresh()],  # JustPlaced triggers the retract
         del_effects=[holding(obj), holding_grasp(obj, grasp), just_moved()],
-        constraints=[KinematicConstraint(q, placement), StablePlacement(obj, grasp, placement, surface)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_actionable=True, action_type="place", arm=arm),
     )
     # Retracts move the arm back towards home after a pick or place; the optimizer's soft costs pick the closest
     # collision-free configuration to home.
-    retract_holding = TAMPOperator(
+    retract_holding = Operator(
         f"{s}RetractHolding",
         [obj, grasp, q_start, traj, q_retract],
         preconditions=[at(q_start), holding(obj), holding_grasp(obj, grasp), just_picked()] + _STANCE,
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_picked(), StandingAt(q_stand)],
-        constraints=[Motion(q_start, traj, q_retract)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
-    retract_free = TAMPOperator(
+    retract_free = Operator(
         f"{s}RetractFree",
         [q_start, traj, q_retract],
         preconditions=[at(q_start), empty(), just_placed()] + _STANCE,
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_placed(), StandingAt(q_stand)],
-        constraints=[Motion(q_start, traj, q_retract)],
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
     )
@@ -199,7 +192,7 @@ all_t1_operators = [
 ]
 
 
-def _step_operator(foot: str) -> TAMPOperator:
+def _step_operator(foot: str) -> Operator:
     """<Foot>Step: the ``foot`` sole moves from ``sole_from`` to ``sole_to`` while the other stays at
     ``sole_planted``, and the robot goes from ``q_stand`` to ``q_land``, which stands on the landed stance.
 
@@ -210,18 +203,13 @@ def _step_operator(foot: str) -> TAMPOperator:
     mine, other = (LeftSoleAt, RightSoleAt) if foot == "left" else (RightSoleAt, LeftSoleAt)
     fresh, other_fresh = (LeftFootFresh, RightFootFresh) if foot == "left" else (RightFootFresh, LeftFootFresh)
     left_at, right_at = _LEFT["At"], _RIGHT["At"]
-    landed = (sole_to, sole_planted) if foot == "left" else (sole_planted, sole_to)  # (left, right) after landing
-    return TAMPOperator(
+    return Operator(
         f"{foot.capitalize()}Step",
         [sole_from, sole_planted, sole_to, q_stand, q_land, q_left_at, q_right_at],
         preconditions=[mine(sole_from), other(sole_planted), StandingAt(q_stand), _LEFT["CanMove"](),
                        _RIGHT["CanMove"](), fresh(), left_at(q_left_at), right_at(q_right_at)],
         add_effects=[mine(sole_to), StandingAt(q_land), other_fresh(), left_at(q_land), right_at(q_land)],
         del_effects=[mine(sole_from), StandingAt(q_stand), fresh(), left_at(q_left_at), right_at(q_right_at)],
-        constraints=[
-            StepCommand(sole_from, sole_planted, sole_to),
-            StepTests(q_stand, q_land, *landed),
-        ],
         metadata=OperatorMetadata(action_type="step"),
     )
 

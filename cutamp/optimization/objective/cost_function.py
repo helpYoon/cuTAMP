@@ -96,17 +96,17 @@ class CostFunction:
         # own: an instance rewrites its output and gradient buffers on every call of one shape.
         self.retract_self_collision_cost_fn = SelfCollisionCost(self_collision_config) if self.retract_info else None
 
-        # Compute the AABB and surface z-position for the placement surfaces of the plan's StablePlacement
-        # constraints. Also precompute the static per-surface placement grouping used by
+        # Compute the AABB and surface z-position for the surfaces the plan places on. Also precompute the static per-surface placement grouping used by
         # stable_placement_costs: ordered (obj, placement_param) pairs, each
         # object's sphere count, and the per-sphere → per-object index map
         # (sphere counts are static).
         self.surface_to_aabb = {}
         self.surface_to_target_z = {}
         self.surface_to_placements = defaultdict(list)
-        stable_placements = [con for op in plan_skeleton for con in op.constraints if con.type == StablePlacement.type]
-        for con in stable_placements:
-            obj, _, placement, surface = con.params
+        for op in plan_skeleton:
+            if op.operator.metadata.action_type != "place":
+                continue
+            obj, placement, surface = op.arg("obj"), op.arg("placement"), op.arg("surface")
             self.surface_to_placements[surface].append((obj, placement))
             if surface in self.surface_to_aabb:
                 continue

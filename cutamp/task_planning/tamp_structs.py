@@ -9,31 +9,11 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-from abc import ABC
-from dataclasses import dataclass, field
-from typing import Sequence, List
+from typing import List
 
-from .base_structs import Operator, GroundOperator
+from .base_structs import GroundOperator
 
-
-@dataclass(frozen=True)
-class TAMPOperator(Operator):
-    constraints: Sequence["Constraint"] = field(default_factory=list)
-    # Note: metadata is inherited from Operator, can be overridden with default_factory
-
-    def ground(self, substitutions: dict[str, str]) -> "GroundTAMPOperator":
-        ground_operator: GroundOperator = super().ground(substitutions)
-        ground_constraints = [con.ground(substitutions) for con in self.constraints]
-        ground_tamp_operator = GroundTAMPOperator(**ground_operator.__dict__, constraints=ground_constraints)
-        return ground_tamp_operator
-
-
-@dataclass(frozen=True)
-class GroundTAMPOperator(GroundOperator):
-    constraints: Sequence["Constraint"]
-
-
-PlanSkeleton = List[GroundTAMPOperator]
+PlanSkeleton = List[GroundOperator]
 
 
 class _TypeName:
@@ -44,17 +24,9 @@ class _TypeName:
         return owner.__name__
 
 
-class Constraint(ABC):
-    def __init__(self, *params):
-        self.params = params
+class Constraint:
+    """A kind of constraint: its class name (``type``) keys its rows in the cost dict, the checker's tolerances and
+    the reducer's weights."""
 
     type = _TypeName()
-
-    def ground(self, substitutions: dict[str, str]) -> "Constraint":
-        atoms = [substitutions[param.name] for param in self.params]
-        return self.__class__(*atoms)
-
-    def __repr__(self):
-        name = self.__class__.__name__
-        return f"{name}({', '.join(map(str, self.params))})"
 
