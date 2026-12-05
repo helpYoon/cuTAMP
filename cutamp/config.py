@@ -43,12 +43,12 @@ class TAMPConfiguration:
     # The whole search's budget in seconds, timed from planner entry (_run_step_planner's deadline). None: no cap.
     max_loop_dur: Optional[float] = None
 
-    # The refresh interval: every reik_interval Adam steps the plan refreshes (PlanOptimization.refresh): the world model
-    # runs at the current commands, and each pick and place posture goes through the balance-first IK projection
+    # Every refresh_interval Adam steps the plan refreshes (PlanOptimization.refresh): the world model runs at the
+    # current commands, and each pick and place posture goes through the balance-first IK projection
     # (gn_project_balanced) on the stance it then stands on, the CoM in the support region, both soles on the stance
     # and the robot clear of collision first, the pose least squares inside it. A plan's particles are judged only
     # on the Adam step right after a refresh.
-    reik_interval: int = 5
+    refresh_interval: int = 5
     # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), put-back included (2026-11-24), and run the
     # landing model on its own graph. Default ON (2026-10-31). A failed capture ends the run: no
     # switch to eager. The refresh and the Adam update stay eager.
@@ -96,8 +96,8 @@ def validate_tamp_config(config: TAMPConfiguration):
         raise ValueError(f"Learning rate (lr) must be positive, not {config.lr}")
     if config.conf_lr <= 0:
         raise ValueError(f"Configuration learning rate (conf_lr) must be positive, not {config.conf_lr}")
-    if config.reik_interval <= 0:
-        raise ValueError(f"reik_interval must be positive, not {config.reik_interval}")
+    if config.refresh_interval <= 0:
+        raise ValueError(f"refresh_interval must be positive, not {config.refresh_interval}")
 
     # Time budget
     if config.max_loop_dur is not None and config.max_loop_dur <= 0:

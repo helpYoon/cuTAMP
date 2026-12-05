@@ -324,7 +324,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     count, loss and time, the capture's time and step under ``cuda_graphs``, and the step the loop stopped early at.
 
     The plan names the particles Adam moves (``plan.variables``): its postures, placements and commands. It
-    refreshes every ``reik_interval`` steps, its particles are judged only on the step right after a refresh, and it
+    refreshes every ``refresh_interval`` steps, its particles are judged only on the step right after a refresh, and it
     refreshes once more after the loop. Its step body puts the postures back first (``plan.put_back``), then runs on
     ``plan.rollout_fn`` and the plan's cost and hands the gradients on (``plan.hand_on``); with ``cuda_graphs`` the
     body is recorded and replayed, guarded by what ``plan.recorded()`` names. The recording holds
@@ -377,7 +377,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                 break
             timer.start("optimization_step")  # a capture's cost lands in its step
             # A plan is judged only right after a refresh; the first ran before the loop.
-            judged = step % config.reik_interval == 0
+            judged = step % config.refresh_interval == 0
             body.judge.fill_(judged)
             if use_graphs and step_graph is None:
                 step_graph = _capture_step(body)
@@ -416,7 +416,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             plan.step(optimizer, body.params, particles)
             # Counts from 1 so the first refresh lands at step K-1 (after
             # the first batch of updates), not step 0.
-            if (step + 1) % config.reik_interval == 0:
+            if (step + 1) % config.refresh_interval == 0:
                 plan.refresh(particles)  # the world model at the current commands
             timer.stop("optimization_step")
             pbar.set_description(

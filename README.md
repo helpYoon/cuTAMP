@@ -79,7 +79,7 @@ which holds the Rerun viewer that `run_cutamp` spawns, on `PATH`.
 The checkout includes the two T1 stepping inputs the default planner uses.
 The learned step model has its own folder, [`models/t1_landing/`](models/t1_landing/):
 `landing-seed3.pt` is the frozen bfm_wm controller and world model, run on
-logical CUDA device 0 every `reik_interval` Adam steps on the particles'
+logical CUDA device 0 every `refresh_interval` Adam steps on the particles'
 commands, where its landings and their slope enter the costs.
 The nominal hand reach map,
 `cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`, guides the plan search:
@@ -238,7 +238,7 @@ graph LR
    the `FunctionalStability` constraint: every conf's CoM inside its functional stability region)
    plus the preferences side lean, off centre and joint effort. Adam moves the
    postures, the placements and, when the plan steps, the step commands; every
-   `reik_interval` steps the IK projection (`gn_project_balanced`: the CoM in
+   `refresh_interval` steps the IK projection (`gn_project_balanced`: the CoM in
    the functional stability region, both soles on the stance and no collision first, then
    the pose, every step kept inside the joint limits) puts each posture back on
    its target. The hand and the feet are held, not costs. With no steps the
@@ -642,7 +642,7 @@ provenance.
 
 - [`config.py`](cutamp/config.py) — `TAMPConfiguration`; its `robot` is one of
   `ROBOTS`, `t1` (the default) or `t2`. Notable defaults: `num_particles`
-  128; the IK projection every `reik_interval=5` steps; `cuda_graphs=True`;
+  128; the IK projection every `refresh_interval=5` steps; `cuda_graphs=True`;
   `early_stop_patience=50`; `motion_plan_max_retries=10`.
 
 - [`algorithm.py`](cutamp/algorithm.py) — `setup_cutamp` + `run_cutamp`
@@ -774,7 +774,7 @@ and the commands start on the landings the plan search found: the sampler
 rebuilds the search's sets of legal landings from the plan's seed, and each
 particle takes a surviving path that passes the tests from its own feet, or the
 path at its turn when none does (`sampling/steps.draw_step_paths`). Every
-`reik_interval` Adam
+`refresh_interval` Adam
 steps a refresh runs `landing-seed3.pt`, the controller and world model, on
 every particle's commands; its landings and their slope enter the costs, and
 each pick and place posture goes through the planner's IK projection on its new
@@ -846,9 +846,9 @@ uv run python -m cutamp.scripts.run_cutamp --no_cuda_graphs
 `uv run python -m cutamp.scripts.run_cutamp -h` lists every option.
 
 **Preferences**: among valid plans, the optimizer prefers less side lean,
-the CoM nearer the support's centre (weighted by `--com_center_weight`),
+the CoM nearer the support's centre (weighted by `com_center_weight` in `config.py`),
 less forward lean and less joint effort; the hand and the feet are held by the
-IK projection every `reik_interval` steps, not costed.
+IK projection every `refresh_interval` steps, not costed.
 
 ### Booster T2
 

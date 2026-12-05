@@ -857,7 +857,8 @@ def run_loop(c, cuda_graphs: bool, steps: int = 12, viewer: bool = False):
 
     torch.manual_seed(641)                                       # the placements are drawn from the global generator
     plan = make_plan(c)
-    config = replace(c["config"], num_opt_steps=steps, reik_interval=5, early_stop_patience=0, cuda_graphs=cuda_graphs)
+    config = replace(c["config"], num_opt_steps=steps, refresh_interval=5, early_stop_patience=0,
+                     cuda_graphs=cuda_graphs)
     metrics, _ = run_optimizer(
         plan, config, visualizer=SpyVis(config) if viewer else None,
         optimizer=lambda plan, timer, vis: run_adam_loop(plan, config, c["reducer"], c["checker"], timer, vis))

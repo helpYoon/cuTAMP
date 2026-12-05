@@ -124,7 +124,8 @@ class FakeSteps:
 
 @needs_cuda
 def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypatch):
-    config = dict(num_opt_steps=12, reik_interval=5, early_stop_patience=0, cuda_graphs=True, enable_visualizer=False)
+    config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=True,
+                  enable_visualizer=False)
     plan = zero_step_plan(real_world, **config)
     steps = FakeSteps(plan)
     judged, replay = [], CapturedGraph.replay
@@ -147,7 +148,7 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
 @needs_cuda
 def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_world, monkeypatch):
     """The record and the stop rule read the score, rank and effort the plan's cost publishes."""
-    config = dict(num_opt_steps=12, reik_interval=5, early_stop_patience=0, cuda_graphs=False,
+    config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=False,
                   enable_visualizer=False)  # eager: the test reads each call
     plan = zero_step_plan(real_world, **config)
     steps = FakeSteps(plan)

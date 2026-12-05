@@ -125,11 +125,6 @@ def entrypoint():
     )
 
     parser.add_argument(
-        "--reik_interval", type=int, default=_defaults.reik_interval,
-        help="Refresh cadence K: every K Adam steps the plan refreshes, its postures through the IK projection. "
-             "Smaller K bounds KinematicConstraint drift but does more refreshes.",
-    )
-    parser.add_argument(
         "--no_cuda_graphs", dest="cuda_graphs", action="store_false",
         help="Run the Adam step and the landing model eagerly, not replayed as CUDA graphs.",
     )
@@ -137,10 +132,6 @@ def entrypoint():
 
     parser.add_argument(
         "--num_opt_steps", type=int, default=_defaults.num_opt_steps, help="Number of optimization steps to run for each skeleton."
-    )
-    parser.add_argument(
-        "--com_center_weight", type=float, default=_defaults.com_center_weight,
-        help="The weight of the centering term, linear (one per 5 mm); positive.",
     )
     parser.add_argument(
         "--max_duration",
@@ -196,9 +187,7 @@ def entrypoint():
         robot=args.robot,
         num_particles=args.num_particles,
         num_opt_steps=args.num_opt_steps,
-        com_center_weight=args.com_center_weight,
         max_loop_dur=args.max_duration,
-        reik_interval=args.reik_interval,
         cuda_graphs=args.cuda_graphs,
         curobo_plan=args.motion_plan,
         enable_visualizer=not args.disable_visualizer,
