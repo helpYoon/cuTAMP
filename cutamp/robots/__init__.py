@@ -1,3 +1,14 @@
+# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# NVIDIA CORPORATION, its affiliates and licensors retain all intellectual
+# property and proprietary rights in and to this material, related
+# documentation and any modifications thereto. Any use, reproduction,
+# disclosure or distribution of this material and related documentation
+# without an express license agreement from NVIDIA CORPORATION or
+# its affiliates is strictly prohibited.
+#
+# Modifications copyright (c) 2026 Yoonwoo Kim.
+
 """Robot containers and loaders for cuTAMP (cuRobo single-MotionPlanner).
 
 Every robot plans on one model type, :class:`~cutamp.robots.model.RobotModel`; the T1's is its planning

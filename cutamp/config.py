@@ -20,7 +20,7 @@ ROBOTS = ("t1", "t2")
 @dataclass(frozen=True)
 class TAMPConfiguration:
     # The robot the run plans on, one of ROBOTS (cutamp.robots.load_model's name).
-    robot: str = "t1"
+    robot: str = "t2"
 
     # Number of particles to initialize and optimize over.
     num_particles: int = 128

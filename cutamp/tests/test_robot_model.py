@@ -103,7 +103,7 @@ def test_cli_takes_the_robot(monkeypatch):
     import cutamp.scripts.run_cutamp as rc
     seen = []
     monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append(config))
-    for argv, robot in (([], "t1"), (["--robot", "t2", "--env", "blocks", "--surface_height", "0.75"], "t2")):
+    for argv, robot in (([], "t2"), (["--robot", "t1"], "t1")):
         monkeypatch.setattr(sys, "argv", ["run_cutamp", *argv])
         rc.entrypoint()
         assert seen[-1].robot == robot

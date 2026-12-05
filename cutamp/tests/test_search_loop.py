@@ -116,6 +116,7 @@ def harness(monkeypatch, tmp_path):
     # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
     monkeypatch.setattr(alg, "ARM_OPERATORS", [op for op in domain.ARM_OPERATORS if op.metadata.arm == "left"])
     cfg = {
+        "robot": "t1",
         "enable_visualizer": False,
         "curobo_plan": False,  # exercise the keyframe search unless a test requests motion
         "experiment_root": str(tmp_path),
@@ -553,6 +554,7 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     block = next(obj for obj in env.movables if obj.name == "block3")
     block.pose[:3] = [0.38, 0.23, 0.73]
     cfg = TAMPConfiguration(
+        robot="t1",
         curobo_plan=with_motion,
         num_particles=16,
         num_opt_steps=20,

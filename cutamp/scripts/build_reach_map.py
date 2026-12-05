@@ -63,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("build", help="Sample a robot's configurations offline")
-    build.add_argument("--robot", choices=ROBOTS, default="t1")
+    build.add_argument("--robot", choices=ROBOTS, default="t2")
     build.add_argument("--samples", type=int, default=65536, help="Samples per arm, stance and posture")
     build.add_argument("--seed", type=int, default=7)
     build.add_argument("--voxel-size", type=float, default=0.03,

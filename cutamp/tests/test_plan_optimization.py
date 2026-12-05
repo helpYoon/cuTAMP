@@ -58,7 +58,8 @@ def stepped_call():
         first_schedules(mp, 1)
         mp.setattr(alg, "_refine_step_schedule", capture)
         torch.manual_seed(641)
-        cfg = TAMPConfiguration(enable_visualizer=False, curobo_plan=False, experiment_root=out, num_particles=16)
+        cfg = TAMPConfiguration(robot="t1", enable_visualizer=False, curobo_plan=False, experiment_root=out,
+                                num_particles=16)
         run_cutamp(env, cfg, CostReducer(default_constraint_to_mult.copy()),
                    ConstraintChecker(default_constraint_to_tol.copy()), experiment_id="capture")
     return got

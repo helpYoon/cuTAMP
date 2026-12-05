@@ -13,7 +13,7 @@ from cutamp.stepping.step_region import build_step_region
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--robot", choices=ROBOTS, default="t1")
+    ap.add_argument("--robot", choices=ROBOTS, default="t2")
     ap.add_argument("--out", default=None, help="Where to write it; default: the robot's (model.step.step_region).")
     args = ap.parse_args()
     model = load_model(args.robot)
