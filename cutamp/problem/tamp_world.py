@@ -50,15 +50,8 @@ _log = logging.getLogger(__name__)
 #: retract confs' (cost_function._retract_values); "stepped_scene" is cost_function.stepped_scene_costs in the loop.
 FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
 
-#: A key of ``TAMPWorld.grasps`` (``grasp_key``): an object's name, or an (object, arm) pair.
-GraspKey = Union[str, Tuple[str, str]]
-
-
-def grasp_key(model: RobotModel, obj_name: str, arm: str) -> GraspKey:
-    """Where a world on ``model`` keeps ``arm``'s grasps of ``obj_name`` (``TAMPWorld.grasps``): under the object's
-    name where both arms name one GraspGenX description (``model.sweep_volume``; the T1's do), else under
-    ``(obj_name, arm)``, each hand's grasps made with its own description."""
-    return obj_name if len(set(model.sweep_volume.values())) == 1 else (obj_name, arm)
+#: A key of ``TAMPWorld.grasps``: (object, arm), each hand's grasps of an object.
+GraspKey = Tuple[str, str]
 
 
 class TAMPWorld:
@@ -66,7 +59,7 @@ class TAMPWorld:
 
     The robot exposes a tool frame per arm (``model.tool_frames``) via the ``RobotContainer``. ``q_init`` is a single
     full-cspace vector of the container's model (``world.model``). ``grasps``: GraspGenX's grasps under
-    ``grasp_key``'s keys.
+    ``(object, arm)`` keys.
     """
 
     def __init__(
@@ -205,13 +198,9 @@ class TAMPWorld:
 
     @property
     def grasps(self) -> Dict[GraspKey, GraspSet]:
-        """GraspGenX's grasps (``grasps.grasp_sets``) under ``grasp_key``'s keys, for the movables a skeleton has
+        """GraspGenX's grasps (``grasps.grasp_sets``) under ``(object, arm)`` keys, for the movables a skeleton has
         picked so far (``algorithm.run_cutamp`` adds them); same-shaped movables share one set per hand description."""
         return self._grasps
-
-    def grasp_key(self, obj_name: str, arm: str) -> GraspKey:
-        """Where ``grasps`` keeps ``arm``'s grasps of ``obj_name``: the module's ``grasp_key`` on ``model``."""
-        return grasp_key(self.model, obj_name, arm)
 
     def hand_spheres(self, arm: str) -> torch.Tensor:
         """``[n, 4]``: ``arm``'s hand spheres in its tool frame (``model.tool_frames``), for the grasp drops: the tool
@@ -233,7 +222,7 @@ class TAMPWorld:
         get equal sets where the scene is clear of both."""
         key = (obj_name, arm)
         if key not in self._grasp_candidates:
-            grasps = self.grasps[self.grasp_key(obj_name, arm)]
+            grasps = self.grasps[key]
             hand, spheres = self.hand_spheres(arm), self.get_collision_spheres(obj_name)
             mesh = self.get_object(obj_name).get_trimesh_mesh()  # unit pose: the object frame
             G_from_tool = self.tool_from_ee[self.tool_frame_for_arm(arm)]

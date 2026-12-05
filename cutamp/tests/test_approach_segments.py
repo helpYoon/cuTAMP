@@ -219,14 +219,14 @@ def test_line_motion_restores_the_row(planner):
                    for (frames, stack), (_, old) in zip(rows, before)
                    for i, frame in enumerate(frames) if frame != hand for name in stack)
 
-    with _line_motion(planner, "left"):
+    with _line_motion(planner, "left", frame=hand):
         inside = _criteria_rows(planner)
         assert not _row_is(inside, hand, default) and others_unchanged(inside)
         assert _row_is(inside, hand, ToolPoseCriteria.linear_motion(axis="x", device_cfg=planner.device_cfg))
     assert _row_is(_criteria_rows(planner), hand, default)
 
     with pytest.raises(ValueError, match="inside the block"):
-        with _line_motion(planner, "left", torch.tensor([0.0, 0.0, 1.0])):
+        with _line_motion(planner, "left", torch.tensor([0.0, 0.0, 1.0]), frame=hand):
             inside = _criteria_rows(planner)
             assert not _row_is(inside, hand, default) and others_unchanged(inside)
             raise ValueError("inside the block")
@@ -258,14 +258,14 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
 
     empty_hands()
     try:
-        ms._attach_object(planner, obj, js, arm)
+        ms._attach_object(planner, obj, js, arm, frame=real_world.tool_frame_for_arm(arm))
         idx = idx[kp.link_spheres[0, idx, 3] > 0]
         spheres = planner.kinematics.compute_kinematics(js).robot_spheres.view(-1, 4)[idx]
         lowest = float((spheres[:, 2] - spheres[:, 3]).min())  # the floor's top is z = 0
         feasible = planner.graph_planner.resources.check_samples_feasibility
         assert bool(feasible(q)), f"held block's lowest sphere at {lowest} m"
         # Into the floor by 1 mm: the attach link is the tool frame's identity child, so the shift is link-local.
-        world_from_link = planner.kinematics.compute_kinematics(js).tool_poses.get_link_pose(ms.TOOL_FRAME_FOR_ARM[arm])
+        world_from_link = planner.kinematics.compute_kinematics(js).tool_poses.get_link_pose(real_world.tool_frame_for_arm(arm))
         down = world_from_link.get_matrix()[0, :3, :3].T @ torch.tensor([0.0, 0.0, -(lowest + 0.001)],
                                                                          device=q.device)
         kp.link_spheres[0, idx, :3] += down

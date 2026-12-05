@@ -147,12 +147,15 @@ def make_blocks_t1_world():
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_container
+    from cutamp.robots.model import load_sweep_volume
     from cutamp.sampling.grasps import grasp_sets
     dc = DeviceCfg()
     env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
     robot = load_container(REAL_LEGS, dc)
     q_init = torch.as_tensor(REAL_LEGS.home, dtype=torch.float32, device=dc.device)
-    grasps = grasp_sets(env.movables, dc.device, max_grasps=TAMPConfiguration().num_particles)
+    sets = grasp_sets(env.movables, dc.device, max_grasps=TAMPConfiguration().num_particles,
+                      sweep_volume=load_sweep_volume(REAL_LEGS.sweep_volume["left"]))
+    grasps = {(name, arm): s for name, s in sets.items() for arm in ("left", "right")}  # the hands share one gripper
     return TAMPWorld(env=env, device_cfg=dc, robot=robot, q_init=q_init, grasps=grasps)
 
 
@@ -358,7 +361,7 @@ def run_optimizer(plan, config, optimizer=None, visualizer=None, timer=None) -> 
     from cutamp.utils.timer import TorchTimer
     from cutamp.utils.visualizer import Visualizer
     timer = timer or TorchTimer()
-    opt_metrics, _ = (optimizer or make_optimizer(config))(plan, timer, visualizer or Visualizer(config, None))
+    opt_metrics, _ = (optimizer or make_optimizer(config))(plan, timer, visualizer or Visualizer(None))
     return opt_metrics, timer
 
 

@@ -46,7 +46,7 @@ def _gated_world(scores, monkeypatch):
     grasps = GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(n, 1), torch.tensor(scores))
     mesh = SimpleNamespace(bounds=torch.zeros(2, 3).numpy())
     world = SimpleNamespace(
-        _grasp_candidates={}, _grasp_counts={}, grasps={"k": grasps}, grasp_key=lambda obj, arm: "k",
+        _grasp_candidates={}, _grasp_counts={}, grasps={("obj", "left"): grasps},
         hand_spheres=lambda arm: torch.tensor([[0.0, 0, 0, 0.01]]), get_collision_spheres=lambda obj: None,
         get_object=lambda obj: SimpleNamespace(get_trimesh_mesh=lambda: mesh),
         get_object_pose=lambda obj: torch.eye(4), collision_fn=lambda spheres: spheres.new_zeros(spheres.shape[:2]),
@@ -72,7 +72,7 @@ def test_a_grasp_whose_hand_touches_the_scene_is_dropped(monkeypatch):
     world, cls = _gated_world([0.9, 0.9, 0.9, 0.5], monkeypatch)
     grasps = torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(4, 1)
     grasps[:, 0] = torch.arange(4.0)
-    world.grasps = {"k": GraspSet(grasps, world.grasps["k"].scores)}
+    world.grasps = {("obj", "left"): GraspSet(grasps, world.grasps[("obj", "left")].scores)}
     pose, tool = torch.eye(4), torch.eye(4)
     pose[:3, :3] = torch.tensor([[0.0, -1, 0], [1, 0, 0], [0, 0, 1]])
     pose[0, 3], tool[2, 3] = 10.0, 0.5

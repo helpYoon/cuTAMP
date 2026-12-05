@@ -12,12 +12,14 @@ from curobo.types import DeviceCfg
 
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps
 from cutamp.sampling.placements import AZIMUTH_CONE
-from cutamp.robots.t1 import get_t1_gripper_spheres, load_sweep_volume
+from cutamp.robots import REAL_LEGS
+from cutamp.robots.model import load_sweep_volume, tool_from_ee, tool_link_spheres
 from cutamp.tests.conftest import needs_cuda
 from cutamp.utils.common import grasp_7dof_to_mat4x4, mat4x4_to_grasp_7dof
 from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 CPU = DeviceCfg(device=torch.device("cpu"))
+T1_TOOL = tool_from_ee(REAL_LEGS, CPU)["left_base_link"]  # G_from_tool: the T1's hands share it
 
 #: Each hand's first ``*_hand_link`` sphere and its wrist (AL6 / AR6) sphere in its ``*_base_link`` frame at home
 #: (Hand_Roll 0), worked
@@ -42,7 +44,7 @@ def _block():
 def _hand(arm: str) -> torch.Tensor:
     """``arm``'s gripper spheres, its first ``*_hand_link`` sphere and its wrist sphere, in its tool frame as
     ``TAMPWorld.hand_spheres`` places them (which also holds the ``*_hand_link``'s fitted spheres)."""
-    return torch.cat([get_t1_gripper_spheres(arm, CPU), torch.tensor(WRIST_SPHERES[arm])])
+    return torch.cat([tool_link_spheres(REAL_LEGS, arm, CPU), torch.tensor(WRIST_SPHERES[arm])])
 
 
 def _top_down() -> torch.Tensor:
@@ -51,7 +53,7 @@ def _top_down() -> torch.Tensor:
     rot = torch.tensor([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])  # columns: X_G = +y_obj, Y_G = +x_obj, Z_G = -z_obj
     pose = torch.eye(4)
     pose[:3, :3] = rot
-    pose[:3, 3] = torch.tensor([0, 0, 0.005]) - rot @ torch.tensor(load_sweep_volume()["offset_open"])
+    pose[:3, 3] = torch.tensor([0, 0, 0.005]) - rot @ torch.tensor(load_sweep_volume(REAL_LEGS.sweep_volume["left"])["offset_open"])
     return pose
 
 
@@ -70,11 +72,12 @@ def test_drop_below_bottom():
     _, spheres = _block()
     top, lower = _top_down(), _moved(z=-0.04) @ _top_down()
     for arm in ("left", "right"):
-        assert drop_grasps(torch.stack([top, lower]), _hand(arm), spheres, BOTTOM).tolist() == [True, False], arm
+        assert drop_grasps(torch.stack([top, lower]), _hand(arm), spheres, BOTTOM, G_from_tool=T1_TOOL).tolist() == [
+            True, False], arm
         # The bottom rule alone (no object spheres; 4 cm lower the palm touches the top too): the lowest point,
         # z - r, against the bottom face.
         alone = drop_grasps(torch.stack([lower, _moved(z=-0.010) @ top, _moved(z=-0.015) @ top]), _hand(arm),
-                            spheres[:0], BOTTOM)
+                            spheres[:0], BOTTOM, G_from_tool=T1_TOOL)
         assert alone.tolist() == [False, True, False], arm
 
 
@@ -84,15 +87,16 @@ def test_drop_own_overlap():
     _, spheres = _block()
     top, turned = _top_down(), _moved(yaw=math.pi / 4) @ _top_down()
     for arm in ("left", "right"):
-        assert drop_grasps(torch.stack([top, turned]), _hand(arm), spheres, BOTTOM).tolist() == [True, False], arm
-        assert drop_grasps(turned[None], _hand(arm), spheres[:0], BOTTOM).tolist() == [True], arm
+        assert drop_grasps(torch.stack([top, turned]), _hand(arm), spheres, BOTTOM, G_from_tool=T1_TOOL).tolist() == [
+            True, False], arm
+        assert drop_grasps(turned[None], _hand(arm), spheres[:0], BOTTOM, G_from_tool=T1_TOOL).tolist() == [True], arm
 
 
 @needs_cuda
 def test_drops_run_per_arm(real_world):
     # The two hands' sphere sets differ by up to 5 mm, so each arm drops its own grasps.
     world, obj = real_world, "block2"
-    grasps = world.grasps[obj]
+    grasps = world.grasps[(obj, "left")]  # the T1's hands share their grasps
     obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
     keeps = {}
     for arm in ("left", "right"):
@@ -100,7 +104,8 @@ def test_drops_run_per_arm(real_world):
         assert torch.equal(hand[:12], world.gripper_spheres[world.tool_frame_for_arm(arm)]), arm
         assert hand.shape == (22, 4), arm  # the gripper's 12, the *_hand_link's 9, the wrist's 1
         torch.testing.assert_close(hand[[12, -1]].cpu(), torch.tensor(WRIST_SPHERES[arm]), atol=1e-6, rtol=0)
-        keeps[arm] = (drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM)
+        keeps[arm] = (drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM,
+                                  G_from_tool=world.tool_from_ee[world.tool_frame_for_arm(arm)])
                       & (grasps.scores >= GRASP_GATE))
         candidates = world.grasp_candidates(obj, arm)
         assert torch.equal(candidates.grasps, grasps.grasps[keeps[arm]]), arm
@@ -122,13 +127,14 @@ def test_candidates_are_clear_of_the_real_scene(real_world, monkeypatch):
     monkeypatch.setattr(world, "get_object_pose", lambda o: sunk)
     monkeypatch.setattr(world, "_grasp_candidates", {})
     monkeypatch.setattr(world, "_grasp_counts", {})
-    grasps, hand = world.grasps[obj], world.hand_spheres(arm)
+    grasps, hand = world.grasps[(obj, arm)], world.hand_spheres(arm)
     obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
     tool = world.tool_from_ee[world.tool_frame_for_arm(arm)]
     spheres = transform_spheres(hand.double(), sunk.double() @ obj_from_G.double() @ tool.double()).float()
     depth = world.collision_fn(spheres.reshape(-1, 1, 1, 4).contiguous()).reshape(len(grasps.grasps), -1)
     clear = (depth <= 0).all(-1)
-    other = drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM) & (grasps.scores >= GRASP_GATE)
+    other = (drop_grasps(obj_from_G, hand, world.get_collision_spheres(obj), BOTTOM, G_from_tool=tool)
+             & (grasps.scores >= GRASP_GATE))
     assert (other & ~clear).any() and (other & clear).any()
     candidates = world.grasp_candidates(obj, arm)
     assert torch.equal(candidates.grasps, grasps.grasps[other & clear])
@@ -139,8 +145,8 @@ def test_candidates_are_clear_of_the_real_scene(real_world, monkeypatch):
 def test_an_object_given_no_grasps_has_no_candidates(real_world, monkeypatch):
     # cuRobo's scene query refuses a batch of none; the pool must still come back empty, for pick_pools to name.
     world, obj, arm = real_world, "block2", "left"
-    grasps = world.grasps[world.grasp_key(obj, arm)]
-    monkeypatch.setitem(world.grasps, world.grasp_key(obj, arm), GraspSet(grasps.grasps[:0], grasps.scores[:0]))
+    grasps = world.grasps[(obj, arm)]
+    monkeypatch.setitem(world.grasps, (obj, arm), GraspSet(grasps.grasps[:0], grasps.scores[:0]))
     monkeypatch.setattr(world, "_grasp_candidates", {})
     monkeypatch.setattr(world, "_grasp_counts", {})
     assert len(world.grasp_candidates(obj, arm).grasps) == 0

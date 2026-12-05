@@ -10,7 +10,8 @@ from curobo.types import DeviceCfg
 from cutamp import algorithm
 from cutamp.problem import TAMPEnvironment
 from cutamp.sampling.grasps import GraspSet
-from cutamp.robots.t1 import get_t1_tool_from_ee
+from cutamp.robots import REAL_LEGS
+from cutamp.robots.model import tool_from_ee
 from cutamp.domain.t1_domain import all_t1_fluents
 from cutamp.utils.common import mat4x4_to_grasp_7dof
 
@@ -42,7 +43,7 @@ def paired_setup(label, monkeypatch):
         frozenset([goal.ground("part", "pad")]),
         robot_start="synthetic_standing",
     )
-    obj_grasp = torch.linalg.inv(ws) @ world_wrist @ torch.linalg.inv(get_t1_tool_from_ee(dc)["left_base_link"])
+    obj_grasp = torch.linalg.inv(ws) @ world_wrist @ torch.linalg.inv(tool_from_ee(REAL_LEGS, dc)["left_base_link"])
     grasps = GraspSet(mat4x4_to_grasp_7dof(obj_grasp)[None], dc.to_device([1.0]))
     monkeypatch.setattr(algorithm, "grasp_sets", lambda objs, device, **kw: {"part": grasps})
     monkeypatch.setattr(algorithm, "start_sampler_load", lambda: None)

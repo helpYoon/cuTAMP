@@ -4,7 +4,9 @@ import pytest
 import roma
 import torch
 
-from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_volume
+from cutamp.robots import REAL_LEGS
+from cutamp.robots.model import load_sweep_volume, tool_from_ee
+from cutamp.robots.t1 import LEFT_TOOL_FRAME, SWEEP_VOLUME_PATH
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
     grasp_7dof_to_mat4x4,
@@ -36,7 +38,7 @@ def test_widths_are_checked():
 
 
 def test_frame_pins_the_top_down_grasp():  # the frame test, 5 cm block
-    sv, T = load_sweep_volume(), get_t1_tool_from_ee()[LEFT_TOOL_FRAME].cpu()
+    sv, T = load_sweep_volume(SWEEP_VOLUME_PATH), tool_from_ee(REAL_LEGS)[LEFT_TOOL_FRAME].cpu()
     R = torch.tensor([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])  # columns: X_G = +y_obj (closing), Y_G = +x_obj, Z_G = -z_obj (down)
     obj_from_G = torch.eye(4)
     obj_from_G[:3, :3] = R

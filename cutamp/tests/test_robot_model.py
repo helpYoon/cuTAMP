@@ -83,37 +83,6 @@ def test_the_t2_carries_its_stepping_facts():
     assert all(p.is_file() for p in (f.bundle, f.step_set, f.reach_map))
 
 
-def _t1_tool_from_ee_as_it_was(device_cfg: DeviceCfg) -> dict:
-    # The old formula frozen as the oracle T1's numbers must still equal: get_t1_tool_from_ee's body at e9a73c8
-    # (before it called tool_from_ee), with the load_sweep_volume() it called inlined.
-    from cutamp.robots import t1
-    with open(t1.SWEEP_VOLUME_PATH) as f:
-        base_from_G = torch.tensor(json.load(f)["base_from_G"], device=device_cfg.device, dtype=torch.float32)
-    G_from_base = torch.eye(4, device=device_cfg.device, dtype=torch.float32)
-    G_from_base[:3, :3] = base_from_G[:3, :3].T
-    G_from_base[:3, 3] = -base_from_G[:3, :3].T @ base_from_G[:3, 3]
-    return {t1.LEFT_TOOL_FRAME: G_from_base, t1.RIGHT_TOOL_FRAME: G_from_base.clone()}
-
-
-def test_t1s_tool_data_is_what_it_was():
-    from cutamp.robots import t1
-    from cutamp.robots.model import tool_from_ee, tool_link_spheres
-    new, frozen = tool_from_ee(t1.REAL_LEGS, CPU), _t1_tool_from_ee_as_it_was(CPU)
-    named = t1.get_t1_tool_from_ee(CPU)
-    assert list(new) == list(frozen) == list(named) == [t1.LEFT_TOOL_FRAME, t1.RIGHT_TOOL_FRAME]
-    base_from_G = torch.tensor(t1.load_sweep_volume()["base_from_G"], dtype=torch.float64)
-    for frame in frozen:
-        assert torch.equal(new[frame], frozen[frame]) and torch.equal(named[frame], frozen[frame])
-        torch.testing.assert_close(base_from_G @ new[frame].double(), torch.eye(4, dtype=torch.float64),
-                                   atol=1e-7, rtol=0)  # its rigid inverse, to float32 rounding
-    rows = load_yaml(str(t1.T1_29DOF_DIR / "t1_29dof_spheres.yml"))["collision_spheres"]
-    for arm in ("left", "right"):
-        own = torch.tensor([[*s["center"], s["radius"]] for s in rows[f"{arm}_base_link"]], dtype=torch.float32)
-        assert own.shape == (12, 4)
-        assert torch.equal(tool_link_spheres(t1.REAL_LEGS, arm, CPU), own)
-        assert torch.equal(t1.get_t1_gripper_spheres(arm, CPU), own)
-
-
 def test_t2_model_is_the_generators_block():
     from cutamp.config import ROBOTS
     from cutamp.robots import load_model, t1

@@ -16,10 +16,14 @@ import torch
 from curobo.scene import Cuboid
 
 import cutamp.sampling.grasps as g
+from cutamp.robots import REAL_LEGS
+from cutamp.robots.model import load_sweep_volume
 from cutamp.config import TAMPConfiguration
 from cutamp.problem.utils import get_env_dir, load_env
 from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
 from cutamp.utils.common import grasp_7dof_to_mat4x4
+
+T1_SWEEP = load_sweep_volume(REAL_LEGS.sweep_volume["left"])  # the T1's gripper
 
 DEVICE = torch.device("cuda", 0)
 N = TAMPConfiguration().num_particles  # the planner requests one grasp per particle
@@ -108,13 +112,14 @@ def test_grasps_are_made_for_the_objects_a_skeleton_picks():
     import cutamp.algorithm as alg
 
     def op(kind, *values):
-        return SimpleNamespace(values=values, operator=SimpleNamespace(metadata=SimpleNamespace(action_type=kind)))
+        meta = SimpleNamespace(action_type=kind, arm="left")
+        return SimpleNamespace(values=values, operator=SimpleNamespace(metadata=meta))
 
     skeleton = [op(None, "q0", "traj1", "q1"), op("pick", "block3", "grasp1", "q1"), op("place", "block3", "grasp1"),
                 op("pick", "block2", "grasp2", "q2"), op("pick", "block3", "grasp3", "q3")]
     world = SimpleNamespace(grasps={}, get_object=lambda name: name)
     assert alg.ungrasped(world, skeleton) == ["block3", "block2"]
-    world.grasps["block3"] = "grasps"
+    world.grasps[("block3", "left")] = "grasps"
     assert alg.ungrasped(world, skeleton) == ["block2"]
 
 
@@ -127,7 +132,7 @@ def test_missing_graspgenx_names_the_platform(monkeypatch, tmp_path):
     before = _trap_graspgenx(monkeypatch)
     _graspgenx_installed(monkeypatch, False)
     with pytest.raises(RuntimeError) as err:
-        g.grasp_sets(blocks, "cpu", max_grasps=N)
+        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=T1_SWEEP)
     message = str(err.value)
     assert "GraspGenX is not installed, and planning needs it" in message
     assert f"x86_64 only, and this machine is {platform.machine()}" in message and README in message
@@ -143,7 +148,7 @@ def test_missing_model_names_the_readme(monkeypatch, tmp_path):
     before = _trap_graspgenx(monkeypatch)
     _graspgenx_installed(monkeypatch, True)  # past the install check, on any machine
     with pytest.raises(RuntimeError) as err:
-        g.grasp_sets(blocks, "cpu", max_grasps=N)
+        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=T1_SWEEP)
     assert "model folders are missing" in str(err.value) and README in str(err.value)
     assert _graspgenx_modules() == before
 
@@ -174,7 +179,7 @@ def test_setup_check_names_the_readme_without_a_readme_folder(monkeypatch, tmp_p
 @needs_graspgenx
 def test_block_grasps(monkeypatch):
     blocks = _blocks()
-    g.grasp_sets(blocks, DEVICE, max_grasps=N)  # imports graspgenx, if this process hasn't yet
+    g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)  # imports graspgenx, if this process hasn't yet
     planner = sys.modules["graspgenx.samplers.planner"]
     run, tags = planner.run_planner_on_batch, []
 
@@ -185,7 +190,7 @@ def test_block_grasps(monkeypatch):
 
     monkeypatch.setattr(planner, "run_planner_on_batch", spy)
     monkeypatch.setattr(g, "_SETS", {})
-    sets = g.grasp_sets(blocks, DEVICE, max_grasps=N)
+    sets = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)
     assert sets["block2"] is sets["block3"] and len(tags) == 1  # one shape, one generation
     assert (len(tags[0]), tags[0].count("diff"), tags[0].count("obb")) == (N, N - 5 * (N // 8), 5 * (N // 8))
     grasps, scores = sets["block2"]
@@ -209,7 +214,7 @@ def test_generation_repeats_and_keeps_the_run_rng(monkeypatch):
         if cold:
             g._load_model.cache_clear()  # the model is built again, drawing from torch's CPU generator
         rng, flags = _rng_states(), _flags()
-        made.append(g.grasp_sets(blocks, DEVICE, max_grasps=N)["block2"])
+        made.append(g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"])
         assert _rng_states() == rng, f"cold={cold} tf32={tf32}: a generator's state changed"
         assert _flags() == flags, f"cold={cold} tf32={tf32}: {_flags()} != {flags}"
     assert_bitwise(made[1], made[0], "warm vs cold", raw=True)
@@ -223,7 +228,7 @@ def test_a_background_load_is_the_only_load(monkeypatch):
     # one load, a foreground load's grasps bit for bit, and every generator as the caller left it.
     blocks = _blocks()
     monkeypatch.setattr(g, "_SETS", {})
-    want = g.grasp_sets(blocks, DEVICE, max_grasps=N)["block2"]  # a foreground load, if this process has no sampler yet
+    want = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"]  # a foreground load, if this process has no sampler yet
     server, loads = sys.modules["graspgenx.grasp_server"], []
     load = server.load_grasp_gen_model
     monkeypatch.setattr(
@@ -234,7 +239,7 @@ def test_a_background_load_is_the_only_load(monkeypatch):
     g._load_model.cache_clear()
     rng = _rng_states()
     g.start_sampler_load()
-    got = g.grasp_sets(blocks, DEVICE, max_grasps=N)["block2"]
+    got = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"]
     assert loads == ["graspgenx-load"]
     assert _rng_states() == rng, "a generator's state changed"
     assert_bitwise(got, want, "background vs foreground load", raw=True)

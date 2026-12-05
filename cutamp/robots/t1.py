@@ -25,7 +25,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from functools import lru_cache
-from typing import Dict, Literal, Tuple, Union
+from typing import Dict, Tuple, Union
 
 import numpy as np
 import rerun as rr
@@ -54,7 +54,6 @@ from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent:
     tool_link_spheres,
     trunk_pose_from_q,
 )
-from cutamp.robots.model import load_sweep_volume as _load_sweep_volume
 from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
 
@@ -480,29 +479,6 @@ def get_t1_motion_planner(
 # =============================================================================
 # Tool frames and gripper spheres
 # =============================================================================
-
-def get_t1_tool_from_ee(
-    device_cfg: DeviceCfg = None,
-) -> Dict[str, torch.Tensor]:
-    """``REAL_LEGS``'s :func:`~cutamp.robots.model.tool_from_ee`: ``G_from_base`` for ``left_base_link`` and
-    ``right_base_link``, both from T1's one description (``load_sweep_volume()``)."""
-    return tool_from_ee(REAL_LEGS, device_cfg)
-
-
-def load_sweep_volume() -> dict:
-    """The T1 gripper's GraspGenX swept-volume numbers, both arms' (``cutamp.scripts.graspgenx_sweep_volume`` writes
-    the file)."""
-    return _load_sweep_volume(SWEEP_VOLUME_PATH)
-
-
-def get_t1_gripper_spheres(
-    arm: Literal["left", "right"],
-    device_cfg: DeviceCfg,
-) -> torch.Tensor:
-    """``REAL_LEGS``'s :func:`~cutamp.robots.model.tool_link_spheres`: the ``{arm}_base_link`` spheres of
-    ``t1_29dof_spheres.yml``, in that frame (the finger links hold none)."""
-    return tool_link_spheres(REAL_LEGS, arm, device_cfg)
-
 
 # =============================================================================
 # Visualization

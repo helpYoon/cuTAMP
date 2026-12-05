@@ -21,7 +21,7 @@ def test_attached_spheres_sit_on_the_block():
     kp = planner.attachment_manager.kinematics_params
     js = _home_js(world)
     for arm, block in (("left", "block3"), ("right", "block2")):
-        ms._attach_object(planner, block, js, arm)
+        ms._attach_object(planner, block, js, arm, frame=world.tool_frame_for_arm(arm))
         idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])
         live = kp.link_spheres[0, idx, 3] > 0
         assert live.any(), f"{arm}: no spheres attached"
@@ -38,8 +38,8 @@ def test_place_reenables_only_the_placed_block():
     planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     cub = planner.scene_collision_checker.data.cuboids
     js = _home_js(world)
-    ms._attach_object(planner, "block3", js, "left")
-    ms._attach_object(planner, "block2", js, "right")
+    ms._attach_object(planner, "block3", js, "left", frame=world.tool_frame_for_arm("left"))
+    ms._attach_object(planner, "block2", js, "right", frame=world.tool_frame_for_arm("right"))
 
     def enabled():
         return {b: bool(cub.enable[0, cub.get_idx(b)]) for b in ("block2", "block3")}
@@ -83,8 +83,8 @@ def test_held_cup_sits_in_its_hull_and_its_place_reenables_only_it():
     kp = planner.attachment_manager.kinematics_params
     js, before = _home_js(world), _enabled(planner)
     assert set(before) >= {"cup", "block3", "table", "goal", "floor"} and all(before.values())
-    ms._attach_object(planner, "cup", js, "left")
-    ms._attach_object(planner, "block3", js, "right")
+    ms._attach_object(planner, "cup", js, "left", frame=world.tool_frame_for_arm("left"))
+    ms._attach_object(planner, "block3", js, "right", frame=world.tool_frame_for_arm("right"))
     idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM["left"])
     live = kp.link_spheres[0, idx, 3] > 0
     spheres = planner.kinematics.compute_kinematics(js).robot_spheres.view(-1, 4)[idx][live].double().cpu().numpy()

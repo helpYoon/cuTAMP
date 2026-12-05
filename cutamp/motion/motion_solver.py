@@ -49,7 +49,6 @@ from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
-from cutamp.robots.t1 import TOOL_FRAME_FOR_ARM
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     Particles,
@@ -126,11 +125,10 @@ def _disabled_world_obstacle(planner, name):
 
 
 @contextlib.contextmanager
-def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = None, *, frame: Optional[str] = None):
+def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = None, *, frame: str):
     """Hold ``arm``'s hand on a straight line in the ``plan_cspace`` calls inside the block.
 
-    The hand's ``ToolPoseCriteria`` row, that of its tool frame ``frame`` (None: T1's, ``TOOL_FRAME_FOR_ARM[arm]``),
-    becomes ``linear_motion(axis="x")``: at every waypoint, the palm's offset
+    The hand's ``ToolPoseCriteria`` row, that of its tool frame ``frame``, becomes ``linear_motion(axis="x")``: at every waypoint, the palm's offset
     from the line through the goal conf's palm along the goal palm's +x (the approach; cuRobo's GOAL error frame),
     and the hand's rotation from the goal's. Given ``world_direction`` ``[3]``, the line runs along that world
     direction instead (``linear_motion(direction=...)``, the WORLD error frame), and only its axis matters. The line
@@ -139,7 +137,7 @@ def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = No
     scale 0. cuRobo copies the rows in place, so the captured CUDA graphs see both changes."""
     from curobo.types import ToolPoseCriteria
 
-    device_cfg, frame = planner.device_cfg, TOOL_FRAME_FOR_ARM[arm] if frame is None else frame
+    device_cfg = planner.device_cfg
     line = (ToolPoseCriteria.linear_motion(axis="x", device_cfg=device_cfg) if world_direction is None
             else ToolPoseCriteria.linear_motion(direction=world_direction, device_cfg=device_cfg))
     planner.update_tool_pose_criteria({frame: line})
@@ -199,9 +197,9 @@ def held_fit_obstacle(obstacle: Obstacle) -> Obstacle:
     return Mesh(name=obstacle.name, vertices=hull.vertices, faces=hull.faces, pose=[0, 0, 0, 1, 0, 0, 0])
 
 
-def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, frame: Optional[str] = None):
+def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, frame: str):
     """Attach a scene obstacle to ``arm``'s attach link via cuRobo's attach. ``frame``: the arm's tool frame, the
-    attach link's parent (None: T1's, ``TOOL_FRAME_FOR_ARM[arm]``).
+    attach link's parent.
 
     ``attach`` fits spheres for the obstacle, mounts them on the
     attach link (which has reserved sphere slots in the robot's YAML), and
@@ -239,7 +237,6 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, fra
               sphere_fit_type=SphereFitType.VOXEL, disable_obstacle_names=[obj_name])
     # The attach link is a FIXED identity child of the arm's tool frame
     # (t1_29dof.yml, t2_31dof.yml), so the tool-frame pose is the link pose.
-    frame = TOOL_FRAME_FOR_ARM[arm] if frame is None else frame
     world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(frame)
     idx = idx[kp.link_spheres[0, idx, 3] > 0]  # fitted spheres, not the radius -100 padding
     kp.link_spheres[0, idx, :3] = world_from_link.inverse().transform_points(kp.link_spheres[0, idx, :3]).view(-1, 3)

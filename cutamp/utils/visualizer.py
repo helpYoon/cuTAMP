@@ -16,8 +16,7 @@ import rerun as rr
 import torch
 from curobo.scene import Mesh
 
-from cutamp.config import TAMPConfiguration
-from cutamp.robots import REAL_LEGS, RobotModel, load_rerun
+from cutamp.robots import RobotModel, load_rerun
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, log_curobo_mesh_to_rerun, AXIS_LENGTH
 
@@ -25,7 +24,7 @@ from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, 
 class Visualizer:
     """No-op visualizer base. Use directly when visualization is disabled."""
 
-    def __init__(self, config: TAMPConfiguration, q_init: Optional[torch.Tensor]):
+    def __init__(self, q_init: Optional[torch.Tensor]):
         if q_init is not None:
             self.set_joint_positions(q_init)
 
@@ -67,20 +66,12 @@ class Visualizer:
 
 class RerunVisualizer(Visualizer):
     """Wrapper around rerun for easier visualization, and switching in different visualizers. Shows the run's robot
-    on its planning model, ``model`` (the T1's ``REAL_LEGS`` unless given)."""
+    on its planning model, ``model``, in a spawned viewer."""
 
-    def __init__(
-        self,
-        config: TAMPConfiguration,
-        q_init: torch.Tensor,
-        application_id: str,
-        recording_id: str,
-        spawn: bool,
-        model: RobotModel = REAL_LEGS,
-    ):
-        rr.init(application_id, recording_id=recording_id, spawn=spawn)
+    def __init__(self, q_init: torch.Tensor, application_id: str, recording_id: str, model: RobotModel):
+        rr.init(application_id, recording_id=recording_id, spawn=True)
         self.robot = load_rerun(model)
-        super().__init__(config, q_init)
+        super().__init__(q_init)
 
     def set_time_sequence(self, timeline: str, val: int):
         rr.set_time_sequence(timeline, val)
@@ -123,7 +114,29 @@ class RerunVisualizer(Visualizer):
         return float(frame_times[-1]) if len(frame_times) else start_time
 
     def log_tamp_world(self, world: TAMPWorld):
-        rr_log_tamp_world(world)
+        # Log movables
+        for obj in world.movables:
+            log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=True)
+            # Log mesh under subkey and as static since it's not changing
+            rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh()), static=True)
+
+            # Get average color for the object
+            if isinstance(obj, Mesh):
+                rgb = np.array(obj.vertex_colors).mean(0) if obj.vertex_colors else [0.5, 0.5, 0.5]
+            else:
+                rgb = obj.color
+
+            # Log collision spheres under subkey
+            spheres = world.get_collision_spheres(obj)
+            rr.log(
+                f"world/{obj.name}/spheres",
+                rr.Points3D(positions=spheres[:, :3].cpu(), radii=spheres[:, 3].cpu(), colors=rgb),
+                static=True,
+            )
+
+        # Static objects
+        for obj in world.statics:
+            log_curobo_mesh_to_rerun(f"world/{obj.name}", obj.get_mesh(), static_transform=True)
 
     def log_mat4x4(self, name: str, mat4x4: Union[torch.Tensor, np.ndarray]):
         if isinstance(mat4x4, torch.Tensor):
@@ -143,30 +156,3 @@ class RerunVisualizer(Visualizer):
         for cost_type, cost_info in cost_dict.items():
             for name, vals in cost_info["values"].items():
                 self.log_scalar(f"{cost_type}/{name}", vals.mean().item())
-
-
-def rr_log_tamp_world(world: TAMPWorld):
-    """Log TAMPWorld in rerun."""
-    # Log movables
-    for obj in world.movables:
-        log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=True)
-        # Log mesh under subkey and as static since it's not changing
-        rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh()), static=True)
-
-        # Get average color for the object
-        if isinstance(obj, Mesh):
-            rgb = np.array(obj.vertex_colors).mean(0) if obj.vertex_colors else [0.5, 0.5, 0.5]
-        else:
-            rgb = obj.color
-
-        # Log collision spheres under subkey
-        spheres = world.get_collision_spheres(obj)
-        rr.log(
-            f"world/{obj.name}/spheres",
-            rr.Points3D(positions=spheres[:, :3].cpu(), radii=spheres[:, 3].cpu(), colors=rgb),
-            static=True,
-        )
-
-    # Static objects
-    for obj in world.statics:
-        log_curobo_mesh_to_rerun(f"world/{obj.name}", obj.get_mesh(), static_transform=True)

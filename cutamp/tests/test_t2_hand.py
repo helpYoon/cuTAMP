@@ -15,6 +15,8 @@ from curobo.scene import Cuboid
 
 import cutamp
 import cutamp.sampling.grasps as g
+from cutamp.robots import REAL_LEGS
+from cutamp.robots.model import load_sweep_volume
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
@@ -231,13 +233,14 @@ def test_graspgenx_gives_t2_grasps_for_a_50mm_block(monkeypatch):
 @needs_graspgenx
 def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):          # Review Focus 5
     monkeypatch.setattr(g, "_SETS", {})  # every set below is made in this test, whatever ran before
-    t1 = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS)["block"]       # today's call: T1's gripper
+    t1_sweep = load_sweep_volume(REAL_LEGS.sweep_volume["left"])
+    t1 = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=t1_sweep)["block"]
     server, loads = sys.modules["graspgenx.grasp_server"], []
     load = server.load_grasp_gen_model
     monkeypatch.setattr(server, "load_grasp_gen_model", lambda cfg: loads.append(1) or load(cfg))
     left = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep("left"))["block"]
     right = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep("right"))["block"]
-    assert g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS)["block"] is t1 and loads == []
+    assert g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=t1_sweep)["block"] is t1 and loads == []
     assert not torch.equal(left.grasps, t1.grasps) and not torch.equal(right.grasps, left.grasps)
 
 

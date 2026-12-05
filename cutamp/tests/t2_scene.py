@@ -55,7 +55,7 @@ def make_t2_world() -> TAMPWorld:
         # 128: the planner's default particle count (TAMPConfiguration.num_particles), at which test_t2_hand's
         # BLOCK_GRASPS were measured.
         sets = grasp_sets(env.movables, dc.device, max_grasps=128, sweep_volume=load_sweep_volume(path))
-        world.grasps.update({world.grasp_key(name, arm): grasps for name, grasps in sets.items()})
+        world.grasps.update({(name, arm): grasps for name, grasps in sets.items()})
     return world
 
 

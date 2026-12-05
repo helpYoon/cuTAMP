@@ -32,7 +32,7 @@ from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, load_sweep_volume
 from cutamp.domain.t1_domain import all_t1_operators
 from cutamp.stepping.stance import planar
-from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision, grasp_key
+from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import file_version
 from cutamp.utils.timer import TorchTimer
@@ -44,33 +44,19 @@ _log = logging.getLogger(__name__)
 atexit.register(gc.unfreeze)
 
 
-def ungrasped(
-    world: TAMPWorld,
-    plan_skeleton: PlanSkeleton,
-    *,
-    model: Optional[RobotModel] = None,
-    arms: Optional[Sequence[str]] = None,
-) -> list:
-    """The objects ``plan_skeleton`` picks that have no grasps in ``world.grasps`` yet, each once, in plan order. A
-    sampler runs for the parameters of a skeleton, so a movable that no skeleton picks never gets grasps.
-
-    ``model``: the run's planning model, whose world keeps a pick's grasps under ``grasp_key(model, object, arm)``,
-    the arm being the pick's (None: under the object's name, as T1's world does). ``arms``: only the picks made with
-    one of these arms (None: every pick)."""
+def ungrasped(world: TAMPWorld, plan_skeleton: PlanSkeleton, *, arms: Optional[Sequence[str]] = None) -> list:
+    """The objects ``plan_skeleton`` picks that have no grasps in ``world.grasps`` yet under ``(object, the pick's
+    arm)``, each once, in plan order. A sampler runs for the parameters of a skeleton, so a movable that no skeleton
+    picks never gets grasps. ``arms``: only the picks made with one of these arms (None: every pick)."""
     names = {}
     for op in plan_skeleton:
         meta = op.operator.metadata
         if meta.action_type != "pick" or (arms is not None and meta.arm not in arms):
             continue
         name = op.values[0]
-        if (name if model is None else grasp_key(model, name, meta.arm)) not in world.grasps:
+        if (name, meta.arm) not in world.grasps:
             names.setdefault(name)
     return [world.get_object(name) for name in names]
-
-
-def _metric_key(key) -> str:
-    """A grasp key (``tamp_world.grasp_key``) as a metrics key: the object's name, or ``"<object>:<arm>"``."""
-    return key if isinstance(key, str) else ":".join(key)
 
 
 def setup_cutamp(
@@ -79,10 +65,10 @@ def setup_cutamp(
     q_init: Optional[List[float]] = None,
     *,
     experiment_id: str,
-    model: Optional[RobotModel] = None,
+    model: RobotModel,
 ):
-    """The run's experiment logger, visualizer, timer and planning world, on ``model``, the robot's planning model
-    (None: ``config.robot``'s, ``load_model``), starting at ``q_init`` (None: the model's home)."""
+    """The run's experiment logger, visualizer, timer and planning world, on ``model``, the robot's planning model,
+    starting at ``q_init`` (None: the model's home)."""
     # cuRobo runs a full gc.collect() before every CUDA graph capture (cuda_graph_util.py:197), 11-27 per problem, and
     # each walks the whole heap: 2.2-2.6 s per problem. Frozen here, once the world is built, and once a skeleton's
     # grasps are made (run_cutamp; GraspGenX's import and grasps are most of the heap), those collections skip it.
@@ -98,8 +84,6 @@ def setup_cutamp(
 
     # Loading robot can be done offline, so doesn't count towards timing
     device_cfg = DeviceCfg()
-    if model is None:
-        model = load_model(config.robot)
     robot_container = load_container(model, device_cfg=device_cfg)
 
     # Single-MotionPlanner: q_init is a single full-DOF vector of the model's cspace.
@@ -123,9 +107,9 @@ def setup_cutamp(
 
     # Setup visualizer (doesn't count towards timing)
     visualizer = (
-        RerunVisualizer(config, q_init, application_id=env.name, recording_id=experiment_id, spawn=True, model=model)
+        RerunVisualizer(q_init, application_id=env.name, recording_id=experiment_id, model=model)
         if config.enable_visualizer
-        else Visualizer(config, None)
+        else Visualizer(None)
     )
     visualizer.log_tamp_world(world)
     return exp_logger, visualizer, timer, world
@@ -291,22 +275,22 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
 
     def make_grasps(skeleton):
         # One grasp_sets call per distinct hand description (model.sweep_volume) among the arms that pick: the T1's
-        # arms share one, the T2's hands have one each. Each call's sets and counts are kept under grasp_key for the
-        # arms that share its description: the object's name on the T1, as before.
+        # arms share one, the T2's hands have one each. Each call's sets and counts are kept under (object, arm) for
+        # every arm that shares its description.
         made = False
         try:
             for path in dict.fromkeys(model.sweep_volume.values()):
                 arms = [arm for arm, description in model.sweep_volume.items() if description == path]
-                objs = ungrasped(world, skeleton, model=model, arms=arms)
+                objs = ungrasped(world, skeleton, arms=arms)
                 if not objs:
                     continue
                 counts = {}
                 with timer.time("generate_grasps"):
                     sets = grasp_sets(objs, world.device, max_grasps=GRASP_PROPOSALS, counts=counts,
                                       sweep_volume=load_sweep_volume(path))
-                    world.grasps.update({grasp_key(model, name, arm): s for name, s in sets.items() for arm in arms})
+                    world.grasps.update({(name, arm): s for name, s in sets.items() for arm in arms})
                 metrics["grasp_proposals_by_object"].update(
-                    {_metric_key(grasp_key(model, name, arm)): c for name, c in counts.items() for arm in arms})
+                    {f"{name}:{arm}": c for name, c in counts.items() for arm in arms})
                 metrics["grasp_generation_calls"] += 1
                 made = True
         finally:

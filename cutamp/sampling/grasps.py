@@ -26,10 +26,8 @@ import numpy as np
 import torch
 import trimesh
 from curobo.scene import Obstacle
-from curobo.types import DeviceCfg
 
 from cutamp.utils.collision import sphere_to_sphere_overlap
-from cutamp.robots.t1 import LEFT_TOOL_FRAME, get_t1_tool_from_ee, load_sweep_volume
 from cutamp.stepping.stance import UNIT_M
 from cutamp.utils.common import mat4x4_to_grasp_7dof, strict_fp32, transform_spheres
 
@@ -42,7 +40,7 @@ _log = logging.getLogger(__name__)
 
 def drop_grasps(
     obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float, *,
-    G_from_tool: torch.Tensor | None = None,
+    G_from_tool: torch.Tensor,
 ) -> torch.Tensor:
     """``[K]`` bool, True where the hand can take the grasp ``obj_from_G`` ``[K, 4, 4]`` (G in the object frame). With
     the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame) placed at the grasp, it is dropped when either
@@ -53,11 +51,8 @@ def drop_grasps(
     - a sphere overlaps one of the object's own spheres ``obj_spheres`` ``[M, 4]`` (object frame). GN's collision row
       would push the hand off such a grasp's target, and the checker rejects the conf.
 
-    ``G_from_tool`` ``[4, 4]``: the tool frame in G (the robot container's ``tool_from_ee`` of the hand's tool frame);
-    None is the T1's (``*_base_link``, both hands alike).
+    ``G_from_tool`` ``[4, 4]``: the tool frame in G (the robot container's ``tool_from_ee`` of the hand's tool frame).
     """
-    if G_from_tool is None:
-        G_from_tool = get_t1_tool_from_ee(DeviceCfg(device=obj_from_G.device))[LEFT_TOOL_FRAME]  # both hands share it
     # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
     # spheres by about 0.1 mm and flipped 3 of blocks_t1's 4,100 grasps per hand.
     hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_tool.double())  # [K, S, 4], obj frame
@@ -267,11 +262,11 @@ def _bounded_grasp_proposals(points, sampler, budget):
 
 
 def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
-               max_grasps: int, counts: dict | None = None, sweep_volume: dict | None = None) -> Dict[str, GraspSet]:
+               max_grasps: int, sweep_volume: dict, counts: dict | None = None) -> Dict[str, GraspSet]:
     """Each object's GraspGenX grasps for the gripper ``sweep_volume`` describes, keyed by name, made in this process.
 
-    ``sweep_volume``: the gripper's GraspGenX description, loaded (``load_sweep_volume``'s form, with its ``sha256``);
-    None is T1's gripper (``load_sweep_volume()``). Every gripper samples on the one model (``_load_model``), and each
+    ``sweep_volume``: the gripper's GraspGenX description, loaded (``load_sweep_volume``'s form, with its ``sha256``).
+    Every gripper samples on the one model (``_load_model``), and each
     gets its own grasps: same-shaped objects (``mesh_sha256``) share one ``GraspSet`` per description, and each shape
     and description is made once per process (``_SETS``). A new shape samples 3,000 points of its unit-pose mesh, in
     the object frame. Diffusion and geometric generation share ``max_grasps`` (the planner passes ``GRASP_PROPOSALS``)
@@ -300,7 +295,7 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
     if type(max_grasps) is not int or max_grasps < 1:
         raise ValueError("max_grasps must be a positive integer")
     ckpt = _checked_model_dir()
-    sv = load_sweep_volume() if sweep_volume is None else sweep_volume
+    sv = sweep_volume
     shape_of = {obj.name: (mesh_sha256(obj), sv["sha256"], ckpt, str(device), max_grasps) for obj in objs}
     new = {shape_of[obj.name]: obj for obj in objs if shape_of[obj.name] not in _SETS}
     if new:
