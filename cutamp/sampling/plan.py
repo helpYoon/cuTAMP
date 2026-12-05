@@ -15,7 +15,6 @@ from cutamp.sampling.placements import draw_placements
 from cutamp.sampling.steps import StanceSet, draw_step_paths, foot_scene, plan_stances
 from cutamp.stepping.stance import planar
 from cutamp.stepping.step_validation import foot_half_extents
-from cutamp.task_planning.landing_options import comfortable
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
@@ -92,14 +91,12 @@ def reaching_set(proposal, world, foot_half) -> StanceSet:
     as the search built it: from the standing soles, by the plan's ``seed``, each gap's steps in the search's scene
     for that gap (the statics and the movables not picked in the groups before it, at the world's poses) with the
     foot box ``foot_half``, and each pick or place keeping the pairs
-    :meth:`cutamp.task_planning.landing_options.LandingOptions.allowed` passes for its target, or only the comfortable
-    ones of them where there are any (:func:`cutamp.task_planning.landing_options.comfortable`)."""
+    :meth:`cutamp.task_planning.landing_options.LandingOptions.allowed` passes for its target."""
     groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
     options, keep, shared, picked = proposal.landing_options, [], [], []
     for (_, op), target in zip(groups, proposal.targets):
         pick = op.operator.metadata.action_type == "pick"
-        keep.append(lambda pairs, t=target, pick=pick: comfortable(
-            pairs, t, options.allowed(pairs, t, pick)[0], world.model.comfort)[0])
+        keep.append(lambda pairs, t=target, pick=pick: options.allowed(pairs, t, pick)[0])
         shared.append(foot_scene(world, {}, {}, 1, skip=tuple(picked)))
         if pick:
             picked.append(op.arg("obj"))

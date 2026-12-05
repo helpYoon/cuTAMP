@@ -1,7 +1,6 @@
 """What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach
-map reaches a pick or place target, whether a sole stands on a pick object, and which stances a pick or place keeps
-inside the comfort line (:func:`comfortable`). A robot that cannot step has no map, and is not asked the first
-(:class:`StandingOptions`).
+map reaches a pick or place target, whether a sole stands on a pick object, and how far a pick or place reaches
+(:func:`reach_distance`). A robot that cannot step has no map, and is not asked the first (:class:`StandingOptions`).
 
 World geometry uses meters and radians, with left/right sole poses in that order.
 """
@@ -125,20 +124,16 @@ def carried(pairs, local):
     return frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
 
 
-def comfortable(pairs, target, mask, comfort):
-    """``(mask [k], distance)``: which of the sole pairs ``[k, 2, 3]`` a pick or place of ``target`` keeps, of those in
-    ``mask``, the ones it can be done from, and the metres it then reaches. A pair's distance is horizontal, from the
-    acting arm's shoulder, where the standing robot has it on that pair, to the nearest of the target's ``spots``. Where
-    some are inside the comfort line (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), only those are kept,
-    else all of them; the distance is the smallest of those kept. Without a line, a target's box or a pair in ``mask``:
-    ``mask`` and ``None``."""
+def reach_distance(pairs, target, mask, comfort):
+    """The metres a pick or place of ``target`` reaches from the nearest of the sole pairs ``[k, 2, 3]`` in ``mask``
+    (the ones it can be done from). A pair's distance is horizontal, from the acting arm's shoulder, where the standing
+    robot has it on that pair (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), to the nearest of the target's
+    ``spots``. Without a comfort region, a target's box or a pair in ``mask``: ``None``."""
     if comfort is None or target.center is None or not mask.any():
-        return mask, None
-    offset = (carried(pairs, np.asarray(comfort.shoulders[target.arm])) - target.center[:2]) @ _rot(-target.yaw)
+        return None
+    offset = (carried(pairs, np.asarray(comfort.shoulders[target.arm][:2])) - target.center[:2]) @ _rot(-target.yaw)
     distance = np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
-    near = mask & (distance <= comfort.metres)
-    kept = near if near.any() else mask
-    return kept, float(distance[kept].min())
+    return float(distance[mask].min())
 
 
 class _HandIndex:

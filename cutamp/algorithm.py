@@ -372,8 +372,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         attempt["arm_approach_m"] = proposal.arm_approach_m
         attempt["map_reaches"] = list(proposal.reach)  # per pick and place: False without a map answer
         attempt["reach_pairs"] = list(proposal.pairs)  # per pick and place: the stances of the search's set it kept
-        attempt["reach_distance_m"] = list(proposal.reach_m)  # None without a target box or a line
-        attempt["long_reaches"] = proposal.long_reaches  # the picks and places beyond the comfort line
+        attempt["reach_distance_m"] = list(proposal.reach_m)  # None without a target box or a comfort region
+        attempt["long_reaches"] = proposal.long_reaches  # the picks and places beyond the comfort region
         attempt["missing_reach_evidence"] = not all(proposal.reach)
         attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
         attempt["cut_lifted"] = lift_cut

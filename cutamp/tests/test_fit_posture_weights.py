@@ -281,39 +281,47 @@ def test_a_stale_or_missing_record_lets_the_model_load_and_its_cut_is_refused(tm
     assert "git restore" in message
 
 
-# ---- The comfort line of a reach ----------------------------------------------------------------------------------
+# ---- The comfort region of a reach ----------------------------------------------------------------------------------
 
-def test_the_comfort_line_is_the_horizontal_distance_at_a_straight_line_of_0_9():
-    from cutamp.robots.model import comfort_line
+def test_the_comfort_region_is_a_sphere_about_the_standing_shoulder():
+    from cutamp.robots.model import ComfortReach
 
-    near, far = [b for b in json.loads(CURVE_PATH.read_text())["bins"] if b["target_arm_lengths"] in (0.852, 0.957)]
-    flat = [math.hypot(*b["target_vec_arm_lengths"][:2]) for b in (near, far)]
-    assert comfort_line() == pytest.approx(flat[0] + (0.9 - 0.852) / (0.957 - 0.852) * (flat[1] - flat[0]), rel=1e-12)
-    assert 0.78 < comfort_line() < 0.80  # not 0.9, which is the straight line
+    region = ComfortReach({"left": (0.0, 0.1, 1.0), "right": (0.0, -0.1, 1.2)}, 0.5)
+    assert region.allowance("left", 1.0) == 0.5  # at shoulder height: the radius
+    assert region.allowance("left", 0.7) == pytest.approx(0.4) == region.allowance("left", 1.3)  # a 3-4-5 slice
+    assert region.allowance("right", 0.7) == 0.0 == region.allowance("left", 0.0)  # the sphere ends above it
+    assert region.allowance("right", 0.9) == pytest.approx(0.4)  # each arm from its own shoulder
 
 
 @pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_model_carries_its_standing_shoulders_and_the_comfortable_metres(robot):
-    from cutamp.robots.model import comfort_line
+def test_the_model_carries_its_standing_shoulders_and_the_arm_alone_radius(robot):
+    from cutamp.robots.model import ARM_ALONE
 
     m = load_model(robot)
     record = json.loads(record_file(m).read_text())
-    assert m.comfort.metres == pytest.approx(comfort_line() * record["arm_length_m"], rel=1e-12)
-    assert {arm: list(xy) for arm, xy in m.comfort.shoulders.items()} == record["shoulders_m"]
+    assert ARM_ALONE == 0.9 and m.comfort.radius == pytest.approx(0.9 * record["arm_length_m"], rel=1e-12)
+    assert {arm: list(xyz) for arm, xyz in m.comfort.shoulders.items()} == record["shoulders_m"]
     now = standing_shoulders(m)
-    for arm, xy in record["shoulders_m"].items():
-        assert now[arm] == pytest.approx(xy, abs=1e-6)
-    (lx, ly), (rx, ry) = m.comfort.shoulders["left"], m.comfort.shoulders["right"]
+    for arm, xyz in record["shoulders_m"].items():
+        assert len(xyz) == 3 and now[arm] == pytest.approx(xyz, abs=1e-6)
+    (lx, ly, lz), (rx, ry, rz) = m.comfort.shoulders["left"], m.comfort.shoulders["right"]
     assert ly > 0.05 and lx == pytest.approx(rx, abs=2e-3) and ly == pytest.approx(-ry, abs=2e-3)
+    assert lz == pytest.approx(rz, abs=2e-3) and 0.85 < lz < 1.3  # the height above the soles
+    if robot == "t2":  # a part on a 0.75 m table is inside to 0.40 m; nothing on the floor is
+        assert m.comfort.allowance("right", 0.78) == pytest.approx(0.40, abs=5e-3)
+        assert m.comfort.allowance("right", 0.03) == 0.0
 
 
-@pytest.mark.parametrize("case", ["missing", "unreadable", "no_shoulders"])
-def test_without_shoulders_in_the_record_the_model_has_no_comfort_line(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case", ["missing", "unreadable", "no_shoulders", "no_height"])
+def test_without_shoulders_in_the_record_the_model_has_no_comfort_region(tmp_path, monkeypatch, case):
     folder = asset_copy(tmp_path, "t2")
     record = folder / "human_posture_fit.json"
-    if case == "no_shoulders":
+    if case in ("no_shoulders", "no_height"):
         data = json.loads(record.read_text())
-        del data["shoulders_m"]
+        if case == "no_height":  # a record from before the region was a sphere
+            data["shoulders_m"] = {arm: xyz[:2] for arm, xyz in data["shoulders_m"].items()}
+        else:
+            del data["shoulders_m"]
         record.write_text(json.dumps(data))
     else:
         spoil(folder, case)

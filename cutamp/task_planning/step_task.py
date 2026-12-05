@@ -2,18 +2,18 @@
 heuristic. A state is the symbolic facts and a set of stances: every sole pair the steps taken so far could have
 produced, as drawn legal landings (:class:`cutamp.sampling.steps.StanceSet`). A step is an action like any other,
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
-is offered when the hand-reach map reaches its target from some stance of the set. Of the stances that reach, it keeps
-those from which the target is inside the robot's comfort line (:class:`cutamp.robots.model.ComfortReach`, where people
-stop using the arm alone); where there are none it keeps them all, and the reach is long
-(:func:`cutamp.task_planning.landing_options.comfortable`). A step costs 1, and a pick or a place costs its reach
-distance (the metres to its target from the nearest stance it keeps) over the metres of reach one step is worth
-(:func:`cutamp.stepping.step_region.reach_per_step`): the steps the reach would take. So the search takes a step where
-it shortens the reaches ahead by more than it costs, and the feet take turns for as many steps as that holds. The
-steps before a pick or place number at most what the longest reach then ahead is worth where they start
-(:meth:`StepTask.steps_worth`), so the search runs out. A robot that cannot step is charged no reach. Every other
-action costs 0. Plans come out cheapest first; among those, the ones
-with a map answer for every target, then the one with fewer long reaches, then the one whose long reaches stretch least
-beyond the line, then the one whose picking hands rest nearer their objects, then the one with the largest reach
+is offered when the hand-reach map reaches its target from some stance of the set, and keeps every stance that
+reaches. Its reach distance is the metres to its target from the nearest of them
+(:func:`cutamp.task_planning.landing_options.reach_distance`), and its stretch what of that is beyond the robot's
+comfort region (:class:`cutamp.robots.model.ComfortReach`, where people stop using the arm alone) at the target's
+height; a reach with a stretch is long. A step costs 1, and a pick or a place costs its stretch over the metres of
+reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): the steps the stretch would take, and
+nothing for a reach inside the region. So the search takes a step where it shortens the stretches ahead by more than
+it costs, and the feet take turns for as many steps as that holds. The steps before a pick or place number at most
+what the longest reach then ahead is worth where they start (:meth:`StepTask.steps_worth`), so the search runs out. A
+robot that cannot step is charged no reach. Every other action costs 0. Plans come out cheapest first; among those,
+the ones with a map answer for every target, then the one with fewer long reaches, then the one whose long reaches
+stretch least, then the one whose picking hands rest nearer their objects, then the one with the largest reach
 margin: the stances its picks and places keep, on average.
 """
 
@@ -32,7 +32,7 @@ from cutamp.sampling.steps import StanceSet
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
-from cutamp.task_planning.landing_options import TargetRegion, carried, comfortable
+from cutamp.task_planning.landing_options import TargetRegion, carried, reach_distance
 from cutamp.task_planning.reachability import _rot, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
@@ -42,10 +42,10 @@ _FOOT = {"LeftStep": "L", "RightStep": "R"}
 class SearchNode(_Node):
     """A state reached by a path of actions: ``state`` (the facts), ``parent`` and ``operator`` as in ``_Node``, and
 
-    - ``g``: the cost so far, the steps taken plus each pick's and place's reach distance in steps
+    - ``g``: the cost so far, the steps taken plus each pick's and place's stretch in steps
       (:attr:`StepTask.step_m`);
-    - ``long_reaches``: the picks and places on the path that no stance reaches from inside the comfort line;
-    - ``stretch``: the metres beyond the line of those long reaches, summed;
+    - ``long_reaches``: the picks and places on the path that no stance reaches from inside the comfort region;
+    - ``stretch``: the metres beyond the region of those long reaches, summed;
     - ``stances``: the set of stances the steps so far could have produced, ``None`` on a step until it leaves the
       queue (:meth:`StepTask.successors` builds it then);
     - ``anchor``: the set at the last pick or place, or at the start;
@@ -55,7 +55,7 @@ class SearchNode(_Node):
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
     - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
       the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from
-      the nearest of them (:func:`cutamp.task_planning.landing_options.comfortable`), else ``None``;
+      the nearest of them (:func:`cutamp.task_planning.landing_options.reach_distance`), else ``None``;
     - ``h``: the heuristic, as ``StepTask`` sets it;
     - ``margin``: on a node that completes the plan, the mean number of stances its picks and places kept (the
       plan's reach margin); ``inf`` on every other node;
@@ -178,7 +178,7 @@ class StepTask:
     @cached_property
     def step_m(self):
         """The metres of reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): a pick or
-        place is charged its reach distance over this. People too step rather than lean (a metre leaned costs them
+        place is charged its stretch over this. People too step rather than lean (a metre leaned costs them
         about 11 walked: Rosenbaum 2012, as given in Rosenbaum, Gong & Potts 2014), but the rate here is what one of
         the robot's own steps covers. Read at the first charged reach, so a search that never charges one needs no
         step facts."""
@@ -222,11 +222,11 @@ class StepTask:
         """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
         distance from the nearest stance of ``node``'s anchor (the set those steps start from) over the metres a step
         is worth, rounded up; the largest of those. More steps than that cost more than the whole reach they could
-        save. A target whose reach has no length (no comfort line, or no box) counts each foot once. Nothing left to
-        pick or place: 0."""
+        save, stretch or not. A target whose reach has no length (no comfort region, or no box) counts each foot once.
+        Nothing left to pick or place: 0."""
         pairs = node.anchor.pairs.numpy()
         everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
-        distances = [comfortable(pairs, target, everywhere, comfort)[1] for target, _ in self.next_targets(node.state)]
+        distances = [reach_distance(pairs, target, everywhere, comfort) for target, _ in self.next_targets(node.state)]
         return max((len(_FOOT) if d is None else ceil(d / self.step_m) for d in distances), default=0)
 
     def _approach(self, anchor, arm, point):
@@ -307,19 +307,21 @@ class StepTask:
                     target = self.place_target(meta.arm, name, op.arg("surface"))
                 comfort = self.world.model.comfort
                 mask, answered = self._allowed(node, target, pick)
-                mask, distance = comfortable(node.stances.pairs.numpy(), target, mask, comfort)
                 count = int(mask.sum())
                 if not count:  # no stance of the set reaches the target, or every one has a sole on the object
                     continue
+                distance = reach_distance(node.stances.pairs.numpy(), target, mask, comfort)
                 stances = node.stances.keep(mask)
                 approach = node.approach
                 point = self.pick_point(name) if pick else None
                 if point is not None:
                     approach += self._approach(node.anchor, meta.arm, point)
-                stretch = 0.0 if distance is None else max(distance - comfort.metres, 0.0)
+                stretch = 0.0
+                if distance is not None:
+                    stretch = max(distance - comfort.allowance(target.arm, target.center[2]), 0.0)
                 long = stretch > 0.0
-                # The reach in steps. Without step actions there is no step for the charge to buy.
-                reach = distance / self.step_m if self.steps and distance is not None else 0.0
+                # The stretch in steps. Without step actions there is no step for the charge to buy.
+                reach = stretch / self.step_m if self.steps and long else 0.0
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 # A reach test looks at each stance by itself, so the stances kept keep the answers they have.

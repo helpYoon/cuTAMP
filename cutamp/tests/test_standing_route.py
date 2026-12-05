@@ -104,7 +104,7 @@ def test_the_search_still_refuses_a_pick_under_a_foot():
     assert all(p.g == 0 and p.foot_orders() == ("none", "none") and p.reach_counts() == (1, 1) for p in plans)
 
 
-def test_a_robot_that_cannot_step_still_gets_a_plan_per_hand_beyond_the_comfort_line():
+def test_a_robot_that_cannot_step_still_gets_a_plan_per_hand_beyond_the_comfort_region():
     plans = list(astar(_standing_task((0.90, 0.10, 0.025), load_model("t2").comfort)))
     assert [(p.g, p.long_reaches, p.steps_taken) for p in plans] == [(0, 2, 0)] * 2  # a long pick and a long place each; with no step to buy, a reach costs nothing
 

@@ -372,9 +372,7 @@ def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypa
     assert not m["time_limit_reached"]
 
 
-# The winning plan takes no step (the first plan), or two (the second: its two steps shorten both reaches by more than
-# they cost, where one step does not).
-@pytest.mark.parametrize("steps", [0, 2])
+@pytest.mark.parametrize("steps", [0, 1])  # the winning plan takes no step (the first plan), or one (the second)
 @pytest.mark.parametrize("weight,winning_id", [(1.0, 2), (0.1, 2)])
 def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
     harness, monkeypatch, weight, winning_id, steps
@@ -409,7 +407,7 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
     motion, _, metrics = run(curobo_plan=True, com_center_weight=weight)
     assert metrics["row_index"] == winning_id
-    assert len(metrics["step_attempts"]) == (2 if steps else 1) and metrics["total_steps"] == steps
+    assert len(metrics["step_attempts"]) == steps + 1 and metrics["total_steps"] == steps
     assert motion == ["selected"]
     assert displayed == [(motion, viewer)]
     assert metrics["max_center_distance_m"] == .049

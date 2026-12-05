@@ -1,9 +1,9 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
 for a robot that can step (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: cheapest
-first (a step costs 1, a pick or a place its reach distance in steps), then plans with a map answer for every target, then
-fewer long reaches, then the smaller stretch beyond the line, then the nearer arm, then the most surviving landing
-paths. A pick or a place is proposed only when the hand-reach map reaches its target from some stance of the set its
-plan's steps could give, drawn by the run's seed, and keeps the comfortable ones where there are any."""
+first (a step costs 1, a pick or a place its stretch beyond the comfort region in steps), then plans with a map answer
+for every target, then fewer long reaches, then the smaller stretch, then the nearer arm, then the most surviving
+landing paths. A pick or a place is proposed only when the hand-reach map reaches its target from some stance of the
+set its plan's steps could give, drawn by the run's seed, and keeps every stance that reaches."""
 
 from dataclasses import dataclass
 
@@ -26,8 +26,8 @@ class RankedPlan:
     :class:`StandingOptions`, which has no map, and the plan has no steps for the sampler to rebuild.
     ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and place, how
     many stances of the search's set it kept, ``reach_m`` the metres to its target from the
-    nearest of them (``landing_options.comfortable``), and ``long_reaches`` how many picks and places keep
-    no stance inside the comfort line. ``seed`` is the run's seed, which the sets were drawn by, in the search and
+    nearest of them (``landing_options.reach_distance``), and ``long_reaches`` how many picks and places keep
+    no stance inside the comfort region. ``seed`` is the run's seed, which the sets were drawn by, in the search and
     again in the sampler."""
 
     skeleton: PlanSkeleton

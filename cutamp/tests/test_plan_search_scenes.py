@@ -7,13 +7,13 @@ import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
-# No reach of these plans is beyond the T1's comfort line, 0.79 arm lengths. A reach is charged by its length, so the
-# robot steps up to a target it could reach standing: two steps on the table scenes, three or four on the floor ones.
+# A reach is charged its stretch beyond the T1's comfort region (0.9 arm lengths about the standing shoulder) at the
+# target's height, so the robot stands at the shelf, whose box is inside it, and steps up to the lower targets.
 FIRST = {
-    "blocks_t1": ("RL", "none", "none", "none"),
+    "blocks_t1": ("RLR", "none", "none", "none"),
     "cup_t1": ("RL", "none"),
     "cylinder_t1": ("RL", "none"),
-    "shelf_t1": ("LR", "none"),
+    "shelf_t1": ("none", "none"),
     "two_steps_floor_transfer": ("LRLR", "none"),
     "two_steps_right_transfer": ("RLR", "L"),
 }

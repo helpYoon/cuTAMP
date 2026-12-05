@@ -125,21 +125,23 @@ def arm_length(urdf, model: RobotModel, samples: int = 4000, seed: int = 0) -> f
 
 
 def standing_shoulders(model: RobotModel) -> dict:
-    """Per arm, its shoulder's ``[x, y]`` at home in the frame of the home stance, metres: what the plan search carries
-    with the feet to measure a reach from (:class:`~cutamp.robots.model.ComfortReach`)."""
+    """Per arm, its shoulder's ``[x, y, z]`` at home, metres: ``x, y`` in the frame of the home stance and ``z`` above
+    the soles. What the plan search carries with the feet to measure a reach from
+    (:class:`~cutamp.robots.model.ComfortReach`)."""
     urdf = planner_urdf(model)
     at = links(urdf, model, model.home)  # leaves the URDF at home
     trunk = trunk_pose_from_q(model, torch.tensor(model.home, dtype=torch.float64)[None])[0].numpy()
     extra = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["extra_links"]
-    soles = []
+    soles, heights = [], []
     for frame in model.sole_frames:
         x, y, z, qw, qx, qy, qz = extra[frame]["fixed_transform"]
         fixed = np.eye(4)
         fixed[:3, :3], fixed[:3, 3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix(), (x, y, z)
         sole = trunk @ urdf.get_transform(extra[frame]["parent_link_name"], LINKS[model.robot]["trunk"]) @ fixed
         soles.append([sole[0, 3], sole[1, 3], math.atan2(sole[1, 0], sole[0, 0])])
+        heights.append(sole[2, 3])
     frame = stance_frame(np.array(soles))
-    return {arm: ((at[name][:2] - frame[:2]) @ _rot(-frame[2])).tolist()
+    return {arm: [*((at[name][:2] - frame[:2]) @ _rot(-frame[2])).tolist(), float(at[name][2] - np.mean(heights))]
             for arm, name in (("left", "ls"), ("right", "rs"))}
 
 
@@ -564,7 +566,7 @@ def main():
         "cut": rows[CUT_BIN]["cost"],
         "misfit": misfit,
         "arm_length_m": _geometry(model)[0],
-        "shoulders_m": standing_shoulders(model),  # the comfort line's (RobotModel.comfort)
+        "shoulders_m": standing_shoulders(model),  # the comfort region's (RobotModel.comfort)
         "table": [{k: v for k, v in r.items() if k != "q"} for r in rows],
         "curve_sha1": hashlib.sha1(CURVE_PATH.read_bytes()).hexdigest(),
         "posture_sha1": posture_sha1(json.loads(raw)),  # the weights it was measured on (read_posture_cut)

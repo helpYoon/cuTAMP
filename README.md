@@ -183,19 +183,21 @@ graph LR
    place keeps the pairs from which the hand-reach map reaches its target (all
    of them where the map has no answer for it) and, for a pick, with no sole on
    the object. A pick or place that keeps no pair is not offered, so a plan the
-   map cannot reach is refused. Of those pairs it keeps only the ones with the
-   target inside the robot's comfort line, where there are any
-   (`landing_options.comfortable`). Where there are none it keeps them all, and
-   the reach is long and costs 2: as much as the two steps allowed before it, so
-   the search takes the steps that bring a target inside the line. The line is
-   the horizontal distance from the shoulder at which people stop reaching with
-   the arm alone, 0.79 arm lengths by the BONES-SEED reaches in
-   `human_reach_curve.json` (`read_comfort` in `robots/model.py`, from the
-   robot's `human_posture_fit.json`). A pick is measured to the object's middle,
+   map cannot reach is refused. A step costs 1. A pick or place costs its
+   stretch: the metres its reach, from the nearest pair it keeps
+   (`landing_options.reach_distance`), goes beyond the robot's comfort region,
+   over the metres of reach one step is worth. A reach inside the region costs
+   nothing, so the robot stands where it reaches in comfort and steps where
+   that takes more stretch off its reaches than the steps cost. The region is
+   where people reach with the arm alone: a sphere of 0.9 arm lengths about the
+   standing shoulder (`ComfortReach` and `read_comfort` in `robots/model.py`,
+   from the robot's `human_posture_fit.json`), so a target well below the
+   shoulder is allowed less distance along the floor, and one on the floor
+   none. A pick is measured to the object's middle,
    a place to the nearest spot of the surface on which the object's middle can
    stand. Among plans of equal cost, those with a map answer for every target
    come first, then the one with fewer long reaches, then the one whose long
-   reaches stretch least beyond the line, then the one whose picking hands rest
+   reaches stretch least beyond the region, then the one whose picking hands rest
    nearer their objects, then the one with the largest reach margin (the stances
    its picks and places keep, on average).
 2. **Particle initialization** — `PlanOptimization` (`plan_optimization.py`) starts every
@@ -621,7 +623,7 @@ provenance.
   `step_task.py` (the search's task: steps as actions, reach as the
   precondition of a pick or place),
   `landing_options.py` (the hand-reach map's answers for a set of stances, and
-  which of them are comfortable) and
+  how far a pick or place reaches) and
   `grounding.py` (the actions whose preconditions hold in a state), over the
   structs in `tamp_structs.py` and `base_structs.py`.
 
