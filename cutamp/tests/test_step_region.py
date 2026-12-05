@@ -83,6 +83,6 @@ def test_a_foot_may_close_beside_the_other_after_a_forward_step():
     model = load_t2()
     home = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
     for side in (0, 1):
-        ok, landed = steps._legal_step(home, side, torch.tensor([[0.20, 0.20, 0.0]], dtype=F64), model)
+        ok, landed = steps._legal_step(home, side, torch.tensor([[0.15, 0.20, 0.0]], dtype=F64), model)
         assert ok.item()
         assert steps._legal_step(landed, 1 - side, torch.tensor([[0.0, 0.20, 0.0]], dtype=F64), model)[0].item()

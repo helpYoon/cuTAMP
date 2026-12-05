@@ -37,6 +37,8 @@ from scipy.spatial.transform import Rotation
 HERE = Path(__file__).resolve().parent
 VENDOR_URDF = HERE / "urdf" / "T2_31dof_Revo2Hand.urdf"
 SOURCE = HERE / "t2_spheres_source.yml"
+# How far each link's CAD surface stands outside its spheres, in mm (written by sphere_tools.py table --write).
+COVERAGE = HERE / "coverage.yml"
 PLANNER_URDF, SPHERES_YML, ROBOT_YML = "t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml"
 REACH_JSON = "sole_base_reach.json"
 
@@ -187,7 +189,9 @@ ROBOT_HEADER = HEADER + (
     "# every other link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says\n"
     "# why each pair of self_collision_ignore is skipped: joint (a link and the nearest sphere-holding link above it),\n"
     "# hand (two links of one hand), held (a held object and the hand holding it), or the hand-kept reason from\n"
-    "# t2_spheres_source.yml. cutamp.pad_sweeps holds each hand's five touch pad origins, thumb first, in its tool\n"
+    "# t2_spheres_source.yml. self_collision_buffer pads each link that holds spheres by how far its CAD surface\n"
+    "# stands outside them (coverage.yml, rounded up to a whole mm), so two links cuRobo calls clear are clear on\n"
+    "# their real surfaces; cuRobo adds both links' values to a pair's distance. cutamp.pad_sweeps holds each hand's five touch pad origins, thumb first, in its tool\n"
     "# frame, at even steps from the open clamp to the closed. cutamp.hip_point is midway between the hip pitch\n"
     "# joints, in the pelvis (waist_yaw_link), which cutamp.hip_chain (the waist's joints: name, origin, axis)\n"
     "# carries from the trunk; cutamp.hip_heights is its height over the soles at home and in the deepest\n"
@@ -716,6 +720,13 @@ def _extra_links(mid_sole: list, limits: dict) -> dict:
     return extra
 
 
+def self_collision_buffer(spheres: dict) -> dict:
+    """Per link that holds spheres, in metres: how far its CAD surface stands outside them (``COVERAGE``), rounded up
+    to a whole millimetre. A held part and a link without spheres get none."""
+    overhang = yaml.safe_load(COVERAGE.read_text())
+    return {link: math.ceil(overhang[link]) / 1000 for link in LINKS if spheres.get(link)}
+
+
 def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict) -> dict:
     """The robot config's kinematics, except its cspace."""
     after_hands = LINKS.index(f"right_{HAND[-1]}") + 1
@@ -733,7 +744,7 @@ def _kinematics(spheres: dict, skip: dict, mid_sole: list, limits: dict) -> dict
         "extra_collision_spheres": dict.fromkeys(HELD, HELD_OBJECT_SPHERES),
         "extra_links": _extra_links(mid_sole, limits),
         "lock_joints": dict(LOCK_JOINTS),
-        "self_collision_buffer": {},
+        "self_collision_buffer": self_collision_buffer(spheres),
         "self_collision_ignore": {link: others for link, others in ignore.items() if others},
     }
 

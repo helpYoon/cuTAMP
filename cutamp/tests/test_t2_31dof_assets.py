@@ -293,8 +293,14 @@ def test_robot_file_lists():
                                                        "right_sole_link", "stance"]
     assert kin["lock_joints"] == build.LOCK_JOINTS and len(build.LOCK_JOINTS) == 14
     assert kin["extra_collision_spheres"] == {"attached_object_left": 6, "attached_object_right": 6}
-    assert kin["collision_sphere_buffer"] == {} and kin["self_collision_buffer"] == {}
-    held = ["attached_object_left", "attached_object_right"]
+    assert kin["collision_sphere_buffer"] == {}
+    # Self-collision keeps each link that holds spheres as far off as its CAD surface stands outside them
+    # (coverage.yml, mm), rounded up to a whole millimetre; a held part and a link without spheres get no padding.
+    overhang = yaml.safe_load((T2 / "coverage.yml").read_text())
+    buffer = kin["self_collision_buffer"]
+    assert buffer == {n: math.ceil(overhang[n]) / 1000 for n in build.LINKS if spheres[n]}
+    assert len(buffer) == 50 and (min(buffer.values()), max(buffer.values())) == (0.003, 0.018)
+    held =["attached_object_left", "attached_object_right"]
     assert [n for n in kin["collision_link_names"] if n not in held] == list(spheres) == [*build.LINKS, *build.MASS_ONLY]
     assert all(spheres[n] == [] for n in build.MASS_ONLY) and len(build.MASS_ONLY) == 11
     bodies = [n for n in kin["collision_link_names"] if n not in build.MASS_ONLY]
