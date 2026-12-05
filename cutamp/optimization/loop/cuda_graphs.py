@@ -2,7 +2,6 @@
 (``curobo/_src/util/cuda_graph_util.py``). A graph bakes in every device address it touches, so
 :class:`CapturedGraph` checks before each replay that none has moved."""
 
-import time
 import weakref
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Optional
@@ -43,7 +42,6 @@ class CapturedGraph:
 
     def __init__(self, name: str, body: Callable[[], Any], warmup: Callable[[], None], ptrs: Callable[[], tuple]):
         side = side_stream()
-        t0 = time.perf_counter()
         cur = torch.cuda.current_stream()
         side.wait_stream(cur)
         with torch.cuda.stream(side):
@@ -58,7 +56,6 @@ class CapturedGraph:
             torch.cuda.set_stream(cur)
             raise RuntimeError(f"CUDA graph capture of {name} failed; rerun with --no_cuda_graphs") from e
         torch.cuda.synchronize()
-        self.capture_s = time.perf_counter() - t0
         self.name, self.body, self.ptrs, self.captured_ptrs = name, body, ptrs, ptrs()
 
     def replay(self) -> None:

@@ -263,25 +263,18 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         if deadline is not None and monotonic() >= deadline:
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
-        admitted = {}
-        for proposal in plan_search(options, world, all_t1_operators, incoming, admitted=admitted, seed=seed,
-                                    deadline=deadline):
-            metrics["num_symbolic_skeletons"] = len(admitted)
-            yield proposal
+        yield from plan_search(options, world, all_t1_operators, incoming, admitted={}, seed=seed, deadline=deadline)
 
     metrics = {
         "found_solution": False,
         "status": "unresolved",
         "num_satisfying_final": 0,
-        "num_particles": config.num_particles,
         "num_optimized_plans": 0,
-        "num_symbolic_skeletons": 0,
         "step_attempts": [],
         "step_search": {},
         "search_budget_s": budget,
         "grasp_generation_calls": 0,
         "grasp_proposals_by_object": {},
-        "best_cost": None,
         "best_soft_cost": None,
         "time_to_first_accepted_s": None,
     }
@@ -353,17 +346,14 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
             "skeleton": [op.name for op in proposal.skeleton],
             "orders": list(proposal.orders),
             "step_count": proposal.step_count,
-            "heuristic_cost": proposal.cost,
             "rank_seconds": monotonic() - rank_start,
+            "arm_approach_m": proposal.arm_approach_m,
+            "map_reaches": list(proposal.reach),  # per pick and place: False without a map answer
+            "reach_pairs": list(proposal.pairs),  # per pick and place: the stances of the search's set it kept
+            "reach_distance_m": list(proposal.reach_m),  # None without a target box or a comfort region
+            "long_reaches": proposal.long_reaches,  # the picks and places beyond the comfort region
+            "cut_lifted": lift_cut,
         }
-        attempt["arm_approach_m"] = proposal.arm_approach_m
-        attempt["map_reaches"] = list(proposal.reach)  # per pick and place: False without a map answer
-        attempt["reach_pairs"] = list(proposal.pairs)  # per pick and place: the stances of the search's set it kept
-        attempt["reach_distance_m"] = list(proposal.reach_m)  # None without a target box or a comfort region
-        attempt["long_reaches"] = proposal.long_reaches  # the picks and places beyond the comfort region
-        attempt["missing_reach_evidence"] = not all(proposal.reach)
-        attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
-        attempt["cut_lifted"] = lift_cut
         metrics["step_attempts"].append(attempt)
         # Every plan, with or without steps, runs the stepped route, which needs the landing model.
         if predictor is None and unavailable is None:
@@ -443,7 +433,6 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
                 found_solution=True,
                 status=status,
                 row_index=row.index,
-                best_cost=row.metrics.get("cost", row.soft_cost),
                 best_soft_cost=row.soft_cost,
                 num_satisfying_final=len(accepted),
                 gap_schedule=list(proposal.orders),

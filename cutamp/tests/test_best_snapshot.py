@@ -18,21 +18,20 @@ def _no_valid_plan() -> _FeasibleArchive:
 
 def test_before_a_valid_plan_only_a_loss_drop_restarts_the_countdown():
     snap, archive = _BestSnapshot(), _no_valid_plan()
-    snap.update(0, 0, 5.0)
-    # A drop below the threshold is noise, and so is the count of valid particles: neither resets patience.
-    snap.update(10, 3, 5.0 - 0.5 * _BestSnapshot.MIN_LOSS_DELTA)
-    assert snap.best_sat == 3
+    snap.update(0, 5.0)
+    # A drop below the threshold is noise: it does not reset patience.
+    snap.update(10, 5.0 - 0.5 * _BestSnapshot.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 0
     assert snap.should_stop(51, 50, archive)
     # The best particle's loss dropping by the threshold resets the clock.
-    snap.update(60, 3, 5.0 - 2 * _BestSnapshot.MIN_LOSS_DELTA)
+    snap.update(60, 5.0 - 2 * _BestSnapshot.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 60
     assert not snap.should_stop(100, 50, archive)
 
 
 def test_patience_zero_disables_early_stop():
     snap = _BestSnapshot()
-    snap.update(0, 10, 5.0)
+    snap.update(0, 5.0)
     assert not snap.should_stop(10_000, 0, _no_valid_plan())
 
 
@@ -48,13 +47,13 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
         return snap.should_stop(step, patience, archive)
 
     archive.observe(p, feasible, *keys)                 # no valid plan yet: the count and loss clock decides
-    snap.update(0, 0, 10.)
+    snap.update(0, 10.)
     assert not stop(2) and stop(3)
     feasible[0] = True                                  # the first valid plan starts the clock at its own step
     archive.observe(p, feasible, *keys)
-    snap.update(4, 1, 10.)
+    snap.update(4, 10.)
     assert not stop(4)
-    snap.update(5, 6, 10. - 2 * _BestSnapshot.MIN_LOSS_DELTA)
+    snap.update(5, 10. - 2 * _BestSnapshot.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 5                  # more valid particles and a loss drop no longer restart it
     assert not stop(6) and stop(7)
     score[0] = 5.                                       # a valid plan of a lower score does, from its step
@@ -78,7 +77,7 @@ def test_for_a_plan_a_lower_effort_alone_does_not_restart_the_countdown():
     for step, lower in enumerate((.9, .8, .7, .6)):          # the valid plan's joint effort alone keeps falling
         effort[0] = lower
         archive.observe(p, feasible, score, score, effort)
-        snap.update(step, 1, 10.)
+        snap.update(step, 10.)
         assert stop(step) == (step == 3)
     assert archive.keys[-1][0] == effort[0]                       # the record took each lower effort
 
@@ -126,7 +125,7 @@ def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
     feasible = torch.tensor([True, True, False, False])
     archive = _FeasibleArchive(p, score, rank, effort)
     archive.observe(p, feasible, score, rank, effort)
-    snap.update(0, 2, 10.)
+    snap.update(0, 10.)
     assert not snap.should_stop(0, 50, archive)   # a valid plan has rank 0, but the best plan is not it
     score[1], rank[1] = 21., 1.
     archive.observe(p, feasible, score, rank, effort)

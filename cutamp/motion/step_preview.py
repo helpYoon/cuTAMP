@@ -173,9 +173,9 @@ class PredictedSteppedMotion:
         return self.adapter.planner(source.tensors[:6])[1]
 
     def approach(self, op, particle, ik_tol):
-        """``(q_pre, q_post, insert_direction, leave_direction, guided)``: the pre and post postures of pick or place
-        ``op`` on ``stance``, the world direction ``[3]`` its straight insert and its straight leave run along (None:
-        along the goal hand's own +x), and a record of each pose that was moved.
+        """``(q_pre, q_post, insert_direction, leave_direction)``: the pre and post postures of pick or place ``op``
+        on ``stance``, and the world direction ``[3]`` its straight insert and its straight leave run along (None:
+        along the goal hand's own +x).
 
         The postures come from ``particle[q]``, which the loop's last refresh left on that stance and which is taken
         as it is: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes
@@ -192,9 +192,7 @@ class PredictedSteppedMotion:
         Its straight segment then runs along the line between the solved pose and the grasp or place pose, which
         must keep the open hand off the object (:func:`~cutamp.motion.approach.hand_meets_object`) where the hand
         moves without it, and be within ``VERTICAL_CONE`` of vertical where it carries it: the support's collision is
-        off there, so nothing else would notice the object dragged along it. ``guided`` has one dict a moved pose:
-        ``pose`` ("pre" or "post"), ``moved`` (m, the target's move), ``line`` (m, the segment's length) and ``angle``
-        (rad, from the default line).
+        off there, so nothing else would notice the object dragged along it.
 
         Raises where a solve leaves the hand or a sole outside ``ik_tol``, where a posture ends in contact with the
         static scene or the robot itself, or where a moved pose's line fails a check above."""
@@ -226,9 +224,9 @@ class PredictedSteppedMotion:
             return linked, collision_penetration(world, spheres) > 0
 
         linked, hit = solve(default)
-        directions, guided = list(line_directions(hand, kind)), []
+        directions = list(line_directions(hand, kind))
         if not hit.any():
-            return linked[0].detach(), linked[1].detach(), directions[0], directions[1], guided
+            return linked[0].detach(), linked[1].detach(), directions[0], directions[1]
 
         # The motion stage accepts no frame in contact (_motion_collisions), so a keyframe that stays in contact
         # fails here, before cuRobo's 20 attempts.
@@ -266,12 +264,8 @@ class PredictedSteppedMotion:
                     raise ValueError("A guided line would drag the carried object along its support")
             elif hand_meets_object(world.hand_spheres(arm), start, end, obj):
                 raise ValueError("The open hand meets the object on its straight line")
-            was = hand[:3, 3] - default[0, :3, 3] if k == 0 else default[1, :3, 3] - hand[:3, 3]
-            guided.append({"pose": ("pre", "post")[k], "moved": float((targets[k] - default[k])[:3, 3].norm()),
-                           "line": float(length),
-                           "angle": float(torch.acos((line @ was / (length * was.norm())).clamp(-1, 1)))})
             directions[k] = (line / length).detach().float().cpu()
-        return linked[0].detach(), linked[1].detach(), directions[0], directions[1], guided
+        return linked[0].detach(), linked[1].detach(), directions[0], directions[1]
 
     def get_planner(self):
         world = self.world
@@ -523,7 +517,6 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     return plan, {
         **metrics,
         "motion_validation": "model_predicted",
-        "independent_motion": "untested",
         "connected_motion_gaps": connected,
         # None: a plan without steps predicts no landing.
         "max_predicted_landing_xy_m": max(

@@ -195,18 +195,13 @@ class _BestSnapshot:
     MIN_LOSS_DELTA = 0.05
 
     def __init__(self):
-        self.best_sat = -1
-        self.best_step = 0
         self.last_improve_step = 0
         self._best_min_loss = float("inf")
         self._best_score = float("inf")
         self._score_step = None  # the step of the last valid plan of a lower score; None until one exists
         self.centred = False  # the best plan on record has rank 0
 
-    def update(self, step: int, num_satisfying: int, min_loss: float):
-        if num_satisfying > self.best_sat:
-            self.best_sat = num_satisfying
-            self.best_step = step
+    def update(self, step: int, min_loss: float):
         if min_loss < self._best_min_loss - self.MIN_LOSS_DELTA:
             self._best_min_loss = min_loss
             self.last_improve_step = step
@@ -234,17 +229,15 @@ def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
     body.clear_autograd()
 
     def warmup() -> None:
-        # A put-back moves the postures and counts capped rows: each warm-up undoes both.
+        # A put-back moves the postures: each warm-up undoes it.
         with torch.no_grad():
             kept = {name: body.particles[name].clone() for name in plan.gap_of}
-            capped = plan.capped.clone()
         body()
         for p in body.params:
             p.grad = None
         with torch.no_grad():
             for name, q in kept.items():
                 body.particles[name].copy_(q)
-            plan.capped.copy_(capped)
 
     def ptrs() -> tuple:
         tensors, kins = plan.recorded()
@@ -340,7 +333,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                                   world.model)
 
     timer.stop("setup_optimizer")
-    opt_metrics = {"num_satisfying": [], "loss": [], "elapsed": []}
+    opt_metrics = {"num_satisfying": []}
 
     vis_every = 10  # Adam steps between drawings: drawing takes non-trivial time
     num_steps = config.num_opt_steps
@@ -352,7 +345,6 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
         init_cost_dict = plan(plan.rollout(particles), particles)
 
     pbar = tqdm(range(num_steps))
-    start_time = time.perf_counter()
     time_exceeded = False
     best_snapshot = _BestSnapshot()
     archive = _FeasibleArchive({k: v for k, v in particles.items() if v.requires_grad}, *_quality(init_cost_dict))
@@ -366,8 +358,6 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     )
     step_graph = None
     use_graphs = config.cuda_graphs
-    if use_graphs:
-        opt_metrics.update(capture_s=None, capture_step=None)
     try:
         for step in pbar:
             if deadline is not None and time.monotonic() >= deadline:
@@ -379,7 +369,6 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             body.judge.fill_(judged)
             if use_graphs and step_graph is None:
                 step_graph = _capture_step(body)
-                opt_metrics["capture_s"], opt_metrics["capture_step"] = step_graph.capture_s, step
             if step_graph is not None:
                 step_graph.replay()  # never zero_grad after the capture: the graph owns .grad
                 packed, vis = step_graph.outputs
@@ -389,14 +378,10 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             num_satisfying, loss_val, min_cost = packed.tolist()
             num_satisfying = int(num_satisfying)
             opt_metrics["num_satisfying"].append(num_satisfying)
-            opt_metrics["loss"].append(loss_val)
-
-            torch.cuda.synchronize()
-            opt_metrics["elapsed"].append(time.perf_counter() - start_time)
 
             # Early-stop bookkeeping, on the judged steps only.
             if judged:
-                best_snapshot.update(step, num_satisfying, min_cost)
+                best_snapshot.update(step, min_cost)
             if judged and best_snapshot.should_stop(step, config.early_stop_patience, archive):
                 ranked = ""
                 if best_snapshot._score_step is not None:
@@ -404,10 +389,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                 why = f"no meaningful progress for {config.early_stop_patience} steps"
                 if best_snapshot.centred:
                     why = "the best plan has no unit of side lean or off centre left"
-                _log.info(
-                    f"Early stop at step {step}: {why} (best "
-                    f"{best_snapshot.best_sat} satisfying at step {best_snapshot.best_step}{ranked})"
-                )
+                _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step
                 # Close it: the next skeleton reuses this timer.
                 timer.stop("optimization_step")

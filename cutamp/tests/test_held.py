@@ -25,9 +25,8 @@ def test_put_back_returns_the_hand_and_the_soles(stepped_call):
     near = held.held_rows(plan.world, q0, stance, target, arm)[0].abs().amax(1) < 5e-3    # in reach at the start
     assert near.sum() >= 8
     stance[:, 0, 0] += 0.01                                                               # the left sole 1 cm on
-    q, jac, capped = held.put_back(plan.world, q0, stance, target, arm)
+    q, jac = held.put_back(plan.world, q0, stance, target, arm)
     assert jac.shape == (16, 18, 33) and jac.dtype == torch.float64 and q.dtype == q0.dtype
-    assert capped.shape == (16,) and capped.dtype == torch.bool and not capped[near].any()
     lower, upper = stance_joint_limits(stance, *plan.world.joint_limits, plan.world.model)
     assert (q >= lower).all() and (q <= upper).all()
 
@@ -45,10 +44,10 @@ def test_put_back_returns_the_hand_and_the_soles(stepped_call):
     # 5 rows at the T1's fitted posture weights, as before the posture level (3 at its provisional weights of 1,
     # 2026-11-30, when the guard was lowered to 3); the guard against a vacuous closure is back at 4.
     assert (near & ~met).sum() >= 4 and left(q, target, arm)[near & ~met].amax() < 1e-4
-    again, _, _ = held.put_back(plan.world, q, stance, target, arm)
+    again, _ = held.put_back(plan.world, q, stance, target, arm)
     assert left(again, target, arm)[near].amax() < 1e-4
     torch.testing.assert_close(again[near & ~met], q[near & ~met], atol=1e-4, rtol=0)
-    q_feet, jac_feet, _ = held.put_back(plan.world, q0, stance)                           # a retract: soles only
+    q_feet, jac_feet = held.put_back(plan.world, q0, stance)                           # a retract: soles only
     assert jac_feet.shape == (16, 12, 33)
     met = (on_a_limit(q_feet) & ~on_a_limit(q0)).any(1)
     assert left(q_feet)[near & ~met].amax() < 1e-4 and left(q_feet)[near].amax() < UNIT_M
@@ -65,8 +64,8 @@ def test_the_correction_stays_inside_the_joint_limits(stepped_call):
     stance[:, 0, 0] += 0.30                                   # a stance the posture cannot reach in one correction
     lower, upper = stance_joint_limits(stance, *plan.world.joint_limits, plan.world.model)
     q0[:, knee] = upper[:, knee]
-    q, jac, capped = held.put_back(plan.world, q0, stance, target, arm)
-    assert q.isfinite().all() and (q >= lower).all() and (q <= upper).all() and capped.any()
+    q, jac = held.put_back(plan.world, q0, stance, target, arm)
+    assert q.isfinite().all() and (q >= lower).all() and (q <= upper).all()
     assert torch.equal(q[:, knee], upper[:, knee]) and (jac[:, :, knee] == 0).all()
 
 
@@ -75,10 +74,10 @@ def test_a_row_that_is_not_a_number_is_left_alone(stepped_call):
     plan = make_plan(stepped_call)
     name, arm, stance, target = pick(plan)
     q0 = plan.particles[name].detach().clone()
-    clean, _, _ = held.put_back(plan.world, q0, stance, target, arm)
+    clean, _ = held.put_back(plan.world, q0, stance, target, arm)
     stance[3] = float("nan")
-    q, jac, capped = held.put_back(plan.world, q0, stance, target, arm)
-    assert torch.equal(q[3], q0[3]) and (jac[3] == 0).all() and not capped[3]
+    q, jac = held.put_back(plan.world, q0, stance, target, arm)
+    assert torch.equal(q[3], q0[3]) and (jac[3] == 0).all()
     keep = torch.arange(16, device=q.device) != 3
     torch.testing.assert_close(q[keep], clean[keep])
 
@@ -87,7 +86,7 @@ def test_a_row_that_is_not_a_number_is_left_alone(stepped_call):
 def test_the_kept_gradient_moves_neither_hand_nor_feet(stepped_call):
     plan = make_plan(stepped_call)
     name, arm, stance, target = pick(plan)
-    _, jac, _ = held.put_back(plan.world, plan.particles[name].detach().clone(), stance, target, arm)
+    _, jac = held.put_back(plan.world, plan.particles[name].detach().clone(), stance, target, arm)
     g = torch.randn(16, 33, generator=torch.Generator().manual_seed(0)).to(jac.device)
     kept, mu = held.split_gradient(g, jac)
     assert kept.dtype == g.dtype and mu.shape == (16, 18)
@@ -101,11 +100,11 @@ def slopes(plan, w, move):
     """(measured, mu, (stance, target)) for the pick: the change of w . q per unit of `move(stance, target, d)`, by
     put_back."""
     name, arm, stance, target = pick(plan)
-    q0, jac, _ = held.put_back(plan.world, plan.particles[name].detach().clone(), stance, target, arm)
+    q0, jac = held.put_back(plan.world, plan.particles[name].detach().clone(), stance, target, arm)
     _, mu = held.split_gradient(w.expand(16, -1).contiguous(), jac)
     d = 1e-3
     moved_stance, moved_target = move(stance.clone(), target.clone(), d)
-    q1, _, _ = held.put_back(plan.world, q0, moved_stance, moved_target, arm)
+    q1, _ = held.put_back(plan.world, q0, moved_stance, moved_target, arm)
     return ((q1 - q0) @ w) / d, mu, (stance, target)
 
 

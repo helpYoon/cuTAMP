@@ -244,8 +244,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
     assert any(op.startswith(f"{winner.capitalize()}Pick(block,") for op in attempt["skeleton"])
     assert attempt["orders"] == ["none", "none"]
     approach = (torch.tensor(pick) - homes[winner]).norm().item()
-    assert attempt["arm_approach_m"] == pytest.approx(approach)
-    assert attempt["search_priority"] == pytest.approx([approach, 0, 0])
+    assert attempt["arm_approach_m"] == pytest.approx(approach) and attempt["step_count"] == 0
     assert seen.count("generate") == 1  # only for the one attempted skeleton
 
 
@@ -270,10 +269,9 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
     right, left = metrics["step_attempts"]
     for attempt, arm in ((right, "right"), (left, "left")):
         assert any(op.startswith(f"{arm.capitalize()}Pick(block,") for op in attempt["skeleton"])
-        assert attempt["missing_reach_evidence"] and not attempt["map_reaches"][0]
+        assert attempt["map_reaches"] == [False, False] and attempt["step_count"] == 0
         distance = (torch.tensor(pick) - homes[arm]).norm().item()
         assert attempt["arm_approach_m"] == pytest.approx(distance)
-        assert attempt["search_priority"] == pytest.approx([distance, 2, 0])
 
 
 @pytest.mark.parametrize("orders", [("L", "none"), ("none", "none")])  # a plan without steps needs the model too

@@ -40,11 +40,6 @@ class RankedPlan:
     seed: int = 0
 
     @property
-    def cost(self) -> tuple[int, int]:
-        """(picks and places the map had no answer for, steps)."""
-        return sum(not known for known in self.reach), self.step_count
-
-    @property
     def step_count(self) -> int:
         return sum(len(order) for order in self.orders if order != "none")
 
@@ -52,8 +47,9 @@ class RankedPlan:
 def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
     """Ranked plans, best first (:mod:`cutamp.task_planning.step_task` gives the costs and the order of plans of equal
     cost), from the feet ``incoming``, over ``operators`` and the step operators, with ``options``
-    (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and
-    places handed out so far to the foot orders already yielded with it."""
+    (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's ``seed``.
+    ``admitted`` maps each distinct order of picks and places handed out so far to the foot orders already yielded
+    with it."""
     task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()

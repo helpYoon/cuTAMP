@@ -30,7 +30,6 @@ Particles and the planner share one joint order, ``world.model.joint_names`` (``
 planner trajectory also carries the joints the planner locks (the head, the fingers).
 """
 
-import collections
 import contextlib
 import logging
 import math
@@ -573,7 +572,7 @@ def solve_curobo(
         self_collision_kin_config=planner.kinematics.get_self_collision_config(),
     ))
 
-    # Each pick's and place's (q_pre, q_post, insert_direction, leave_direction, guided), from step_motion.approach.
+    # Each pick's and place's (q_pre, q_post, insert_direction, leave_direction), from step_motion.approach.
     approach = {}
 
     # The initial state: particles are in the planner's joint order (the module docstring).
@@ -703,7 +702,7 @@ def solve_curobo(
             obj_name, grasp_name, q_name = ground_op.values
             obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
             q_grasp = best_particle[q_name].clone()
-            q_pre, q_post, insert_direction, leave_direction, _ = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
             # target block disabled so gripper-block contact at the grasp isn't rejected; gripper-table and
@@ -720,7 +719,7 @@ def solve_curobo(
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
             world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
             q_place = best_particle[q_name].clone()
-            q_pre, q_post, insert_direction, leave_direction, _ = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the
             # pre conf are checked against the statics here.
@@ -754,11 +753,6 @@ def solve_curobo(
         _log.info(f"{idx + 1}. {ground_op.name}")
 
     metrics = {"plan_duration_s": sum((e["plan"].position.shape[-2] - 1) * e["dt"] for e in accum_plans)}
-    metrics["supported_motion_sources"] = dict(collections.Counter(
-        entry["motion_source"] for entry in accum_plans if "motion_source" in entry
-    ))
-    # Every pre or post pose that was moved out of contact, with its op (step_motion.approach).
-    metrics["guided_approach_poses"] = [{"op_idx": idx, **pose} for idx, entry in approach.items() for pose in entry[4]]
     if gate_stats:
         metrics["traj_com_min_margin"] = min(g["com_min_margin"] for g in gate_stats)
         metrics["traj_zmp_min_margin"] = min(g["zmp_min_margin"] for g in gate_stats)

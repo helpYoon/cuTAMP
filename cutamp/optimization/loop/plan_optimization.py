@@ -193,7 +193,6 @@ class PlanOptimization:
 
     def __init__(self, proposal, world, config, predictor, inputs, checker, *, reducer):
         """The plan's structure, read from the skeleton. It holds no values until :meth:`start`."""
-        self._began = monotonic()
         self.world, self.config, self.predictor, self.pools = world, config, predictor, None
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
@@ -211,10 +210,9 @@ class PlanOptimization:
         self.weights = RequirementWeights(reducer, checker)
         # Per gap with steps, its checks' straight lines in its commands and their weights.
         self.checks = {}
-        self.stats = {"refresh_s": [], "standin_error_m": [], "command_move_m": [], "correction_capped": [],
-                      "check_line_error": []}
-        # Each held posture's J from its last put-back, and the rows the correction capped since the last refresh.
-        self.held_jac, self.capped = {}, torch.zeros((), dtype=torch.long, device=world.device)
+        self.stats = {}
+        # Each held posture's J from its last put-back.
+        self.held_jac = {}
         # Each pick, place and retract posture's gap; the posture each gap starts from: the plan's start for the first,
         # else the retract after the gap before it (without one, the posture the robot stood in at that pick or place).
         self.gap_of, retract_of, gap = {}, {}, -1
@@ -267,14 +265,12 @@ class PlanOptimization:
         particles, objects, held_before = sampled.values, sampled.objects, sampled.held_before
         self.pools = sampled.pools
         n, like = self.config.num_particles, self.world.q_init
-        if sampled.draw is not None:
-            self.stats["draw"] = sampled.draw
         ok, head, before = torch.ones(n, dtype=torch.bool, device=like.device), None, self.incoming
         for j, (steps, op) in enumerate(self.groups):
             check_deadline(deadline, "step refinement exceeded the planner deadline")
             seed = particles[self._start_of[j]]  # the posture the robot stands in here: the start, or its landing
             if steps:
-                passed, before, head, _ = self._run_gap(j, particles, head, before, objects[j], held_before[j])
+                passed, before, head = self._run_gap(j, particles, head, before, objects[j], held_before[j])
                 ok &= passed
                 seed = particles[steps[-1].arg("q_land")]
             self._start_postures(j, particles, before, held_before[j], seed)
@@ -285,9 +281,6 @@ class PlanOptimization:
         self.project(particles, range(len(self.groups)), GN_START_ITERS, GN_START_STAGES)
         self.start_postures = {name: particles[name].clone() for name in self.gap_of}
         self.particles = particles
-        self.stats["standin_error_m"].append(None)  # no stand-in before the first refresh
-        self.stats["command_move_m"].append(None)
-        self.stats["refresh_s"].append(monotonic() - self._began)
 
     def _start_postures(self, j, particles, before, held_before, seed):
         """Gap ``j``'s pick or place posture and its retract before the starting projection: the posture the robot
@@ -316,7 +309,7 @@ class PlanOptimization:
         the rollout, the clearances as :func:`_clearances` reads them.
         ``head`` ``[n, 2]`` (None: zero) are the head angles the earlier rollout ended with; ``before`` ``[n, 2, 3]``
         is the stand-in's pair the gap starts on. Returns its tests' pass ``[n]`` (the particles' own rows), the pair
-        after it, the head angles its rollout ends with and :meth:`_set_checks`'s misses."""
+        after it and the head angles its rollout ends with."""
         steps, order = self.groups[j][0], self.orders[j]
         if j == 0:
             start = self._first
@@ -365,10 +358,10 @@ class PlanOptimization:
         valid, penetration = _clearances(check, n, blocks, u.device)
         passed = start.compatible & hard[:n] & (torch.cat([v[:n].reshape(n, -1) for v in rows.values()], 1) <= 0).all(1)
         passed &= valid
-        miss = self._set_checks(j, rows, penetration, refreshed, finite)
+        self._set_checks(j, rows, penetration, refreshed, finite)
         after = _gap_final(self.standin, j, before, u)
         head = prediction.terminal.tensors[4][:, self.adapter.columns]
-        return passed & own, after, torch.where(own[:, None], head, 0), miss  # a diverged row hands on a zero head
+        return passed & own, after, torch.where(own[:, None], head, 0)  # a diverged row hands on a zero head
 
     def _set_checks(self, j, rows, penetration, refreshed, finite):
         """``checks[j]`` from gap ``j``'s rows on every row of its refresh ``refreshed``: the
@@ -376,8 +369,7 @@ class PlanOptimization:
         clearances ``penetration`` (:func:`_clearances`), each counted from ``CLEARANCE`` and per unit;
         :func:`lines` gives their value and slope, ``finite`` ``[(1 + 3 s) n]`` the rows that did not
         diverge. The weights start at 1 and double, up to ``WEIGHT_CAP``, where a check is above zero at a later
-        refresh. Returns how far the last refresh's lines missed the values read now, in units, over the checks either
-        puts above zero on the particles whose own row did not diverge (None: no earlier line)."""
+        refresh."""
         names, columns = [], []
         for key, value in rows.items():
             if not key.endswith(("min_travel", "max_travel", "command_bound", "achieved_bound")):
@@ -387,7 +379,7 @@ class PlanOptimization:
             names.append("geometry_" + key)
             columns.append((value - CLEARANCE) / (UNIT_RAD if key.endswith("_rad") else UNIT_M))
         n, stacked = len(refreshed.commands), torch.stack(columns, 1)
-        old, miss = self.checks.get(j), None
+        old = self.checks.get(j)
         same = old is not None and old["names"] == names
         if len(stacked) == n:  # a refresh without the nudged copies: the values, the slopes as they were
             value = stacked.nan_to_num(0.0, posinf=0.0, neginf=0.0)
@@ -395,49 +387,32 @@ class PlanOptimization:
         else:
             value, slope = lines(stacked, n, refreshed.ticks_changed, finite)
         if same:
-            guess = _check_line(old, refreshed.commands)
-            miss = (guess - value)[((guess > 0) | (value > 0)) & finite[:n, None]].abs()
             weight = torch.where(value > 0, old["weight"] * GROWTH, old["weight"]).clamp_max(WEIGHT_CAP)
             for key, new in (("value", value), ("slope", slope), ("at", refreshed.commands), ("weight", weight)):
                 old[key].copy_(new)  # in place: a recorded Adam step reads the lines at their addresses
         else:
             self.checks[j] = {"names": names, "value": value, "slope": slope, "at": refreshed.commands.clone(),
                               "weight": torch.ones_like(value)}
-        return miss
 
     def refresh(self, particles: dict, slopes: bool = True) -> None:
         """One refresh at the particles' current commands, postures, placements and
         grasps, values only, gap by gap in order: its hold and rollout if it has steps, then its pick or place and
         retract postures put back (:meth:`put_back`) on the pair it stands on, so the next gap's hold starts from the
         retract put back. ``q_land``, ``sole_to`` and the postures are written in place; ``standin``, ``last``,
-        ``checks``, ``tests_ok`` and ``stats`` follow, ``stats["correction_capped"]`` with the rows the correction
-        capped since the last refresh and ``stats["check_line_error"]`` with the median miss of the checks' last lines
-        over every gap (:meth:`_set_checks`; None where there is none). Each gap's pick or place posture goes through
+        ``checks`` and ``tests_ok`` follow. Each gap's pick or place posture goes through
         the IK projection on its new stance (:meth:`project`, 2026-11-25). Without ``slopes`` every gap is run on the
         particles' own rows only, the stand-in's and the checks' slopes stay as they were and the postures are put
         back without the projection: for the loop's last refresh, after which no command moves and nothing is judged
         again, so no slope is read and each posture stays the one that was judged (2026-11-24)."""
-        began = monotonic()
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
-            commands = self._commands(particles)
-            read, _ = self.standin.stances(self.incoming, commands)  # what the costs read until now
-            moves = [(u - self.standin.at[j])[..., :2].norm(dim=-1).amax()
-                     for j, u in enumerate(commands) if u is not None]
-            moved = torch.stack(moves).amax() if moves else None  # None: a plan without steps
             objects, _, held_before = targets_of_values(self.groups, self.world, self.pools, particles)
             ok, head, before = torch.ones(n, dtype=torch.bool, device=self.incoming.device), None, self.incoming
-            errors, misses = {}, []
             for j, (steps, _) in enumerate(self.groups):
                 if steps:  # else it stands on the pair before it
-                    passed, before, head, miss = self._run_gap(j, particles, head, before, objects[j], held_before[j],
-                                                               slopes)
+                    passed, before, head = self._run_gap(j, particles, head, before, objects[j], held_before[j],
+                                                         slopes)
                     ok &= passed
-                    if miss is not None:
-                        misses.append(miss)
-                    landed = torch.stack([step.achieved for step in self.last[j][2].steps], 1)
-                    distance = (read[j][..., :2] - landed[..., :2]).norm(dim=-1).amax((1, 2))
-                    errors[j] = torch.stack((distance.nanmedian(), distance.nanquantile(0.9)))
                 # The gap's pick or place on its new stance; it ends in the put-back. Gap by gap, so each call has the
                 # particles' own row count: a call of another size would re-size the kinematics buffers the recorded
                 # Adam step replays on, and its guard would refuse the next replay.
@@ -446,13 +421,6 @@ class PlanOptimization:
                 else:
                     self.put_back(particles, (j,))
             self.tests_ok.copy_(ok)  # in place, as the stand-in and the checks' lines are
-            self.stats["standin_error_m"].append({j: e.tolist() for j, e in errors.items()})
-            self.stats["command_move_m"].append(None if moved is None else moved.item())
-            self.stats["correction_capped"].append(int(self.capped))
-            self.capped.zero_()
-            missed = torch.cat(misses) if misses else torch.empty(0)
-            self.stats["check_line_error"].append(missed.median().item() if len(missed) else None)
-        self.stats["refresh_s"].append(monotonic() - began)
         self.weights.grow()
 
     def variables(self, particles: dict) -> list[tuple[str, bool]]:
@@ -492,8 +460,8 @@ class PlanOptimization:
     def put_back(self, particles: dict, gaps: Iterable[int] | None = None) -> None:
         """Without a gradient, every pick, place and retract posture of the gaps ``gaps`` (None: all) put back in place
         on its stand-in stance by :func:`held.put_back`: a pick or place with its hand target
-        and arm, a retract with its soles only. Each posture's ``J`` is kept in ``held_jac``; the rows the correction
-        capped are added to ``capped``. Both are written in place once they exist: the loop's recorded step runs this
+        and arm, a retract with its soles only. Each posture's ``J`` is kept in ``held_jac``, written in place once it
+        exists: the loop's recorded step runs this
         (:meth:`recorded`), and a refresh's own put-back must write where the recording does."""
         gaps = set(range(len(self.groups)) if gaps is None else gaps)
         with torch.no_grad():
@@ -506,10 +474,9 @@ class PlanOptimization:
                     hand = targets[j], self.groups[j][1].operator.metadata.arm
                 else:
                     hand = None, None
-                q_new, jac, capped = held.put_back(self.world, q.detach(), table[name], *hand)
+                q_new, jac = held.put_back(self.world, q.detach(), table[name], *hand)
                 q.copy_(q_new)
                 _write(self.held_jac, name, jac)
-                self.capped.add_(capped.sum())
 
     def project(self, particles: dict, gaps: Iterable[int], iters: int = GN_ITERS, stages: int = 1) -> None:
         """Without a gradient, the pick and place postures of ``gaps`` through the planner's IK projection
@@ -558,8 +525,8 @@ class PlanOptimization:
         and the pair the plan starts on (``incoming``); the kinematics are the FK sites the rollout and the cost run,
         and the joint effort's own."""
         tensors = [self.tests_ok, self.incoming, *self.weights.weight.values(), *self.weights.violated.values()]
-        # What the put-back and the hand-on read and write: each kept J, the capped count, and their constants.
-        tensors += [self.capped, *self.held_jac.values(), self.world.joint_limits]
+        # What the put-back and the hand-on read and write: each kept J and their constants.
+        tensors += [*self.held_jac.values(), self.world.joint_limits]
         tensors += [pool for pool, _ in self.pools.values()]
         tensors += [pose for pose, _ in self.cost_function._movables.values()]
         for j in self.command_names:

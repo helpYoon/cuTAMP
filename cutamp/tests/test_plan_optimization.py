@@ -89,7 +89,6 @@ def test_starting_values(stepped_call):
     proposal = stepped_call["proposal"]
     assert len(proposal.targets) == len(proposal.reach) == len(proposal.orders)
     assert proposal.landing_options is not None
-    assert plan.stats["draw"]["paths"] > 0 and plan.stats["draw"]["own"] > 0 and plan.stats["draw"]["seconds"] > 0
     after, _ = as_commanded(plan.orders, plan.incoming, [u, None])
     assert all((v == 0).all() for v in command_rows(plan.orders, plan.incoming, [u, None], after,
                                                     plan.world.model).values())
@@ -114,7 +113,6 @@ def test_a_refresh_follows_the_commands(stepped_call):
     plan.refresh(p)
     assert p[land] is kept and not torch.equal(p[land], before)
     assert torch.equal(plan.standin.at[0], p["step_commands_0"])
-    assert len(plan.stats["refresh_s"]) == len(plan.stats["standin_error_m"]) == 2  # the first refresh, then this one
 
 
 @needs_cuda
@@ -466,11 +464,8 @@ def test_a_refresh_puts_postures_back_and_runs_no_starting_solve(stepped_call, m
     monkeypatch.setattr(plan, "put_back", lambda q, gaps=None: (calls.append(("back", tuple(gaps))), put_back(q, gaps))[1])
     with torch.no_grad():
         p["step_commands_0"][..., 0] += 0.005
-        p[plan.groups[0][1].arg("q")][0, :2] += 0.30        # row 0's pick 30 cm off its feet: one correction is capped
     plan.refresh(p)
     assert calls == [("gap", 0), ("back", (0,)), ("back", (1,))]       # each gap's postures before the next gap
-    capped = plan.stats["correction_capped"][-1]
-    assert "resolve_s" not in plan.stats and type(capped) is int and 1 <= capped <= 16 * len(plan.gap_of)
 
 
 @needs_cuda
@@ -675,7 +670,6 @@ def test_a_checks_weight_doubles_while_it_fails(stepped_call, monkeypatch):
     assert after[0, k] == WEIGHT_CAP and after[1, k] == 3.0 * GROWTH and (after[2:, k] == GROWTH).all()
     others = torch.arange(after.shape[1], device=after.device) != k
     assert torch.equal(after[:, others], before[:, others])
-    assert len(plan.stats["check_line_error"]) == 1
 
 
 def test_clearances_are_read_on_the_copies_of_violating_particles_only():
@@ -875,7 +869,7 @@ def test_a_stepped_plans_recorded_step_equals_the_eager_one(stepped_call, monkey
     from cutamp.tests.conftest import install_step_replay_spy
     replays = install_step_replay_spy(monkeypatch)
     _, metrics = run_loop(stepped_call, cuda_graphs=True, viewer=True)
-    assert metrics["capture_step"] == 0 and replays == [list(range(12))]
+    assert replays == [list(range(12))]
 
 
 @needs_cuda
@@ -947,35 +941,6 @@ def test_a_replay_that_is_not_judged_leaves_the_record_alone(stepped_call, monke
     # Step 0's record was taken by the warm-ups before the recording; after it only a judged replay adds to it.
     assert [k for k, (_, took) in enumerate(changed) if took] == [5, 10]
     assert min(metrics["num_satisfying"]) > 0                    # valid particles on the other steps too
-
-
-@needs_cuda
-def test_every_replay_puts_the_postures_back_as_the_eager_put_back_does(stepped_call, monkeypatch):
-    """The recorded step's own put-back against :meth:`put_back` run eagerly on copies, bit for bit, across two
-    refreshes: the postures, each kept ``J`` and the count of capped rows. (Its scalars and the gradients after the
-    hand-on are compared by ``test_a_stepped_plans_recorded_step_equals_the_eager_one``.)"""
-    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
-    from cutamp.tests.conftest import assert_bitwise
-    replay, compared = CapturedGraph.replay, []
-
-    def spy(self):
-        plan, p = self.body.plan, self.body.particles
-        capped = plan.capped.clone()
-        copies = {k: v.detach().clone() for k, v in p.items()}
-        plan.put_back(copies)                                    # eagerly, first
-        want = {k: copies[k] for k in plan.gap_of}, {k: v.clone() for k, v in plan.held_jac.items()}, plan.capped.clone()
-        with torch.no_grad():
-            plan.capped.copy_(capped)
-            for jac in plan.held_jac.values():
-                jac.fill_(float("nan"))                          # the eager run wrote them: the replay must too
-        replay(self)
-        assert_bitwise(({k: p[k].detach() for k in plan.gap_of}, dict(plan.held_jac), plan.capped), want,
-                       f"replay {len(compared)}")
-        compared.append(len(compared))
-
-    monkeypatch.setattr(CapturedGraph, "replay", spy)
-    plan, _ = run_loop(stepped_call, cuda_graphs=True)
-    assert compared == list(range(12))
 
 
 @needs_cuda

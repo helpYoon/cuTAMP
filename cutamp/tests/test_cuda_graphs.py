@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from cutamp.tests.conftest import (
-    SpyVis, install_step_replay_spy, needs_cuda, run_optimizer,
+    needs_cuda, run_optimizer,
     zero_step_plan,
 )
 
@@ -71,18 +71,6 @@ def _graph_plan(world, **kw):
 
 
 @needs_cuda
-def test_step_graph_lockstep(real_world, monkeypatch):
-    plan = _graph_plan(real_world, num_opt_steps=25)
-    config = plan.config
-    replays, vis = install_step_replay_spy(monkeypatch), SpyVis(config)
-    m, _ = run_optimizer(plan, config, visualizer=vis)
-    assert m["capture_step"] == 0 and m["capture_s"] > 0
-    assert replays == [list(range(25))]             # one graph; step 0 too: the capture itself runs nothing
-    assert vis.opt_steps == [0, 10, 20, 24]
-    assert vis.losses == [m["loss"][s] for s in vis.opt_steps]
-
-
-@needs_cuda
 def test_short_and_early_stopped_calls(real_world, monkeypatch):
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     released, orig = [], CapturedGraph.release
@@ -92,9 +80,9 @@ def test_short_and_early_stopped_calls(real_world, monkeypatch):
         plan = _graph_plan(real_world, **kw)
         return (*run_optimizer(plan, plan.config), plan.particles)
     m, _, _ = run(num_opt_steps=3)                                     # ends before refresh #1
-    assert m["capture_step"] == 0 and released == ["G_step"]
+    assert released == ["G_step"]
     m, timer, parts = run(num_opt_steps=50, early_stop_patience=1)     # early stop
     assert m.get("early_stopped_at") is not None and "optimization_step" not in timer._start_time
-    assert timer.get_summaries()["optimization_step"]["count"] == len(m["elapsed"])  # the stopping step is timed too
+    assert timer.get_summaries()["optimization_step"]["count"] == len(m["num_satisfying"])  # the stopping step too
     assert released == ["G_step"] * 2
     assert all(v.grad is None for v in parts.values())

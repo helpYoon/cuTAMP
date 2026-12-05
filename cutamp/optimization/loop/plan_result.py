@@ -179,10 +179,6 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]
-        joints = range(len(plan.world.model.joint_names))
-        arms = [*joints[plan.world.model.left_arm], *joints[plan.world.model.right_arm]]
-        move = torch.stack([(particles[name] - start)[:, arms].abs().amax(-1)
-                            for name, start in plan.start_postures.items()], 1).amax(1)
         # Each pick and place posture's human posture cost on its own stance, after the rollout's put-back.
         stances = plan.stance_table(particles)
         human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
@@ -208,15 +204,11 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             rank=float(rank[i]),
             score=float(published["score"][i]),
             cost=float(at_start[i]),
-            largest_arm_joint_move_rad=float(move[i]),
             gaps=_gap_records(plan, particles, i),
             model_feasible=True,
             sole_box_m=list(sole_box),
-            com_center_weight=plan.config.com_center_weight,
-            independent_motion="untested",
             deployment_sha256=plan.predictor.metadata["deployment_sha256"],
             checkpoint_sha256=plan.predictor.metadata["checkpoint_sha256"],
-            normalized_dynamics=plan._dynamics[i].tolist(),
             step_lag=plan.config.step_lag if plan.config.step_lag is not None else plan.world.model.step.lag,
         )
         if plan.config.curobo_plan:

@@ -391,8 +391,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | stance)
         posture = q[0].clone()
         particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
-        pre, post, _, _, guided = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
-        assert guided == []
+        pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
             soles = predictor.model.feet(adapter.physical(pose[None]))[0][0]
@@ -480,8 +479,8 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
     try:
         motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
         for op, kind in ((LeftPick, "pick"), (LeftPlace, "place")):
-            pre, post, insert, leave, guided = motion.approach(*make(op), tol)
-            assert guided == [] and (insert, leave) == line_directions(wrist, kind) == (None, None)
+            pre, post, insert, leave = motion.approach(*make(op), tol)
+            assert (insert, leave) == line_directions(wrist, kind) == (None, None)
             # The solve as it was before a pose in contact was guided: the same targets, the same two calls.
             targets = torch.stack(approach_targets(wrist, kind))
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
@@ -517,9 +516,8 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
         hand_n, obj_n = world.hand_spheres("left").shape[0], world.get_collision_spheres("block2").shape[0]
         for op, carried in ((LeftPick, (False, True)), (LeftPlace, (True, False))):
             counts.clear()
-            pre, post, insert, leave, guided = motion.approach(*make(op), tol)
-            # Both poses are guided; the one that carries the object is shifted with the object's spheres.
-            assert [g["pose"] for g in guided] == ["pre", "post"]
+            pre, post, insert, leave = motion.approach(*make(op), tol)
+            # Both poses are moved; the one that carries the object is shifted with the object's spheres.
             assert counts == [hand_n + obj_n * c for c in carried]
             postures = torch.stack((pre, post))
             spheres = world.kinematics.compute_kinematics(JointState.from_position(postures.contiguous())).robot_spheres
@@ -527,11 +525,13 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
             # The box pushes the hand sideways, away from its near face (the hand's -y), by its 10 mm depth and
             # the 5 mm margin; each segment's line is the solved pose's own, 17 degrees off the hand's axis.
             palms = hand_poses(world, postures, "left")[:, :3, 3]
-            for k, (g, direction) in enumerate(zip(guided, (insert, leave))):
+            for k, direction in enumerate((insert, leave)):
                 moved = palms[k] - (wrist[:3, 3] - 0.05 * wrist[:3, 0])
-                assert 0.010 < g["moved"] < 0.020 and float(moved @ -wrist[:3, 1]) > 0.8 * g["moved"]
-                assert 0.045 < g["line"] < 0.060 and 0.15 < g["angle"] < 0.45
+                assert 0.010 < moved.norm() < 0.020 and float(moved @ -wrist[:3, 1]) > 0.8 * moved.norm()
                 line = wrist[:3, 3] - palms[k] if k == 0 else palms[k] - wrist[:3, 3]
+                was = wrist[:3, 0] if k == 0 else -wrist[:3, 0]  # the default line
+                angle = torch.acos((line @ was / line.norm()).clamp(-1, 1))
+                assert 0.045 < line.norm() < 0.060 and 0.15 < angle < 0.45
                 torch.testing.assert_close(direction, (line / line.norm()).cpu(), atol=1e-5, rtol=0)
                 assert direction.device.type == "cpu" and direction.dtype == torch.float32
     finally:
@@ -555,12 +555,12 @@ def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_sphere
         motion, world, q, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.30)
         box, plate = _box_by_the_hand(wrist), _box(wrist, [0.13, -0.06, -0.06], [0.23, 0.06, 0.06])
         world.collision_fn = lambda spheres: scene(spheres) + box(spheres) + plate(spheres)
-        pre, post, _, _, guided = motion.approach(*make(LeftPick), tol)
-        assert [g["pose"] for g in guided] == ["pre", "post"]
+        pre, post, _, _ = motion.approach(*make(LeftPick), tol)
         palms = hand_poses(world, torch.stack((pre, post)), "left")[:, :3, 3]
         # The empty hand's pose moves for the box alone; the carrying pose also comes 28 mm back toward the grasp.
         along = float((palms[1] - palms[0]) @ wrist[:3, 0])
-        assert 0.023 < along < 0.033 and 0.020 < guided[0]["line"] - guided[1]["line"] < 0.035
+        lines = (palms - wrist[:3, 3]).norm(dim=-1)  # each straight segment's length
+        assert 0.023 < along < 0.033 and 0.020 < lines[0] - lines[1] < 0.035
         held = torch.eye(4).to(wrist)
         held[:3, 3] = wrist[:3, 3] + 0.30 * wrist[:3, 0] + (palms[1] - wrist[:3, 3])  # the object, carried to post
         carried = transform_spheres(world.get_collision_spheres("block2"), held)

@@ -47,15 +47,13 @@ def held_rows(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor
 
 @torch.no_grad()
 def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
-             arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """``(q_new [n, dof], J [n, m, dof], capped [n])``: ``q`` put back on its :func:`held_rows` by two Newton passes,
+             arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(q_new [n, dof], J [n, m, dof])``: ``q`` put back on its :func:`held_rows` by two Newton passes,
     each clamped to the joint limits (the base to the stance's reach box,
     :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J`` (float64)
-    is the second pass's, those joints' columns zero; ``capped`` marks the rows whose correction ``MAX_CORRECTION``
-    scaled down in either pass. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a
+    is the second pass's, those joints' columns zero. Each pass's correction is scaled down to ``MAX_CORRECTION``. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a
     zero ``J``."""
     lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
-    capped = torch.zeros(len(q), dtype=torch.bool, device=q.device)
     for _ in range(2):
         r, jac = held_rows(world, q, stance, target, arm)
         ok = r.isfinite().all(1) & jac.isfinite().all((1, 2)) & q.isfinite().all(1) & stance.isfinite().all((1, 2))
@@ -64,10 +62,9 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
         eye = torch.eye(jac.shape[1], dtype=jac.dtype, device=jac.device)
         dq = (jac.mT @ torch.linalg.solve_ex(jac @ jac.mT + EPS * eye, r[..., None])[0])[..., 0]
         largest = dq.abs().amax(1, keepdim=True)
-        capped |= largest[:, 0] > MAX_CORRECTION
         dq = dq * (MAX_CORRECTION / largest.clamp_min(1e-12)).clamp(max=1.0)
         q = torch.where(ok[:, None], (q + dq.to(q)).clamp(lower, upper), q)
-    return q, jac, capped
+    return q, jac
 
 
 def split_gradient(grad: torch.Tensor, jac: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
