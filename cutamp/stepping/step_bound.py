@@ -85,7 +85,6 @@ def step_range(c_left: torch.Tensor, facts, half, rho: float) -> torch.Tensor:
 
 class StepBound:
     def __init__(self, grid: StepSetGrid, model, device, dtype=torch.float32):
-        self.device, self.dtype = device, dtype
         self.facts, self.half, self.rho = model.step, sole_half(model), rho(model)
         xs, ys, ps = grid.xs, grid.ys, grid.ps
         self.vol = torch.tensor(grid.sdf, device=device, dtype=dtype)  # [nx, ny, nyaw]

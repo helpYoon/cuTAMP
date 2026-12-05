@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import torch
 
@@ -16,16 +15,6 @@ from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.robots.model import hip_height_percent
 from cutamp.stepping.step_validation import StepStateAdapter
-
-if TYPE_CHECKING:
-    from cutamp.stepping.landing_predictor import LandingState
-
-
-@dataclass
-class PlanInputs:
-    """An optional observed landing state, with its controller history and dynamics context, to plan the steps from."""
-
-    initial_state: LandingState | None = None
 
 
 @dataclass
@@ -99,7 +88,7 @@ def _endpoints(plan, masks, n):
     the balance row, the retract sole rows on their gap, each ``gap{j}_`` command row on gap ``j`` and the refresh
     tests on every gap."""
     ep = torch.ones(n, len(plan.groups), dtype=torch.bool, device=plan.incoming.device)
-    retracts = [name for name, _, _ in plan.cost_function.retract_info]
+    retracts = plan.cost_function.retract_info
     for key, value in masks[KinematicConstraint.type].items():
         if key.startswith("retract_sole_"):
             value = value.reshape(n, len(retracts), 2).all(-1)
@@ -209,7 +198,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             sole_box_m=list(sole_box),
             deployment_sha256=plan.predictor.metadata["deployment_sha256"],
             checkpoint_sha256=plan.predictor.metadata["checkpoint_sha256"],
-            step_lag=plan.config.step_lag if plan.config.step_lag is not None else plan.world.model.step.lag,
+            step_lag=plan.world.model.step.lag,
         )
         if plan.config.curobo_plan:
             report["motion_validation"] = "unattempted"

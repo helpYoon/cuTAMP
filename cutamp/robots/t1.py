@@ -2,8 +2,8 @@
 T1 Robot Module — Single-MotionPlanner Humanoid Support for cuTAMP
 ================================================================================
 
-The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`~cutamp.robots.model.RobotModel`, which
-``T1Model`` names): bfm_wm's pinned 33-DOF T1
+The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`~cutamp.robots.model.RobotModel`): bfm_wm's
+pinned 33-DOF T1
 (``assets/t1_29dof``), its legs on six massless base joints whose limits are the legs' reach, standing
 on the home stance, its limits cut to route A's envelope (``assets/envelopes``). The 21-DOF simplified
 model the paper's ablation arms ran on lives on branch ``ablation-baseline``.
@@ -92,9 +92,6 @@ GRIPPER_JOINT_NAMES: Dict[str, Tuple[str, ...]] = {
 
 T1_29DOF_DIR = Path(__file__).parent / "assets" / "t1_29dof"
 SWEEP_VOLUME_PATH = Path(__file__).parent / "assets" / "t1_description" / "graspgenx" / "sweep_volume.json"
-
-#: The T1's planning model is the type every robot plans on.
-T1Model = RobotModel
 
 #: The point midway between the two hip pitch joints, in the Trunk frame: the Waist joint's origin in the planner
 #: URDF. The hips sit 0.106 m to either side of it and the Waist turns about a vertical axis through it, so the point
@@ -652,10 +649,6 @@ class RerunRobot:
             path_to_components[path] = components
         path_to_components[self.name] = base_columns
         return path_to_components
-
-
-#: The T1's name for the Rerun robot, which shows either robot.
-T1RerunRobot = RerunRobot
 
 
 def load_t1_rerun(model: RobotModel, load_mesh: bool = True) -> RerunRobot:

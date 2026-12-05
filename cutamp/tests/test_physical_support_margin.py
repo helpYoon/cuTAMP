@@ -72,7 +72,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     from cutamp.optimization.objective.cost_function import CostFunction
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_t1_container
+    from cutamp.robots import load_container
     from cutamp.robots.t1 import REAL_LEGS
     from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult
@@ -83,7 +83,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     dc = DeviceCfg()
     home = dc.to_device(REAL_LEGS.home)
     env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
-    world = TAMPWorld(env, dc, load_t1_container(REAL_LEGS, dc), home, grasps={})
+    world = TAMPWorld(env, dc, load_container(REAL_LEGS, dc), home, grasps={})
     stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     skeleton = [
         LeftPick.ground({"obj": "block3", "grasp": "g1", "q": "left_q1"} | stance),

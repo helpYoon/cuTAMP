@@ -47,10 +47,10 @@ class ExperimentLogger:
         _log.info(f"Logged {name} to {path}")
         return path
 
-    def save_env(self, env: TAMPEnvironment, filename: str = "tamp_env.yml") -> Path:
-        """Save the TAMP environment as a YAML file."""
+    def save_env(self, env: TAMPEnvironment) -> Path:
+        """Save the TAMP environment as ``tamp_env.yml``."""
         env_dict = get_env_dict(env)
-        env_path = self.exp_dir / filename
+        env_path = self.exp_dir / "tamp_env.yml"
         with open(env_path, "w") as f:
             yaml.dump(env_dict, f, sort_keys=False)
         _log.info(f"Saved environment to {env_path}")

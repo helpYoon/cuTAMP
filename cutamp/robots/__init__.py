@@ -16,22 +16,13 @@ from curobo.types import DeviceCfg
 from cutamp.config import ROBOTS
 
 from .model import RobotModel, tool_from_ee, tool_link_spheres
-from .t1 import (
-    LEFT_TOOL_FRAME,
-    REAL_LEGS,
-    RIGHT_TOOL_FRAME,
-    T1Model,
-    get_t1_gripper_spheres,
-    get_t1_kinematics,
-    get_t1_tool_from_ee,
-    load_t1_rerun,
-)
+from .t1 import REAL_LEGS
 # The model-generic names of the factories (their bodies read every robot fact from the model they are given).
 from .t1 import get_t1_kinematics as get_kinematics
 from .t1 import get_t1_motion_planner as get_motion_planner
 from .t1 import load_t1_rerun as load_rerun
 from .t1 import t1_curobo_cfg as curobo_cfg
-from .t2 import T2_31DOF_DIR, load_t2
+from .t2 import load_t2
 
 
 def load_model(name: str) -> RobotModel:
@@ -77,5 +68,3 @@ def load_container(model: RobotModel, device_cfg: DeviceCfg) -> RobotContainer:
         gripper_spheres=spheres,
     )
 
-
-load_t1_container = load_container

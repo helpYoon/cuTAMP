@@ -75,7 +75,7 @@ def stepped_call():
 
 def make_plan(c, **kw):
     torch.manual_seed(0)
-    return start_optimization(c["proposal"], c["world"], c["config"], c["predictor"], c["inputs"], c["checker"],
+    return start_optimization(c["proposal"], c["world"], c["config"], c["predictor"], c["initial_state"], c["checker"],
                               reducer=c["reducer"], **kw)
 
 
@@ -359,7 +359,7 @@ from cutamp.optimization.loop.plan_optimization import optimize_plan
 @needs_cuda
 def test_expired_budget_is_reported(stepped_call):
     c = stepped_call
-    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], inputs=c["inputs"],
+    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], initial_state=c["initial_state"],
                               predictor=c["predictor"], timer=c["timer"], visualizer=c["visualizer"],
                               deadline=monotonic() - 1.0)
     assert res.status == "budget_exhausted" and res.rows == []
@@ -368,7 +368,7 @@ def test_expired_budget_is_reported(stepped_call):
 @needs_cuda
 def test_a_missing_predictor_is_reported(stepped_call):
     c = stepped_call
-    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], inputs=c["inputs"],
+    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], initial_state=c["initial_state"],
                               predictor=None, timer=c["timer"], visualizer=c["visualizer"], deadline=None)
     assert res.status == "unavailable"
 
@@ -380,7 +380,7 @@ def test_a_plan_without_a_starting_path_fails_its_initialization(stepped_call, m
 
     monkeypatch.setattr("cutamp.sampling.plan.draw_step_paths", refuse)
     c = stepped_call
-    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], inputs=c["inputs"],
+    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], initial_state=c["initial_state"],
                               predictor=c["predictor"], timer=c["timer"], visualizer=c["visualizer"], deadline=None)
     assert res.status == "initialization_failed" and res.rows == []
     assert res.reason == "16 of 16 particles found no legal, feet-clear grid path in 1000 rounds"

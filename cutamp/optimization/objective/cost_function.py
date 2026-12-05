@@ -160,7 +160,7 @@ class CostFunction:
         rows ``retract_joint_limit`` and ``retract_self_collision``, each ``[N, R]`` over ``retract_info``'s confs,
         and the kinematic rows ``retract_sole_pos_err`` and ``retract_sole_rot_err`` ``[N, 2 R]``, both soles
         against each conf's stance as :meth:`kinematic_costs` checks the picks and places."""
-        names = [name for name, _, _ in self.retract_info]
+        names = self.retract_info
         q = torch.stack([self._particles[name] for name in names], dim=1)  # [N, R, dof]
         n, r = q.shape[0], q.shape[1]
         kin_state = self.world.site_kinematics("retract_motion").compute_kinematics(

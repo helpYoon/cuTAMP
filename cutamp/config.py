@@ -55,7 +55,6 @@ class TAMPConfiguration:
     cuda_graphs: bool = True
 
     ## Task Planning
-    step_lag: Optional[int] = None  # actuator delay in physics substeps; None: the robot's own (RobotModel.step.lag)
 
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
@@ -107,5 +106,3 @@ def validate_tamp_config(config: TAMPConfiguration):
     weight = config.com_center_weight
     if weight is None or not math.isfinite(weight) or weight <= 0:
         raise ValueError(f"com_center_weight must be finite and positive, got {config.com_center_weight}")
-    if config.step_lag is not None and (type(config.step_lag) is not int or config.step_lag < 0):
-        raise ValueError("step_lag must be None or a nonnegative integer physics-step count")

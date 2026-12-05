@@ -16,7 +16,7 @@ call covers the whole chain; for multi-tool robots we extract per-timestep
 ee/tool poses by looking up which arm each timestep's conf belongs to.
 """
 
-from typing import Dict, List, Literal, Optional, Tuple, TypedDict
+from typing import Dict, List, Literal, Optional, TypedDict
 
 import torch
 
@@ -44,24 +44,9 @@ def get_conf_parameters(plan_skeleton: PlanSkeleton) -> List[str]:
     return list(dict.fromkeys(conf_params))
 
 
-def get_retract_parameters(plan_skeleton: PlanSkeleton) -> List[Tuple[str, bool, Optional[str]]]:
-    """``(q_retract_name, is_holding, held_obj_name)`` for each retract operator."""
-    retract_info = []
-    for ground_op in plan_skeleton:
-        if ground_op.operator.metadata.action_type == "retract":
-            q_retract = ground_op.values[-1]
-            if "Holding" in ground_op.operator.name:
-                held_obj = ground_op.values[0]
-                retract_info.append((q_retract, True, held_obj))
-            else:
-                retract_info.append((q_retract, False, None))
-    seen = set()
-    unique = []
-    for info in retract_info:
-        if info[0] not in seen:
-            seen.add(info[0])
-            unique.append(info)
-    return unique
+def get_retract_parameters(plan_skeleton: PlanSkeleton) -> List[str]:
+    """Each retract operator's conf name, once, in plan order."""
+    return list(dict.fromkeys(op.values[-1] for op in plan_skeleton if op.operator.metadata.action_type == "retract"))
 
 
 def get_conf_to_arm(

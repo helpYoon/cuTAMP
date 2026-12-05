@@ -112,7 +112,7 @@ def test_clear_shift_does_not_stall_on_float32_rounding():
 
     dc = DeviceCfg()
     env = load_env(str(Path(get_env_dir()) / "shelf_t1.yml"))
-    scene = WorldCollisionCost(get_world_cfg(env, include_movables=False), dc, 0.0)
+    scene = WorldCollisionCost(get_world_cfg(env, include_movables=False), dc)
     torch.manual_seed(0)
     tried = 0
     for _ in range(400):

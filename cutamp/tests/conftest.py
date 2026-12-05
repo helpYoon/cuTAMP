@@ -146,11 +146,11 @@ def make_blocks_t1_world():
     from cutamp.config import TAMPConfiguration
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_t1_container
+    from cutamp.robots import load_container
     from cutamp.sampling.grasps import grasp_sets
     dc = DeviceCfg()
     env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
-    robot = load_t1_container(REAL_LEGS, dc)
+    robot = load_container(REAL_LEGS, dc)
     q_init = torch.as_tensor(REAL_LEGS.home, dtype=torch.float32, device=dc.device)
     grasps = grasp_sets(env.movables, dc.device, max_grasps=TAMPConfiguration().num_particles)
     return TAMPWorld(env=env, device_cfg=dc, robot=robot, q_init=q_init, grasps=grasps)
@@ -220,7 +220,6 @@ def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, se
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult
     from cutamp.optimization.loop.plan_optimization import start_optimization
-    from cutamp.optimization.loop.plan_result import PlanInputs
     from cutamp.task_planning.plan_search import RankedPlan
 
     initial, goal = world.initial_state, world.goal_state
@@ -228,7 +227,7 @@ def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, se
     proposal = RankedPlan(skeleton, ("none",) * len(actions), 0.0)
     cfg = TAMPConfiguration(num_particles=num_particles, **config)
     torch.manual_seed(seed)
-    return start_optimization(proposal, world, cfg, landing_predictor(world.model.step.bundle), PlanInputs(),
+    return start_optimization(proposal, world, cfg, landing_predictor(world.model.step.bundle), None,
                       default_checker(), reducer=CostReducer(default_constraint_to_mult.copy()))
 
 

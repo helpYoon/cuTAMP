@@ -207,10 +207,6 @@ def _load_model(ckpt: str) -> tuple:
         torch.set_rng_state(cpu_rng)
 
 
-_load_sampler = _load_model
-"""The model loader's former name, which T1's tests clear the cache by (``_load_sampler.cache_clear()``)."""
-
-
 def _sampler(cfg, model, sweep_volume: dict):
     """GraspGenX's sampler for the gripper ``sweep_volume`` describes (``load_sweep_volume``'s form), on ``model``
     (``_load_model``). Building one draws no random numbers and loads nothing."""

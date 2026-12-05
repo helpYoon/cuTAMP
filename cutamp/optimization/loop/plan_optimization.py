@@ -191,7 +191,7 @@ class PlanOptimization:
     (``GN_START_ITERS``).
     """
 
-    def __init__(self, proposal, world, config, predictor, inputs, checker, *, reducer):
+    def __init__(self, proposal, world, config, predictor, initial_state, checker, *, reducer):
         """The plan's structure, read from the skeleton. It holds no values until :meth:`start`."""
         self.world, self.config, self.predictor, self.pools = world, config, predictor, None
         self.skeleton = list(proposal.skeleton)
@@ -229,7 +229,7 @@ class PlanOptimization:
             self._start_of.append(retract_of.get(j, steps[-1].arg("q_land") if steps else self._start_of[j]))
 
         self.cost_function = CostFunction(self.arm_skeleton, world)
-        self._retract_of, self._inputs = retract_of, inputs
+        self._retract_of, self._initial_state = retract_of, initial_state
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
 
     def settle(self, values, objects, held, *, deadline=None):
@@ -238,10 +238,9 @@ class PlanOptimization:
         without them the feet are where the robot stands."""
         world, n, like = self.world, self.config.num_particles, self.world.q_init
         observed = None
-        lag = self.config.step_lag if self.config.step_lag is not None else world.model.step.lag
-        d = nominal_landing_dynamics(self.predictor, n, lag)
-        if self._inputs.initial_state is not None:
-            full = self._inputs.initial_state
+        d = nominal_landing_dynamics(self.predictor, n, world.model.step.lag)
+        if self._initial_state is not None:
+            full = self._initial_state
             ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
             observed = LandingState(ts, _batch(full.dynamics, n, (self.predictor.context_dim,), like),
                                     full.history_source)
@@ -641,13 +640,14 @@ class PlanOptimization:
         return cost
 
 
-def start_optimization(proposal, world, config, predictor, inputs, checker, *, reducer, deadline=None, lift_cut=False):
+def start_optimization(proposal, world, config, predictor, initial_state, checker, *, reducer, deadline=None,
+                       lift_cut=False):
     """A skeleton through its three stages up to the Adam loop: the plan's structure (:class:`PlanOptimization`), its
     sampled starting values (:func:`cutamp.sampling.plan.sample_plan`: grasps, placements, step commands), and the
     starting pass on them (:meth:`PlanOptimization.start`). The grasp choice's records go to
     ``plan.stats["grasp_choice"]``; ``lift_cut``: the planner's try with the cut lifted. Returns the plan, ready for
     the loop."""
-    plan = PlanOptimization(proposal, world, config, predictor, inputs, checker, reducer=reducer)
+    plan = PlanOptimization(proposal, world, config, predictor, initial_state, checker, reducer=reducer)
     with torch.no_grad(), prediction_precision():
         sampled = sample_plan(proposal, world, config.num_particles, settle=partial(plan.settle, deadline=deadline),
                               tol=IKTol.from_checker(checker), deadline=deadline, lift_cut=lift_cut)
@@ -656,7 +656,7 @@ def start_optimization(proposal, world, config, predictor, inputs, checker, *, r
     return plan
 
 
-def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, inputs, predictor, timer,
+def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, initial_state, predictor, timer,
                         visualizer, deadline, lift_cut=False) -> PlanResult:
     """A plan through the Adam loop, with or without steps: its starting values, the loop with its
     refreshes, and the rows its last refresh passes, each with what the arm-motion check needs
@@ -671,7 +671,7 @@ def optimize_plan(proposal, world, config, cost_reducer, constraint_checker, *, 
     if predictor is None:
         return PlanResult([], None, "unavailable", "missing trained landing predictor")
     try:
-        plan = start_optimization(proposal, world, config, predictor, inputs, constraint_checker,
+        plan = start_optimization(proposal, world, config, predictor, initial_state, constraint_checker,
                           reducer=cost_reducer, deadline=deadline, lift_cut=lift_cut)
     except TimeoutError as e:
         return PlanResult([], None, "budget_exhausted", str(e))

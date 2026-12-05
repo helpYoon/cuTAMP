@@ -158,15 +158,13 @@ class _StepBody:
         loss = costs.mean()
         # Every per-step scalar in one tensor, so the loop reads them in one
         # device-to-host copy: each .item() blocks the host until the GPU drains.
-        scalars = [satisfying_mask.sum().to(costs.dtype), loss, costs.min()]
+        # The stop rule's loss clock cannot read weights that double; a row whose refresh diverged holds NaN costs,
+        # else the min is NaN and the loss clock never resets.
         at_start = cost_dict["soft"].get("cost_at_start_weights")
-        if at_start is not None:  # the stop rule's loss clock cannot read weights that double
-            scalars[2] = at_start.nan_to_num(nan=float("inf")).min()
-        else:  # a row whose refresh diverged holds NaN costs: else the min is NaN and the loss clock never resets
-            scalars[2] = costs.nan_to_num(nan=float("inf")).min()
-        packed = torch.stack(scalars).detach()
-        # The backward runs before the loop's bookkeeping, so elapsed[s] and the first-solution times include
-        # it. It writes only .grad, which the bookkeeping doesn't read.
+        min_cost = (costs if at_start is None else at_start).nan_to_num(nan=float("inf")).min()
+        packed = torch.stack([satisfying_mask.sum().to(costs.dtype), loss, min_cost]).detach()
+        # The backward runs before the loop's bookkeeping, so the first-solution times include it. It writes only
+        # .grad, which the bookkeeping doesn't read.
         loss.backward()
         apply_grad_masks(self.params, self.grad_masks)
         self.plan.hand_on(self.particles)

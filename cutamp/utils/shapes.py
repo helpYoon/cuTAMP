@@ -15,7 +15,7 @@ from collections import defaultdict
 
 import torch
 import trimesh
-from _heapq import heappush, heappop
+from heapq import heappush, heappop
 
 from curobo.scene import Obstacle
 
@@ -49,7 +49,6 @@ def sample_greedy_surface_spheres(
     for idx1, idx2 in pairs:
         neighbors[idx1].add(idx2)
         neighbors[idx2].add(idx1)
-    # print(f"Neighbors) Samples: {n_samples} m | Elapsed: {time.perf_counter() - start_time:.3f}")
 
     # Greedy selection
     selected = []

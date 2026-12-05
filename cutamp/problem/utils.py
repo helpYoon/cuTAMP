@@ -68,14 +68,13 @@ _key_to_factory = {
 }
 
 
-def load_env(env_path: str, loader=yaml.SafeLoader) -> TAMPEnvironment:
-    """Load the environment from a YAML file and parse into movable and static objects. A run's own saved scene
-    (``tamp_env.yml``) holds Python tuples, which need ``loader=yaml.FullLoader``."""
+def load_env(env_path: str) -> TAMPEnvironment:
+    """Load the environment from a YAML file and parse into movable and static objects."""
     if not os.path.exists(env_path):
         raise FileNotFoundError(f"Environment file not found: {env_path}")
 
     with open(env_path, "r") as f:
-        env_dict = yaml.load(f, Loader=loader)
+        env_dict = yaml.safe_load(f)
 
     # Make sure expected keys are present
     for key in ["name", "geometries", "types"]:

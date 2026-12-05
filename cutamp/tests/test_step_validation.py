@@ -141,14 +141,14 @@ def rollout_scene():
 
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_t1_container
+    from cutamp.robots import load_container
     from cutamp.stepping.landing_predictor import LandingPredictor
 
     predictor = LandingPredictor(REAL_LEGS.step.bundle)
     dc = DeviceCfg()
     q = dc.to_device(REAL_LEGS.home)
     world = TAMPWorld(
-        load_env(str(Path(get_env_dir()) / "blocks_t1.yml")), dc, load_t1_container(REAL_LEGS, dc), q, grasps={}
+        load_env(str(Path(get_env_dir()) / "blocks_t1.yml")), dc, load_container(REAL_LEGS, dc), q, grasps={}
     )
     adapter = StepStateAdapter(predictor, REAL_LEGS)
     context = q.new_zeros(1, 38)

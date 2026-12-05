@@ -92,7 +92,7 @@ def _sole_errors(world, q: torch.Tensor):
 def test_real_legs_plan_audit(tmp_path, monkeypatch):
     # One real-legs plan end to end (blocks_t1, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
     # on its plan without steps (BLOCKS_T1_ACTIONS, which picks both blocks before placing either): setup_cutamp
-    # builds the world from REAL_LEGS, load_t1_container and q_init = REAL_LEGS.home, and the spies only record. The
+    # builds the world from REAL_LEGS, load_container and q_init = REAL_LEGS.home, and the spies only record. The
     # metrics the gate records hold for the exported segments, which run at the planner's own timing. Each pick and
     # place plans an approach, a straight insert and a leave, and each
     # retract one segment: 16 in skeleton order, each tagged with its op, phase and gripper event, and every straight

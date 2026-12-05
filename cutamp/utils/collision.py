@@ -27,11 +27,11 @@ from curobo.types import DeviceCfg
 class WorldCollisionCost:
     """Callable: ``cost(spheres) -> [batch, horizon]`` collision cost (non-negative, summed across spheres)."""
 
-    def __init__(self, scene: Scene, device_cfg: DeviceCfg, activation_distance: float):
+    def __init__(self, scene: Scene, device_cfg: DeviceCfg):
         self.scene_collision = SceneCollision.from_config(SceneCollisionCfg(device_cfg=device_cfg, scene_model=scene))
         self.device_cfg = device_cfg
         self.weight = device_cfg.to_device([1.0])
-        self.activation_distance = device_cfg.to_device([activation_distance])
+        self.activation_distance = device_cfg.to_device([0.0])  # a cost only where a sphere meets the scene
 
     def __call__(self, spheres: torch.Tensor) -> torch.Tensor:
         """The collision cost of query spheres ``[batch, horizon, num_spheres, 4]``."""

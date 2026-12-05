@@ -85,7 +85,7 @@ class TAMPWorld:
 
         # The statics' collision Scene: the costs and GN treat the movables as sphere overlaps (their spheres below).
         # The cost activates at 0.
-        self.collision_fn = WorldCollisionCost(get_world_cfg(env, include_movables=False), device_cfg, 0.0)
+        self.collision_fn = WorldCollisionCost(get_world_cfg(env, include_movables=False), device_cfg)
 
         # Robot container (kinematics, joint_limits, tool frames, gripper spheres).
         self.robot_container = robot

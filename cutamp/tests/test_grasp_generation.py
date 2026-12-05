@@ -207,7 +207,7 @@ def test_generation_repeats_and_keeps_the_run_rng(monkeypatch):
         monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", tf32)
         monkeypatch.setattr(g, "_SETS", {})
         if cold:
-            g._load_sampler.cache_clear()  # the model is built again, drawing from torch's CPU generator
+            g._load_model.cache_clear()  # the model is built again, drawing from torch's CPU generator
         rng, flags = _rng_states(), _flags()
         made.append(g.grasp_sets(blocks, DEVICE, max_grasps=N)["block2"])
         assert _rng_states() == rng, f"cold={cold} tf32={tf32}: a generator's state changed"
@@ -231,7 +231,7 @@ def test_a_background_load_is_the_only_load(monkeypatch):
     )
     monkeypatch.setattr(g, "_SETS", {})
     monkeypatch.setattr(g, "_LOAD", None)
-    g._load_sampler.cache_clear()
+    g._load_model.cache_clear()
     rng = _rng_states()
     g.start_sampler_load()
     got = g.grasp_sets(blocks, DEVICE, max_grasps=N)["block2"]

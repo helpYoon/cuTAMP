@@ -14,7 +14,6 @@
 import atexit
 import gc
 import logging
-from dataclasses import replace
 from threading import local
 from time import monotonic
 from typing import List, Optional, Sequence
@@ -215,15 +214,16 @@ def _load_predictor(config, model):
     return predictor
 
 
-def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, predictor, timer, visualizer, deadline,
+def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_state, predictor, timer, visualizer,
+                          deadline,
                           lift_cut=False):
     """A proposed plan through the optimization and, with ``curobo_plan``, the arm-motion check on its valid rows.
     ``lift_cut``: the try with the cut lifted (:func:`cutamp.sampling.grasp_choice.deal`)."""
     from cutamp.optimization.loop.plan_optimization import optimize_plan
     from cutamp.motion.step_preview import check_arm_motion
 
-    result = optimize_plan(proposal, world, config, reducer, checker, inputs=inputs, predictor=predictor, timer=timer,
-                           visualizer=visualizer, deadline=deadline, lift_cut=lift_cut)
+    result = optimize_plan(proposal, world, config, reducer, checker, initial_state=initial_state, predictor=predictor,
+                           timer=timer, visualizer=visualizer, deadline=deadline, lift_cut=lift_cut)
     if config.curobo_plan and result.rows:
         result.diagnostics.update(
             check_arm_motion(result.rows, proposal.skeleton, world, config, checker, timer=timer, deadline=deadline))
@@ -232,22 +232,20 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, inputs, 
 
 def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
     start = monotonic()
-    from cutamp.optimization.loop.plan_result import PlanInputs, PlanResult, furthest_endpoint
+    from cutamp.optimization.loop.plan_result import PlanResult, furthest_endpoint
 
     validate_tamp_config(config)
     model = load_model(config.robot)  # the world is built on it; T1's search tests hand the planner a bare world
-    inputs, q_init, predictor = PlanInputs(), None, None
+    initial_state, q_init, predictor = None, None, None
     if getattr(env, "robot_start", "home") == "synthetic_standing":
         from cutamp.stepping.landing_predictor import nominal_landing_dynamics
         from cutamp.stepping.step_validation import StepStateAdapter
 
         predictor = _load_predictor(config, model)
-        lag = config.step_lag if config.step_lag is not None else model.step.lag
-        context = nominal_landing_dynamics(predictor, 1, lag)
-        state = predictor.standing_start(context)
-        q, _ = StepStateAdapter(predictor, model).planner(state.tensors[:6])
+        context = nominal_landing_dynamics(predictor, 1, model.step.lag)
+        initial_state = predictor.standing_start(context)
+        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6])
         q_init = q[0].tolist()
-        inputs = replace(inputs, initial_state=state)
     budget = config.max_loop_dur
     logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, model=model)
     deadline = start + budget if budget is not None else None
@@ -378,7 +376,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
                 config,
                 reducer,
                 checker,
-                inputs=inputs,
+                initial_state=initial_state,
                 predictor=predictor,
                 timer=timer,
                 visualizer=visualizer,

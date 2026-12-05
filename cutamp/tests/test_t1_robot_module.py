@@ -20,8 +20,8 @@ def t1_container():
     if not torch.cuda.is_available():
         pytest.skip("CUDA not available")
     from curobo.types import DeviceCfg
-    from cutamp.robots import REAL_LEGS, load_t1_container
-    return load_t1_container(REAL_LEGS, DeviceCfg())
+    from cutamp.robots import REAL_LEGS, load_container
+    return load_container(REAL_LEGS, DeviceCfg())
 
 
 def test_t1_has_two_tool_frames(t1_container):
@@ -63,13 +63,13 @@ def test_constructing_world_preserves_ik_robot_config():
 
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_t1_container
+    from cutamp.robots import load_container
     from cutamp.robots.t1 import REAL_LEGS, t1_curobo_cfg
 
     dc = DeviceCfg()
     env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
     for _ in range(2):
-        TAMPWorld(env, dc, load_t1_container(REAL_LEGS, dc), dc.to_device(REAL_LEGS.home), grasps={})
+        TAMPWorld(env, dc, load_container(REAL_LEGS, dc), dc.to_device(REAL_LEGS.home), grasps={})
         assert isinstance(t1_curobo_cfg(REAL_LEGS)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)
 
 
