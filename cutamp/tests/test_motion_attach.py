@@ -55,7 +55,8 @@ def _cup_world():
     needs no grasps, so the world is built without GraspGenX's."""
     from curobo.types import DeviceCfg
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
-    from cutamp.robots import T1, load_container
+    from cutamp.robots import load_container
+    from cutamp.robots.t1 import T1
     from cutamp.problem.tamp_world import TAMPWorld
     env = raise_surface_height(load_env(resolve_env_path("cup")), 0.5)
     block = next(o for o in load_env(resolve_env_path("blocks")).movables if o.name == "block3")

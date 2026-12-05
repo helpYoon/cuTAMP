@@ -20,7 +20,8 @@ def t1_container():
     if not torch.cuda.is_available():
         pytest.skip("CUDA not available")
     from curobo.types import DeviceCfg
-    from cutamp.robots import T1, load_container
+    from cutamp.robots import load_container
+    from cutamp.robots.t1 import T1
     return load_container(T1, DeviceCfg())
 
 

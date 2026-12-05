@@ -268,7 +268,8 @@ def _reference_zmp(q_of_t, t, h=1e-4, g=9.81):
     import yaml
     from trimesh.transformations import rotation_matrix
 
-    from cutamp.robots.t1 import T1_29DOF_DIR, trunk_pose_from_q
+    from cutamp.robots.model import trunk_pose_from_q
+    from cutamp.robots.t1 import T1_29DOF_DIR
     u = _planner_urdf()
     joint_to = {j.child: j for j in u.robot.joints}
     assert {j.type for j in u.robot.joints} == {"fixed", "revolute"} and not any(j.mimic for j in u.robot.joints)

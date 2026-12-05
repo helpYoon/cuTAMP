@@ -6,7 +6,7 @@ from cutamp.tests.conftest import needs_cuda
 
 @needs_cuda
 def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.utils.reachability_fk import HandMapSampler
 
     sampler = HandMapSampler(T1, samples=128, seed=3)
@@ -29,7 +29,7 @@ def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
 
 @needs_cuda
 def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
 
     sampler = HandMapSampler(T1, samples=16384, seed=7)
@@ -57,7 +57,7 @@ def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
 def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(monkeypatch):
     import torch
 
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.utils.reachability_fk import HandMapSampler
 
     sampler = HandMapSampler(T1, samples=2, seed=7)
@@ -92,7 +92,7 @@ def test_the_general_base_solve_equals_the_t1s_closed_form():
     import json
     from pathlib import Path
 
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.utils.reachability_fk import POSTURES, HandMapSampler, _sole_transforms
 
     recorded = json.loads((Path(__file__).parent / "fixtures" / "t1_waist_counter_rotation.json").read_text())
@@ -151,7 +151,7 @@ def test_the_growth_fills_cells_with_postures_that_pass_the_checks():
     """From a few draws, on coarse cells: each hand gets more cells, down to the floor, one posture a cell, and every
     posture passes the map's own checks with its contact point where the batch says; no posture leans back (the T1's
     draws never do). Growing the result again adds nothing."""
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.task_planning.reachability import canonical_stance
     from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
 
@@ -184,7 +184,7 @@ def test_a_growth_step_may_not_lean_the_trunk_further_back(monkeypatch, turn, gr
     """A step that only pitches the trunk, with every other check passed: forward it fills cells, back it fills none."""
     import torch
 
-    from cutamp.robots import T1
+    from cutamp.robots.t1 import T1
     from cutamp.utils import reachability_fk
     from cutamp.utils.reachability_fk import HandMapSampler
 

@@ -38,7 +38,7 @@ from cutamp.optimization.objective.balance import functional_region_planes, marg
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.model import RobotModel
-from cutamp.robots.t1 import hip_height_percent
+from cutamp.robots.model import hip_height_percent
 from cutamp.robots.curobo import get_kinematics
 from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
 from cutamp.stepping.step_validation import leg_joints

@@ -312,7 +312,7 @@ def test_trunk_pose_from_q_has_the_fk_trunks_vertical(real_world):
     # The plans' report reads the tilt from trunk_pose_from_q's R[2, 2], the base's cos(pitch) cos(roll): it
     # must be cuRobo FK's Trunk R[2, 2] on confs that pitch, roll and yaw at once.
     from cutamp.optimization.objective.balance import fk_state
-    from cutamp.robots.t1 import trunk_pose_from_q
+    from cutamp.robots.model import trunk_pose_from_q
     names = list(real_world.model.joint_names)
     g = torch.Generator().manual_seed(0)
     q = real_world.q_init.detach().cpu().reshape(1, -1).repeat(16, 1)

@@ -4,7 +4,7 @@ import pytest
 import roma
 import torch
 
-from cutamp.robots import T1
+from cutamp.robots.t1 import T1
 from cutamp.robots.model import load_sweep_volume, tool_from_ee
 from cutamp.robots.t1 import LEFT_TOOL_FRAME, SWEEP_VOLUME_PATH
 from cutamp.utils.common import (

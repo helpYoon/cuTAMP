@@ -12,7 +12,7 @@ from curobo.types import DeviceCfg
 
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps
 from cutamp.sampling.placements import AZIMUTH_CONE
-from cutamp.robots import T1
+from cutamp.robots.t1 import T1
 from cutamp.robots.model import load_sweep_volume, tool_from_ee, tool_link_spheres
 from cutamp.tests.conftest import needs_cuda
 from cutamp.utils.common import grasp_7dof_to_mat4x4, mat4x4_to_grasp_7dof

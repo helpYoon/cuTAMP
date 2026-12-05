@@ -14,7 +14,7 @@ import torch
 from curobo.scene import Cuboid
 
 import cutamp.sampling.grasps as g
-from cutamp.robots import T1
+from cutamp.robots.t1 import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.config import TAMPConfiguration
 from cutamp.problem.utils import get_env_dir, load_env

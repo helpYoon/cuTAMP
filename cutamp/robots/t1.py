@@ -24,7 +24,7 @@ from typing import Dict, Tuple
 from curobo.config_io import load_yaml
 
 from cutamp.robots.envelope import load_envelope
-from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent: re-exported)
+from cutamp.robots.model import (
     RobotModel,
     StepFacts,
     Support,
@@ -32,11 +32,6 @@ from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent:
     checked_posture_cut,
     read_comfort,
     read_human_posture,
-    hip_height,
-    hip_height_percent,
-    tool_from_ee,
-    tool_link_spheres,
-    trunk_pose_from_q,
 )
 
 _log = logging.getLogger(__name__)

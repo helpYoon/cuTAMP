@@ -10,7 +10,7 @@ from curobo.types import DeviceCfg
 from cutamp import algorithm
 from cutamp.problem import TAMPEnvironment
 from cutamp.sampling.grasps import GraspSet
-from cutamp.robots import T1
+from cutamp.robots.t1 import T1
 from cutamp.robots.model import tool_from_ee
 from cutamp.domain.domain import FLUENTS
 from cutamp.utils.common import mat4x4_to_grasp_7dof

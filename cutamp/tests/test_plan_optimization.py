@@ -152,7 +152,7 @@ def test_the_cost_reads_the_standin(stepped_call):
 @needs_cuda
 def test_the_balance_cost_reads_each_postures_functional_region(stepped_call):
     from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, functional_region_planes, margin_from_support_planes
-    from cutamp.robots.t1 import hip_height_percent
+    from cutamp.robots.model import hip_height_percent
 
     plan = make_plan(stepped_call)
     p = plan.particles

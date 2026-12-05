@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.t1 import (HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, T1, hip_height,
-                              hip_height_percent, trunk_pose_from_q)
+from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
+from cutamp.robots.t1 import HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, T1
 from cutamp.tests.conftest import needs_cuda
 
 SOLE_BOX = (0.2249, 0.1)
