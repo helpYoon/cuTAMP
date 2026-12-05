@@ -290,7 +290,7 @@ def test_the_fallback_holds_the_soles_before_a_step_as_after_one(real_world):
 
     from cutamp.motion.step_preview import PredictedSteppedMotion
     from cutamp.tests.conftest import landing_predictor
-    motion = PredictedSteppedMotion([], {}, {}, SimpleNamespace(predictor=landing_predictor()), real_world, None)
+    motion = PredictedSteppedMotion([], {}, {}, SimpleNamespace(predictor=landing_predictor()), real_world, None, {})
     motion.get_planner()
     before = _sole_rows(real_world, motion.fallback_planner({}, {}))
     head = torch.zeros(1, len(motion.adapter.names), device=real_world.device)  # the controller's state: head at 0

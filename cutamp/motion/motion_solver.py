@@ -549,20 +549,19 @@ def solve_curobo(
     best_particle: Particles,
     world: TAMPWorld,
     timer: TorchTimer,
-    get_planner,
     *,
     ik_tol: IKTol,
     step_motion,
 ):
     """Run trajopt across the plan skeleton, producing a list of trajectories.
 
-    ``get_planner`` returns the planner (``PredictedSteppedMotion.get_planner``). ``ik_tol``: the tolerances the run's
-    checker holds every IK conf to, which the pre and post confs of the picks and places meet too
+    ``step_motion`` (a ``PredictedSteppedMotion``) gives the planner (``get_planner``). ``ik_tol``: the tolerances the
+    run's checker holds every IK conf to, which the pre and post confs of the picks and places meet too
     (``step_motion.approach``).
     """
 
     with timer.time("curobo_motion_gen_warmup", log_callback=_log.debug):
-        planner = get_planner()
+        planner = step_motion.get_planner()
 
     self_collision = SelfCollisionCost(SelfCollisionCostCfg(
         weight=world.device_cfg.to_device([1.0]), device_cfg=world.device_cfg,

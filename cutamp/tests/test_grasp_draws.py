@@ -53,7 +53,8 @@ def _top_down() -> torch.Tensor:
     rot = torch.tensor([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])  # columns: X_G = +y_obj, Y_G = +x_obj, Z_G = -z_obj
     pose = torch.eye(4)
     pose[:3, :3] = rot
-    pose[:3, 3] = torch.tensor([0, 0, 0.005]) - rot @ torch.tensor(load_sweep_volume(REAL_LEGS.sweep_volume["left"])["offset_open"])
+    offset = load_sweep_volume(REAL_LEGS.sweep_volume["left"])["offset_open"]
+    pose[:3, 3] = torch.tensor([0, 0, 0.005]) - rot @ torch.tensor(offset)
     return pose
 
 

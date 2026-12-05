@@ -138,7 +138,7 @@ class PredictedSteppedMotion:
 
     direct_dt = MOTION_INTERPOLATION_DT
 
-    def __init__(self, skeleton, particle, inputs, adapter, world, deadline, planners=None):
+    def __init__(self, skeleton, particle, inputs, adapter, world, deadline, planners):
         self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model)
         self.world = copy(world)
         self.world._site_kinematics = {}
@@ -162,7 +162,7 @@ class PredictedSteppedMotion:
         self.physical_cfg = None
         self._fallback = None
         # The run's fallback on the stance it starts on, which its tries share: {"start": planner} (fallback_planner).
-        self.planners = {} if planners is None else planners
+        self.planners = planners
         # The plan's first stance gets the soles' hold of a stance a step reaches: it starts holding nothing.
         self.sole_tracking_scale = sole_tracking_scale({})
         self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
@@ -473,7 +473,7 @@ class PredictedSteppedMotion:
 
 
 @torch.no_grad()
-def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline, planners=None):
+def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline, planners):
     """Return and label a model-only preview after actual handoff, geometry and supported motion checks.
     ``planners`` is the run's fallback cache, which its tries share (``PredictedSteppedMotion.fallback_planner``)."""
     from cutamp.optimization.loop.plan_result import _evidence
@@ -481,9 +481,7 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     bindings = dict(row.particle)
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
-        plan, metrics = ms.solve_curobo(
-            skeleton, bindings, motion.world, timer, motion.get_planner, step_motion=motion, ik_tol=ik_tol
-        )
+        plan, metrics = ms.solve_curobo(skeleton, bindings, motion.world, timer, step_motion=motion, ik_tol=ik_tol)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         return None, {"motion_validation": "rejected", "reason": str(exc)}
     # The postures are the loop's, so their balance is the one its last refresh measured.

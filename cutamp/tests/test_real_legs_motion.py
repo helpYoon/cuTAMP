@@ -258,9 +258,10 @@ def _retract(world, planner, start, conf, monkeypatch):
     monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
         torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
     motion = SimpleNamespace(inputs={}, stance=planar(world.stance_soles), direct_dt=DT,
-                             check_supported_start=lambda: None, fallback_planner=lambda poses, held: planner)
-    return ms.solve_curobo([_Retract()], {"left_q0": start, "q_end": conf}, world, TorchTimer(), lambda: planner,
-                           ik_tol=None, step_motion=motion)
+                             check_supported_start=lambda: None, fallback_planner=lambda poses, held: planner,
+                             get_planner=lambda: planner)
+    return ms.solve_curobo([_Retract()], {"left_q0": start, "q_end": conf}, world, TorchTimer(), ik_tol=None,
+                           step_motion=motion)
 
 
 @functools.lru_cache(maxsize=1)

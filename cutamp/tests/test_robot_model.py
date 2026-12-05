@@ -255,7 +255,7 @@ def test_the_fallback_holds_the_t2s_soles_as_after_a_step(t2_world):
     from cutamp.tests.conftest import landing_predictor
     from cutamp.tests.test_approach_segments import _criteria_rows, _row_is
     adapter = StepStateAdapter(landing_predictor(t2_world.model.step.bundle), t2_world.model)
-    motion = PredictedSteppedMotion([], {}, {}, adapter, t2_world, None)
+    motion = PredictedSteppedMotion([], {}, {}, adapter, t2_world, None, {})
     motion.get_planner()
     planner = motion.fallback_planner({}, {})
     held = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=sole_tracking_scale({}),
