@@ -1,12 +1,13 @@
 """Write mujoco_fixture.npz: MuJoCo's FK, masses, inertias and soft limits on bfm_wm's T2.
 
 It runs once in bfm_wm's venv, on bfm_wm's own MuJoCo, and the tests compare the planner model with the fixture. It
-reads bfm_wm's ``mjcf/t2.xml`` (its sha1 must be PROVENANCE.yml's, and the fixture is stamped with it), bfm_wm's
-``robot/t2.py`` (parsed, never imported: it imports mjlab) and this folder's ``t2_31dof.yml`` (for the home pose); it
-writes nothing into bfm_wm. Run it from cuTAMP:
+reads bfm_wm's ``mjcf/t2.xml`` (its sha1 must be ``builders/robot_model/t2/PROVENANCE.yml``'s, and the fixture is
+stamped with it), bfm_wm's ``robot/t2.py`` (parsed, never imported: it imports mjlab) and the T2's ``t2_31dof.yml``
+(for the home pose), and writes ``cutamp/robots/assets/t2_31dof/mujoco_fixture.npz``; it writes nothing into bfm_wm.
+Run it from cuTAMP:
 
     env -C <cuTAMP> PYTHONDONTWRITEBYTECODE=1 /home/yoonwoo/bfm_wm/.venv/bin/python \\
-        cutamp/robots/assets/t2_31dof/write_mujoco_fixture.py [--bfm_wm DIR]
+        builders/mujoco_fixture/t2.py [--bfm_wm DIR]
 
 Keys: ``t2_xml_sha1``; ``body_names`` [54] and ``joint_names`` [31] (T2_JOINT_NAMES order); ``confs`` [22, 31] (home,
 all-zero, 20 random draws inside the soft limits; the head at 0 in each); ``body_pos`` [22, 54, 3] and ``body_quat``
@@ -25,8 +26,10 @@ import mujoco
 import numpy as np
 import yaml
 
-HERE = Path(__file__).resolve().parent
-OUT = HERE / "mujoco_fixture.npz"
+REPO = Path(__file__).resolve().parents[2]
+ASSETS = REPO / "cutamp" / "robots" / "assets" / "t2_31dof"
+PROVENANCE = REPO / "builders" / "robot_model" / "t2" / "PROVENANCE.yml"
+OUT = ASSETS / "mujoco_fixture.npz"
 XML = Path("assets/t2/t2_description/mjcf/t2.xml")  # in bfm_wm
 HEAD = ("aa_head_yaw_joint", "head_pitch_joint")
 NUM_RANDOM = 20
@@ -48,7 +51,7 @@ def main() -> None:
     args = parser.parse_args()
 
     xml_sha1 = hashlib.sha1((args.bfm_wm / XML).read_bytes()).hexdigest()
-    pinned = yaml.safe_load((HERE / "PROVENANCE.yml").read_text())["sources"]["t2_xml"]["sha1"]
+    pinned = yaml.safe_load(PROVENANCE.read_text())["sources"]["t2_xml"]["sha1"]
     assert xml_sha1 == pinned, f"bfm_wm's t2.xml is {xml_sha1}, PROVENANCE.yml pins {pinned}"
     t2_joint_names, factor = _from_t2_file(args.bfm_wm / "robot" / "t2.py")
     print(f"soft_joint_pos_limit_factor = {factor!r}, parsed from robot/t2.py")
@@ -67,7 +70,7 @@ def main() -> None:
     mid, half = (lo + hi) / 2, (hi - lo) / 2 * factor
     soft_lower, soft_upper = mid - half, mid + half
 
-    block = yaml.safe_load((HERE / "t2_31dof.yml").read_text())["cutamp"]
+    block = yaml.safe_load((ASSETS / "t2_31dof.yml").read_text())["cutamp"]
     home = dict(zip(block["joint_order"], block["home"]))
     rng = np.random.default_rng(0)
     confs = np.concatenate([np.array([[home.get(j, 0.0) for j in joint_names]]), np.zeros((1, len(joint_names))),

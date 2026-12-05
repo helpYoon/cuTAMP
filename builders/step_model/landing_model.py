@@ -1,4 +1,4 @@
-"""The frozen bfm_wm step controller and world model, and the sole FK, of one robot, as experiments/export_landing.py
+"""The frozen bfm_wm step controller and world model, and the sole FK, of one robot, as builders/step_model/export.py
 exports them for cuTAMP. Imported with bfm_wm's Python. Distances are in meters, angles in radians."""
 
 import ast

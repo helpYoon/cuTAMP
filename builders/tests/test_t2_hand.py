@@ -1,5 +1,5 @@
 """The T2's Revo2 hand as cuTAMP grasps with it: a whole-hand clamp, described to GraspGenX by two boxes in each
-hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, written by ``write_sweep_volume.py``),
+hand's gripper frame G (``robots/assets/t2_31dof/sweep_volume_{side}.json``, written by ``builders/sweep_volume/t2.py``),
 whose grasps are kept only where closing brings the thumb's pad and a finger's onto the object (``pads_touch``)."""
 
 import json
@@ -15,12 +15,13 @@ from curobo.scene import Cuboid
 
 import cutamp
 import cutamp.sampling.grasps as g
+from builders.sweep_volume import t2 as sweep_writer
+from builders.tests.test_t2_31dof_assets import T2, _build_module, _robot_yaml, _tools_module, needs_meshes
 from cutamp.robots.t1 import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
-from cutamp.tests.test_t2_31dof_assets import T2, _build_module, _module, _robot_yaml, _tools_module, needs_meshes
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 from cutamp.utils.shapes import sample_greedy_surface_spheres
 
@@ -35,7 +36,7 @@ BLOCK_GRASPS = {
     "left": {"given": 128, "spheres": 21, "thumb": 18},
     "right": {"given": 128, "spheres": 21, "thumb": 17},
 }
-# Each hand's open box as measured (write_sweep_volume.py), metres: extents and offset in its own G. The probes:
+# Each hand's open box as measured (builders/sweep_volume/t2.py), metres: extents and offset in its own G. The probes:
 # X from the thumb pad's face to the index pad's, the nearest finger; Y across the outer edges of the pinky and index
 # pads; Z from the pinky pad's low edge to the middle pad's high one. In mm, left: X -37.21 to 33.17, Y -33.16 to
 # 32.21, Z 49.84 to 80.53; right (its Y the other way): X -37.91 to 33.17, Y -32.20 to 33.16, Z 49.86 to 80.55.
@@ -76,7 +77,7 @@ def _depth_in_box(spheres: np.ndarray, extents, offset) -> np.ndarray:
 @needs_meshes
 @pytest.mark.parametrize("side", SIDES)
 def test_stored_numbers_match_the_meshes(side):
-    assert _sweep(side) == _module("write_sweep_volume").compute(side)
+    assert _sweep(side) == sweep_writer.compute(side)
 
 
 def test_g_sits_in_the_tool_frame_as_in_t1s_gripper_base():
@@ -116,7 +117,7 @@ def test_mid_box_is_half_the_gap(side):
 def test_each_hands_pads_fill_its_own_boxes(side):
     """Each hand is described by its own pads in its own G: its open box at the open clamp and its half-open box at
     its own half shape."""
-    box, sv = _module("write_sweep_volume").box, _sweep(side)
+    box, sv = sweep_writer.box, _sweep(side)
     assert box(side, _build_module().OPEN_CLAMP) == (sv["extents_open"], sv["offset_open"])
     assert box(side, sv["mid_clamp"]) == (sv["extents_mid"], sv["offset_mid"])
 

@@ -278,5 +278,5 @@
   }
  ],
  "date": "2026-12-02",
- "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t2 --keep-weights"
+ "command": "python -B -m builders.posture_weights.fit --robot t2 --keep-weights"
 }

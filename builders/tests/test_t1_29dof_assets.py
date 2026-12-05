@@ -1,6 +1,6 @@
 """The pinned copy of bfm_wm's T1, its MuJoCo fixture and the T1 planner model derived from it.
 
-``write_mujoco_fixture.py`` runs once on bfm_wm's own MuJoCo and stores its FK, masses, inertias and soft limits
+``builders/mujoco_fixture/t1.py`` runs once on bfm_wm's own MuJoCo and stores its FK, masses, inertias and soft limits
 on bfm_wm's t1.xml in ``mujoco_fixture.npz``, and the planner model is checked against it. The model is built here
 straight from ``t1_29dof.yml``."""
 
@@ -18,8 +18,9 @@ from scipy.spatial.transform import Rotation
 
 from cutamp.tests.conftest import needs_cuda
 
-T1_29DOF = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t1_29dof"
-REPO = T1_29DOF.parents[3]
+REPO = Path(__file__).resolve().parents[2]
+T1_29DOF = REPO / "cutamp" / "robots" / "assets" / "t1_29dof"
+INPUTS = REPO / "builders" / "robot_model" / "t1"
 BFM_WM = Path("/home/yoonwoo/bfm_wm")
 OUTPUTS = ("t1_planner.urdf", "t1_29dof.yml", "t1_29dof_spheres.yml",
            "visuals/left_wrist_mount.stl", "visuals/right_wrist_mount.stl")
@@ -32,7 +33,14 @@ def _sha1(path: Path) -> str:
 
 
 def _provenance() -> dict:
-    return yaml.safe_load((T1_29DOF / "PROVENANCE.yml").read_text())
+    """Both halves of the pin, each entry keyed by its file's path: the meshes beside the planner model, the URDF,
+    the actuator table and bfm_wm's simulator files beside the builder."""
+    merged = {"copied": {}, "not_copied": {}}
+    for folder in (T1_29DOF, INPUTS):
+        prov = yaml.safe_load((folder / "PROVENANCE.yml").read_text())
+        for section in merged:
+            merged[section].update({folder / rel: entry for rel, entry in prov.get(section, {}).items()})
+    return merged
 
 
 def _fixture():
@@ -44,8 +52,8 @@ def _robot_yaml() -> dict:
 
 
 def _build_module():
-    """``build_planner_model.py``, imported for its rename maps and gripper names."""
-    spec = importlib.util.spec_from_file_location("build_planner_model", T1_29DOF / "build_planner_model.py")
+    """``build_t1.py``, imported for its rename maps and gripper names."""
+    spec = importlib.util.spec_from_file_location("build_t1", REPO / "builders" / "robot_model" / "build_t1.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -90,13 +98,13 @@ def _body_joints(fx) -> list:
 
 def test_copy_matches_provenance():
     prov = _provenance()
-    for rel, entry in prov["copied"].items():
-        assert _sha1(T1_29DOF / rel) == entry["sha1"], rel
-    meshes = {f"meshes/{p.name}" for p in (T1_29DOF / "meshes").iterdir()}
-    assert len(meshes) == 31 and meshes == {rel for rel in prov["copied"] if rel.startswith("meshes/")}
-    assert prov["copied"]["urdf/T1_29dof.urdf"]["sha1"].startswith("89ff2a5d")
-    assert prov["not_copied"]["t1.xml"]["sha1"].startswith("589d9994")
-    assert prov["not_copied"]["t1_newton.mjb"]["sha1"].startswith("4f2c6664")
+    for path, entry in prov["copied"].items():
+        assert _sha1(path) == entry["sha1"], path
+    meshes = set((T1_29DOF / "meshes").iterdir())
+    assert len(meshes) == 31 and meshes == {p for p in prov["copied"] if p.parent == T1_29DOF / "meshes"}
+    assert prov["copied"][INPUTS / "T1_29dof.urdf"]["sha1"].startswith("89ff2a5d")
+    assert prov["not_copied"][INPUTS / "t1.xml"]["sha1"].startswith("589d9994")
+    assert prov["not_copied"][INPUTS / "t1_newton.mjb"]["sha1"].startswith("4f2c6664")
 
 
 @pytest.mark.skipif(not BFM_WM.is_dir(), reason="needs bfm_wm's checkout")
@@ -107,13 +115,13 @@ def test_copy_and_fixture_match_bfm_wm():
     assert len(entries) == 35  # the URDF, 31 meshes, the npz, t1.xml and the mjb
     for entry in entries:
         assert _sha1(BFM_WM / entry["path"]) == entry["sha1"], entry["path"]
-    assert str(_fixture()["t1_xml_sha1"]) == prov["not_copied"]["t1.xml"]["sha1"]
+    assert str(_fixture()["t1_xml_sha1"]) == prov["not_copied"][INPUTS / "t1.xml"]["sha1"]
 
 
 @needs_cuda  # the builder probes cuRobo's joint order on CUDA
 def test_planner_model_regenerates_byte_identical(tmp_path):
-    run = subprocess.run([sys.executable, str(T1_29DOF / "build_planner_model.py"), "--out", str(tmp_path)],
-                         capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-B", "-m", "builders.robot_model.build_t1", "--out", str(tmp_path)],
+                         capture_output=True, text=True, cwd=REPO)
     assert run.returncode == 0, run.stderr
     for name in OUTPUTS:
         data = (tmp_path / name).read_bytes()
@@ -123,7 +131,7 @@ def test_planner_model_regenerates_byte_identical(tmp_path):
 
 def test_base_limits_are_the_legs_reach():
     # The six base joints exist only because cuRobo needs a fixed root, so their limits are the legs' reach over the
-    # soft limits (build_planner_model._base_limits), never a bound of their own: x, y and z 1 cm past it, pitch and
+    # soft limits (build_t1._base_limits), never a bound of their own: x, y and z 1 cm past it, pitch and
     # yaw the whole turn, roll 0.1 rad short of YXZ's singularity, the Trunk on its side. The top admits the
     # straight-knee stand (0.687 m). Then planted soles: confs that bend both legs alike in pitch alone, Waist
     # anywhere, keep both soles on their home poses, so every Trunk pose they reach lies inside the box, bows past
@@ -177,7 +185,7 @@ def test_base_limits_are_the_legs_reach():
 
 def test_planner_urdf_adds_world_and_articulated_grippers():
     build = _build_module()
-    vendor = ET.parse(T1_29DOF / "urdf" / "T1_29dof.urdf").getroot()
+    vendor = ET.parse(INPUTS / "T1_29dof.urdf").getroot()
     planner = ET.parse(T1_29DOF / "t1_planner.urdf").getroot()
     for link in vendor.findall("link"):  # the rename map, applied to the vendor file
         link.set("name", build.BODY_MAP.get(link.get("name"), link.get("name")))
@@ -277,7 +285,7 @@ def test_limits_are_bfm_wm_soft_limits():
 def test_efforts_are_the_motor_peaks():
     fx = _fixture()
     fx_names = [str(j) for j in fx["joint_names"]]
-    tau_max = np.load(T1_29DOF / "t1_actuators.npz")["tau_max"]
+    tau_max = np.load(INPUTS / "t1_actuators.npz")["tau_max"]
     kin = _kin()
     names = list(kin.joint_names)
     effort = kin.get_joint_limits().effort.double().cpu().numpy()
@@ -295,7 +303,7 @@ def test_efforts_are_the_motor_peaks():
 def test_ankle_pitch_speed_cap():
     fx = _fixture()
     fx_names = [str(j) for j in fx["joint_names"]]
-    v_max = np.load(T1_29DOF / "t1_actuators.npz")["v_max"]
+    v_max = np.load(INPUTS / "t1_actuators.npz")["v_max"]
     urdf_velocity = {j.get("name"): float(j.find("limit").get("velocity"))
                      for j in ET.parse(T1_29DOF / "t1_planner.urdf").getroot().findall("joint")
                      if j.find("limit") is not None}
@@ -305,7 +313,7 @@ def test_ankle_pitch_speed_cap():
     for joint in _body_joints(fx):
         i = names.index(joint)
         assert velocity[0, i] == -velocity[1, i], joint
-        if joint.endswith("Ankle_Pitch"):  # cuRobo applies velocity_scale twice (build_planner_model.py)
+        if joint.endswith("Ankle_Pitch"):  # cuRobo applies velocity_scale twice (build_t1.py)
             assert abs(velocity[1, i] - 7.29) < 1e-4 and abs(velocity[1, i] - v_max[fx_names.index(joint)]) < 1e-4, (
                 joint, float(velocity[1, i]))
         else:

@@ -50,7 +50,7 @@ def test_held_fit(name, obj_name):
     """The spheres ``motion_solver._attach_object`` fits to the held object at its pick: cuRobo's VOXEL fit of the
     posed trimesh of ``held_fit_obstacle`` (the cup's convex hull) at the object's start (``AttachmentManager``'s),
     with the 2 mm surface radius of ``attach``'s default and as many spheres as the attach link has slots
-    (build_planner_model.py's ``HELD_OBJECT_SPHERES``, in t1_29dof.yml). None may be a 2 mm surface fallback, and they
+    (build_t1.py's ``HELD_OBJECT_SPHERES``, in t1_29dof.yml). None may be a 2 mm surface fallback, and they
     reach within 2 cm of the bottom and top of the object's own posed mesh, so a hull in the wrong frame fails."""
     from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
 

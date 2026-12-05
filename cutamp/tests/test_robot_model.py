@@ -15,8 +15,8 @@ from curobo.types import DeviceCfg
 from cutamp.config import TAMPConfiguration, validate_tamp_config
 from cutamp.tests import t2_scene
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
-from cutamp.tests.test_t2_31dof_assets import BOOSTER, T2, _build_module, _robot_yaml
-from cutamp.tests.test_t2_hand import BLOCK_GRASPS, hand_spheres_cpu
+from builders.tests.test_t2_31dof_assets import BOOSTER, T2, _build_module, _robot_yaml
+from builders.tests.test_t2_hand import BLOCK_GRASPS, hand_spheres_cpu
 
 CPU = DeviceCfg(device=torch.device("cpu"))
 # t2_scene's world fixtures: pytest finds a fixture by its name in the module.

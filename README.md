@@ -102,8 +102,8 @@ model runs on logical CUDA device 0 and needs no simulator.
 
 > **bfm_wm is not public yet.** Both step models are frozen exports from bfm_wm, the repository that trains the
 > controllers and their world models. That code is not released, so the models cannot be rebuilt or re-exported from
-> this repository. cuTAMP loads the exports without importing bfm_wm. The scripts in `experiments/`, which export
-> and check the models, need bfm_wm and local data.
+> this repository. cuTAMP loads the exports without importing bfm_wm. The scripts that export
+> (`builders/step_model/`) and check (`experiments/check_landing_vs_sim.py`) the models need bfm_wm and local data.
 
 Each robot's assets folder also ships the data the plan search and the sampler read: the hand reach map
 (`*-nominal-hand-map.npz`: the cells each hand reaches from the home stance with the CoM inside the functional
@@ -271,16 +271,16 @@ uses:
 
 Each robot's weights are in `human_posture.json` beside its cuRobo YAML; the arms weigh 1. The T2 has one weight per
 base coordinate, per waist joint and per mirrored pair of leg joints, fitted to people's own postures at their reaches
-(`human_reach_postures.json`). The T1 has five groups (trunk turn, trunk bend, trunk shift, waist turn, legs), fitted
-to the human reach curve. The fit's record, `human_posture_fit.json`, holds the cut (T2 25.61, T1 19.55), the misfit,
+([`builders/posture_weights/t2_human_reach_postures.json`](builders/posture_weights/t2_human_reach_postures.json)).
+The T1 has five groups (trunk turn, trunk bend, trunk shift, waist turn, legs), fitted to the human reach curve. The fit's record, `human_posture_fit.json`, holds the cut (T2 25.61, T1 19.55), the misfit,
 a table of the robot's postures against people's, the shoulders and arm length the comfort region is built from, and
 the sha1 of the weights it was measured on. Where the record is missing or was measured on other weights, the model
 still loads, but any use of the cut fails with a message naming the repair (`RobotModel.require_cut`).
-[`cutamp/scripts/fit_posture_weights.py`](cutamp/scripts/fit_posture_weights.py) fits the weights (CMA-ES) and writes
+[`builders/posture_weights/fit.py`](builders/posture_weights/fit.py) fits the weights (CMA-ES) and writes
 both files; `--keep-weights` only measures.
 
 **The human data** is this project's own measurement on the BONES-SEED motion set, kept as statistics in
-[`cutamp/robots/assets/human_reach_curve.json`](cutamp/robots/assets/human_reach_curve.json): with the feet planted,
+[`builders/posture_weights/human_reach_curve.json`](builders/posture_weights/human_reach_curve.json): with the feet planted,
 people reach with the arm alone to about 0.9 arm lengths, then turn the chest, and bend forward more past about 1.2
 arm lengths.
 
@@ -318,9 +318,9 @@ The step range is the box of commands the planner may send: the swung sole's pos
 for a left swing (yaw is positive toes out). Each number's source is written beside it in the robot's module.
 
 **The T2's meshes** stay in a checkout of Booster's booster_assets, at the commit
-[`PROVENANCE.yml`](cutamp/robots/assets/t2_31dof/PROVENANCE.yml) names: `$BOOSTER_ASSETS`, else `~/booster_assets`.
+[`PROVENANCE.yml`](builders/robot_model/t2/PROVENANCE.yml) names: `$BOOSTER_ASSETS`, else `~/booster_assets`.
 Planning reads none of them. Without them the viewer shows the robot's frames only, with one warning. Building the
-T2's reach map, `sphere_tools.py` and `write_sweep_volume.py` need them.
+T2's reach map, `builders/robot_model/sphere_tools.py` and `builders/sweep_volume/t2.py` need them.
 
 ## Usage
 
@@ -393,21 +393,27 @@ The planner streams to a [Rerun](https://rerun.io/) viewer, which it spawns. Its
 
 ## Rebuilding the robot data
 
-Every command defaults to the T2 unless noted; pass `--robot t1` for the T1. All of them run on the GPU.
+The planner reads only built files: the robot models and data under `cutamp/robots/assets/` and the step models under
+`models/`. What builds them is in [`builders/`](builders/), one folder per built asset, with its inputs beside it; the
+planner never imports it. Run each from the repository root. Every command defaults to the T2 unless noted; pass
+`--robot t1` for the T1.
 
-| Data | When | Command |
-|---|---|---|
-| Step set (`step_set.npz`) | A change to the robot's URDF, cuRobo YAML or posture weights: the loader refuses a set built from other files | `uv run python -B -m cutamp.scripts.build_step_set` |
-| Step region (`step_region.npz`) | A new step model, or anything that changes the step set | `uv run python -B -m cutamp.scripts.build_step_region` |
-| Hand reach map (`*-nominal-hand-map.npz`) | A change to the collision spheres, the balance region or the IK projection | `uv run python -m cutamp.scripts.build_reach_map build` |
-| Posture weights and fit record | Refits the weights, or with `--keep-weights` re-measures the record only. A refit changes the step set's inputs, so rebuild the step set and region after it | `uv run python -B -m cutamp.scripts.fit_posture_weights --robot t2` (`--robot` is required here) |
+| Folder | Builds | When | Command |
+|---|---|---|---|
+| `robot_model/` | each robot's planner URDF, cuRobo YAML, collision spheres and leg reach, from the pinned vendor URDF (`t2/`, `t1/`, each with its `PROVENANCE.yml`) and the hand-kept spheres | a new vendor copy or a sphere edit | `uv run python -B -m builders.robot_model.build_t2` (`build_t1`, on a GPU) |
+| `sweep_volume/` | the hands' GraspGenX descriptions | a change to a hand | `uv run python -B -m builders.sweep_volume.t2` (`t1`) |
+| `posture_weights/` | `human_posture.json` and its fit record, from the human data beside the fit | refits the weights, or with `--keep-weights` re-measures the record only; a refit changes the step set's inputs | `uv run python -B -m builders.posture_weights.fit --robot t2` (`--robot` is required here) |
+| `step_set/` | `step_set.npz` and `step_region.npz` | the step set after a change to the robot's URDF, cuRobo YAML or posture weights (the loader refuses a set built from other content; comments do not count); the region after a new step model or a new step set | `uv run python -B -m builders.step_set.step_set`, then `builders.step_set.step_region` |
+| `reach_map/` | the hand reach map (`*-nominal-hand-map.npz`) | a change to the collision spheres, the balance region or the IK projection | `uv run python -m builders.reach_map.reach_map build` |
+| `mujoco_fixture/` | `mujoco_fixture.npz`, MuJoCo's kinematics and masses that the tests compare each model with | a new vendor copy | with bfm_wm's Python: `builders/mujoco_fixture/t2.py` (`t1.py`) |
+| `step_model/` | the step models in `models/` | a new controller checkpoint | with bfm_wm's Python: `builders/step_model/export.py` ([`models/t2_landing/README.md`](models/t2_landing/README.md)) |
 
-The step set and step region are written over the robot's shipped files (`--out` writes elsewhere). The reach map is
-written to `data/<robot>-reachability/<robot>-nominal-hand-map.npz` (`--map` writes elsewhere); copy it over the
-shipped map to use it. Its docstring gives about 4 minutes for the T2 and 3 for the T1.
-
-The planning models themselves are generated from pinned vendor files by each robot's `build_planner_model.py`,
-byte for byte the same each run ([Layout](#layout)).
+The MuJoCo fixtures and the step models are made with bfm_wm's Python; every other builder runs in cuTAMP's
+environment, and the T1's robot model, the posture fit, the step set and region and the reach map need the GPU. The
+robot models, the sweep volumes, the posture files and the step set and region are written over the shipped files
+(`--out` writes elsewhere, where offered). The reach map is written to
+`data/<robot>-reachability/<robot>-nominal-hand-map.npz` (`--map` writes elsewhere); copy it over the shipped map to
+use it. It takes about 4 minutes for the T2 and 3 for the T1.
 
 ## Layout
 
@@ -423,24 +429,15 @@ byte for byte the same each run ([Layout](#layout)).
   - `t2.py`, `t1.py`: each robot's model and step facts. `envelope.py`: a step controller's envelope.
   - `curobo.py`: cuRobo for any model: `curobo_cfg`, `get_kinematics`, `get_motion_planner`, and `RerunRobot` for the
     viewer.
-  - [`assets/t2_31dof/`](cutamp/robots/assets/t2_31dof/): a pinned copy of Booster's T2 URDF (`PROVENANCE.yml` gives
-    each file's source and sha1) and `build_planner_model.py`, which derives the planner's `t2_planner.urdf`,
-    `t2_31dof.yml` (the cuRobo config, with a `cutamp:` block cuRobo never reads), `t2_31dof_spheres.yml` (from the
-    hand-kept `t2_spheres_source.yml`) and `sole_base_reach.json`. Also the hands' GraspGenX descriptions
-    (`sweep_volume_left.json`, `sweep_volume_right.json`, from `write_sweep_volume.py`), `sphere_tools.py` (which
-    measures the spheres against Booster's meshes and writes `coverage.yml`), the posture files, the step set, step
-    region and reach map, and `mujoco_fixture.npz` (MuJoCo's kinematics and masses on bfm_wm's T2, which the tests
-    compare the model with; `write_mujoco_fixture.py` needs bfm_wm).
-  - [`assets/t1_29dof/`](cutamp/robots/assets/t1_29dof/): a pinned copy of bfm_wm's T1 (`urdf/T1_29dof.urdf`,
-    `meshes/`, `t1_actuators.npz`, the licence; `PROVENANCE.yml` gives each file's source and sha1) and
-    `build_planner_model.py`, which derives `t1_planner.urdf` (with a `world` link and cuTAMP's gripper),
-    `t1_29dof.yml`, `t1_29dof_spheres.yml` (with the hand-kept `upper_body_spheres.yml`), the wrist visuals and
-    `sole_base_reach.json`. Also the posture files, the step set, step region and reach map, and the MuJoCo fixture.
-  - [`assets/t1_description/`](cutamp/robots/assets/t1_description/): cuTAMP's T1 gripper (`gripper.urdf`, its
-    meshes) and its GraspGenX description (`graspgenx/sweep_volume.json`, from
-    `cutamp/scripts/graspgenx_sweep_volume.py`).
+  - [`assets/t2_31dof/`](cutamp/robots/assets/t2_31dof/), [`assets/t1_29dof/`](cutamp/robots/assets/t1_29dof/): what
+    the planner loads for each robot, all built by `builders/`: the planner URDF, the cuRobo config (`t2_31dof.yml`,
+    `t1_29dof.yml`, with a `cutamp:` block cuRobo never reads), the collision spheres, `sole_base_reach.json`, the
+    hands' GraspGenX descriptions (the T2's), the posture files, the step set, step region and reach map, and
+    `mujoco_fixture.npz` (which the tests compare the model with). The T1's folder also holds bfm_wm's meshes and the
+    wrist visuals, with the licence and `PROVENANCE.yml` of the meshes.
+  - [`assets/t1_description/`](cutamp/robots/assets/t1_description/): the meshes of cuTAMP's T1 gripper and its
+    GraspGenX description (`graspgenx/sweep_volume.json`).
   - [`assets/envelopes/`](cutamp/robots/assets/envelopes/): `route_a_start.yml`, the T1's envelope.
-  - `assets/human_reach_curve.json`: the human reach statistics the posture fit uses.
 - [`cutamp/problem/`](cutamp/problem/): the scenes; `tamp_world.py` (`TAMPWorld`: the scene's collision model, the
   robot's kinematics, the start stance, the grasps and the usable ones per object and hand); `utils.py` (`load_env`,
   `resolve_env_path`, `raise_surface_height`).
@@ -469,13 +466,14 @@ byte for byte the same each run ([Layout](#layout)).
   floor's push for cuRobo's RNEA) and `wp_balance.py` (the balance costs as Warp kernels).
 - [`cutamp/utils/`](cutamp/utils/): `visualizer.py` (Rerun), `plan_processor.py` (the saved plan),
   `experiment_logger.py` (the run's records), `collision.py`, `common.py`, `placement.py`, `plan_structure.py`,
-  `reachability_fk.py` (the reach map's samples), `rerun_utils.py`, `shapes.py` and `timer.py`.
-- [`cutamp/scripts/`](cutamp/scripts/): `run_cutamp.py` (the entry point), `build_step_set.py`,
-  `build_step_region.py`, `build_reach_map.py`, `fit_posture_weights.py`, `graspgenx_sweep_volume.py` and `utils.py`
-  (the default cost multipliers and tolerances).
-- [`cutamp/tests/`](cutamp/tests/): the tests ([Tests](#tests)).
+  `rerun_utils.py`, `shapes.py` and `timer.py`.
+- [`cutamp/scripts/`](cutamp/scripts/): `run_cutamp.py` (the entry point) and `utils.py` (the default cost
+  multipliers and tolerances).
+- [`cutamp/tests/`](cutamp/tests/): the planner's tests ([Tests](#tests)).
+- [`builders/`](builders/): the offline builders and their inputs
+  ([Rebuilding the robot data](#rebuilding-the-robot-data)), and their tests in `builders/tests/`.
 - [`models/`](models/): the step models ([Step models and robot data](#step-models-and-robot-data)).
-- [`experiments/`](experiments/): the step models' export and check scripts; they need bfm_wm.
+- [`experiments/`](experiments/): `check_landing_vs_sim.py`, a step model against bfm_wm's simulator; it needs bfm_wm.
 
 ## Tests
 
@@ -485,8 +483,8 @@ uv run pytest -m "not slow"        # leaves out the tests that take 12 s or more
 uv run pytest -n 0 cutamp/tests/test_projection.py   # one file, in this process
 ```
 
-Many tests need the GPU. Tests that make grasps skip without GraspGenX. Shared fixtures are in
-[`cutamp/tests/conftest.py`](cutamp/tests/conftest.py).
+The suite is `cutamp/tests/` and `builders/tests/`. Many tests need the GPU. Tests that make grasps skip without
+GraspGenX. Shared fixtures are in [`cutamp/tests/conftest.py`](cutamp/tests/conftest.py).
 
 ## Troubleshooting
 

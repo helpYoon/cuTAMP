@@ -79,7 +79,7 @@ explicit = true
 # A bare `pytest` must not collect the submodules' own tests: GraspGenX's tests import graspgenx, and its first import
 # clones about 2 GB of unpinned Hugging Face repos unless GRASPGENX_CHECKPOINT_DIR and GRASPGENX_GRIPPER_CFG_DIR both
 # point at existing folders.
-testpaths = ["cutamp/tests"]
+testpaths = ["cutamp/tests", "builders/tests"]
 # The whole suite must take 5 minutes or less (the user's limit). Most of its time is real planner runs, so a bare
 # `pytest` runs the test files in three processes at once (pytest-xdist; a file's tests stay in one process, with its
 # module's world): 766 tests in 2 min 53 s on an RTX 4090. `-n 0` runs in this process, for a debugger or one file.

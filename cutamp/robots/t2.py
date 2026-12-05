@@ -1,5 +1,5 @@
 """The Booster T2's planning model, ``load_t2()``: a :class:`~cutamp.robots.model.RobotModel` read from the ``cutamp``
-block that ``assets/t2_31dof/build_planner_model.py`` writes into ``t2_31dof.yml``, the one place a T2 fact is
+block that ``builders/robot_model/build_t2.py`` writes into ``t2_31dof.yml``, the one place a T2 fact is
 written. Only its name, the files it is read from and the facts below are this module's own.
 
 The T2 steps as the T1 does: its model carries its stepping facts (``T2_STEP``). No policy's envelope cuts its limits.
@@ -37,11 +37,12 @@ SIDES = ("left", "right")
 #: Toes-in stays at the box's 20 degrees: past it the stance is pigeon-toed, and allowed to 50 the sweep scenes
 #: planned no sooner (two seeds each).
 T2_STEP = StepFacts(
-    # experiments/export_landing.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt (models/t2_landing/README.md)
+    # builders/step_model/export.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt
+    # (models/t2_landing/README.md)
     bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",
-    step_set=T2_31DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t2
-    step_region=T2_31DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py --robot t2
-    # cutamp/scripts/build_reach_map.py build --robot t2 --map <this file> (without --map it writes under data/)
+    step_set=T2_31DOF_DIR / "step_set.npz",  # python -m builders.step_set.step_set --robot t2
+    step_region=T2_31DOF_DIR / "step_region.npz",  # python -m builders.step_set.step_region --robot t2
+    # python -m builders.reach_map.reach_map build --robot t2 --map <this file> (without --map it writes under data/)
     reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",
     x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x
     y_range=(0.12, 0.58),  # bfm_wm robot/t2.py LANDING_OVERRIDES box_y

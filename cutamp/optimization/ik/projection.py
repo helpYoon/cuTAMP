@@ -16,9 +16,9 @@ Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.
 row on in every iteration, through :func:`gn_project_staged`: at the plan's start ``GN_START_ITERS`` iterations shared
 among ``GN_START_STAGES`` calls, each aimed a step further along the way to the hand target, and at every refresh
 inside the Adam loop ``GN_ITERS`` iterations from the stored q. :func:`settled_posture`, the two in a row, serves the
-grasp choice (``sampling.grasp_choice``) and the posture weights' fit (``scripts.fit_posture_weights``). Three more:
+grasp choice (``sampling.grasp_choice``) and the posture weights' fit (``builders/posture_weights/fit.py``). Three more:
 the approach check (``motion.step_preview``, ``preferences`` off, so levels 3 to 5 never run there), the step set's
-stance postures (``stepping.step_set``, no hand target) and the hand reach map's builder (``utils.reachability_fk``).
+stance postures (``builders/step_set``, no hand target) and the hand reach map's builder (``builders/reach_map``).
 Its solves are the unchecked ``*_ex`` kernels, which wait on nothing (the Adam loop is host-launch-bound). Strictly
 local: a row that doesn't converge resumes at the next refresh.
 """
@@ -818,7 +818,7 @@ def gn_project_balanced(
     ``arms`` holds one arm per IK dep (a bare ``str`` is one): rows are ``len(arms)`` equal dep-major blocks, block
     ``i`` on ``arms[i]``'s tool frame, with the other arm's columns frozen, so that hand rides with the trunk.
 
-    For the step set's builder (:mod:`cutamp.stepping.step_set`), which solves stances alone: ``world_from_ee``
+    For the step set's builder (``builders/step_set/step_set.py``), which solves stances alone: ``world_from_ee``
     ``None`` with ``arms`` ``()`` is no hand target (level 2 empty; only the base and leg columns move),
     ``sole_goals`` (``[N, 2, 4, 4]``) puts the soles on these frames instead of the stance's planted ones (its lifted
     sole), and ``balance=False`` drops the CoM rows (its sets without a balance test).

@@ -208,9 +208,9 @@ def test_the_cost_key_holds_the_tolerances():
 
 
 def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(monkeypatch):
-    # A shallow copy of a world shares its cost cache (as fit_posture_weights.with_model's copies do); on a model of
-    # other posture weights its standing pick is costed again, not served the first model's costs. The same model is
-    # served from the cache.
+    # A shallow copy of a world shares its cost cache (as the posture fit's with_model copies do,
+    # builders/posture_weights/fit.py); on a model of other posture weights its standing pick is costed again, not
+    # served the first model's costs. The same model is served from the cache.
     from cutamp.sampling import grasp_choice
 
     solved = []

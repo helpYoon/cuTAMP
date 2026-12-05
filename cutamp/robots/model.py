@@ -19,11 +19,6 @@ from curobo.types import DeviceCfg
 
 from cutamp.robots.envelope import Envelope
 
-#: How people share a standing reach between the arm and the trunk, by distance (BONES-SEED, 768 reaches at table to
-#: chest height with the feet planted).
-CURVE_PATH = Path(__file__).parent / "assets" / "human_reach_curve.json"
-
-
 class Support(NamedTuple):
     """The frame the floor's wrench and the ZMP are measured in."""
     link: str                            # the support frame, z = 0 on the sole plane, its origin the home mid-sole
@@ -47,7 +42,7 @@ class StepFacts:
 
 
 #: Arm lengths, in a straight line from the shoulder, to where people stop reaching with the arm alone (the human reach
-#: curve, ``CURVE_PATH``: beyond it the trunk joins in).
+#: curve, ``builders/posture_weights/human_reach_curve.json``: beyond it the trunk joins in).
 ARM_ALONE = 0.9
 
 
@@ -176,7 +171,7 @@ def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> 
 
 def posture_fit_path(path: Path) -> Path:
     """The fit's record beside the human posture file ``path``: ``human_posture_fit.json``, which
-    ``cutamp/scripts/fit_posture_weights.py`` writes. The step set's fingerprint hashes the weights file, not the
+    ``builders/posture_weights/fit.py`` writes. The step set's fingerprint hashes the weights file, not the
     record, so re-measuring a robot never makes its step set stale."""
     return path.with_name("human_posture_fit.json")
 
@@ -199,7 +194,7 @@ def read_posture_cut(path: Path, robot: str) -> float:
     used under weights it was not measured on. The message names the record, what is wrong and both repairs for
     ``robot``: re-measure, or restore the weights file."""
     record_path = posture_fit_path(path)
-    repairs = (f"re-measure the cut with python -B cutamp/scripts/fit_posture_weights.py --robot {robot} "
+    repairs = (f"re-measure the cut with python -B -m builders.posture_weights.fit --robot {robot} "
                f"--keep-weights, or, if {path.name} was changed by mistake, git restore {path}")
     if not record_path.exists():
         raise ValueError(f"{record_path}: missing, so no cut is known for {path.name}; {repairs}")
@@ -247,7 +242,7 @@ def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:
     (Y_ROT) -> ``base_link_roll`` (X_ROT) -> ``base_link_yaw`` (Z_ROT) -> ``Trunk`` with identity offsets
     (the robot YAML's ``extra_links``, t1_29dof.yml's on the T1), so the Trunk sits at (x, y, z) with
     R = Ry(pitch) Rx(roll) Rz(yaw). The viewer anchors the URDF at it, and the posture fit
-    (``cutamp/scripts/fit_posture_weights.py``) places the trunk by it.
+    (``builders/posture_weights/fit.py``) places the trunk by it.
     """
     q = torch.as_tensor(q, dtype=torch.float64)
     base = q[..., [model.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]]

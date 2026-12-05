@@ -45,7 +45,7 @@ POSTURES = {
 }
 SOLE_POS_TOL_M = 0.0003
 SOLE_ANGLE_TOL_RAD = 0.001
-GROWTH_VOXEL_M = 0.015  # the growth's cells (build_reach_map.py saves coarser ones)
+GROWTH_VOXEL_M = 0.015  # the growth's cells (reach_map.py saves coarser ones)
 GROWTH_EXTENT_M = 2.4   # its grid: this far from the stance frame's origin on x and y, and this high
 GROWTH_BATCH = 4096     # hand targets per IK call
 LEAN_ROUNDING_RAD = 1e-4

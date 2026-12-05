@@ -40,7 +40,7 @@ def test_a_file_built_from_other_files_is_refused(tmp_path):
     np.savez(path, accepted=np.ones((2, 5, 5, 5), dtype=bool), xs=AXES[0], ys=AXES[1], ps=AXES[2],
              fingerprint=np.array("not the tree's"))
     other = dataclasses.replace(model, step=dataclasses.replace(model.step, step_region=path))
-    with pytest.raises(StepRegionMismatch, match="build_step_region"):
+    with pytest.raises(StepRegionMismatch, match="builders.step_set.step_region"):
         load_step_region(other)
 
 
@@ -73,7 +73,7 @@ def test_a_file_built_with_other_step_facts_is_refused():
     model = load_t2()
     lo, hi = model.step.travel
     other = dataclasses.replace(model, step=dataclasses.replace(model.step, travel=(lo + 0.01, hi)))
-    with pytest.raises(StepRegionMismatch, match="build_step_region"):
+    with pytest.raises(StepRegionMismatch, match="builders.step_set.step_region"):
         load_step_region(other)
 
 

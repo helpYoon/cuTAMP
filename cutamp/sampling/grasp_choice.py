@@ -27,7 +27,7 @@ Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the arm f
 Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people reach. Only Sha and Thomas was read in full;
 the other five were read as abstracts only. The human data is this project's own measurement on BONES-SEED. No
 published weights for arm against trunk were found: the weights are this project's own fit
-(cutamp/scripts/fit_posture_weights.py).
+(builders/posture_weights/fit.py).
 """
 
 from time import monotonic

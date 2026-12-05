@@ -1,11 +1,12 @@
 """Write mujoco_fixture.npz: MuJoCo's FK, masses, inertias and soft limits on bfm_wm's T1.
 
 It runs once in bfm_wm's venv, on bfm_wm's own MuJoCo, and the tests compare the planner model with the
-fixture. It reads bfm_wm's ``mjcf/t1.xml`` (its sha1 must be PROVENANCE.yml's, and the fixture is stamped with it) and
-the pinned ``t1_actuators.npz``; it writes nothing into bfm_wm. Run it from cuTAMP:
+fixture. It reads bfm_wm's ``mjcf/t1.xml`` (its sha1 must be ``builders/robot_model/t1/PROVENANCE.yml``'s, and the
+fixture is stamped with it) and the pinned ``t1_actuators.npz`` beside that file, and writes
+``cutamp/robots/assets/t1_29dof/mujoco_fixture.npz``; it writes nothing into bfm_wm. Run it from cuTAMP:
 
     env -C <cuTAMP> PYTHONDONTWRITEBYTECODE=1 /home/yoonwoo/bfm_wm/.venv/bin/python \\
-        cutamp/robots/assets/t1_29dof/write_mujoco_fixture.py [--bfm_wm DIR]
+        builders/mujoco_fixture/t1.py [--bfm_wm DIR]
 
 Keys: ``t1_xml_sha1``; ``body_names`` [30] and ``joint_names`` [29] (T1_JOINT_NAMES order); ``confs`` [22, 29]
 (default_q, all-zero, 20 random draws inside the soft limits; the head at 0 in each); ``body_pos`` [22, 30, 3] and
@@ -23,8 +24,9 @@ import mujoco
 import numpy as np
 import yaml
 
-HERE = Path(__file__).resolve().parent
-OUT = HERE / "mujoco_fixture.npz"
+REPO = Path(__file__).resolve().parents[2]
+INPUTS = REPO / "builders" / "robot_model" / "t1"
+OUT = REPO / "cutamp" / "robots" / "assets" / "t1_29dof" / "mujoco_fixture.npz"
 XML = Path("assets/t1/t1_description/mjcf/t1.xml")  # in bfm_wm
 HEAD = ("AAHead_yaw", "Head_pitch")
 NUM_RANDOM = 20
@@ -63,7 +65,7 @@ def main() -> None:
     args = parser.parse_args()
 
     xml_sha1 = hashlib.sha1((args.bfm_wm / XML).read_bytes()).hexdigest()
-    pinned = yaml.safe_load((HERE / "PROVENANCE.yml").read_text())["not_copied"]["t1.xml"]["sha1"]
+    pinned = yaml.safe_load((INPUTS / "PROVENANCE.yml").read_text())["not_copied"]["t1.xml"]["sha1"]
     assert xml_sha1 == pinned, f"bfm_wm's t1.xml is {xml_sha1}, PROVENANCE.yml pins {pinned}"
     t1_joint_names, factor, source = _bfm_wm_t1(args.bfm_wm)
     print(f"soft_joint_pos_limit_factor = {factor!r}, {source}")
@@ -82,7 +84,7 @@ def main() -> None:
     mid, half = (lo + hi) / 2, (hi - lo) / 2 * factor
     soft_lower, soft_upper = mid - half, mid + half
 
-    default_q = np.load(HERE / "t1_actuators.npz")["default_q"].astype(np.float64)
+    default_q = np.load(INPUTS / "t1_actuators.npz")["default_q"].astype(np.float64)
     rng = np.random.default_rng(0)
     confs = np.concatenate([default_q[None], np.zeros((1, len(joint_names))),
                             rng.uniform(soft_lower, soft_upper, size=(NUM_RANDOM, len(joint_names)))])

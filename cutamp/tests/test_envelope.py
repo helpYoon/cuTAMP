@@ -13,7 +13,7 @@ from cutamp.robots.t1 import T1
 from cutamp.tests.conftest import needs_cuda
 
 ENVELOPES = Path(__file__).resolve().parents[1] / "robots" / "assets" / "envelopes"
-#: base_j_z's limits on the T1, the legs' reach (build_planner_model.py), m: no envelope cut.
+#: base_j_z's limits on the T1, the legs' reach (build_t1.py), m: no envelope cut.
 BASE_Z = (-0.046, 0.772)
 
 

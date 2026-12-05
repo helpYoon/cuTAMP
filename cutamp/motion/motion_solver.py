@@ -173,7 +173,7 @@ def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> No
 
 
 # attached_object_{left,right} extra_link names from the robot's YAML (t1_29dof.yml, t2_31dof.yml). Each has its
-# build_planner_model.py's HELD_OBJECT_SPHERES sphere slots, which _attach_object fills.
+# robot model builder's HELD_OBJECT_SPHERES sphere slots (builders/robot_model), which _attach_object fills.
 _ATTACH_LINK_FOR_ARM = {
     "left": "attached_object_left",
     "right": "attached_object_right",
@@ -218,7 +218,7 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, fra
     ``VOXEL`` (interior-voxel grid with inscribed radii) gives a tight,
     cube-shaped sphere set for the small block geometry — much less prone
     to over-extending into the wrist links than ``MORPHIT``'s optimization
-    output. It fits as many spheres as the link has slots: build_planner_model.py's
+    output. It fits as many spheres as the link has slots: the robot model builder's
     ``HELD_OBJECT_SPHERES``, 6, enough coverage for a 5 cm cube.
 
     A held Mesh is fit on its convex hull (``held_fit_obstacle``), the conservative shape for a held object. VOXEL's

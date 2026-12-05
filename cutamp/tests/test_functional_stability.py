@@ -9,7 +9,6 @@ import torch
 
 from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
 from cutamp.robots.t1 import HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, T1
-from cutamp.tests.conftest import needs_cuda
 
 SOLE_BOX = (0.2249, 0.1)
 HOME_SOLES = torch.tensor([[0.0101, 0.10625, 0.0], [0.0101, -0.10625, 0.0]], dtype=torch.float64)
@@ -42,23 +41,6 @@ def test_hip_height_percent_runs_from_the_deepest_squat_to_upright():
     low = home.clone()
     low[T1.joint_names.index("base_j_z")] -= HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST
     assert hip_height_percent(T1, low).item() == pytest.approx(0, abs=0.2)
-
-
-@needs_cuda
-def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
-    from cutamp.utils.reachability_fk import HandMapSampler, PostureSeed, _sole_transforms
-
-    sampler = HandMapSampler(T1, samples=1)
-    names = sampler.joint_names
-    knee = float(sampler.limits[1, names.index("Left_Knee_Pitch")])
-    lo, hi = sampler.limits[:, names.index("Left_Ankle_Pitch")]
-    goals = sampler.cfg.to_device(_sole_transforms(np.asarray(sampler.home_soles)))
-    heights = []
-    for ankle in np.linspace(lo, hi, 13):
-        q = sampler._planted_pose(goals, PostureSeed(0.6, knee, float(ankle)))
-        if q is not None:
-            heights.append(hip_height(T1, q.double().cpu()).item())
-    assert min(heights) == pytest.approx(HIP_HEIGHT_DEEPEST, abs=1e-3)
 
 
 # ---------------------------------------------------------------- the region

@@ -24,7 +24,7 @@ frozen export:
   world model trained on 32-tick windows, and 37.5% of the robots tracked clips instead of 12.5%).
   The archive's `bfm_revision` (`e5b476a4`) and source hashes name the bfm_wm code that loaded the
   checkpoint for the export, not the code that trained it;
-- exported with PyTorch 2.9.0+cu128 by this repository's `experiments/export_landing.py`, as it was
+- exported with PyTorch 2.9.0+cu128 by this repository's `builders/step_model/export.py`, as it was
   before this checkpoint's path and hash were pinned in it (the export named the checkpoint by hand);
   the archive's `extra/landing.json` records the checkpoint, the revision, the hashes of
   bfm_wm's sources and of the two export scripts, and a hash of that record itself
@@ -50,7 +50,7 @@ The export runs with bfm_wm's Python from this repository's root, on CUDA device
 traced kinematics hold device constants):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 <bfm_wm>/.venv/bin/python -B experiments/export_landing.py --robot t2 --bfm-root <bfm_wm>
+CUDA_VISIBLE_DEVICES=0 <bfm_wm>/.venv/bin/python -B builders/step_model/export.py --robot t2 --bfm-root <bfm_wm>
 ```
 
 ```bash

@@ -150,7 +150,7 @@ def test_home_soles_flat_on_the_floor(real_world):
     assert ankles[:, :2, 3].double().mean(0).abs().max() <= 1e-6, ankles[:, :3, 3]  # the ankles about the origin
     assert abs(m.home[m.joint_names.index("base_j_z")] - 0.6791) <= 1e-4  # Trunk 0.6791 m above the soles
     fixture_names = [str(j) for j in np.load(T1_29DOF / "mujoco_fixture.npz")["joint_names"]]
-    default_q = np.load(T1_29DOF / "t1_actuators.npz")["default_q"]
+    default_q = np.load(CUTAMP.parent / "builders" / "robot_model" / "t1" / "t1_actuators.npz")["default_q"]
     body = [(name, value) for name, value in zip(m.joint_names, m.home) if not name.startswith("base_j_")]
     assert len(body) == 27 and all(value == float(default_q[fixture_names.index(name)]) for name, value in body)
     torch.testing.assert_close(real_world.stance_soles, soles, rtol=0.0, atol=1e-7)

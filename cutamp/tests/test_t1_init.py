@@ -84,7 +84,7 @@ def _stand_on_the_stance(world, seed: torch.Tensor, lower: torch.Tensor, upper: 
     ``B'`` leaves the base joints' limits takes home's base and body, keeping only its arm's noise."""
     from curobo.types import JointState
     model = world.model
-    # The floating base's joints in ``model.base`` order: x, y, z, then YXZ Euler (build_planner_model.py's ``BASE``).
+    # The floating base's joints in ``model.base`` order: x, y, z, then YXZ Euler (build_t1.py's ``BASE``).
     base = ("base_j_x", "base_j_y", "base_j_z", "base_j_pitch", "base_j_roll", "base_j_yaw")
     assert tuple(model.joint_names[model.base]) == base, model.joint_names[model.base]
     kin = world.kinematics

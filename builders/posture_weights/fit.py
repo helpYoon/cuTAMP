@@ -9,7 +9,7 @@ people's were (:func:`measure`): chest turn, pelvis turn, forward bend, arm exte
 
 The fit (:func:`fit`) moves one weight per group of ``human_posture.json`` (the arms' stays 1) until bins 0 to 7 match
 people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batched solve (:func:`tables`). A robot
-with people's own postures at their reaches (``human_reach_postures.json``, :func:`reach_postures`: the T2's, from
+with people's own postures at their reaches (``t2_human_reach_postures.json``, :func:`reach_postures`: the T2's, from
 bfm_wm's retargeted BONES-SEED clips; the file records its sources) is fitted to those instead: each reach's full hand
 pose settled from standing in the ground scene (:func:`settle_reaches`), its base, waist and leg joints compared with
 the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). The cut
@@ -25,7 +25,8 @@ modes run where the record is missing or stale (:func:`load`).
 The arm length, the links, ``measure``, the targets and the loss are ported from an earlier what-if study ("the
 what-if" below), on the planner's own IK with nothing patched, for both robots.
 
-usage (GPU, under the lock): python -B cutamp/scripts/fit_posture_weights.py --robot t1|t2 [--keep-weights]
+usage (GPU, under the lock), from the repository root: python -B -m builders.posture_weights.fit --robot t1|t2
+[--keep-weights]
 """
 
 import argparse
@@ -47,9 +48,13 @@ from curobo.config_io import load_yaml
 from scipy.spatial.transform import Rotation
 
 from cutamp.robots import load_container, load_model
-from cutamp.robots.model import CURVE_PATH, RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
+from cutamp.robots.model import RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
+HERE = Path(__file__).resolve().parent
+#: How people share a standing reach between the arm and the trunk, by distance (BONES-SEED, 768 reaches at table to
+#: chest height with the feet planted).
+CURVE_PATH = HERE / "human_reach_curve.json"
 ARM = "right"  # the arm that reaches; the people's reaches are one-handed, mirrored to it (targets)
 #: Bins 0 to 7 are fitted; bin 8 (1.5 arm lengths and beyond, a reach with a full stretch and a deep bend) is reported,
 #: not fitted: the what-if's choice.
@@ -71,9 +76,9 @@ def posture_file(model: RobotModel) -> Path:
 
 
 def reach_postures(model: RobotModel):
-    """The robot's people's postures at their reaches (``human_reach_postures.json`` beside its weights), or ``None``
+    """The robot's people's postures at their reaches (``<robot>_human_reach_postures.json`` here), or ``None``
     where it has none (the T1: bfm_wm has no T1 reaches)."""
-    path = model.cfg_path.parent / "human_reach_postures.json"
+    path = HERE / f"{model.robot}_human_reach_postures.json"
     return json.loads(path.read_text()) if path.exists() else None
 
 
@@ -547,14 +552,14 @@ def main():
                   + f" | {b['reached']}/{b['n']}")
 
     date = datetime.datetime.now().astimezone().date().isoformat()
-    command = " ".join(["python -B cutamp/scripts/fit_posture_weights.py", *sys.argv[1:]])
+    command = " ".join(["python -B -m builders.posture_weights.fit", *sys.argv[1:]])
     if not args.keep_weights:  # the weights file changes only with the weights (it is hashed into the step set's)
         data = json.loads(raw)
         for g, spec in data["groups"].items():
             spec["weight"] = weights[g]
-        data["source"]["weights"] = ("fitted by cutamp/scripts/fit_posture_weights.py to "
+        data["source"]["weights"] = ("fitted by builders/posture_weights/fit.py to "
                                      + ("bins 0 to 7 of human_reach_curve.json" if people is None else
-                                        "people's postures at their reaches, human_reach_postures.json")
+                                        "people's postures at their reaches, t2_human_reach_postures.json")
                                      + "; the fit's record is human_posture_fit.json")
         data.update({"date": date, "command": command})
         raw = (json.dumps(data, indent=1) + "\n").encode()

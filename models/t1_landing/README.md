@@ -28,7 +28,7 @@ cannot be rebuilt from this repository. It is a frozen export:
 
 An earlier version of the exporter, `experiments/export_t1_landing.py` (in git history), made
 `landing-seed3.pt` (the hashes the file records are of that version), with bfm_wm's Python; today's
-`experiments/export_landing.py` exports the T2 only.
+`builders/step_model/export.py` exports the T2 only.
 
 ```bash
 sha256sum -c <<'EOF'

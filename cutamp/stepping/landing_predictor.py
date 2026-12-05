@@ -1,6 +1,6 @@
 """Differentiable landing prediction in the deployed model's world and joint frames.
 
-Load a robot's bundle (``model.step.bundle``) produced by experiments/export_landing.py. TorchScript holds
+Load a robot's bundle (``model.step.bundle``) produced by builders/step_model/export.py. TorchScript holds
 one closed-loop tick. Native autodiff differentiates a rollout on its nominal
 issue clocks. All poses below are sole-center (x, y, yaw), in m, m, rad.
 """

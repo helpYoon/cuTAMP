@@ -82,9 +82,9 @@ HIP_HEIGHT_UPRIGHT, HIP_HEIGHT_DEEPEST = 0.5635, 0.2811
 #: (``box_x``, ``box_y``, ``box_yaw``, ``travel``, ``sole_gap``).
 T1_STEP = StepFacts(
     bundle=Path(__file__).resolve().parents[2] / "models" / "t1_landing" / "landing-seed3.pt",
-    step_set=T1_29DOF_DIR / "step_set.npz",  # cutamp/scripts/build_step_set.py --robot t1
-    step_region=T1_29DOF_DIR / "step_region.npz",  # cutamp/scripts/build_step_region.py --robot t1
-    # cutamp/scripts/build_reach_map.py build --robot t1 --map <this file> (without --map it writes under data/)
+    step_set=T1_29DOF_DIR / "step_set.npz",  # python -m builders.step_set.step_set --robot t1
+    step_region=T1_29DOF_DIR / "step_region.npz",  # python -m builders.step_set.step_region --robot t1
+    # python -m builders.reach_map.reach_map build --robot t1 --map <this file> (without --map it writes under data/)
     reach_map=T1_29DOF_DIR / "t1-nominal-hand-map.npz",
     x_max=0.33,
     y_range=(0.14, 0.48),
@@ -104,7 +104,7 @@ def _foot_box(urdf_path: Path) -> Tuple[float, float, float]:
 
 
 def _load_t1() -> RobotModel:
-    """The T1 model, from the ``cutamp`` block that build_planner_model.py writes into
+    """The T1 model, from the ``cutamp`` block that builders/robot_model/build_t1.py writes into
     t1_29dof.yml: cuRobo's joint order for that file's tool frames, home (bfm_wm's default_q, on the base pose
     that stands the soles flat on the floor) and the sole geometry; and the T1's hand, head, foot and hip facts."""
     cfg_path = T1_29DOF_DIR / "t1_29dof.yml"

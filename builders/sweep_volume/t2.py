@@ -2,8 +2,8 @@
 meshes: ``sweep_volume_left.json`` and ``sweep_volume_right.json``.
 
 GraspGenX conditions on two boxes in its gripper frame G, the clamp open and half-open, plus a fingertip depth, as
-for T1's gripper (``cutamp/scripts/graspgenx_sweep_volume.py``). G is each hand's tool frame by ``BASE_FROM_G``
-(``build_planner_model.grasp_frame``): X_G closes from the thumb toward the fingers, Z_G approaches. Each box spans,
+for T1's gripper (``t1.py``). G is each hand's tool frame by ``BASE_FROM_G``
+(``builders.robot_model.build_t2.grasp_frame``): X_G closes from the thumb toward the fingers, Z_G approaches. Each box spans,
 in G, the five ``*_touch_link`` meshes: X from the thumb pad's face toward the fingers to the nearest finger pad's
 face toward the thumb, Y the four finger pads' whole extent (the design's width: as wide as the four fingers), Z all
 five pads' whole extent. T1's rule, whose pads are alike, takes their common Y and Z extent instead.
@@ -11,11 +11,10 @@ five pads' whole extent. T1's rule, whose pads are alike, takes their common Y a
 Each hand gets its own description: the right's G is the left's mirrored with Y reversed, and the left hand's boxes
 are off-centre across the fingers by different amounts open and half-open, so they do not fit the right hand.
 
-Needs Booster's meshes (``sphere_tools.MESHES``). Run with cuTAMP's python: ``python write_sweep_volume.py``.
+Needs Booster's meshes (``sphere_tools.MESHES``). Run from the repository root: ``python -m builders.sweep_volume.t2``.
 """
 
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 
@@ -23,16 +22,14 @@ import numpy as np
 import trimesh
 from scipy.optimize import brentq
 
-HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("sphere_tools", HERE / "sphere_tools.py")
-tools = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(tools)
+from builders.robot_model import sphere_tools as tools
+
 build = tools.build
 
 
 def out_path(side: str) -> Path:
     """Where ``side``'s description is written."""
-    return HERE / f"sweep_volume_{side}.json"
+    return build.ASSETS / f"sweep_volume_{side}.json"
 
 
 def _pad_vertices(side: str, shape: tuple) -> list:

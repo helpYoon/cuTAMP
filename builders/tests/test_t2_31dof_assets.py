@@ -1,5 +1,5 @@
-"""The pinned copy of Booster's T2 (the robot bfm_wm trains on) and the collision model derived from it:
-``robots/assets/t2_31dof``. The meshes stay in a booster_assets checkout, so the tests that need them skip without
+"""The pinned copy of Booster's T2 (the robot bfm_wm trains on, ``builders/robot_model/t2``) and the planner model
+derived from it (``cutamp/robots/assets/t2_31dof``). The meshes stay in a booster_assets checkout, so the tests that need them skip without
 one."""
 
 import ast
@@ -21,7 +21,10 @@ from scipy.spatial.transform import Rotation
 from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.conftest import needs_cuda
 
-T2 = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t2_31dof"
+REPO = Path(__file__).resolve().parents[2]
+T2 = REPO / "cutamp" / "robots" / "assets" / "t2_31dof"
+ROBOT_MODEL = REPO / "builders" / "robot_model"
+INPUTS = ROBOT_MODEL / "t2"
 BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
 SPHERE_COUNT = 133  # the approved layout: 81 on the body, 26 on each hand
@@ -55,19 +58,19 @@ def _sha1(path: Path) -> str:
 
 
 def _provenance() -> dict:
-    return yaml.safe_load((T2 / "PROVENANCE.yml").read_text())
+    return yaml.safe_load((INPUTS / "PROVENANCE.yml").read_text())
 
 
 def _module(name: str):
-    spec = importlib.util.spec_from_file_location(name, T2 / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, ROBOT_MODEL / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def _build_module():
-    """``build_planner_model.py``, the generator."""
-    return _module("build_planner_model")
+    """``build_t2.py``, the generator."""
+    return _module("build_t2")
 
 
 def _body_joints() -> list:
@@ -159,10 +162,10 @@ def test_copy_matches_provenance():
     prov = _provenance()
     assert prov["booster_assets"] == "12a97516f57469078707afb587a5f84c1cb110d1"
     for rel, entry in prov["copied"].items():
-        assert _sha1(T2 / rel) == entry["sha1"], rel
-    assert prov["copied"]["urdf/T2_31dof_Revo2Hand.urdf"]["sha1"].startswith("6ed37d3f")
+        assert _sha1(INPUTS / rel) == entry["sha1"], rel
+    assert prov["copied"]["T2_31dof_Revo2Hand.urdf"]["sha1"].startswith("6ed37d3f")
     assert prov["copied"]["LICENSE"]["sha1"].startswith("60abd1a7")
-    referenced = {m.get("filename") for m in ET.parse(T2 / "urdf/T2_31dof_Revo2Hand.urdf").getroot().iter("mesh")}
+    referenced = {m.get("filename") for m in ET.parse(INPUTS / "T2_31dof_Revo2Hand.urdf").getroot().iter("mesh")}
     assert len(referenced) == 73 and set(prov["not_copied"]) == referenced
     assert not list(T2.rglob("*.STL")) and not list(T2.rglob("*.stl"))  # the meshes stay out of the repo
 
@@ -265,13 +268,13 @@ def test_skip_list_reasons():
 def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
     code = ("import importlib.util as u, sys\n"
-            "spec = u.spec_from_file_location('build_planner_model', sys.argv[1])\n"
+            "spec = u.spec_from_file_location('build_t2', sys.argv[1])\n"
             "build = u.module_from_spec(spec)\n"
             "spec.loader.exec_module(build)\n"
             "build.main(['--out', sys.argv[2]])\n"
             "loaded = sorted({'torch', 'curobo'} & set(sys.modules))\n"
             "assert not loaded, loaded  # the build needs no GPU library\n")
-    run = subprocess.run([sys.executable, "-B", "-c", code, str(T2 / "build_planner_model.py"), str(tmp_path)],
+    run = subprocess.run([sys.executable, "-B", "-c", code, str(ROBOT_MODEL / "build_t2.py"), str(tmp_path)],
                          capture_output=True, text=True, env=env)
     assert run.returncode == 0, run.stderr
     for name in ("t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml", "sole_base_reach.json"):
@@ -458,7 +461,7 @@ def test_spheres_follow_a_locked_curl():
 
 def test_right_is_the_left_mirrored_and_the_count_is_recorded():
     build = _build_module()
-    source = yaml.safe_load((T2 / "t2_spheres_source.yml").read_text())["collision_spheres"]
+    source = yaml.safe_load((INPUTS / "t2_spheres_source.yml").read_text())["collision_spheres"]
     spheres = {link: rows for link, rows in _spheres().items() if link not in build.MASS_ONLY}
     assert spheres == build.mirror_spheres(source, build.build_urdf())
     assert not any(k.startswith("right_") for k in source)
@@ -537,7 +540,7 @@ def test_hip_point_and_heights():
     in the deepest squat (deepest_squat, T1's rule: both soles flat on their home poses, the knees at their upper soft
     limit, every leg joint inside its soft range, the trunk and so the pelvis pitched forward by T1's deep-squat
     hinge, unrolled and unturned)."""
-    from cutamp.utils.reachability_fk import POSTURES
+    from builders.reach_map.sampler import POSTURES
     build = _build_module()
     assert build.SQUAT_TRUNK_PITCH == POSTURES["deep_squat_hinge"].trunk_pitch  # the generator holds T1's literal
     hinge = _ry(build.SQUAT_TRUNK_PITCH)
@@ -695,7 +698,7 @@ def test_home_stands_flat_on_the_floor():
     assert abs(np.linalg.norm(soles[0] - soles[1]) - 2 * block["sole_y"]) < 1e-5
 
 
-# ---- The simulator cross-check: write_mujoco_fixture.py runs once on bfm_wm's own MuJoCo and stores its view of
+# ---- The simulator cross-check: builders/mujoco_fixture/t2.py runs once on bfm_wm's own MuJoCo and stores its view of
 # bfm_wm's t2.xml in mujoco_fixture.npz; the planner model, which reads Booster's URDF, is held to it.
 
 def _fixture():

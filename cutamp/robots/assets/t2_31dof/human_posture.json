@@ -100,9 +100,9 @@
  },
  "arm_weight": 1.0,
  "source": {
-  "weights": "fitted by cutamp/scripts/fit_posture_weights.py to people's postures at their reaches, human_reach_postures.json; the fit's record is human_posture_fit.json",
+  "weights": "fitted by builders/posture_weights/fit.py to people's postures at their reaches, t2_human_reach_postures.json; the fit's record is human_posture_fit.json",
   "groups": "one group a coordinate: the base's six, the three waist joints, each leg joint with its mirror (left and right one group), for the per-joint fit to people's reaches (docs/superpowers/specs/2026-12-01-t2-joint-weights-design.md); this file is the source"
  },
  "date": "2026-12-01",
- "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t2"
+ "command": "python -B -m builders.posture_weights.fit --robot t2"
 }

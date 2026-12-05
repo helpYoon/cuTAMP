@@ -1,4 +1,4 @@
-"""The fit of a robot's human posture weights to the human reach curve (``cutamp/scripts/fit_posture_weights.py``): its
+"""The fit of a robot's human posture weights to the human reach curve (``builders/posture_weights/fit.py``): its
 loss, its hand targets, the T2's arm length, each robot's table at its stored weights, and each model's cut, read from
 the fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
 
@@ -9,14 +9,14 @@ import shutil
 import pytest
 import torch
 
-from cutamp.robots import load_model
-from cutamp.scripts.fit_posture_weights import (
+from builders.posture_weights.fit import (
     CURVE_PATH,
     posture_file,
     reach_world,
     standing_shoulders,
     table,
 )
+from cutamp.robots import load_model
 from cutamp.tests.conftest import needs_cuda
 
 
@@ -127,7 +127,7 @@ def test_a_cut_measured_on_other_weights_is_refused(tmp_path):
     data = json.loads(path.read_text())
     next(iter(data["groups"].values()))["weight"] *= 2
     path.write_text(json.dumps(data, indent=1) + "\n")
-    with pytest.raises(ValueError, match="posture_sha1.*fit_posture_weights.py --robot t2"):
+    with pytest.raises(ValueError, match="posture_sha1.*builders.posture_weights.fit --robot t2"):
         read_posture_cut(path, "t2")
 
 
@@ -189,7 +189,7 @@ def test_a_stale_or_missing_record_lets_the_model_load_and_its_cut_is_refused(tm
     message = str(refused.value)
     print(message)
     assert "human_posture_fit.json" in message and what in message
-    assert f"python -B cutamp/scripts/fit_posture_weights.py --robot {robot} --keep-weights" in message
+    assert f"python -B -m builders.posture_weights.fit --robot {robot} --keep-weights" in message
     assert "git restore" in message
 
 

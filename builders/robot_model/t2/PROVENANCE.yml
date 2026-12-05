@@ -6,7 +6,7 @@ licence: BSD-3-Clause, Copyright (c) 2025, BoosterRobotics (booster_assets' LICE
 booster_assets: 12a97516f57469078707afb587a5f84c1cb110d1
 copied:
   LICENSE: {from: booster_assets, path: LICENSE, sha1: 60abd1a7f1a78d4b03282e3bc5b6bf7c80a08808}
-  urdf/T2_31dof_Revo2Hand.urdf: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.urdf, sha1: 6ed37d3fef122d8122284e541458475b215ac114}
+  T2_31dof_Revo2Hand.urdf: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.urdf, sha1: 6ed37d3fef122d8122284e541458475b215ac114}
 not_copied:
   meshes/head_pitch_link.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/head_pitch_link.STL, sha1: 1d3fc9b77e88f0aa9a4a32f2a86a3333f19c160e}
   meshes/head_pitch_link_collision.STL: {from: booster_assets, path: robots/T2/T2_31dof_Revo2Hand/meshes/head_pitch_link_collision.STL, sha1: b1c61d451fae3cfa7edb6ce83412a5bd29d9ee80}

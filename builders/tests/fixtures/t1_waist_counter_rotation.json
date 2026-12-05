@@ -1,5 +1,5 @@
 {
-  "note": "The T1 sampler's closed-form waist counter-rotation (cutamp/utils/reachability_fk.py before the general base solve): each sample's base (x, y, z, pitch, roll, yaw) minus its posture's, for HandMapSampler(T1, samples=64, seed=3) at the home stance's deep_squat_hinge.",
+  "note": "The T1 sampler's closed-form waist counter-rotation (the reach map sampler, now builders/reach_map/sampler.py, before the general base solve): each sample's base (x, y, z, pitch, roll, yaw) minus its posture's, for HandMapSampler(T1, samples=64, seed=3) at the home stance's deep_squat_hinge.",
   "posture": "deep_squat_hinge",
   "samples": 64,
   "seed": 3,

@@ -3,7 +3,7 @@ each robot's ``step.reach_map``: ``cutamp/robots/assets/t1_29dof/t1-nominal-hand
 ``cutamp/robots/assets/t2_31dof/t2-nominal-hand-map.npz``).
 
 From the repository root, with the cuTAMP environment active:
-    python -m cutamp.scripts.build_reach_map build [--robot {t1,t2}]
+    python -m builders.reach_map.reach_map build [--robot {t1,t2}]
 
 It draws random postures, grows them with the planner's IK (T1 about 3 minutes, T2 about 4, in all) and writes
 ``data/<robot>-reachability/<robot>-nominal-hand-map.npz`` unless ``--map`` names another file. Build it again when the
@@ -26,7 +26,7 @@ def default_map(robot):
 
 
 def build_map(path, model, samples, seed, voxel_size, device):
-    from cutamp.utils.reachability_fk import GROWTH_VOXEL_M, HandMapSampler
+    from builders.reach_map.sampler import GROWTH_VOXEL_M, HandMapSampler
 
     multiple = round(voxel_size / GROWTH_VOXEL_M)
     if multiple < 1 or not np.isclose(voxel_size, multiple * GROWTH_VOXEL_M):

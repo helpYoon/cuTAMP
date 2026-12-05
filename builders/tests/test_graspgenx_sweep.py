@@ -1,6 +1,6 @@
 from cutamp.robots.model import load_sweep_volume as load
 from cutamp.robots.t1 import SWEEP_VOLUME_PATH
-from cutamp.scripts.graspgenx_sweep_volume import compute
+from builders.sweep_volume.t1 import compute
 
 
 def test_stored_numbers_match_the_meshes():

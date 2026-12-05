@@ -2,7 +2,7 @@
 bfm_wm's Python.
 
 Example from the cuTAMP checkout:
-  <bfm_wm>/.venv/bin/python -B experiments/export_landing.py --robot t2 --bfm-root <bfm_wm>
+  <bfm_wm>/.venv/bin/python -B builders/step_model/export.py --robot t2 --bfm-root <bfm_wm>
 
 The archive contains the frozen networks, sole FK, the deployed clock, the controller's facts the planner reads
 (joints, history, the dynamics context's layout and evaluation values, the clock's range, the standing start, the
@@ -25,7 +25,7 @@ import numpy as np
 import torch
 from landing_model import Model, sha
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ("src/networks.py", "src/dr.py", "src/mdp.py", "src/landing.py", "src/motion.py", "src/sensing.py",
            "utils/rotations.py", "utils/export_landing.py", "utils/velocity_rig.py", "robot/spec.py")
 

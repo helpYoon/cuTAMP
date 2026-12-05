@@ -1,4 +1,4 @@
-"""The shipped hand reach maps (``cutamp.scripts.build_reach_map``) on boxes near the floor, in front of the home
+"""The shipped hand reach maps (``builders/reach_map``) on boxes near the floor, in front of the home
 stance (CPU)."""
 
 import numpy as np

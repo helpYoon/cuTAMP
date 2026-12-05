@@ -1,11 +1,12 @@
-"""The T1 gripper's GraspGenX swept-volume numbers, computed from its meshes.
+"""The T1 gripper's GraspGenX swept-volume numbers, computed from its meshes (``builders/robot_model/t1/gripper.urdf``
+and the meshes it names in ``cutamp/robots/assets/t1_description``).
 
 GraspGenX conditions on two boxes (gripper open and half-open) in its gripper frame G plus a fingertip depth. G has
 its origin at ``*_base_link``'s origin with X_G = base +y (closing), Y_G = base +z, Z_G = base +x (approach). Each
 box is the volume between the two pads' inner faces: X spans the gap, Y and Z the pads' common extent.
 
 Usage:
-    python -m cutamp.scripts.graspgenx_sweep_volume
+    python -m builders.sweep_volume.t1
 """
 import hashlib
 import json
@@ -16,7 +17,9 @@ import numpy as np
 import trimesh
 from scipy.optimize import brentq
 
-DESC = Path(__file__).resolve().parents[1] / "robots" / "assets" / "t1_description"
+REPO = Path(__file__).resolve().parents[2]
+GRIPPER = REPO / "builders" / "robot_model" / "t1" / "gripper.urdf"
+DESC = REPO / "cutamp" / "robots" / "assets" / "t1_description"
 OUT = DESC / "graspgenx" / "sweep_volume.json"
 BASE_FROM_G = [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
 
@@ -54,8 +57,7 @@ def _box(root: ET.Element, theta: float):
 
 
 def compute() -> dict:
-    urdf = DESC / "gripper.urdf"
-    root = ET.parse(urdf).getroot()
+    root = ET.parse(GRIPPER).getroot()
     extents_open, offset_open = _box(root, 0.0)
     gap = lambda t: _box(root, t)[0][0]
     theta_mid = round(brentq(lambda t: gap(t) - extents_open[0] / 2, 0.0, 1.0), 4)

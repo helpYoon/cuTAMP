@@ -1,3 +1,5 @@
+"""The hand reach map's builder (``builders/reach_map``): the sampler's postures and the build."""
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,7 @@ from cutamp.tests.conftest import needs_cuda
 @needs_cuda
 def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
     from cutamp.robots.t1 import T1
-    from cutamp.utils.reachability_fk import HandMapSampler
+    from builders.reach_map.sampler import HandMapSampler
 
     sampler = HandMapSampler(T1, samples=128, seed=3)
     soles = sampler.home_soles.copy()
@@ -30,7 +32,7 @@ def test_crouch_witnesses_keep_both_feet_planted_and_lower_the_trunk():
 @needs_cuda
 def test_planted_crouch_reaches_a_floor_resting_box_with_a_real_hand_sample():
     from cutamp.robots.t1 import T1
-    from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
+    from builders.reach_map.sampler import HandMapSampler, _sole_transforms
 
     sampler = HandMapSampler(T1, samples=16384, seed=7)
     center = np.array([.30, .18, .025])
@@ -58,7 +60,7 @@ def test_rotated_open_finger_crossing_floor_is_filtered_for_either_query_arm(mon
     import torch
 
     from cutamp.robots.t1 import T1
-    from cutamp.utils.reachability_fk import HandMapSampler
+    from builders.reach_map.sampler import HandMapSampler
 
     sampler = HandMapSampler(T1, samples=2, seed=7)
     q = sampler.home.copy()
@@ -93,7 +95,7 @@ def test_the_general_base_solve_equals_the_t1s_closed_form():
     from pathlib import Path
 
     from cutamp.robots.t1 import T1
-    from cutamp.utils.reachability_fk import POSTURES, HandMapSampler, _sole_transforms
+    from builders.reach_map.sampler import POSTURES, HandMapSampler, _sole_transforms
 
     recorded = json.loads((Path(__file__).parent / "fixtures" / "t1_waist_counter_rotation.json").read_text())
     sampler = HandMapSampler(T1, samples=recorded["samples"], seed=recorded["seed"])
@@ -112,7 +114,7 @@ def test_t2_samples_keep_their_soles():
     """On the T2, whose waist pitches, rolls and turns, every drawn sample keeps both soles where its posture planted
     them (the base solve), and every accepted one has them within the map's tolerances of the stance's goals."""
     from cutamp.robots import load_t2
-    from cutamp.utils.reachability_fk import (POSTURES, SOLE_ANGLE_TOL_RAD, SOLE_POS_TOL_M, HandMapSampler,
+    from builders.reach_map.sampler import (POSTURES, SOLE_ANGLE_TOL_RAD, SOLE_POS_TOL_M, HandMapSampler,
                                               _sole_transforms)
 
     model = load_t2()
@@ -153,7 +155,7 @@ def test_the_growth_fills_cells_with_postures_that_pass_the_checks():
     draws never do). Growing the result again adds nothing."""
     from cutamp.robots.t1 import T1
     from cutamp.task_planning.reachability import canonical_stance
-    from cutamp.utils.reachability_fk import HandMapSampler, _sole_transforms
+    from builders.reach_map.sampler import HandMapSampler, _sole_transforms
 
     voxel = 0.06
     sampler = HandMapSampler(T1, samples=256, seed=3)
@@ -185,8 +187,8 @@ def test_a_growth_step_may_not_lean_the_trunk_further_back(monkeypatch, turn, gr
     import torch
 
     from cutamp.robots.t1 import T1
-    from cutamp.utils import reachability_fk
-    from cutamp.utils.reachability_fk import HandMapSampler
+    from builders.reach_map import sampler as reachability_fk
+    from builders.reach_map.sampler import HandMapSampler
 
     sampler = HandMapSampler(T1, samples=64, seed=3)
     standing = [b for b in sampler.map_stance(sampler.home_soles) if b["posture"] == "standing"]
@@ -210,3 +212,66 @@ def test_a_growth_step_may_not_lean_the_trunk_further_back(monkeypatch, turn, gr
         assert batch["arm"] == drawn["arm"]
         cells = len({tuple(c) for c in np.floor(drawn["points"] / 0.015).astype(int)})
         assert (len(batch["q"]) > cells) == grows
+
+
+@needs_cuda
+def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
+    from builders.reach_map.sampler import HandMapSampler, PostureSeed, _sole_transforms
+    from cutamp.robots.model import hip_height
+    from cutamp.robots.t1 import HIP_HEIGHT_DEEPEST, T1
+
+    sampler = HandMapSampler(T1, samples=1)
+    names = sampler.joint_names
+    knee = float(sampler.limits[1, names.index("Left_Knee_Pitch")])
+    lo, hi = sampler.limits[:, names.index("Left_Ankle_Pitch")]
+    goals = sampler.cfg.to_device(_sole_transforms(np.asarray(sampler.home_soles)))
+    heights = []
+    for ankle in np.linspace(lo, hi, 13):
+        q = sampler._planted_pose(goals, PostureSeed(0.6, knee, float(ankle)))
+        if q is not None:
+            heights.append(hip_height(T1, q.double().cpu()).item())
+    assert min(heights) == pytest.approx(HIP_HEIGHT_DEEPEST, abs=1e-3)
+
+
+def test_nominal_build_samples_one_stance_and_saves_the_growth(tmp_path, monkeypatch):
+    """The builder draws at the home stance, grows those draws and saves the growth's cells, at the file's cell size."""
+    import sys
+    from types import SimpleNamespace
+
+    from builders.reach_map.reach_map import build_map
+    from cutamp.robots.t1 import T1
+    from cutamp.task_planning.reachability import ReachMap
+
+    sampled, postures = [], ["standing", "crouch"]
+
+    class Sampler:
+        home_soles = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
+
+        def __init__(self, model, **kwargs):
+            self.metadata = {"sole_box_m": [0.20, 0.08]}
+
+        def map_stance(self, soles):
+            sampled.append(soles.copy())
+            return [{"arm": arm, "posture": posture, "points": np.array([[0.1, 0.2, 0.3]])}
+                    for arm in ("left", "right") for posture in postures]
+
+        def grow(self, soles, batches):
+            np.testing.assert_array_equal(soles, sampled[-1])
+            assert len(batches) == 4
+            return [{"arm": arm, "posture": "grown", "points": np.array([[0.1, 0.2, 0.3], [0.1, 0.2, 0.34]])}
+                    for arm in ("left", "right")]
+
+    monkeypatch.setitem(sys.modules, "builders.reach_map.sampler",
+                        SimpleNamespace(HandMapSampler=Sampler, GROWTH_VOXEL_M=0.015))
+    path = tmp_path / "nominal.npz"
+    build_map(path, T1, 10, 7, 0.03, "cuda")
+    assert len(sampled) == 1
+    saved = ReachMap.load(path)
+    layer, = saved.layers(((0.0, 0.10, 0.0), (0.0, -0.10, 0.0)), "right")
+    assert layer["posture"] == "grown" and layer["ijk"].tolist() == [[3, 6, 10], [3, 6, 11]]
+    postures.remove("crouch")
+    with pytest.raises(RuntimeError, match="standing and crouching"):
+        build_map(path, T1, 10, 7, 0.03, "cuda")
+    for holes in (0.01, 0.02, -0.03):  # cells the growth's 1.5 cm ones do not fill
+        with pytest.raises(ValueError, match="multiple"):
+            build_map(path, T1, 10, 7, holes, "cuda")

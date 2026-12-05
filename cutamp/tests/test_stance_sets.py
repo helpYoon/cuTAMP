@@ -4,7 +4,6 @@ sampler."""
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 import torch
 
 from cutamp.sampling import steps
@@ -15,7 +14,6 @@ from cutamp.stepping.stance import rel_pose
 from cutamp.task_planning.landing_options import reach_distance
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
-from cutamp.tests.conftest import needs_cuda
 
 F64 = torch.float64
 STEP = T1.step
@@ -217,51 +215,20 @@ def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets
         assert torch.equal(again.pairs, node.stances.pairs) and torch.equal(again.paths, node.stances.paths)
 
 
-@needs_cuda
-@pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_squat_seeds_stand_on_the_floor(robot):
-    """Every start of the step set's builder, home and the three squats, stands both soles flat on the floor. On the T1
-    the squats' joints are the typed rule's (knee k, hip and ankle pitch -k/2); their computed heights are printed
-    beside the typed ones (not asserted: the typed heights put the soles under the floor)."""
-    from curobo.kinematics import Kinematics
-
-    from cutamp.robots import get_kinematics, load_model
-    from cutamp.stepping.step_set import _STARTS, _Legs
-    from cutamp.utils.common import sole_matrices, strict_fp32
-
-    model = load_model(robot)
-    with strict_fp32():  # as the builder runs
-        rb = _Legs(model, Kinematics(get_kinematics(model).config, compute_com=True, compute_jacobian=True))
-        q = torch.cat([rb.seeds(2, kind) for kind in _STARTS])
-        soles = sole_matrices(rb.fk(q).tool_poses, model.sole_frames, len(q))  # [8, 2, 4, 4]
-    tilt = torch.asin(soles[..., :2, 2].norm(dim=-1).clamp(max=1.0))  # the sole's z axis from the world's
-    assert tilt.amax() < 1e-3 and soles[..., 2, 3].abs().amax() < 1e-4
-    if robot == "t1":
-        z = rb.i["base_j_z"]
-        for kind, (knee, typed_z) in {"squat1": (0.6, 0.57), "squat2": (1.0, 0.46), "squat3": (1.4, 0.36)}.items():
-            typed = rb.home.clone()
-            for side in ("Left", "Right"):
-                typed[[rb.i[f"{side}_Hip_Pitch"], rb.i[f"{side}_Knee_Pitch"], rb.i[f"{side}_Ankle_Pitch"]]] = (
-                    torch.tensor([-knee / 2, knee, -knee / 2], device=typed.device))
-            seed = rb.seeds(1, kind)[0]
-            typed[z] = seed[z]
-            print(f"T1 {kind}: base_j_z {seed[z].item():.4f} m computed, {typed_z} typed; the other joints differ "
-                  f"from the typed rule's by at most {(seed - typed).abs().amax().item():.1e}")
-            assert torch.allclose(seed, typed, rtol=0.0, atol=1e-6)
-
-
 def test_the_t2s_step_set_holds_its_home_stance_and_its_step_range_partly():
     """The T2's step set loads (built from the tree's model files) and holds the T2's home stance at least
     ``STEP_KIN_MARGIN`` inside for a swing of either foot, as the step bound reads it; home is inside the step range
     too. The share of the step range the bound allows is printed, not asserted."""
     from cutamp.robots.t2 import load_t2
     from cutamp.stepping.step_bound import StepBound, sole_half, step_range
-    from cutamp.stepping.step_set import _facts, load_step_set
+    from curobo.config_io import load_yaml
+
+    from cutamp.stepping.step_set import load_step_set
 
     model = load_t2()
     facts = model.step
     bound = StepBound(load_step_set(model), model, torch.device("cpu"), F64)
-    home = torch.tensor([[0.0, _facts(model)["home_width"], 0.0]], dtype=F64)
+    home = torch.tensor([[0.0, 2.0 * float(load_yaml(str(model.cfg_path))["cutamp"]["sole_y"]), 0.0]], dtype=F64)
     left = torch.ones(1, dtype=torch.bool)
     assert bound.g(home, left).item() <= 0 and step_range(home, facts, sole_half(model), rho(model)).item() <= 0
     axes = (torch.linspace(-facts.x_max, facts.x_max, 44, dtype=F64),

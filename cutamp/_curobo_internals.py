@@ -7,9 +7,9 @@ the cuRobo functions the patches wrap, and those whose behavior cuTAMP relies on
 v0.9.0 source they were written against, so an upgrade fails loudly instead of running with half-applied fixes.
 
 Other modules import, unchanged, a few private names that v0.9.0 exports nowhere public: ``BaseCost`` and
-``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function, motion_solver,
-utils/reachability_fk), ``Dynamics``, ``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last also
-balance), ``SceneCollision`` and ``SceneCollisionCfg`` (utils/collision, step_preview), ``CollisionBuffer``
+``BaseCostCfg`` (balance), ``SelfCollisionCost`` and ``SelfCollisionCostCfg`` (cost_function, motion_solver, and
+builders/reach_map/sampler), ``Dynamics``, ``DynamicsCfg`` and ``torch_quaternion_to_matrix`` (floor_wrench; the last
+also balance), ``SceneCollision`` and ``SceneCollisionCfg`` (utils/collision, step_preview), ``CollisionBuffer``
 (utils/collision, motion_solver), ``AttachmentManager`` (step_preview), and ``init_warp`` and
 ``get_warp_device_stream`` (motion/wp_balance, whose Warp kernels are launched the way cuRobo's own cost kernels are).
 This module's own are ``RobotState``, ``UrdfRobotParser`` and ``launch_kinematics_link_wrench_backward``.
@@ -25,8 +25,8 @@ upgrade audit catches them):
   cuRobo captures in CUDA's global mode, where another thread's allocations
   and syncs fail mid-capture, so captures run only on the main thread, after
   GraspGenX's background load has ended (``grasps.wait_for_sampler_load``).
-* cspace.velocity_scale is applied twice (open PR NVlabs/curobo#729), so build_planner_model.py writes the square
-  root of each cap's scale, and the planner reads joint limits back from cuRobo.
+* cspace.velocity_scale is applied twice (open PR NVlabs/curobo#729), so the robot model builders (builders/robot_model)
+  write the square root of each cap's scale, and the planner reads joint limits back from cuRobo.
 * timeopt (on by default) bounds torque on its own RNEA, without the floor's push, so get_motion_planner turns it
   off and keeps trajopt's own timing.
 """

@@ -1,5 +1,5 @@
-"""Tools for checking the T2's collision spheres. Unlike ``build_planner_model.py`` these need Booster's
-meshes, which stay in a booster_assets checkout (``~/booster_assets``, or ``$BOOSTER_ASSETS``; PROVENANCE.yml).
+"""Tools for checking the T2's collision spheres. Unlike ``build_t2.py`` these need Booster's meshes, which stay
+in a booster_assets checkout (``~/booster_assets``, or ``$BOOSTER_ASSETS``; ``t2/PROVENANCE.yml``).
 
 The measures, on the CPU with a seeded surface sample:
 
@@ -9,7 +9,6 @@ The measures, on the CPU with a seeded surface sample:
 
 import functools
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 
@@ -17,10 +16,7 @@ import numpy as np
 import trimesh
 import yaml
 
-HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("build_planner_model", HERE / "build_planner_model.py")
-build = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(build)
+from builders.robot_model import build_t2 as build
 
 MESHES = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser() / "robots" / "T2" / "T2_31dof_Revo2Hand"
 
@@ -29,7 +25,7 @@ MESHES = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 SOLE_Z = -0.032506  # 0.005110 - 0.037616
 SOLE_LENGTH = 0.21582  # 2 * 0.10791
 # How far the foot spheres stay above the sole, so a planted or landing foot's never meet the floor: T1's rule
-# (t1_29dof/build_planner_model.py, SOLE_CLEARANCE), the sole contact band (5 mm) plus the landed tilt (0.05 rad) over
+# (build_t1.py, SOLE_CLEARANCE), the sole contact band (5 mm) plus the landed tilt (0.05 rad) over
 # half the sole's length.
 SOLE_CLEARANCE = 0.005 + 0.05 * SOLE_LENGTH / 2  # m
 # How far a sphere may stick out on the side of a finger or the palm that closes on the object: what T1's gripper
@@ -123,7 +119,7 @@ def _visuals(link: str) -> list:
         raise RuntimeError(
             f"The T2's meshes are not at {MESHES}: clone booster_assets at the commit PROVENANCE.yml names into "
             "~/booster_assets, or point the BOOSTER_ASSETS variable at a checkout.")
-    pinned = yaml.safe_load((HERE / "PROVENANCE.yml").read_text())["not_copied"]
+    pinned = yaml.safe_load((build.INPUTS / "PROVENANCE.yml").read_text())["not_copied"]
     meshes = []
     for visual in _root().find(f"link[@name='{link}']").findall("visual"):
         file = visual.find("geometry/mesh").get("filename")
@@ -303,7 +299,7 @@ def link_pose(link: str, pose: dict) -> np.ndarray:
 def table(write: bool) -> None:
     """Print each link's sphere count, gap and bulge (how far its spheres stick out past its outer shell) for the
     generated sphere file; ``write`` records the gaps in coverage.yml."""
-    spheres = yaml.safe_load((HERE / build.SPHERES_YML).read_text())["collision_spheres"]
+    spheres = yaml.safe_load((build.ASSETS / build.SPHERES_YML).read_text())["collision_spheres"]
     gaps = link_gaps(spheres)
     out = {link: bulge(link, _rows(rows)) for link, rows in spheres.items() if rows}
     print(f"{'link':30s} {'spheres':>7s} {'gap mm':>7s} {'bulge mm':>8s}")
@@ -316,7 +312,7 @@ def table(write: bool) -> None:
           f"{max(gaps.values()) * 1e3:.1f} mm ({max(gaps, key=gaps.get)})")
     if write:
         recorded = {link: float(np.ceil(value * 1e4 - 1e-6) / 10) for link, value in gaps.items()}
-        (HERE / "coverage.yml").write_text(
+        build.COVERAGE.write_text(
             "# Written by sphere_tools.py --write: how far each link's CAD surface stands outside the spheres of\n"
             "# the approved layout, in mm, rounded up to 0.1 (sphere_tools.link_gaps). A later edit may not exceed it.\n"
             + yaml.safe_dump(recorded, sort_keys=False))

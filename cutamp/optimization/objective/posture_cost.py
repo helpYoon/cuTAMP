@@ -7,7 +7,7 @@ Human Modeling symposium), a weighted joint displacement from a neutral posture,
 Kaminski, Bock and Gentile 1995 (Exp Brain Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365), people reach with the
 arm first and lean before the arm's limit; Sha and Thomas 2011 (arXiv:1108.1940), hand error alone is not how people
 reach. The human data is this project's own measurement on BONES-SEED. No published weights for arm against trunk
-were found: the weights are this project's own fit (cutamp/scripts/fit_posture_weights.py).
+were found: the weights are this project's own fit (builders/posture_weights/fit.py).
 """
 
 from functools import lru_cache

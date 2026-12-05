@@ -19,7 +19,7 @@ from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import stance_heading
 from cutamp.tests import t2_scene
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx, world_stances
-from cutamp.tests.test_t2_31dof_assets import T2, _build_module
+from builders.tests.test_t2_31dof_assets import T2, _build_module
 
 # t2_scene's world fixtures: pytest finds a fixture by its name in the module.
 _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
@@ -147,8 +147,9 @@ def test_the_t2s_hip_height_goes_through_the_waist():
 
     home = torch.tensor(m.home, dtype=torch.float64)
     assert hip_height_percent(m, home).item() == pytest.approx(100.0, abs=0.2)
-    # The deepest squat's leg joints, and the base that puts both soles on their home poses (test_t2_31dof_assets'
-    # test_hip_point_and_heights): from the left sole's pose in the trunk at home and in the squat.
+    # The deepest squat's leg joints, and the base that puts both soles on their home poses
+    # (builders/tests/test_t2_31dof_assets' test_hip_point_and_heights): from the left sole's pose in the trunk at
+    # home and in the squat.
     pose = dict(zip(m.joint_names, m.home))
     squat = {**pose, **build.deepest_squat(build.build_urdf(), pose)}
 

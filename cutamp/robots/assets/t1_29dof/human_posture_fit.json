@@ -101,5 +101,5 @@
  "curve_sha1": "311aa2ff7f80b2708f74fd7bfb602d6e95c9b608",
  "posture_sha1": "fee744c401940afb62c07d91337c0fa3b6affee6",
  "date": "2026-12-04",
- "command": "python -B cutamp/scripts/fit_posture_weights.py --robot t1 --keep-weights"
+ "command": "python -B -m builders.posture_weights.fit --robot t1 --keep-weights"
 }
