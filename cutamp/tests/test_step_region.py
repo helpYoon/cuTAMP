@@ -64,7 +64,7 @@ def test_the_t2s_region_is_the_trees_and_holds_a_short_forward_step_for_each_foo
     short = torch.tensor([[0.10, 0.22, 0.0]], dtype=F64)
     assert inside(r, 0, short).item() and inside(r, 1, short).item()
     share = r.accepted.reshape(2, -1).mean(1)
-    print(f"T2 step region: accepted share of the grid inside the trained range, left {share[0]:.2f}, right {share[1]:.2f}")
+    print(f"T2 step region: accepted share of the grid inside the step range, left {share[0]:.2f}, right {share[1]:.2f}")
     assert (share > 0.2).all() and (share < 1.0).all()
     assert step_region.step_region_fingerprint(model) == str(np.load(f.step_region)["fingerprint"])
 

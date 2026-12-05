@@ -32,8 +32,9 @@ class Support(NamedTuple):
 
 @dataclass(frozen=True)
 class StepFacts:
-    """What a robot that steps has: its stepping files, and the range of landing commands its step controller was
-    trained on. A command is the swung sole's pose (x, y, yaw) in the planted sole's frame."""
+    """What a robot that steps has: its stepping files, and its step range, the landing commands the planner may send
+    its step controller (where each robot's numbers come from is written beside them). A command is the swung sole's
+    pose (x, y, yaw) in the planted sole's frame."""
     bundle: Path                         # the frozen step controller and learned model
     step_set: Path                       # the kinematic step set (step_set.npz)
     step_region: Path                    # where the step model accepts a step from standing (step_region.npz)

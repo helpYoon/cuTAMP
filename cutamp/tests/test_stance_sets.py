@@ -253,12 +253,12 @@ def test_the_squat_seeds_stand_on_the_floor(robot):
             assert torch.allclose(seed, typed, rtol=0.0, atol=1e-6)
 
 
-def test_the_t2s_step_set_holds_its_home_stance_and_its_trained_box_partly():
+def test_the_t2s_step_set_holds_its_home_stance_and_its_step_range_partly():
     """The T2's step set loads (built from the tree's model files) and holds the T2's home stance at least
-    ``STEP_KIN_MARGIN`` inside for a swing of either foot, as the step bound reads it; home is inside the trained box
-    too. The share of the trained box the bound allows is printed, not asserted."""
+    ``STEP_KIN_MARGIN`` inside for a swing of either foot, as the step bound reads it; home is inside the step range
+    too. The share of the step range the bound allows is printed, not asserted."""
     from cutamp.robots.t2 import load_t2
-    from cutamp.stepping.step_bound import StepBound, sole_half, trained_box
+    from cutamp.stepping.step_bound import StepBound, sole_half, step_range
     from cutamp.stepping.step_set import _facts, load_step_set
 
     model = load_t2()
@@ -266,10 +266,10 @@ def test_the_t2s_step_set_holds_its_home_stance_and_its_trained_box_partly():
     bound = StepBound(load_step_set(model), model, torch.device("cpu"), F64)
     home = torch.tensor([[0.0, _facts(model)["home_width"], 0.0]], dtype=F64)
     left = torch.ones(1, dtype=torch.bool)
-    assert bound.g(home, left).item() <= 0 and trained_box(home, facts, sole_half(model), rho(model)).item() <= 0
+    assert bound.g(home, left).item() <= 0 and step_range(home, facts, sole_half(model), rho(model)).item() <= 0
     axes = (torch.linspace(-facts.x_max, facts.x_max, 44, dtype=F64),
             torch.linspace(*facts.y_range, 24, dtype=F64), torch.linspace(*facts.yaw_range, 15, dtype=F64))
     box = torch.cartesian_prod(*axes)
-    box = box[trained_box(box, facts, sole_half(model), rho(model)) <= 0]
+    box = box[step_range(box, facts, sole_half(model), rho(model)) <= 0]
     allowed = bound.g(box, torch.ones(len(box), dtype=torch.bool)) <= 0
-    print(f"T2: the step bound allows {allowed.double().mean().item():.1%} of {len(box)} trained-box commands")
+    print(f"T2: the step bound allows {allowed.double().mean().item():.1%} of {len(box)} step-range commands")

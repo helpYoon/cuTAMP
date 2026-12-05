@@ -1,6 +1,6 @@
 """Stance sets and the starting step commands of a plan's candidates. A stance set holds the sole pairs a plan's
 steps could have produced, each with the path of commands that gave it: legal landings drawn uniformly over the
-controller's trained range of commands, by the run's seed and the step's number alone (:func:`stepped`). The plan
+robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan
 search builds the sets node by node; the sampler rebuilds the chosen plan's sets gap by gap from the same start, in
 the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
 candidate one of its surviving paths that passes the candidate's own test, from the candidate's own feet and in its
@@ -95,7 +95,7 @@ class StanceSet:
 
 def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
     """The numbers of step number ``index`` of the run seeded ``seed``, a function of the two alone for one robot:
-    left-swing commands ``[STANCE_DRAWS, 3]`` uniform over the controller's trained box (``facts``, the robot's
+    left-swing commands ``[STANCE_DRAWS, 3]`` uniform over the robot's step range (``facts``, the robot's
     :class:`~cutamp.robots.model.StepFacts`), and ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's
     pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
     g = torch.Generator().manual_seed(int(np.random.SeedSequence([seed, index]).generate_state(1, np.uint64)[0]))
@@ -111,7 +111,7 @@ _MIRROR = torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64)  # a left-swing c
 def _reachable_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
     """``(reachable [m], landed [m, 2, 3])`` for the left-swing commands ``c`` ``[m, 3]`` swinging sole ``side`` (0
     left, 1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: inside ``model``'s step bound on the
-    left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the trained box) and
+    left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the step range) and
     with its travel inside ``model.step.travel``; ``landed`` is each pair with the swung sole where its command puts
     it."""
     command = c * _MIRROR if side else c

@@ -1,8 +1,8 @@
 """The step region: the step commands the learned step model accepts from standing.
 
-The plan search and the sampler draw step commands uniformly over the range the controller was trained on; the step
+The plan search and the sampler draw step commands uniformly over the robot's step range (``model.step``); the step
 model rejects part of that range. The region is where it accepts, found once per robot and stored on the cells of the
-step set's grid (:mod:`cutamp.stepping.step_set`) that lie inside the trained range: for each swinging foot, whether a
+step set's grid (:mod:`cutamp.stepping.step_set`) that lie inside the step range: for each swinging foot, whether a
 one-step plan to that cell, from the standing start on an empty floor, passes the tests a refresh runs (the start's
 hold, the step model's phase checks and rows, the step's geometry). A drawn step is legal only inside it
 (:func:`cutamp.sampling.steps._legal_step`).
@@ -17,7 +17,7 @@ hold first, and a step from another stance is judged by the same map: both are a
 79 to 80 % of the two-step paths it keeps are accepted, 53 to 56 % without it). It only narrows where steps are
 drawn: the step model itself judges every step of a plan in the optimization.
 
-The grid is the step set's planes inside the trained range, so a command past the last plane is outside (T2: ``|x|``
+The grid is the step set's planes inside the step range, so a command past the last plane is outside (T2: ``|x|``
 between 0.42 and 0.43 m), and so is one in the outermost layer of cells wherever the cells on the range's face are
 rejected.
 """
@@ -92,7 +92,7 @@ def inside(region: StepRegion, side: int, c: torch.Tensor) -> torch.Tensor:
 
 def build_step_region(model: RobotModel, out_path, log=print) -> None:
     """Computes ``model``'s step region and writes ``out_path`` (``accepted``, ``xs``, ``ys``, ``ps``,
-    ``fingerprint``). Every cell of the step set's grid inside the trained range that is a reachable step from the
+    ``fingerprint``). Every cell of the step set's grid inside the step range that is a reachable step from the
     standing stance (:func:`cutamp.sampling.steps._reachable_step`) is run, for each foot, as a one-step plan from the
     step model's standing start on an empty floor, through the functions a refresh uses. A cell inside the step bound
     that is no step from standing only because it moves the foot too little is accepted without a run."""
@@ -115,7 +115,7 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
     hi = np.array([f.x_max, f.y_range[1], f.yaw_range[1]])
     axes = [a[(a >= l - 1e-9) & (a <= h + 1e-9)] for a, l, h in zip((grid.xs, grid.ys, grid.ps), lo, hi)]
     shape = tuple(len(a) for a in axes)
-    # A cell on a face of the trained range is judged a hair inside it: float32 rounding would put it outside.
+    # A cell on a face of the step range is judged a hair inside it: float32 rounding would put it outside.
     cells = torch.tensor(np.clip(np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3), lo + 1e-6, hi - 1e-6))
 
     dc = DeviceCfg()

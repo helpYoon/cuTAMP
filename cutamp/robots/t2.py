@@ -26,8 +26,12 @@ from cutamp.robots.model import (
 T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
 SIDES = ("left", "right")
 
-#: The T2's stepping facts (its model's ``step``). The command ranges are the box bfm_wm's T2 step controller was
-#: trained on (bfm_wm e5b476a).
+#: The T2's stepping facts (its model's ``step``). The command ranges are the box bfm_wm's T2 step controller draws
+#: its free commands from in training (bfm_wm e5b476a). That box is not what the controller can do: half its step
+#: training follows the motion clips' own steps, unfiltered, and the step model predicts a landing as well to 50
+#: degrees toes-in as at the box's toes-out edge. A turn is the angle between the feet after the step, so toes-in past
+#: 20 degrees is a pigeon-toed stance: allowed to 50, the 12 sweep scenes planned slower and one stopped planning
+#: (2026-12-04, two seeds), so the box's 20 stays.
 T2_STEP = StepFacts(
     # experiments/export_landing.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt (models/t2_landing/README.md)
     bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",

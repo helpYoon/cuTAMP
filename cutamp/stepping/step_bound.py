@@ -9,8 +9,8 @@ vendor's hip-yaw limits).
 
 * :meth:`StepBound.g` is the test, allowed where it is at most 0: at least ``STEP_KIN_MARGIN`` inside the kinematic set
   (:mod:`cutamp.stepping.step_set`) for a swing of either foot, so the landed stance is one the legs can stand on and lift
-  either foot from (the derived part); and the command inside the range the controller's landing command was trained
-  on (:func:`trained_box`, the controller's reach, the model's ``step`` facts), mirrored for a right swing. The trained
+  either foot from (the derived part); and the command inside the robot's step range
+  (:func:`step_range`, the model's ``step`` facts), mirrored for a right swing. The step
   range is tested on the command alone: the other foot's next command from a legal landing may lie outside it.
 """
 
@@ -64,8 +64,8 @@ def sole_gap(c: torch.Tensor, half) -> torch.Tensor:
     return (dist - ra - rb).max(-1).values
 
 
-def trained_box(c_left: torch.Tensor, facts, half, rho: float) -> torch.Tensor:
-    """``[N]``: at most 0 inside the range the controller's landing command was trained on (``facts``, a robot's
+def step_range(c_left: torch.Tensor, facts, half, rho: float) -> torch.Tensor:
+    """``[N]``: at most 0 inside the robot's step range (``facts``, a robot's
     :class:`~cutamp.robots.model.StepFacts`), for left-swing commands ``c_left`` ``[N, 3]`` (yaw wrapped first): the
     largest of the x, y and yaw faces' distances (yaw counted at ``rho`` per radian) and the sole gap's shortfall from
     ``facts.sole_gap`` (soles of half extents ``half``)."""
@@ -120,11 +120,11 @@ class StepBound:
 
     def g(self, c: torch.Tensor, swing_left: torch.Tensor) -> torch.Tensor:
         """``[N]``: allowed where at most 0. ``c`` ``[N, 3]`` is the command of the foot ``swing_left`` ``[N]`` names.
-        The derived part tests the stance as a left swing and as the other foot's swing; the trained range tests the
-        command alone (:func:`trained_box`, on its left-swing equivalent)."""
+        The derived part tests the stance as a left swing and as the other foot's swing; the step range tests the
+        command alone (:func:`step_range`, on its left-swing equivalent)."""
         cl = torch.where(swing_left.unsqueeze(-1), c, self._mirror(c))
         kin = torch.maximum(self._kin(cl), self._kin(self._mirror(rel_pose(cl, torch.zeros_like(cl)))))
-        return torch.maximum(kin, trained_box(cl, self.facts, self.half, self.rho))
+        return torch.maximum(kin, step_range(cl, self.facts, self.half, self.rho))
 
 
 @lru_cache(maxsize=8)
