@@ -27,11 +27,15 @@ T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
 SIDES = ("left", "right")
 
 #: The T2's stepping facts (its model's ``step``). The command ranges are the box bfm_wm's T2 step controller draws
-#: its free commands from in training (bfm_wm e5b476a). That box is not what the controller can do: half its step
-#: training follows the motion clips' own steps, unfiltered, and the step model predicts a landing as well to 50
-#: degrees toes-in as at the box's toes-out edge. A turn is the angle between the feet after the step, so toes-in past
-#: 20 degrees is a pigeon-toed stance: allowed to 50, the 12 sweep scenes planned slower and one stopped planning
-#: (2026-12-04, two seeds), so the box's 20 stays.
+#: its free commands from in training (bfm_wm e5b476a), but for the turn toes-out. That box is not what the controller
+#: can do: half its step training follows the motion clips' own steps, unfiltered (their turns reach 80 degrees at the
+#: 95th percentile). A turn is the angle between the feet after the step.
+#: Toes-out runs to 100 degrees, where the step tests stop passing from standing (the box's edge is 50). Against
+#: bfm_wm's simulator, on 2,048 chains of 3 to 4 legal steps, the step model predicts a step's landing to 2.4 cm at
+#: the 95th percentile for turns of 30 to 50 degrees and to 2.9-3.4 cm for 50 to 100 degrees, with no fall; the 12
+#: sweep scenes all plan, 8 % sooner over two seeds (2026-12-05).
+#: Toes-in stays at the box's 20 degrees: past it the stance is pigeon-toed, and allowed to 50 the sweep scenes
+#: planned no sooner (2026-12-04 and 2026-12-05, two seeds each).
 T2_STEP = StepFacts(
     # experiments/export_landing.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt (models/t2_landing/README.md)
     bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",
@@ -40,7 +44,7 @@ T2_STEP = StepFacts(
     reach_map=T2_31DOF_DIR / "t2-nominal-hand-map.npz",  # cutamp/scripts/build_reach_map.py build --robot t2
     x_max=0.43,  # bfm_wm robot/t2.py LANDING_OVERRIDES box_x
     y_range=(0.12, 0.58),  # bfm_wm robot/t2.py LANDING_OVERRIDES box_y
-    yaw_range=(math.radians(-20.0), math.radians(50.0)),  # bfm_wm src/landing.py LandingCfg box_yaw (no T2 override)
+    yaw_range=(math.radians(-20.0), math.radians(100.0)),  # toes-in: bfm_wm src/landing.py LandingCfg box_yaw; toes-out: above
     travel=(0.05, 0.80),  # bfm_wm robot/t2.py LANDING_OVERRIDES travel
     sole_gap=0.02,  # bfm_wm src/landing.py LandingCfg sole_gap (no T2 override)
     lag=2,  # 10 ms, measured on a real T2 (bfm_wm robot/t2_measured.py), in 5 ms physics steps (bfm_wm src/env.py)

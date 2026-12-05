@@ -81,7 +81,7 @@ def test_the_t2_carries_its_stepping_facts():
     assert f.bundle == root / "models" / "t2_landing" / "landing-all-s1-landC.pt"
     assert (f.step_set, f.reach_map) == (T2_31DOF_DIR / "step_set.npz", T2_31DOF_DIR / "t2-nominal-hand-map.npz")
     assert (f.x_max, f.y_range, f.travel, f.sole_gap, f.lag) == (0.43, (0.12, 0.58), (0.05, 0.80), 0.02, 2)
-    assert f.yaw_range == (math.radians(-20.0), math.radians(50.0))
+    assert f.yaw_range == (math.radians(-20.0), math.radians(100.0))
     assert all(p.is_file() for p in (f.bundle, f.step_set, f.reach_map))
 
 
