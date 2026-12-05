@@ -197,7 +197,7 @@ def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets
     """End to end through ``plan_search``, with plans whose steps fall in two gaps."""
     from itertools import islice
 
-    from cutamp.domain import t1_domain
+    from cutamp.domain import domain
     from cutamp.sampling.plan import reaching_set
     from cutamp.task_planning.astar import astar
     from cutamp.task_planning.plan_search import plan_search
@@ -205,7 +205,7 @@ def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets
 
     seed, scene = 5, dict(block=(0.45, 0.0, 0.55), table=(0.25, 0.40, 0.55))
     task = make(**scene, seed=seed)
-    plans = list(islice(plan_search(task.options, task.world, t1_domain.all_t1_operators, HOME[0], admitted={},
+    plans = list(islice(plan_search(task.options, task.world, domain.ARM_OPERATORS, HOME[0], admitted={},
                                     seed=seed), 3))
     nodes = list(islice(astar(make(**scene, seed=seed)), len(plans)))  # the search's own nodes, in the same order
     assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)

@@ -18,7 +18,7 @@ import torch
 import cutamp.algorithm as alg
 import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
-from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.domain.domain import FLUENTS
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
@@ -128,7 +128,7 @@ def test_the_saved_plan_carries_the_hand_shapes():
 
 def _left_pick(env):
     """``env`` with its goal narrowed to the left hand holding block3, the scene's left block."""
-    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
     return env
 
 

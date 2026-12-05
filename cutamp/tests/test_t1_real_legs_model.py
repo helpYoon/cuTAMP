@@ -176,8 +176,8 @@ def test_home_clears_itself(real_world):
     assert abs(gap - 0.0785) <= 0.005, gap  # gap between the facing feet's spheres at home (the thighs' is 0.092)
     crossed = hips_crossed(real_world)
     assert _leg_gap(kin, crossed) < gap and _self_collision(kin, crossed) > 0.0  # the check fires
-    from cutamp.robots.t1 import t1_curobo_cfg
-    ignore = t1_curobo_cfg(real_world.model)["robot_cfg"]["kinematics"]["self_collision_ignore"]
+    from cutamp.robots.curobo import curobo_cfg
+    ignore = curobo_cfg(real_world.model)["robot_cfg"]["kinematics"]["self_collision_ignore"]
     for link, others in ignore.items():
         for other in others:
             pair = {link, other}
@@ -238,14 +238,14 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
     # cuRobo never reorders position_limit_clip with the cspace, so a build whose joint order differs from
     # the YAML's puts the soft limits on the wrong joints, silently. Each factory asserts the order; this checks it
     # and every factory's limits, by name: the soft limits, each envelope range cut into its joint's.
-    from cutamp.robots.t1 import get_t1_motion_planner
+    from cutamp.robots.curobo import get_motion_planner
     from cutamp.utils.common import get_world_cfg
     soft = _yaml_soft_limits()
     for joint, (lo, hi) in REAL_LEGS.envelope.joint_ranges.items():
         soft[joint] = (max(soft[joint][0], lo), min(soft[joint][1], hi))
     s = real_world.stance_soles
     soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
-    planner = get_t1_motion_planner(REAL_LEGS, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
+    planner = get_motion_planner(REAL_LEGS, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
     builds = {"kinematics": real_world.kinematics, "kinematics_jac": real_world.kinematics_jac,
               "planner": planner.kinematics}
     for what, kin in builds.items():
@@ -255,7 +255,7 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
         want_lo, want_hi = np.array([soft[n] for n in names]).T
         assert np.abs(lo - want_lo).max() < 1e-6 and np.abs(hi - want_hi).max() < 1e-6, what
     # Trajopt bounds those limits at TRAJOPT_POSITION_BOUND_WEIGHT, on its live cost (cuRobo's would be 1e4).
-    from cutamp.robots.t1 import TRAJOPT_POSITION_BOUND_WEIGHT
+    from cutamp.robots.curobo import TRAJOPT_POSITION_BOUND_WEIGHT
     costs = [r.cost_manager.costs["cspace"] for r in planner.trajopt_solver.optimizer_rollouts]
     assert costs and all(float(c._weight[0]) == TRAJOPT_POSITION_BOUND_WEIGHT == 1e6 for c in costs)
     # The planner keeps the YAML's tool frames in the YAML's order; the floor hook and the CoM cost find theirs.

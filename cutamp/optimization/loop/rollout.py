@@ -22,7 +22,7 @@ import torch
 
 from curobo.types import JointState
 
-from cutamp.domain.t1_domain import Conf
+from cutamp.domain.domain import Conf
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import (

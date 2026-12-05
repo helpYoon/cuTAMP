@@ -35,23 +35,23 @@ def test_nominal_kinematics_reuses_parser_but_owns_spheres(monkeypatch, request)
     from dataclasses import replace
     from types import SimpleNamespace
     from curobo.types import DeviceCfg
-    from cutamp.robots import t1
+    from cutamp.robots import curobo, t1
 
-    t1._nominal_kinematics_cfg.cache_clear()
-    request.addfinalizer(t1._nominal_kinematics_cfg.cache_clear)
+    curobo._nominal_kinematics_cfg.cache_clear()
+    request.addfinalizer(curobo._nominal_kinematics_cfg.cache_clear)
     model = replace(t1.REAL_LEGS)
     parses = []
     def parse(cfg, *, device_cfg):
         parses.append(cfg)
         return SimpleNamespace(spheres=torch.ones(1, 4))
-    monkeypatch.setattr(t1.KinematicsCfg, "from_robot_yaml_file", parse)
-    monkeypatch.setattr(t1, "Kinematics", lambda cfg, **kw: SimpleNamespace(config=cfg, joint_names=model.joint_names))
+    monkeypatch.setattr(curobo.KinematicsCfg, "from_robot_yaml_file", parse)
+    monkeypatch.setattr(curobo, "Kinematics", lambda cfg, **kw: SimpleNamespace(config=cfg, joint_names=model.joint_names))
     device = DeviceCfg(device="cpu")
-    first = t1.get_t1_kinematics(model, device)
+    first = curobo.get_kinematics(model, device)
     first.config.spheres.zero_()
-    second = t1.get_t1_kinematics(model, device)
+    second = curobo.get_kinematics(model, device)
     assert len(parses) == 1 and torch.all(second.config.spheres == 1)
-    t1.get_t1_kinematics(model, device, robot_cfg=t1.t1_curobo_cfg(model))
+    curobo.get_kinematics(model, device, robot_cfg=curobo.curobo_cfg(model))
     assert len(parses) == 2
 
 
@@ -64,13 +64,14 @@ def test_constructing_world_preserves_ik_robot_config():
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_container
-    from cutamp.robots.t1 import REAL_LEGS, t1_curobo_cfg
+    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.curobo import curobo_cfg
 
     dc = DeviceCfg()
     env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
     for _ in range(2):
         TAMPWorld(env, dc, load_container(REAL_LEGS, dc), dc.to_device(REAL_LEGS.home), grasps={})
-        assert isinstance(t1_curobo_cfg(REAL_LEGS)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)
+        assert isinstance(curobo_cfg(REAL_LEGS)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)
 
 
 def _raw_plan_input():
@@ -164,7 +165,8 @@ def test_rerun_robot_real_legs(tmp_path):
     import roma
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg, JointState
-    from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, REAL_LEGS, load_t1_rerun, t1_curobo_cfg
+    from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, REAL_LEGS
+    from cutamp.robots.curobo import load_rerun, curobo_cfg
 
     names = list(REAL_LEGS.joint_names)
     q = torch.tensor(REAL_LEGS.home, dtype=torch.float64)
@@ -177,7 +179,7 @@ def test_rerun_robot_real_legs(tmp_path):
     q[others] += 0.01 * torch.arange(1, len(others) + 1, dtype=q.dtype)  # every other joint a distinct value
 
     path = tmp_path / "viewer.rrd"
-    robot = _record(path, lambda: load_t1_rerun(REAL_LEGS, load_mesh=False),
+    robot = _record(path, lambda: load_rerun(REAL_LEGS, load_mesh=False),
                     lambda r: r.set_grippers(left=GRIPPER_CLOSED, right=GRIPPER_OPEN),
                     lambda r: r.set_joint_positions(q.tolist()))
     for wrong in (q.tolist()[:-1], q.tolist() + list(GRIPPER_CLOSED)):
@@ -185,7 +187,7 @@ def test_rerun_robot_real_legs(tmp_path):
             robot.set_joint_positions(wrong)
 
     frames = ["Trunk", "left_base_link", "right_base_link"]
-    kin = Kinematics(KinematicsCfg.from_robot_yaml_file(copy.deepcopy(t1_curobo_cfg(REAL_LEGS)), tool_frames=frames,
+    kin = Kinematics(KinematicsCfg.from_robot_yaml_file(copy.deepcopy(curobo_cfg(REAL_LEGS)), tool_frames=frames,
                                                         device_cfg=DeviceCfg()))
     q_kin = q[[names.index(n) for n in kin.joint_names]].float().to(kin.device_cfg.device)
     ks = kin.compute_kinematics(JointState.from_position(q_kin[None]))

@@ -26,7 +26,7 @@ from statistics import fmean
 import numpy as np
 import torch
 
-from cutamp.domain.t1_domain import all_t1_step_operators
+from cutamp.domain.domain import STEP_OPERATORS
 from cutamp.sampling import steps
 from cutamp.sampling.steps import StanceSet
 from cutamp.stepping.step_region import reach_per_step
@@ -144,7 +144,7 @@ class StepTask:
 
     def __init__(self, options, world, operators, incoming, *, seed, deadline=None):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
-        self.operators = [*operators, *all_t1_step_operators]
+        self.operators = [*operators, *STEP_OPERATORS]
         self.goal = world.goal_state
         start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())

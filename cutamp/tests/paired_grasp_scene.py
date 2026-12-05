@@ -12,7 +12,7 @@ from cutamp.problem import TAMPEnvironment
 from cutamp.sampling.grasps import GraspSet
 from cutamp.robots import REAL_LEGS
 from cutamp.robots.model import tool_from_ee
-from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.domain.domain import FLUENTS
 from cutamp.utils.common import mat4x4_to_grasp_7dof
 
 FIXTURE = Path(__file__).parent / "fixtures/t1_paired_grasps.json"
@@ -34,7 +34,7 @@ def paired_setup(label, monkeypatch):
     # A destination patch is a surface label; its top coincides with the floor.
     dest = [xyz[0] - 0.03, xyz[1] + 0.025, xyz[2] + 0.001, 0]
     patch = Cuboid(name="pad", pose=[*dest[:2], -0.005, 1.0, 0, 0, 0], dims=[0.19, 0.11, 0.010])
-    goal = next(f for f in all_t1_fluents if f.name == "On")
+    goal = next(f for f in FLUENTS if f.name == "On")
     env = TAMPEnvironment(
         "paired_ground_pick",
         [part],

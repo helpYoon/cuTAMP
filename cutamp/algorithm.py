@@ -30,7 +30,7 @@ from cutamp.sampling.grasps import GRASP_PROPOSALS, grasp_sets, start_sampler_lo
 from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, load_sweep_volume
-from cutamp.domain.t1_domain import all_t1_operators
+from cutamp.domain.domain import ARM_OPERATORS
 from cutamp.stepping.stance import planar
 from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
@@ -245,7 +245,7 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         if deadline is not None and monotonic() >= deadline:
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
-        yield from plan_search(options, world, all_t1_operators, incoming, admitted={}, seed=seed, deadline=deadline)
+        yield from plan_search(options, world, ARM_OPERATORS, incoming, admitted={}, seed=seed, deadline=deadline)
 
     metrics = {
         "found_solution": False,

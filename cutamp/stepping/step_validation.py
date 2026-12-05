@@ -364,10 +364,10 @@ def head_spheres(world) -> tuple:
     world's sphere model (none where the link is no collision link or has none), its turn's ``A``, ``B``, ``C``
     (:func:`_head_turns`) and its origin's translation ``[3]`` in its parent link's frame, as tensors like
     ``world.q_init``."""
-    from cutamp.robots.t1 import t1_curobo_cfg
+    from cutamp.robots.curobo import curobo_cfg
 
     kp, like = world.kinematics.kinematics_config, world.q_init
-    collision_links = t1_curobo_cfg(world.model)["robot_cfg"]["kinematics"]["collision_link_names"]
+    collision_links = curobo_cfg(world.model)["robot_cfg"]["kinematics"]["collision_link_names"]
     turns = _head_turns(world.model)
     constants = like.new_tensor([floats for _, floats in turns])  # one copy to the device
     return tuple(

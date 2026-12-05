@@ -14,7 +14,7 @@ from curobo.types import JointState, Pose, ToolPoseCriteria
 
 from cutamp._curobo_internals import reset_planner
 from cutamp.motion import motion_solver as ms
-from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, get_t1_kinematics, t1_curobo_cfg
+from cutamp.robots.curobo import MOTION_INTERPOLATION_DT, get_kinematics, curobo_cfg
 from cutamp.utils.common import check_deadline
 from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
@@ -126,7 +126,7 @@ def sole_tracking_scale(held) -> float:
     cost's non-terminal scale (``ToolPoseCriteria.track_position_and_orientation``) on a stance the robot enters
     holding ``held`` (``{arm: (object, grasp)}``): 24 with an object held, else 8. Both values came with the stepped
     planner (412d577, 2026-11-19) with no recorded derivation; the planner factory's own 1.0
-    (``get_t1_motion_planner``, stage 2's least passing weight on ten T1 table reaches, 2026-11-03) let the T2's soles
+    (``get_motion_planner``, stage 2's least passing weight on ten T1 table reaches, 2026-11-03) let the T2's soles
     drift 2-14 mm past the gate's 5 mm on its floor motions, where 8 held 30 replayed segments within 1.06 mm (the
     2026-11-30 diagnosis)."""
     return 24.0 if held else 8.0
@@ -157,7 +157,7 @@ class PredictedSteppedMotion:
         self.skeleton = skeleton
         self.bindings = particle
         self.deadline = deadline
-        self.charts = t1_curobo_cfg(world.model)
+        self.charts = curobo_cfg(world.model)
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None
@@ -371,7 +371,7 @@ class PredictedSteppedMotion:
         physical = physical_cfg["robot_cfg"]["kinematics"]
         physical["urdf_path"] = str(source_urdf(world.model))
         physical["cspace"]["position_limit_clip"] = [0.0] * len(physical["cspace"]["joint_names"])
-        kin = get_t1_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg)
+        kin = get_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg)
         world.robot_container = replace(
             world.robot_container, kinematics=kin, joint_limits=kin.get_joint_limits().position
         )

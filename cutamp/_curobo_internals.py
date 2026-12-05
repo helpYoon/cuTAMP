@@ -25,7 +25,7 @@ upgrade audit catches them):
   GraspGenX's background load has ended (``grasps.wait_for_sampler_load``).
 * cspace.velocity_scale is applied twice (open PR NVlabs/curobo#729), so build_planner_model.py writes the square
   root of each cap's scale, and the planner reads joint limits back from cuRobo.
-* timeopt (on by default) bounds torque on its own RNEA, without the floor's push, so get_t1_motion_planner turns it
+* timeopt (on by default) bounds torque on its own RNEA, without the floor's push, so get_motion_planner turns it
   off and keeps trajopt's own timing.
 """
 
@@ -179,7 +179,7 @@ def time_moving_starts(planner) -> None:
     it fits the seeds (``BSplineTimeOptimalSeedFitterCfg.trajectory_dt``) and where it first estimates their pace
     (``_solve_impl``'s ``_seed_dt_buffer``), and the interval of the optimization where it re-times the result
     (``_process_optimization_result``, which corrects that for a moving start only with timeopt on, and
-    get_t1_motion_planner turns that off). The trajectories' own sample interval is 0.045-0.14 s. So joint jerk,
+    get_motion_planner turns that off). The trajectories' own sample interval is 0.045-0.14 s. So joint jerk,
     acceleration and position limits failed near the start. The seeds are fitted from rest, whose first knots are the
     same at any interval; each solve's first pace is estimated at the interval the fit needs (``plan_cspace`` fits
     before every solve); and a result's interval is lengthened to what it needs at that interval's own first knots. On

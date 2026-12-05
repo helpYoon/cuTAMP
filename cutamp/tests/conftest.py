@@ -39,12 +39,12 @@ def link_kinematics(world):
     every later solver reads."""
     import copy
     from curobo.kinematics import Kinematics, KinematicsCfg
-    from cutamp.robots.t1 import _check_joint_order, t1_curobo_cfg
+    from cutamp.robots.curobo import _check_joint_order, curobo_cfg
     kp, support = world.kinematics.kinematics_config, world.model.support.link
     tools = [support] + [n for n, i in kp.link_name_to_idx_map.items() if kp.link_masses_com[i, 3] > 0 and n != support]
-    cached = t1_curobo_cfg(world.model)["robot_cfg"]["kinematics"]
+    cached = curobo_cfg(world.model)["robot_cfg"]["kinematics"]
     before = list(cached["tool_frames"])
-    cfg = copy.deepcopy(t1_curobo_cfg(world.model))  # from_robot_yaml_file writes tool_frames into the dict it is given
+    cfg = copy.deepcopy(curobo_cfg(world.model))  # from_robot_yaml_file writes tool_frames into the dict it is given
     kin = Kinematics(KinematicsCfg.from_robot_yaml_file(cfg, tool_frames=tools, device_cfg=world.kinematics.device_cfg),
                      compute_spheres=False)
     _check_joint_order(world.model, kin.joint_names)
@@ -63,7 +63,7 @@ def skeleton_through(initial, goal, *actions):
     reach test: a test names the plan it wants."""
     from collections import deque
 
-    from cutamp.domain.t1_domain import all_t1_operators
+    from cutamp.domain.domain import ARM_OPERATORS
     from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
     from cutamp.task_planning.step_task import _search_key
 
@@ -72,7 +72,7 @@ def skeleton_through(initial, goal, *actions):
         found, frontier, seen = [], deque([node]), {_search_key(node.state)}
         while frontier:
             at = frontier.popleft()
-            for op in sorted(get_valid_ground_operators(at, all_t1_operators), key=lambda op: op.name):
+            for op in sorted(get_valid_ground_operators(at, ARM_OPERATORS), key=lambda op: op.name):
                 child = _Node(op.apply(at.state), at, op)
                 if op.operator.metadata.is_actionable or goal.issubset(child.state):
                     found.append(child)
@@ -97,7 +97,7 @@ STEP_OF = {"L": "LeftStep", "R": "RightStep"}
 def with_steps(skeleton, gaps, initial, goal):
     """``skeleton`` re-grounded with the steps of ``gaps`` (pick or place index -> the feet that step, in order, as ``LRL``) ahead of
     the approaches to those picks and places: how a test builds a plan with chosen foot orders."""
-    from cutamp.domain.t1_domain import all_t1_operators, all_t1_step_operators
+    from cutamp.domain.domain import ARM_OPERATORS, STEP_OPERATORS
     from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 
     actions = [i for i, op in enumerate(skeleton) if op.operator.metadata.action_type in ("pick", "place")]
@@ -111,7 +111,7 @@ def with_steps(skeleton, gaps, initial, goal):
             raise ValueError(f"Manipulation {gap} must follow an approach")
         prefixes[approach] = tuple(STEP_OF[foot] for foot in order)
 
-    operators = {op.name: op for op in (*all_t1_operators, *all_t1_step_operators)}
+    operators = {op.name: op for op in (*ARM_OPERATORS, *STEP_OPERATORS)}
     wanted = []
     for i, ground in enumerate(skeleton):
         wanted.extend((name, {}) for name in prefixes.get(i, ()))

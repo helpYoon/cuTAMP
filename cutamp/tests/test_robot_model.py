@@ -277,7 +277,7 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     from cutamp.stepping.stance import planar
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     names = list(m.joint_names)
@@ -308,7 +308,7 @@ def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_w
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     from cutamp.stepping.stance import planar
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     stance = planar(w.stance_soles)
@@ -346,15 +346,15 @@ def _stepped_stance_kinematics(world, stance):
     from curobo.kinematics import Kinematics
 
     from cutamp.motion.step_preview import set_stance_base_limits
-    from cutamp.robots.t1 import get_t1_kinematics, t1_curobo_cfg
+    from cutamp.robots.curobo import get_kinematics, curobo_cfg
     from cutamp.stepping.step_set import source_urdf
 
-    cfg = copy.deepcopy(t1_curobo_cfg(world.model))
+    cfg = copy.deepcopy(curobo_cfg(world.model))
     kin = cfg["robot_cfg"]["kinematics"]
     set_stance_base_limits(kin, stance.tolist(), model=world.model)
     kin["urdf_path"] = str(source_urdf(world.model))
     kin["cspace"]["position_limit_clip"] = [0.0] * len(kin["cspace"]["joint_names"])
-    return Kinematics(get_t1_kinematics(world.model, world.device_cfg, robot_cfg=cfg).config, compute_com=True,
+    return Kinematics(get_kinematics(world.model, world.device_cfg, robot_cfg=cfg).config, compute_com=True,
                       compute_jacobian=True)
 
 
@@ -365,7 +365,7 @@ def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(
     # correction beside the legs: the path passes the whole balance check, no leg joint is left on a limit, and both
     # ends are the given states.
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, "floor_bow")
     kin = _stepped_stance_kinematics(w, stance)
@@ -391,7 +391,7 @@ def test_a_floor_bow_given_more_time_keeps_its_soles(t2_world, monkeypatch):
     # way there, so its soles stay on the stance.
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective import balance
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, "floor_bow")
     kin = _stepped_stance_kinematics(w, stance)
@@ -411,7 +411,7 @@ def test_a_direct_path_keeps_its_mass_centre_on_the_line_between_its_ends(t2_wor
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, name)
     kin = w.kinematics_jac if name == "raised_reach" else _stepped_stance_kinematics(w, stance)
@@ -435,7 +435,7 @@ def test_a_bow_whose_mass_centre_left_the_region_on_the_way_passes_the_balance_c
     # mass centre 16.4 mm outside the functional stability region on the way, the balance check failed it and the
     # motion stage asked cuRobo. With the mass centre on the line between its ends the path passes the whole check.
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.t1 import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, "bow_off_balance")
     kin = _stepped_stance_kinematics(w, stance)

@@ -32,11 +32,11 @@ def _home_soles(model, device_cfg) -> torch.Tensor:
     """``[2, 3]``: ``model``'s soles at its home, as x, y, yaw."""
     from curobo.types import JointState
 
-    from cutamp.robots.t1 import get_t1_kinematics
+    from cutamp.robots.curobo import get_kinematics
     from cutamp.stepping.stance import planar
     from cutamp.utils.common import sole_matrices
 
-    kin = get_t1_kinematics(model, device_cfg)
+    kin = get_kinematics(model, device_cfg)
     home = torch.tensor(model.home, device=device_cfg.device)[None]
     ks = kin.compute_kinematics(JointState.from_position(home, joint_names=list(kin.joint_names)))
     return planar(sole_matrices(ks.tool_poses, model.sole_frames))
@@ -46,12 +46,12 @@ def _planner(robot, use_cuda_graph):
     from curobo.types import DeviceCfg
 
     from cutamp.robots import load_model
-    from cutamp.robots.t1 import get_t1_motion_planner
+    from cutamp.robots.curobo import get_motion_planner
     from cutamp.utils.common import get_world_cfg
 
     model, dc = load_model(robot), DeviceCfg()
     soles = _home_soles(model, dc)
-    planner = get_t1_motion_planner(model, get_world_cfg(_env(robot), include_movables=True),
+    planner = get_motion_planner(model, get_world_cfg(_env(robot), include_movables=True),
                                     use_cuda_graph=use_cuda_graph, device_cfg=dc, initial_soles=soles)
     return model, soles, planner
 
@@ -124,9 +124,9 @@ def _gate_world(model):
     from curobo.types import DeviceCfg
 
     from cutamp.motion.floor_wrench import SegmentTorques
-    from cutamp.robots.t1 import get_t1_kinematics
+    from cutamp.robots.curobo import get_kinematics
 
-    kin = get_t1_kinematics(model, DeviceCfg())
+    kin = get_kinematics(model, DeviceCfg())
     return SimpleNamespace(model=model, kinematics=kin, q_init=torch.tensor(model.home, device=kin.device_cfg.device),
                            segment_torques=SegmentTorques(model, kin.config))
 
@@ -480,12 +480,12 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
     from cutamp.optimization.objective.balance import functional_margins
     from cutamp.problem.utils import load_env, resolve_env_path
     from cutamp.robots import load_model
-    from cutamp.robots.t1 import get_t1_motion_planner
+    from cutamp.robots.curobo import get_motion_planner
     from cutamp.utils.common import get_world_cfg
 
     model, dc = load_model("t2"), DeviceCfg()
     soles = _home_soles(model, dc)
-    planner = get_t1_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf_t1")), include_movables=True),
+    planner = get_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf_t1")), include_movables=True),
                                     use_cuda_graph=True, device_cfg=dc, initial_soles=soles)
     names = list(planner.trajopt_solver.joint_names)
     assert names == list(model.joint_names)

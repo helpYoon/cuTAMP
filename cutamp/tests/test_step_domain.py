@@ -4,7 +4,7 @@ from itertools import product
 
 import pytest
 
-from cutamp.domain import t1_domain as domain
+from cutamp.domain import domain
 from cutamp.tests.conftest import skeleton_through
 
 
@@ -77,18 +77,18 @@ def test_steps_obey_domain_preconditions_even_when_requested_directly():
     _, initial, _ = scene()
     root = _Node(initial, None, None)
     first = next(
-        op for op in get_valid_ground_operators(root, domain.all_t1_step_operators) if op.operator == domain.LeftStep
+        op for op in get_valid_ground_operators(root, domain.STEP_OPERATORS) if op.operator == domain.LeftStep
     )
     child = _Node(first.apply(initial), root, first)
-    assert [op.operator.name for op in get_valid_ground_operators(child, domain.all_t1_step_operators)] == ["RightStep"]
-    second = get_valid_ground_operators(child, domain.all_t1_step_operators)[0]
+    assert [op.operator.name for op in get_valid_ground_operators(child, domain.STEP_OPERATORS)] == ["RightStep"]
+    second = get_valid_ground_operators(child, domain.STEP_OPERATORS)[0]
     again = _Node(second.apply(child.state), child, second)  # the other foot has stepped: the first may again
-    assert [op.operator.name for op in get_valid_ground_operators(again, domain.all_t1_step_operators)] == ["LeftStep"]
+    assert [op.operator.name for op in get_valid_ground_operators(again, domain.STEP_OPERATORS)] == ["LeftStep"]
     move = next(
-        op for op in get_valid_ground_operators(child, domain.all_t1_operators) if op.operator == domain.LeftMoveFree
+        op for op in get_valid_ground_operators(child, domain.ARM_OPERATORS) if op.operator == domain.LeftMoveFree
     )
     busy = _Node(move.apply(child.state), child, move)
-    assert not get_valid_ground_operators(busy, domain.all_t1_step_operators)
+    assert not get_valid_ground_operators(busy, domain.STEP_OPERATORS)
 
 
 def test_empty_schedule_preserves_multi_object_arms_bindings_and_names():
@@ -100,7 +100,7 @@ def test_empty_schedule_preserves_multi_object_arms_bindings_and_names():
             obj, grasp, conf = op.values
             assert (obj, grasp, conf) == tuple(op.arg(n) for n in ("obj", "grasp", "q"))
         assert op.arg("sole_l") == "sole0" and op.arg("sole_r") == "sole1"
-    assert not any(op.metadata.action_type == "step" for op in domain.all_t1_operators)
+    assert not any(op.metadata.action_type == "step" for op in domain.ARM_OPERATORS)
 
 
 def test_expansion_rejects_inapplicable_or_nongoal_sequence():

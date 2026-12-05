@@ -126,7 +126,7 @@ class SegmentTorques:
     wrench from the first pass (``floor``), the gate's ZMP.
 
     It runs on ``config``, ``model``'s KinematicsCfg (``TAMPWorld.kinematics``'s, which
-    :func:`cutamp.robots.t1.get_t1_kinematics` builds and checks the joint order of). Calling it on a ``plan_js``
+    :func:`cutamp.robots.curobo.get_kinematics` builds and checks the joint order of). Calling it on a ``plan_js``
     (position, velocity and acceleration, by joint name) returns the second pass's ``[T, dof]`` torques in
     ``model.joint_names`` order. It also runs inside a stepped plan's recorded Adam step (``step_costs.joint_effort``):
     cuRobo's ``Dynamics.setup_batch_size`` allocates its buffers on every call, so a recording owns the ones it
@@ -145,7 +145,7 @@ class SegmentTorques:
         self.joint_names = list(model.joint_names)
         # The robot config's load_dynamics only makes RobotCfg build a DynamicsCfg like this one from the same
         # kinematics (types/robot.py); KinematicsCfg reads the URDF's inertias either way.
-        self.kin = Kinematics(config, compute_com=True)  # get_t1_kinematics' flags
+        self.kin = Kinematics(config, compute_com=True)  # get_kinematics' flags
         kp = config.kinematics_config
         self.dyn = Dynamics(DynamicsCfg(kinematics_config=kp, device_cfg=config.device_cfg))
         tools = list(self.kin.tool_frames)

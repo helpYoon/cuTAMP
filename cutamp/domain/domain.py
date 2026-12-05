@@ -10,7 +10,7 @@
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
 """
-TAMP Domain for T1 dual-arm robot.
+The TAMP domain of a two-armed humanoid that steps (both robots plan on it).
 
 This domain uses generic parameter names (q, q_start, q_end, traj) instead of
 arm-prefixed names (left_q, right_q). The arm information is encoded in the
@@ -67,7 +67,7 @@ RightFootFresh = Fluent("RightFootFresh")
 StandingAt = Fluent("StandingAt", [Parameter("q", Conf)], tells_states_apart=False)
 
 # LeftAt, RightAt, LeftHandEmpty, RightHandEmpty, ..., then the arm-free fluents
-all_t1_fluents = [f for pair in zip(_LEFT.values(), _RIGHT.values()) for f in pair] + [
+FLUENTS = [f for pair in zip(_LEFT.values(), _RIGHT.values()) for f in pair] + [
     IsMovable,
     IsSurface,
     HasNotPickedUp,
@@ -182,7 +182,7 @@ def _arm_operators(arm: str) -> list[Operator]:
 LeftMoveFree, LeftMoveHolding, LeftPick, LeftPlace, LeftRetractHolding, LeftRetractFree = _arm_operators("left")
 RightMoveFree, RightMoveHolding, RightPick, RightPlace, RightRetractHolding, RightRetractFree = _arm_operators("right")
 
-all_t1_operators = [
+ARM_OPERATORS = [
     LeftMoveFree, RightMoveFree,
     LeftMoveHolding, RightMoveHolding,
     LeftPick, RightPick,
@@ -216,11 +216,11 @@ def _step_operator(foot: str) -> Operator:
 
 LeftStep, RightStep = _step_operator("left"), _step_operator("right")
 #: The plan search adds these to the arm operators (task_planning.step_task.StepTask).
-all_t1_step_operators = [LeftStep, RightStep]
+STEP_OPERATORS = [LeftStep, RightStep]
 
 
 def get_initial_state(movables: Sequence[str] = (), surfaces: Sequence[str] = ()) -> State:
-    """Ground the initial state of the T1 TAMP domain.
+    """Ground the initial state of the TAMP domain.
     
     Note: left_q0 is the initial left arm configuration, right_q0 is the initial right arm configuration.
     The fluent (LeftAt vs RightAt) determines which arm the configuration belongs to.

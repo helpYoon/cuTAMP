@@ -92,7 +92,7 @@ def test_named_state_and_noncommuting_angular_velocity():
 def test_source_sole_frames_and_observed_handoffs():
     from curobo.types import DeviceCfg, JointState
 
-    from cutamp.robots.t1 import get_t1_kinematics
+    from cutamp.robots.curobo import get_kinematics
     from cutamp.stepping.landing_predictor import LandingPredictor
 
     pred = LandingPredictor(REAL_LEGS.step.bundle)
@@ -101,7 +101,7 @@ def test_source_sole_frames_and_observed_handoffs():
     q[1:, :6] += q.new_tensor([0.07, 0.04, -0.02, 0.11, 0.09, 0.19])
     q[1, 6] += 0.23
     q[2, 21] -= 0.10
-    fk = get_t1_kinematics(REAL_LEGS, DeviceCfg()).compute_kinematics(JointState.from_position(q))
+    fk = get_kinematics(REAL_LEGS, DeviceCfg()).compute_kinematics(JointState.from_position(q))
     T = torch.stack(
         [
             fk.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
@@ -371,7 +371,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     from cutamp.optimization.objective.balance import hand_poses
     from cutamp.optimization.objective.judging import IKTol
     from cutamp.motion.step_preview import PredictedSteppedMotion
-    from cutamp.domain.t1_domain import LeftPick, LeftPlace
+    from cutamp.domain.domain import LeftPick, LeftPlace
     from cutamp.utils.common import mat4x4_to_grasp_7dof
 
     predictor, adapter, world, _, start, command = rollout_scene
@@ -469,7 +469,7 @@ def _box_by_the_hand(wrist):
 
 @needs_cuda
 def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(rollout_scene):
-    from cutamp.domain.t1_domain import LeftPick, LeftPlace
+    from cutamp.domain.domain import LeftPick, LeftPlace
     from cutamp.motion.approach import approach_targets, line_directions
     from cutamp.motion.step_preview import APPROACH_ITERS
     from cutamp.optimization.ik import held
@@ -496,7 +496,7 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
 def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
     import cutamp.motion.approach as approach_module
     from curobo.types import JointState
-    from cutamp.domain.t1_domain import LeftPick, LeftPlace
+    from cutamp.domain.domain import LeftPick, LeftPlace
     from cutamp.optimization.ik.projection import collision_penetration
     from cutamp.optimization.objective.balance import hand_poses
 
@@ -545,7 +545,7 @@ def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_sphere
     and it (made up: 0.13 to 0.23 m along the hand, 6 cm to each side): 27 mm clear of the object at the grasp, and
     23 mm into it 5 cm back. Only the post pose carries the object, so only it is also pushed back along the hand,
     by those 23 mm and the 5 mm margin."""
-    from cutamp.domain.t1_domain import LeftPick
+    from cutamp.domain.domain import LeftPick
     from cutamp.optimization.objective.balance import hand_poses
     from cutamp.utils.common import transform_spheres
 
@@ -574,7 +574,7 @@ def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_sphere
 @needs_cuda
 def test_approach_fails_named_where_guiding_cannot_help(rollout_scene):
     import cutamp.motion.approach as approach_module
-    from cutamp.domain.t1_domain import LeftPick
+    from cutamp.domain.domain import LeftPick
 
     world = rollout_scene[2]
     scene, get_pose, shift_fn = world.collision_fn, world.get_object_pose, approach_module.clear_shift

@@ -124,7 +124,7 @@ def standing_picks(groups) -> list[int]:
       Tried on the stepping T2 (2026-12-02, seed 0, each candidate the cheapest grasp reached on its own stance): the
       costing took 3.8 and 4.9 s and the plans 12.3 and 10.1 s (left, right), 7.8 and 7.1 s without it.
     - A re-pick (a pick of an object a place before it moved): no plan makes one. The planner's one domain, for both
-      robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (``cutamp/domain/t1_domain.py``,
+      robots, makes ``HasNotPickedUp(obj)`` a pick precondition that the pick deletes (``cutamp/domain/domain.py``,
       ``_arm_operators``' pick, lines 147 and 149)."""
     picks, placed = [], set()
     for j, (steps, op) in enumerate(groups):

@@ -5,12 +5,13 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from cutamp.robots.t1 import REAL_LEGS, t1_curobo_cfg
+from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.curobo import curobo_cfg
 from cutamp.motion.step_preview import set_stance_base_limits
 
 
 def test_transported_base_chart_intersects_both_leg_workspaces():
-    cfg = deepcopy(t1_curobo_cfg(REAL_LEGS))["robot_cfg"]["kinematics"]
+    cfg = deepcopy(curobo_cfg(REAL_LEGS))["robot_cfg"]["kinematics"]
     feet = np.array([[0.1, 0.15, 0.3], [0.08, -0.14, -0.1]])
 
     def limits_of(soles):

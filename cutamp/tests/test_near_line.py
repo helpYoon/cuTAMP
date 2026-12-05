@@ -60,10 +60,10 @@ def test_shares_come_from_the_soles(robot):
 
     from cutamp.motion.near_line import sole_shares
     from cutamp.robots import load_model
-    from cutamp.robots.t1 import get_t1_kinematics
+    from cutamp.robots.curobo import get_kinematics
 
     model = load_model(robot)
-    kin = get_t1_kinematics(model, DeviceCfg())
+    kin = get_kinematics(model, DeviceCfg())
     lows, highs = kin.get_joint_limits().position
     shares = sole_shares(kin, model, lows, highs)
     names = [n.lower() for n in model.joint_names]

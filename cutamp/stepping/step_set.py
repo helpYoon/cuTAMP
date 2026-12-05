@@ -38,7 +38,8 @@ from cutamp.optimization.objective.balance import functional_region_planes, marg
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.model import RobotModel
-from cutamp.robots.t1 import get_t1_kinematics, hip_height_percent
+from cutamp.robots.t1 import hip_height_percent
+from cutamp.robots.curobo import get_kinematics
 from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
 from cutamp.stepping.step_validation import leg_joints
 from cutamp.utils.common import action_4dof_to_mat4x4, sole_matrices, strict_fp32
@@ -360,7 +361,7 @@ def build_step_set(model: RobotModel, out_path: Path, log=print) -> None:
     t0 = time.time()
     # The solver's float32 FK runs without TF32 (the study's setting).
     with strict_fp32():
-        kin0 = get_t1_kinematics(model)
+        kin0 = get_kinematics(model)
         rb = _Legs(model, Kinematics(kin0.config, compute_com=True, compute_jacobian=True))
         xs, ys, ps = _grid()
         shape = (len(xs), len(ys), len(ps))

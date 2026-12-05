@@ -32,7 +32,7 @@ from cutamp.algorithm import run_cutamp
 import pytest
 
 from cutamp.config import TAMPConfiguration, validate_tamp_config
-from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.domain.domain import FLUENTS
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 from cutamp.tests.conftest import first_schedules, only_schedule
@@ -74,7 +74,7 @@ only_schedule(pytest.MonkeyPatch(), ("none",), "left")  # the standing pick: a s
 first_schedules(pytest.MonkeyPatch(), 1)
 for k in range(3):
     env = t2_blocks_env()
-    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
     torch.manual_seed(1)
     plan, _, _ = run_cutamp(env, config, CostReducer(default_constraint_to_mult.copy()),
                             ConstraintChecker(default_constraint_to_tol.copy()), experiment_id=f"t2_{k}")

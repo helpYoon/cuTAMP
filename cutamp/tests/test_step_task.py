@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cutamp.domain import t1_domain
+from cutamp.domain import domain
 from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.sampling import steps
@@ -60,8 +60,8 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
     soles = torch.eye(4, dtype=torch.float64).repeat(2, 1, 1)  # float64: the sampler's start equals HOME to the bit
     soles[:, 1, 3] = torch.tensor([0.10, -0.10], dtype=torch.float64)
     world = SimpleNamespace(
-        initial_state=t1_domain.get_initial_state(["block"] + (["junk"] if junk else []), ["table"]),
-        goal_state=frozenset([t1_domain.On.ground("block", "table")]),
+        initial_state=domain.get_initial_state(["block"] + (["junk"] if junk else []), ["table"]),
+        goal_state=frozenset([domain.On.ground("block", "table")]),
         get_object=lambda name: things[name],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
         movables=[things[name] for name in ("block", "junk") if name in things], statics=[things["table"]],
@@ -69,7 +69,7 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=cells) for arm in arms])
-    return StepTask(LandingOptions(atlas), world, t1_domain.all_t1_operators, HOME, seed=seed)
+    return StepTask(LandingOptions(atlas), world, domain.ARM_OPERATORS, HOME, seed=seed)
 
 
 def follow(task, node, *names):

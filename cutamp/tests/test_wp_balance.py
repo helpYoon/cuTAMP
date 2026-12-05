@@ -95,7 +95,7 @@ def _costs(model, stance, dtype, device):
         ComOverStanceCostCfg,
         ZmpOverAchievedStanceCost,
     )
-    from cutamp.robots.t1 import TRAJOPT_ZMP_WEIGHT
+    from cutamp.robots.curobo import TRAJOPT_ZMP_WEIGHT
 
     soles = torch.tensor(STANCES[stance], dtype=dtype, device=device)
     dc = DeviceCfg(device=torch.device(device))

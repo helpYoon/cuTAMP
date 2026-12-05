@@ -31,7 +31,7 @@ from cutamp.motion.floor_wrench import SegmentTorques
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
 from cutamp.robots import RobotContainer
 from cutamp.robots.model import RobotModel
-from cutamp.domain.t1_domain import get_initial_state
+from cutamp.domain.domain import get_initial_state
 from cutamp.task_planning import State
 from cutamp.utils.collision import WorldCollisionCost
 from cutamp.utils.common import (

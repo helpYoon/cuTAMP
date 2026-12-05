@@ -26,7 +26,7 @@ Supported T1 motions connect full-body endpoint configurations. The balance gate
 
 Each plan entry carries its op index, its phase and its gripper event (``solve_curobo``'s ``segment``).
 
-Particles and the planner share one joint order, ``world.model.joint_names`` (``t1._check_joint_order``); every
+Particles and the planner share one joint order, ``world.model.joint_names`` (``curobo._check_joint_order``); every
 planner trajectory also carries the joints the planner locks (the head, the fingers).
 """
 
@@ -66,7 +66,7 @@ _log = logging.getLogger(__name__)
 
 def _cspace_plan_succeeded(result) -> bool:
     """True iff ``plan_cspace`` returned a plan cuRobo calls converged and feasible over the optimized and the
-    interpolated trajectory (timeopt off, as get_t1_motion_planner sets it). Feasible leaves torque out: the balance
+    interpolated trajectory (timeopt off, as get_motion_planner sets it). Feasible leaves torque out: the balance
     gate checks every effort. Trust it: ``cspace_error`` is never set, and the last waypoint is
     pinned to the goal, so neither shows a mid-path violation."""
     return result is not None and bool(result.success.any())

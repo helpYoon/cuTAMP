@@ -16,7 +16,7 @@ import numpy as np
 import yaml
 from curobo.scene import Cuboid, Obstacle, Cylinder, Mesh
 
-from cutamp.domain.t1_domain import all_t1_fluents
+from cutamp.domain.domain import FLUENTS
 from cutamp.task_planning.base_structs import State
 
 
@@ -115,7 +115,7 @@ def load_env(env_path: str) -> TAMPEnvironment:
             statics.append(obj)
 
     # Parse goal states
-    name_to_fluent = {fluent.name: fluent for fluent in all_t1_fluents}
+    name_to_fluent = {fluent.name: fluent for fluent in FLUENTS}
     goal_state = set()
     for atom_dict in env_dict["goal"]:
         if not (isinstance(atom_dict, dict) and len(atom_dict) == 1):

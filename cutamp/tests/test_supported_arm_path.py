@@ -4,7 +4,8 @@ import pytest
 import torch
 
 from curobo.types import JointState
-from cutamp.robots.t1 import MOTION_INTERPOLATION_DT, REAL_LEGS
+from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
 from cutamp.tests.conftest import needs_cuda
 
 #: The T1's direct back-out after its right hand placed block2 on blocks_t1's table at 0.5 m (RightPlace's back_out),

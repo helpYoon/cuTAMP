@@ -31,7 +31,7 @@ from tag `paper-g1-comfix`. Both need the cuRobo fork helpYoon/curobo (with
 > cuRobo still applies `velocity_scale` twice (open PR NVlabs/curobo#729), so
 > the planner reads joint limits back from cuRobo. Its timeopt (on by default)
 > retimes each plan to torque limits on its own RNEA, without the floor's push,
-> so `get_t1_motion_planner` turns it off and the balance gate paces each
+> so `get_motion_planner` turns it off and the balance gate paces each
 > segment. With timeopt off, trajopt times a segment at the fastest pace its
 > speed, acceleration and jerk caps allow, and its success test would drop a
 > segment over an effort there that fits slower, so that test leaves torque to
@@ -168,7 +168,7 @@ until one satisfies every hard constraint, then motion-planning the result.
 
 ```mermaid
 graph LR
-    A["Task planning<br/>(domain/t1_domain → skeletons)"] --> B["Particle init<br/>(stance IK + projection)"]
+    A["Task planning<br/>(domain/domain → skeletons)"] --> B["Particle init<br/>(stance IK + projection)"]
     B --> C["Optimize<br/>(Adam + IK projection:<br/>hard constraints + preferences)"]
     C --> D["Motion plan<br/>(single planner,<br/>CoM/ZMP gate per segment)"]
     D --> E["Playback / save<br/>(Rerun · raw plan pickle)"]
@@ -455,7 +455,7 @@ provenance.
   cuTAMP's gripper: `gripper.urdf` (the links and joints the builder appends
   to each hand, weightless) and its 10 STL `meshes/`. Its collision spheres
   sit on each hand's base link in `t1_29dof_spheres.yml`, which both cuRobo
-  and the grasp drops (`get_t1_gripper_spheres`, `TAMPWorld.hand_spheres`)
+  and the grasp drops (`model.tool_link_spheres`, `TAMPWorld.hand_spheres`)
   read. `graspgenx/sweep_volume.json` is the hand as GraspGenX takes it, its
   swept volume (`scripts/graspgenx_sweep_volume.py`).
 - **[`assets/envelopes/`](cutamp/robots/assets/envelopes/)** —
@@ -494,16 +494,21 @@ provenance.
   (`T2_STEP`); no envelope cuts its limits.
 
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
-  - `T1Model`, the planning model as data, and its one instance `REAL_LEGS`:
+  - the planning model as data (a `RobotModel`), its one instance `REAL_LEGS`:
     the cspace and its joint groups (`base`, `body`, `left_arm`,
     `right_arm`), home, support frame (`Support`: the frame the floor's wrench
     and the ZMP are measured in, at the home mid-sole), sole frames and
-    envelope, to which `t1_curobo_cfg` cuts the model's limits (each end on
-    its own, in a copy of the planner URDF, since cuRobo reads a URDF joint's
-    limits only from the URDF).
-  - cuRobo loaders: `get_t1_kinematics` (always `compute_com=True`; the
+    envelope.
+  - The arm joint names (`LEFT_ARM_JOINT_NAMES`, `RIGHT_ARM_JOINT_NAMES`), the
+    tool frames and the grippers' open and closed states.
+
+- [`curobo.py`](cutamp/robots/curobo.py) — cuRobo for any robot's model:
+  - `curobo_cfg`, the robot config with the model's limits cut to its envelope
+    (each end on its own, in a copy of the planner URDF, since cuRobo reads a
+    URDF joint's limits only from the URDF).
+  - cuRobo loaders: `get_kinematics` (always `compute_com=True`; the
     world builds its other `Kinematics` on its config),
-    `get_t1_motion_planner` (the
+    `get_motion_planner` (the
     single planner: cuRobo's RNEA in trajopt with the floor's push on the
     planted soles and each joint's torque penalized past its effort, which its
     success test leaves to the balance gate (`_trajopt_metrics_dict`), the joint
@@ -511,14 +516,12 @@ provenance.
     times 100, so paths that end on the ankle cap stay inside it), the soles held
     on the stance at every waypoint and the COM-over-polygon rollout soft
     cost).
-  - The arm joint names (`LEFT_ARM_JOINT_NAMES`, `RIGHT_ARM_JOINT_NAMES`), the
-    tool frames and the grippers' open and closed states.
-  - `T1RerunRobot` for visualization: sets the URDF's joints by name from a
+  - `RerunRobot` for visualization: sets the URDF's joints by name from a
     conf in the model's cspace (the six base joints give the Trunk's world
     pose, `trunk_pose_from_q`, logged as the root transform), the fingers from
     `set_grippers` and the head at its locked values. Playback reorders the
     planner's trajectories to the model's cspace first, dropping the head and
-    finger joints they also carry (`motion_solver._full_positions`).
+    finger joints they also carry (`motion_solver._model_frames`).
 
 ### 📁 [`cutamp/`](cutamp/) — core
 
@@ -630,7 +633,7 @@ provenance.
 - [`domain/`](cutamp/domain/) — `constraints.py` and `costs.py` (the
   requirement labels the operators carry), and:
 
-- [`t1_domain.py`](cutamp/domain/t1_domain.py) — TAMP domain (fluents + operators)
+- [`domain.py`](cutamp/domain/domain.py) — TAMP domain (fluents + operators)
   for T1, built per arm by one factory for the fluents and one for the
   operators, so the two sides mirror each other: `LeftAt` / `RightAt`,
   `LeftHolding` / `RightHolding`, …, and `LeftMoveFree`, `LeftMoveHolding`,

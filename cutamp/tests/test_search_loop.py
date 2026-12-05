@@ -8,7 +8,7 @@ import torch
 
 import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
-from cutamp.domain import t1_domain
+from cutamp.domain import domain
 from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_endpoint
 from cutamp.robots.t1 import REAL_LEGS
 from cutamp.sampling import steps
@@ -72,9 +72,9 @@ def harness(monkeypatch, tmp_path):
     model = replace(REAL_LEGS, step=replace(REAL_LEGS.step, bundle=tmp_path / "no-checkpoint"))
     load_model = alg.load_model
     monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t1" else load_model(name))
-    goal = frozenset([t1_domain.On.ground("block", "table")])
+    goal = frozenset([domain.On.ground("block", "table")])
     world = SimpleNamespace(
-        initial_state=t1_domain.get_initial_state(["block"], ["table"]),
+        initial_state=domain.get_initial_state(["block"], ["table"]),
         goal_state=goal,
         grasps={},
         device="cpu",
@@ -114,7 +114,7 @@ def harness(monkeypatch, tmp_path):
 
     monkeypatch.setattr(landing_options, "load_landing_options", options)
     # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
-    monkeypatch.setattr(alg, "all_t1_operators", [op for op in t1_domain.all_t1_operators if op.metadata.arm == "left"])
+    monkeypatch.setattr(alg, "ARM_OPERATORS", [op for op in domain.ARM_OPERATORS if op.metadata.arm == "left"])
     cfg = {
         "enable_visualizer": False,
         "curobo_plan": False,  # exercise the keyframe search unless a test requests motion
@@ -234,8 +234,8 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *args, **kwargs: (search, {}))
     # Always declare the expected winner last, so declaration order alone cannot pass.
     winner = near_arm if near_can_reach else far_arm
-    ops = sorted(t1_domain.all_t1_operators, key=lambda op: op.metadata.arm == winner)
-    monkeypatch.setattr(alg, "all_t1_operators", ops)
+    ops = sorted(domain.ARM_OPERATORS, key=lambda op: op.metadata.arm == winner)
+    monkeypatch.setattr(alg, "ARM_OPERATORS", ops)
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 1)
     _, _, metrics = run()
@@ -261,7 +261,7 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
         torch.zeros(0, 3, dtype=torch.float64), torch.zeros(0, dtype=torch.float64)))
     search = LandingOptions(atlas())
     monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
-    monkeypatch.setattr(alg, "all_t1_operators", t1_domain.all_t1_operators)
+    monkeypatch.setattr(alg, "ARM_OPERATORS", domain.ARM_OPERATORS)
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 2)
     _, _, metrics = run()
@@ -545,11 +545,11 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.problem.utils import load_env, resolve_env_path
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.domain.t1_domain import all_t1_fluents
+    from cutamp.domain.domain import FLUENTS
     from cutamp.tests.conftest import only_schedule
 
     env = load_env(resolve_env_path("blocks_t1"))
-    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
+    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
     block = next(obj for obj in env.movables if obj.name == "block3")
     block.pose[:3] = [0.38, 0.23, 0.73]
     cfg = TAMPConfiguration(
