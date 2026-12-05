@@ -154,22 +154,27 @@ def test_scale_follows_a_replaced_model():
     assert torch.equal(posture_scale(m, torch.device("cpu")), before)
 
 
-def test_step_set_fingerprint_covers_the_human_posture(tmp_path):
+def test_step_set_fingerprint_covers_the_human_posture_but_not_comments(tmp_path):
     # The step set is built by the IK, whose last level reads the weights: a set built on other weights is refused.
-    # The model is the T1's with its cuRobo YAML and weights file copied to tmp_path (the same asset root).
+    # A comment or a reformatted file changes nothing the set is built from, so it keeps the fingerprint. The model is
+    # the T2's with its cuRobo YAML and weights file copied to tmp_path (the same asset root).
     import shutil
 
-    from cutamp.robots.t1 import T1
+    from cutamp.robots import load_model
     from cutamp.stepping.step_set import step_set_fingerprint
 
-    for name in (T1.cfg_path.name, "human_posture.json"):
-        shutil.copy(T1.cfg_path.parent / name, tmp_path / name)
-    model = dataclasses.replace(T1, cfg_path=tmp_path / T1.cfg_path.name)
-    assert step_set_fingerprint(model) == step_set_fingerprint(T1)  # the copy stands in for the tree's files
+    t2 = load_model("t2")
+    for name in (t2.cfg_path.name, "human_posture.json"):
+        shutil.copy(t2.cfg_path.parent / name, tmp_path / name)
+    model = dataclasses.replace(t2, cfg_path=tmp_path / t2.cfg_path.name)
+    before = step_set_fingerprint(model)
+    assert before == step_set_fingerprint(t2)  # the copy stands in for the tree's files
+    cfg = tmp_path / t2.cfg_path.name
+    cfg.write_text("# a comment\n" + cfg.read_text())
     path = tmp_path / "human_posture.json"
     data = json.loads(path.read_text())
     path.write_text(json.dumps(data))
-    before = step_set_fingerprint(model)
-    data["groups"]["trunk_turn"]["weight"] = 2.0
+    assert step_set_fingerprint(model) == before
+    data["groups"]["waist_yaw"]["weight"] = 2.0
     path.write_text(json.dumps(data))
     assert step_set_fingerprint(model) != before

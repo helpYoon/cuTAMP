@@ -4,8 +4,8 @@ A relative stance ``c = (x, y, yaw)`` is the swung (left) sole's pose in the pla
 reads the mirror. The set is computed from a robot's planning model on a grid and stored as a signed distance (metres,
 negative inside, yaw counted at :func:`rho` per radian). Every robot fact it uses is read from the model's files: the
 sole box from its URDF, the home width and the mid-sole from its cuRobo YAML, the limits from cuRobo, the IK's joint
-weights from ``human_posture.json``. :func:`step_set_fingerprint` hashes those files; :func:`load_step_set` refuses an
-asset built from other ones.
+weights from ``human_posture.json``. :func:`step_set_fingerprint` hashes what those files say; :func:`load_step_set`
+refuses an asset built from other content.
 
 Method. The planner's own IK, the
 balance-first projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) with no hand target, solves a
@@ -21,6 +21,7 @@ both and in the piece of the lifted set that holds home.
 """
 
 import hashlib
+import json
 import time
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
@@ -36,9 +37,7 @@ from curobo.types import JointState
 
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
-from cutamp.robots.envelope import ENVELOPES_DIR
-from cutamp.robots.model import RobotModel
-from cutamp.robots.model import hip_height_percent
+from cutamp.robots.model import RobotModel, hip_height_percent, posture_sha1
 from cutamp.robots.curobo import get_kinematics
 from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
 from cutamp.stepping.step_validation import leg_joints
@@ -55,7 +54,7 @@ TOL_POS, TOL_ROT, TOL_PEN = 5e-4, 2e-3, 1e-6
 
 
 class StepSetMismatch(ValueError):
-    """The asset was built from other model files than the ones in the tree."""
+    """The asset was built from other model content than the tree's."""
 
 
 class StepSetGrid(NamedTuple):
@@ -66,16 +65,24 @@ class StepSetGrid(NamedTuple):
     rho: float  # m per rad
 
 
+def _content(path: Path) -> bytes:
+    """What a model file says, without its comments or layout: a URDF as canonical XML, a YAML file as JSON with
+    sorted keys."""
+    if path.suffix == ".urdf":
+        return ET.canonicalize(from_file=str(path), with_comments=False, strip_text=True).encode()
+    return json.dumps(load_yaml(str(path)), sort_keys=True).encode()
+
+
 def step_set_fingerprint(model: RobotModel) -> str:
-    """sha256 over the bytes of every file the model's cuRobo config names (``urdf_path``, ``collision_spheres``),
-    that config itself, the human posture weights beside it (``human_posture.json``, which the IK's levels read) and
-    every file of ``assets/envelopes/``."""
+    """sha256 over what the set is built from, comments and layout left out: the files the model's cuRobo config
+    names (``urdf_path``, ``collision_spheres``), that config, the human posture weights the IK's levels read
+    (:func:`~cutamp.robots.model.posture_sha1` of ``human_posture.json``) and the model's envelope."""
     h = hashlib.sha256()
     kin = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]
-    files = [model.asset_root / kin["urdf_path"], model.asset_root / kin["collision_spheres"], model.cfg_path,
-             model.cfg_path.parent / "human_posture.json"] + sorted(p for p in ENVELOPES_DIR.iterdir() if p.is_file())
-    for p in files:
-        h.update(p.read_bytes())
+    for p in (model.asset_root / kin["urdf_path"], model.asset_root / kin["collision_spheres"], model.cfg_path):
+        h.update(_content(p))
+    h.update(posture_sha1(json.loads((model.cfg_path.parent / "human_posture.json").read_text())).encode())
+    h.update(json.dumps([model.envelope.name, model.envelope.joint_ranges], sort_keys=True).encode())
     return h.hexdigest()
 
 
