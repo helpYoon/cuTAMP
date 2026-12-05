@@ -73,6 +73,35 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
     torch.testing.assert_close(out.final_xy_error, torch.tensor([[0.012, 0.024]]))
 
 
+def test_the_rollout_takes_any_alternating_order_and_refuses_a_foot_twice_in_a_row():
+    from types import SimpleNamespace
+
+    from cutamp.stepping.landing_predictor import LandingPredictor, LandingState, intended_pair
+
+    sides = []
+
+    class Predictor:
+        device = torch.device("cpu")
+        model = SimpleNamespace(feet=lambda x: (x[0],))
+        hold_ticks = 75
+        context_dim = 38
+
+        def _step(self, state, side, command, hold_ticks):
+            sides.append((side, hold_ticks))
+            landed = intended_pair(state.tensors[0], side, command)
+            return SimpleNamespace(achieved=landed, tracking_ok=torch.ones(1, dtype=torch.bool),
+                                   terminal=LandingState((landed,) * 9, state.dynamics, state.history_source))
+
+    standing = torch.tensor([[[0.0, 0.105, 0.0], [0.0, -0.105, 0.0]]])
+    start = LandingState((standing,) * 9, torch.zeros(1, 38), "analytic regression")
+    c = torch.tensor([[[0.12, 0.21, 0.0], [0.12, -0.21, 0.0], [0.12, 0.21, 0.0]]])
+    out = LandingPredictor.rollout(Predictor(), start, "LRL", c)
+    assert len(out.steps) == 3 and sides == [(0, 0), (1, 0), (0, 75)]  # only the last step is held
+    for order in ("LL", "LRR", "LX"):
+        with pytest.raises(ValueError, match="Unsupported step order"):
+            LandingPredictor.rollout(Predictor(), start, order, c[:, :len(order)])
+
+
 def test_a_step_is_done_when_the_foot_is_down_at_its_last_tick():
     reference = torch.zeros(2, 2, 3, dtype=torch.float64)
     trace = reference[:, None].repeat(1, 4, 1, 1)

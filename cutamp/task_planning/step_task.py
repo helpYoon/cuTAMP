@@ -5,9 +5,13 @@ with one successor per foot, whose set is built from its parent's when the step 
 is offered when the hand-reach map reaches its target from some stance of the set. Of the stances that reach, it keeps
 those from which the target is inside the robot's comfort line (:class:`cutamp.robots.model.ComfortReach`, where people
 stop using the arm alone); where there are none it keeps them all, and the reach is long
-(:func:`cutamp.task_planning.landing_options.comfortable`). A step costs 1 and a long reach costs
-:data:`LONG_REACH_STEPS`, the most steps the search can take before one pick or place. So the search takes the steps
-that bring a target inside the line. Every other action costs 0. Plans come out cheapest first; among those, the ones
+(:func:`cutamp.task_planning.landing_options.comfortable`). A step costs 1, and a pick or a place costs its reach
+distance (the metres to its target from the nearest stance it keeps) over the metres of reach one step is worth
+(:func:`cutamp.stepping.step_region.reach_per_step`): the steps the reach would take. So the search takes a step where
+it shortens the reaches ahead by more than it costs, and the feet take turns for as many steps as that holds. The
+steps before a pick or place number at most what the longest reach then ahead is worth where they start
+(:meth:`StepTask.steps_worth`), so the search runs out. A robot that cannot step is charged no reach. Every other
+action costs 0. Plans come out cheapest first; among those, the ones
 with a map answer for every target, then the one with fewer long reaches, then the one whose long reaches stretch least
 beyond the line, then the one whose picking hands rest nearer their objects, then the one with the largest reach
 margin: the stances its picks and places keep, on average.
@@ -15,7 +19,8 @@ margin: the stances its picks and places keep, on average.
 
 from dataclasses import dataclass, field
 from functools import cache, cached_property
-from math import inf
+from itertools import takewhile
+from math import ceil, inf
 from statistics import fmean
 
 import numpy as np
@@ -24,23 +29,21 @@ import torch
 from cutamp.domain.t1_domain import all_t1_step_operators
 from cutamp.sampling import steps
 from cutamp.sampling.steps import StanceSet
+from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.landing_options import TargetRegion, carried, comfortable
 from cutamp.task_planning.reachability import _rot, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
-#: What a long reach costs, in steps. Each foot steps at most once before a pick or place, so any steps that make its
-#: reach comfortable cost no more than leaving it long. People too walk much further to avoid a small lean (a metre
-#: leaned costs them about 11 times a metre walked: Rosenbaum 2012, as given in Rosenbaum, Gong & Potts 2014).
-LONG_REACH_STEPS = len(_FOOT)
 
 
 @dataclass(frozen=True, eq=False)
 class SearchNode(_Node):
     """A state reached by a path of actions: ``state`` (the facts), ``parent`` and ``operator`` as in ``_Node``, and
 
-    - ``g``: the cost so far, the steps taken plus :data:`LONG_REACH_STEPS` per long reach;
+    - ``g``: the cost so far, the steps taken plus each pick's and place's reach distance in steps
+      (:attr:`StepTask.step_m`);
     - ``long_reaches``: the picks and places on the path that no stance reaches from inside the comfort line;
     - ``stretch``: the metres beyond the line of those long reaches, summed;
     - ``stances``: the set of stances the steps so far could have produced, ``None`` on a step until it leaves the
@@ -61,7 +64,7 @@ class SearchNode(_Node):
       a step's set.
     """
 
-    g: int = 0
+    g: float = 0
     long_reaches: int = 0
     stretch: float = 0.0
     stances: StanceSet | None = None
@@ -144,6 +147,7 @@ class StepTask:
                  step_operators=all_t1_step_operators):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
         self.operators = [*operators, *step_operators]
+        self.steps = bool(step_operators)
         self.goal = world.goal_state
         start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())
@@ -170,6 +174,15 @@ class StepTask:
         """The half extents of the model's foot box, which the sets' landings keep clear of the scene. Read when the
         first step's set is built, so a search that never steps needs no step facts."""
         return torch.tensor(foot_half_extents(self.world.model), dtype=torch.float64)
+
+    @cached_property
+    def step_m(self):
+        """The metres of reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): a pick or
+        place is charged its reach distance over this. People too step rather than lean (a metre leaned costs them
+        about 11 walked: Rosenbaum 2012, as given in Rosenbaum, Gong & Potts 2014), but the rate here is what one of
+        the robot's own steps covers. Read at the first charged reach, so a search that never charges one needs no
+        step facts."""
+        return reach_per_step(self.world.model)
 
     # ---------------------------------------------------------------- targets and reach
     def _pick_target(self, arm, name):
@@ -205,6 +218,17 @@ class StepTask:
             node.reach_tests[target, pick] = self.options.allowed(node.stances.pairs, target, pick)
         return node.reach_tests[target, pick]
 
+    def steps_worth(self, node):
+        """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
+        distance from the nearest stance of ``node``'s anchor (the set those steps start from) over the metres a step
+        is worth, rounded up; the largest of those. More steps than that cost more than the whole reach they could
+        save. A target whose reach has no length (no comfort line, or no box) counts each foot once. Nothing left to
+        pick or place: 0."""
+        pairs = node.anchor.pairs.numpy()
+        everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
+        distances = [comfortable(pairs, target, everywhere, comfort)[1] for target, _ in self.next_targets(node.state)]
+        return max((len(_FOOT) if d is None else ceil(d / self.step_m) for d in distances), default=0)
+
     def _approach(self, anchor, arm, point):
         """The metres from ``arm``'s resting palm, carried to each stance of the set ``anchor``, to ``point``, averaged
         over the set."""
@@ -223,7 +247,7 @@ class StepTask:
         """``node``, a step without a set, with its set: its parent's, kept clear of the step's scene where this is the
         first step since a pick or place but not the plan's first (:func:`cutamp.sampling.steps.entering`), then
         stepped by its foot (:func:`cutamp.sampling.steps.stepped`). The step's number among the plan's steps seeds its
-        draws, as in the sampler, which rebuilds the sets from the steps alone: a long reach does not count."""
+        draws, as in the sampler, which rebuilds the sets from the steps alone: a reach's charge does not count."""
         scene = self.scene(node.state)
         stances = node.parent.stances
         number = node.steps_taken - 1
@@ -254,16 +278,23 @@ class StepTask:
 
     def successors(self, node):
         """Every action applicable in ``node``, as the node it leads to. A step's set is built first; a step whose set
-        is empty has none."""
+        is empty has none. A step is offered while the steps since the last pick or place number fewer than
+        :meth:`steps_worth`."""
         if node.stances is None:
             node = self._built(node)
         if not len(node.stances):
             return
+        room = None  # whether one more step may follow, worked out at the first step that applies
         for op in sorted(get_valid_ground_operators(node, self.operators, deadline=self.deadline),
                          key=lambda op: op.name):
             meta = op.operator.metadata
             state = op.apply(node.state)
             if meta.action_type == "step":
+                if room is None:
+                    since = sum(1 for _ in takewhile(lambda name: name in _FOOT.values(), reversed(node.history)))
+                    room = since < self.steps_worth(node)
+                if not room:
+                    continue
                 side = _FOOT[op.operator.name]
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + 1, stances=None,
@@ -287,12 +318,14 @@ class StepTask:
                     approach += self._approach(node.anchor, meta.arm, point)
                 stretch = 0.0 if distance is None else max(distance - comfort.metres, 0.0)
                 long = stretch > 0.0
+                # The reach in steps. Without step actions there is no step for the charge to buy.
+                reach = distance / self.step_m if self.steps and distance is not None else 0.0
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 # A reach test looks at each stance by itself, so the stances kept keep the answers they have.
                 tests = {key: (other[mask], known) for key, (other, known) in node.reach_tests.items()}
                 yield self._scored(_replace(
-                    node, state=state, parent=node, operator=op, g=node.g + LONG_REACH_STEPS * long, stances=stances,
+                    node, state=state, parent=node, operator=op, g=node.g + reach, stances=stances,
                     anchor=stances, long_reaches=node.long_reaches + long, stretch=node.stretch + stretch,
                     approach=approach, history=(*node.history, label),
                     missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,

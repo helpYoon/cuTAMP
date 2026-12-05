@@ -24,7 +24,7 @@ def expand(skeleton, gaps, initial, goal):
     return with_steps(skeleton, gaps, initial, goal)
 
 
-@pytest.mark.parametrize("pick,place", product(("", "L", "R", "LR", "RL"), repeat=2))
+@pytest.mark.parametrize("pick,place", product(("", "L", "R", "LR", "RL", "LRL", "RLRL"), repeat=2))
 def test_every_pick_and_place_order(pick, place):
     skeleton, initial, goal = scene()
     plan = expand(skeleton, {i: s for i, s in enumerate((pick, place)) if s}, initial, goal)
@@ -64,7 +64,7 @@ def test_every_pick_and_place_order(pick, place):
     assert goal.issubset(state)
 
 
-@pytest.mark.parametrize("gaps", [{0: "LL"}, {0: "RR"}, {0: "LRL"}, {-1: "L"}, {2: "R"}])
+@pytest.mark.parametrize("gaps", [{0: "LL"}, {0: "RR"}, {0: "LRR"}, {-1: "L"}, {2: "R"}])
 def test_illegal_order_or_gap(gaps):
     plan, initial, goal = scene()
     with pytest.raises(ValueError):
@@ -81,6 +81,9 @@ def test_steps_obey_domain_preconditions_even_when_requested_directly():
     )
     child = _Node(first.apply(initial), root, first)
     assert [op.operator.name for op in get_valid_ground_operators(child, domain.all_t1_step_operators)] == ["RightStep"]
+    second = get_valid_ground_operators(child, domain.all_t1_step_operators)[0]
+    again = _Node(second.apply(child.state), child, second)  # the other foot has stepped: the first may again
+    assert [op.operator.name for op in get_valid_ground_operators(again, domain.all_t1_step_operators)] == ["LeftStep"]
     move = next(
         op for op in get_valid_ground_operators(child, domain.all_t1_operators) if op.operator == domain.LeftMoveFree
     )

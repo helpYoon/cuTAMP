@@ -115,7 +115,7 @@ def refresh_gap(predictor, start: LandingState, order: str, commands: Tensor, an
 class StandIn:
     """Every gap's landings between two refreshes: relative pose at the refresh plus slope times the commands' movement,
     placed on the sole that stays planted in the gap's first step."""
-    orders: tuple[str, ...]          # per pick or place: "", "L", "R", "LR" or "RL" ("" where it takes no step)
+    orders: tuple[str, ...]          # per pick or place: the feet that step, in turns ("L", "RL", "LRL" ...; "" where it takes no step)
     relative: list[Tensor | None]    # per gap [n, s, 2, 3]
     slope: list[Tensor | None]       # per gap [n, s, 2, 3, 3 * s]
     at: list[Tensor | None]          # per gap [n, s, 3]

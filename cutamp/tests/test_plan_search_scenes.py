@@ -7,14 +7,15 @@ import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
-# No reach of these plans is beyond the T1's comfort line, 0.79 arm lengths. A comment gives the longest one.
+# No reach of these plans is beyond the T1's comfort line, 0.79 arm lengths. A reach is charged by its length, so the
+# robot steps up to a target it could reach standing: two steps on the table scenes, three or four on the floor ones.
 FIRST = {
-    "blocks_t1": ("none", "none", "none", "none"),  # standing, a hand a block: 0.73
-    "cup_t1": ("none", "none"),  # 0.69
-    "cylinder_t1": ("none", "none"),  # 0.69
-    "shelf_t1": ("none", "none"),  # 0.77
-    "two_steps_floor_transfer": ("LR", "L"),  # 0.58: with one step before the pick, both reaches would be long
-    "two_steps_right_transfer": ("RL", "R"),  # 0.53, as above
+    "blocks_t1": ("RL", "none", "none", "none"),
+    "cup_t1": ("RL", "none"),
+    "cylinder_t1": ("RL", "none"),
+    "shelf_t1": ("LR", "none"),
+    "two_steps_floor_transfer": ("LRLR", "none"),
+    "two_steps_right_transfer": ("RLR", "L"),
 }
 
 

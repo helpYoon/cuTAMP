@@ -1,6 +1,6 @@
 """The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the T1 domain, steps included
 for a robot that can step (``cutamp.task_planning.step_task``), which hands out ranked plans one at a time: cheapest
-first (a step costs 1, a reach beyond the comfort line costs 2), then plans with a map answer for every target, then
+first (a step costs 1, a pick or a place its reach distance in steps), then plans with a map answer for every target, then
 fewer long reaches, then the smaller stretch beyond the line, then the nearer arm, then the most surviving landing
 paths. A pick or a place is proposed only when the hand-reach map reaches its target from some stance of the set its
 plan's steps could give, drawn by the run's seed, and keeps the comfortable ones where there are any."""
@@ -17,7 +17,7 @@ from cutamp.task_planning.tamp_structs import PlanSkeleton
 @dataclass
 class RankedPlan:
     """What the plan search hands to sampling: the ``skeleton`` (its step actions say that a foot steps, not where),
-    the foot order (``none``, ``L``, ``R``, ``LR`` or ``RL``) before each pick and place, the ``targets`` (one
+    the foot order (``none``, or the feet in turns: ``L``, ``RL``, ``LRL`` ...) before each pick and place, the ``targets`` (one
     ``TargetRegion`` per pick and place), and per pick and place whether the hand-reach map answered for it
     (``reach``: True where the map reaches the target, False where it had no answer). ``landing_options`` is the
     reach map the search used, with which the sampler rebuilds the search's sets of stances

@@ -72,6 +72,14 @@ def load_step_region(model: RobotModel) -> StepRegion:
     return StepRegion(z["accepted"], z["xs"], z["ys"], z["ps"])
 
 
+def reach_per_step(model: RobotModel) -> float:
+    """The metres of reach one of ``model``'s steps is worth, which the plan search charges a pick's or place's reach
+    by: half the farthest landing ahead its step region accepts from standing. One step moves the middle of the two
+    feet, and so the shoulders, by half the swung foot's travel."""
+    region = load_step_region(model)
+    return float(region.xs[region.accepted.any(axis=(0, 2, 3))].max()) / 2
+
+
 def inside(region: StepRegion, side: int, c: torch.Tensor) -> torch.Tensor:
     """``[N]`` bool: the left-swing commands ``c`` ``[N, 3]`` (float64, CPU) whose eight surrounding grid cells are
     all accepted for a swing of sole ``side`` (0 left, 1 right). A command off the grid is outside.

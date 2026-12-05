@@ -204,10 +204,11 @@ def _step_operator(foot: str) -> TAMPOperator:
     ``sole_planted``, and the robot goes from ``q_stand`` to ``q_land``, which stands on the landed stance.
 
     Both hands' arms must be free to move (both CanMove: no arm is between its move and its retract), and the foot must
-    not have stepped since the last pick or place (<Foot>FootFresh). A step moves the whole robot, so both arms' "at"
+    be fresh (<Foot>FootFresh): it has not stepped since the last pick or place, or the other foot has stepped since it
+    did. So the feet take turns: L, LR, LRL and so on. A step moves the whole robot, so both arms' "at"
     literals (``q_left_at``, ``q_right_at``) move to ``q_land`` with it: the next move starts on the landed stance."""
     mine, other = (LeftSoleAt, RightSoleAt) if foot == "left" else (RightSoleAt, LeftSoleAt)
-    fresh = LeftFootFresh if foot == "left" else RightFootFresh
+    fresh, other_fresh = (LeftFootFresh, RightFootFresh) if foot == "left" else (RightFootFresh, LeftFootFresh)
     left_at, right_at = _LEFT["At"], _RIGHT["At"]
     landed = (sole_to, sole_planted) if foot == "left" else (sole_planted, sole_to)  # (left, right) after landing
     return TAMPOperator(
@@ -215,7 +216,7 @@ def _step_operator(foot: str) -> TAMPOperator:
         [sole_from, sole_planted, sole_to, q_stand, q_land, q_left_at, q_right_at],
         preconditions=[mine(sole_from), other(sole_planted), StandingAt(q_stand), _LEFT["CanMove"](),
                        _RIGHT["CanMove"](), fresh(), left_at(q_left_at), right_at(q_right_at)],
-        add_effects=[mine(sole_to), StandingAt(q_land), left_at(q_land), right_at(q_land)],
+        add_effects=[mine(sole_to), StandingAt(q_land), other_fresh(), left_at(q_land), right_at(q_land)],
         del_effects=[mine(sole_from), StandingAt(q_stand), fresh(), left_at(q_left_at), right_at(q_right_at)],
         constraints=[
             StepCommand(sole_from, sole_planted, sole_to),

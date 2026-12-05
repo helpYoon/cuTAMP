@@ -275,12 +275,13 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     rc.entrypoint()                                          # the scene's own goal: no test edits it
     plan, _, metrics = seen["run"]
     assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
-    assert metrics["status"] == "model_predicted_motion" and metrics["total_steps"] == 0
+    # A reach is charged by its length: the robot takes two steps up to the table before its first pick.
+    assert metrics["status"] == "model_predicted_motion" and metrics["total_steps"] == 2
     skeleton = metrics["final_plan_skeleton"]
     picks = sorted(op.split("(")[0] + ":" + op.split("(")[1].split(",")[0] for op in skeleton if "Pick" in op)
     assert [p.split(":")[0] for p in picks] == ["LeftPick", "RightPick"], picks  # one pick by each hand,
     assert {p.split(":")[1] for p in picks} == {"block2", "block3"}, picks       # the two blocks between them
-    assert sum("Place" in op for op in skeleton) == 2 and len(plan) == 16
+    assert sum("Place" in op for op in skeleton) == 2 and len(plan) == 19
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
     world = seen["world"]
     torques = world.segment_torques
@@ -293,7 +294,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
     with open(tmp_path / "t2_blocks" / "motion_plan.pkl", "rb") as f:
         raw = pickle.load(f)
-    assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 35, 16)
+    assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 35, 19)
     assert raw["hand_shapes"]["closed"] == list(CLOSED_CLAMP)
     for seg in raw["segments"]:  # each straight segment still on its line from its first frame to its conf
         if seg["phase"] in ("insert", "lift", "back_out"):

@@ -315,8 +315,10 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
                     yield first + second, two
 
     home = steps.StanceSet.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
-    legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances)}  # every one is in reach (harness)
-    assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) < 25
+    # Every one is in reach (harness). The block and its place are worth two of the robot's steps each, and the place
+    # only one from where two steps before the pick leave it (0.15 m).
+    legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances) if not {a, b} <= {"LR", "RL"}}
+    assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) == 15
     assert {tuple(a["orders"]) for a in attempts} == legal
     assert attempts[0]["reach_pairs"] == [1, 1]
 
@@ -370,7 +372,9 @@ def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypa
     assert not m["time_limit_reached"]
 
 
-@pytest.mark.parametrize("steps", [0, 1])  # the winning plan takes no step (the first plan), or one (the second)
+# The winning plan takes no step (the first plan), or two (the second: its two steps shorten both reaches by more than
+# they cost, where one step does not).
+@pytest.mark.parametrize("steps", [0, 2])
 @pytest.mark.parametrize("weight,winning_id", [(1.0, 2), (0.1, 2)])
 def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
     harness, monkeypatch, weight, winning_id, steps
@@ -405,7 +409,7 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
     motion, _, metrics = run(curobo_plan=True, com_center_weight=weight)
     assert metrics["row_index"] == winning_id
-    assert len(metrics["step_attempts"]) == steps + 1 and metrics["total_steps"] == steps
+    assert len(metrics["step_attempts"]) == (2 if steps else 1) and metrics["total_steps"] == steps
     assert motion == ["selected"]
     assert displayed == [(motion, viewer)]
     assert metrics["max_center_distance_m"] == .049

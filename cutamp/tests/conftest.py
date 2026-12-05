@@ -91,16 +91,11 @@ def skeleton_through(initial, goal, *actions):
     return node.extract_solution()
 
 
-GAP_CHOICES = {
-    "L": ("LeftStep",),
-    "R": ("RightStep",),
-    "LR": ("LeftStep", "RightStep"),
-    "RL": ("RightStep", "LeftStep"),
-}
+STEP_OF = {"L": "LeftStep", "R": "RightStep"}
 
 
 def with_steps(skeleton, gaps, initial, goal):
-    """``skeleton`` re-grounded with the steps of ``gaps`` (pick or place index -> ``L``, ``R``, ``LR`` or ``RL``) ahead of
+    """``skeleton`` re-grounded with the steps of ``gaps`` (pick or place index -> the feet that step, in order, as ``LRL``) ahead of
     the approaches to those picks and places: how a test builds a plan with chosen foot orders."""
     from cutamp.domain.t1_domain import all_t1_operators, all_t1_step_operators
     from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
@@ -108,13 +103,13 @@ def with_steps(skeleton, gaps, initial, goal):
     actions = [i for i, op in enumerate(skeleton) if op.operator.metadata.action_type in ("pick", "place")]
     prefixes = {}
     for gap, order in gaps.items():
-        if not 0 <= gap < len(actions) or order not in GAP_CHOICES:
-            raise ValueError(f"Invalid step gap {gap}: {order!r}; expected a manipulation index and L, R, LR or RL")
+        if not 0 <= gap < len(actions) or not order or set(order) - set(STEP_OF):
+            raise ValueError(f"Invalid step gap {gap}: {order!r}; expected a manipulation index and feet L, R")
         approach = actions[gap] - 1
         meta = skeleton[approach].operator.metadata if approach >= 0 else None
         if meta is None or not meta.is_motion or meta.action_type is not None:
             raise ValueError(f"Manipulation {gap} must follow an approach")
-        prefixes[approach] = GAP_CHOICES[order]
+        prefixes[approach] = tuple(STEP_OF[foot] for foot in order)
 
     operators = {op.name: op for op in (*all_t1_operators, *all_t1_step_operators)}
     wanted = []

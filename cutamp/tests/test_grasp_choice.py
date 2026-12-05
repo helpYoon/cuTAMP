@@ -303,11 +303,12 @@ def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, mo
     from cutamp.optimization.loop import plan_optimization
     from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.tests.conftest import first_schedules
+    from cutamp.tests.conftest import first_schedules, only_schedule
     from cutamp.tests.test_t2_planning import _left_pick
 
     load, make = alg.load_model, alg.grasp_sets
     monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), posture_cut=0.0))
+    only_schedule(monkeypatch, ("none",), "left")  # the standing pick: the search's first plan steps up to the table
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
     sampled, sample = [], plan_optimization.sample_plan
 

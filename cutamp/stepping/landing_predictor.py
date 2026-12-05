@@ -417,7 +417,8 @@ class LandingPredictor:
     def rollout(
         self, initial: LandingState, order: str, commands: Tensor, *, final_hold_ticks: int | None = None
     ) -> LandingPrediction:
-        """Issue consecutive steps at their deadlines, then HOLD after the final step.
+        """Issue consecutive steps at their deadlines, then HOLD after the final step. ``order`` names the feet that
+        step, in turns (``""``, ``L``, ``RL``, ``LRL`` ...): no foot twice in a row.
 
         A single-command replay can supply the recorded HOLD duration to reproduce its handoff.
 
@@ -426,7 +427,7 @@ class LandingPredictor:
         module's first invocation consumes an externally supplied state and a
         differentiable command. Its forward values then still match deployment.
         """
-        if order not in ("", "L", "R", "LR", "RL"):
+        if set(order) - set("LR") or any(a == b for a, b in zip(order, order[1:])):
             raise ValueError(f"Unsupported step order {order!r}")
         if final_hold_ticks is None:
             final_hold_ticks = self.hold_ticks

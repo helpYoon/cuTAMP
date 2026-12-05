@@ -35,7 +35,7 @@ from cutamp.config import TAMPConfiguration, validate_tamp_config
 from cutamp.domain.t1_domain import all_t1_fluents
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.tests.conftest import first_schedules
+from cutamp.tests.conftest import first_schedules, only_schedule
 from cutamp.tests.t2_scene import t2_blocks_env
 
 from cutamp.motion import motion_solver as ms
@@ -70,6 +70,7 @@ ms.build_motion_planner = lambda *args, **kwargs: builds.append(1) or build(*arg
 config = TAMPConfiguration(robot="t2", num_particles=16, num_opt_steps=20, curobo_plan=True,
                            enable_visualizer=False, experiment_root=sys.argv[1])
 validate_tamp_config(config)
+only_schedule(pytest.MonkeyPatch(), ("none",), "left")  # the standing pick: a stance a step reaches gets its own planner
 first_schedules(pytest.MonkeyPatch(), 1)
 for k in range(3):
     env = t2_blocks_env()
@@ -92,8 +93,8 @@ print("T1_FILES", len(t1_files), t1_files[:3], flush=True)
 @needs_graspgenx
 @pytest.mark.slow
 def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
-    """Three T2 plans of a left-hand pick of a block from the 0.75 m table (the search's first plan only, 16
-    candidates), in a fresh process whose pooled streams all have their workspace. Each finds a plan; they share
+    """Three T2 plans of a left-hand pick of a block from the 0.75 m table (the search's first plan that takes no
+    step, 16 candidates), in a fresh process whose pooled streams all have their workspace. Each finds a plan; they share
     one cuRobo fallback planner, built by the first; the memory allocated after the third equals the second's, within
     ``TOLERANCE_BYTES``; and the run opens no T1 file."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
