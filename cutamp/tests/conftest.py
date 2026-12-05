@@ -9,7 +9,6 @@ import os
 import struct
 import sys
 import weakref
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -203,6 +202,14 @@ def real_world(_real_world_slot):
     return _real_world_slot[0]
 
 
+@pytest.fixture(scope="module")
+def planner(real_world):
+    """``real_world``'s motion planner as solve_curobo builds it, built once."""
+    from cutamp.motion.motion_solver import build_motion_planner
+    with build_motion_planner(real_world, initial_soles=world_stances(real_world, 1)[0]) as mp:
+        yield mp
+
+
 def landing_predictor(bundle=T1.step.bundle):
     """The trained landing predictor of the step model ``bundle``, the one the planner loads (a model's
     ``step.bundle``; by default the T1's, ``T1.step.bundle``), loaded once per process and bundle."""
@@ -260,21 +267,6 @@ def only_schedule(monkeypatch, orders, arm):
                 yield proposal
 
     monkeypatch.setattr(search_module, "plan_search", matching)
-
-
-def standing_skeleton(monkeypatch, *actions):
-    """In place of the plan search's plans, propose one plan that takes no step: the world's task plan whose picks and
-    places are ``actions`` (:func:`skeleton_through`), with no chosen landings. Filtering the plan search for such a
-    plan walks every stepped schedule its reach evidence ranks ahead first: on the blocks scene's floor it was still in
-    ``LandingOptions.edges`` after 11 minutes (2026-11-21)."""
-    from cutamp.task_planning import plan_search as search_module
-
-    def propose(options, world, operators, incoming, **kwargs):
-        initial, goal = world.initial_state, world.goal_state
-        skeleton = with_steps(skeleton_through(initial, goal, *actions), {}, initial, goal)
-        yield search_module.RankedPlan(skeleton, ("none",) * len(actions), 0.0)
-
-    monkeypatch.setattr(search_module, "plan_search", propose)
 
 
 def first_schedules(monkeypatch, count):
@@ -469,16 +461,6 @@ def assert_bitwise(got, want, where: str, raw: bool = False, close: bool = False
     assert not diffs, f"{where}: {len(diffs)} differences, the first {diffs[:5]}"
 
 
-@contextmanager
-def sync_debug_error():
-    """Raise on every synchronizing CUDA call in the block; it misses driver-API waits (:func:`cupti_sync_events`)."""
-    torch.cuda.set_sync_debug_mode("error")
-    try:
-        yield
-    finally:
-        torch.cuda.set_sync_debug_mode(0)
-
-
 def install_step_replay_spy(monkeypatch) -> list:
     """Check every G_step replay against its eager twin, at float32 tolerance (``F32_RTOL``, ``F32_ATOL``) (:func:`twin_body`), run first. Returns one
     list of compared replay indices per G_step graph, in capture order. Holds graphs weakly, so a release
@@ -504,15 +486,6 @@ def install_step_replay_spy(monkeypatch) -> list:
 
     monkeypatch.setattr(CapturedGraph, "replay", spy)
     return replays
-
-
-def cupti_sync_events() -> dict:
-    """``profile`` kwargs enabling CUPTI sync events, which also catch driver-API waits (cuRobo launches FK
-    through cuda.core); ``{}`` where this torch lacks the private config."""
-    try:
-        return {"experimental_config": torch._C._profiler._ExperimentalConfig(enable_cuda_sync_events=True)}
-    except (AttributeError, TypeError):
-        return {}
 
 
 def soles_on_stance(world, state, pos_tol: float, rot_tol: float) -> torch.Tensor:

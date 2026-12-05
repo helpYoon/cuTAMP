@@ -7,29 +7,14 @@ import torch
 
 from cutamp.robots.t1 import T1
 from cutamp.stepping.step_validation import StepStateAdapter
-from cutamp.tests.conftest import needs_cuda
+from cutamp.tests.conftest import landing_predictor, needs_cuda
 
 T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt"
 
 
 @pytest.fixture(scope="module")
 def t2_predictor():
-    from cutamp.stepping.landing_predictor import LandingPredictor
-
-    return LandingPredictor(T2_BUNDLE)
-
-
-def test_the_t1s_derived_links_are_the_typed_ones():
-    """The links the step checks read from the T1's URDF are the ones they typed: per leg, the three its knee and
-    ankle joints move; the head, H2, turned by the yaw joint then the pitch joint at their offsets."""
-    from cutamp.stepping.step_validation import foot_links, head_chain
-
-    assert foot_links(T1) == (("Shank_Left", "Ankle_Cross_Left", "left_foot_link"),
-                                     ("Shank_Right", "Ankle_Cross_Right", "right_foot_link"))
-    yaw, pitch = head_chain(T1)
-    assert (yaw.name, pitch.name, pitch.child) == ("AAHead_yaw", "Head_pitch", "H2")
-    assert (yaw.xyz, pitch.xyz) == ((0.0625, 0.0, 0.243), (0.0, 0.0, 0.06185))
-    assert (yaw.axis, pitch.axis) == ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
+    return landing_predictor(T2_BUNDLE)
 
 
 @needs_cuda
@@ -93,9 +78,8 @@ def test_source_sole_frames_and_observed_handoffs():
     from curobo.types import DeviceCfg, JointState
 
     from cutamp.robots.curobo import get_kinematics
-    from cutamp.stepping.landing_predictor import LandingPredictor
 
-    pred = LandingPredictor(T1.step.bundle)
+    pred = landing_predictor()
     adapter = StepStateAdapter(pred, T1)
     q = torch.tensor(T1.home, device="cuda").repeat(3, 1)
     q[1:, :6] += q.new_tensor([0.07, 0.04, -0.02, 0.11, 0.09, 0.19])
@@ -142,9 +126,8 @@ def rollout_scene():
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_container
-    from cutamp.stepping.landing_predictor import LandingPredictor
 
-    predictor = LandingPredictor(T1.step.bundle)
+    predictor = landing_predictor()
     dc = DeviceCfg()
     q = dc.to_device(T1.home)
     world = TAMPWorld(
@@ -157,49 +140,6 @@ def rollout_scene():
     supplied = predictor.standing_start(context)
     command = q.new_tensor([[[0.12, 0.21, 0]]])
     return predictor, adapter, world, context, supplied, command
-
-
-@needs_cuda
-@torch.no_grad()
-def test_the_t1s_head_spheres_move_as_its_typed_head_moved_them(rollout_scene):
-    """The head's sphere centres moved by the chain read from the URDF land where the T1's typed head put them (the
-    function the chain replaced: H2's spheres turned by the yaw then the pitch about one combined offset), to float32
-    rounding, and no other sphere moves."""
-    import roma
-    from curobo.types import JointState
-
-    from cutamp.stepping.step_set import hard_joint_limits
-    from cutamp.stepping.step_validation import _moving_head, head_spheres
-
-    def typed(spheres, p, R, joints, adapter, inds, offset):  # step_validation._moving_head at 06977c3
-        y = joints[..., adapter.names.index("AAHead_yaw")]
-        pitch = joints[..., adapter.names.index("Head_pitch")]
-        rot = roma.euler_to_rotmat("ZY", torch.stack((y, pitch), dim=-1))
-        origin = p + (R @ offset).squeeze(-1)
-        local = (spheres[:, inds, :3] - origin[:, None]) @ R
-        moving = (local @ (R @ rot).transpose(-1, -2)) + origin[:, None]
-        spheres = spheres.clone()
-        spheres[:, inds, :3] = moving
-        return spheres
-
-    _, adapter, world, _, _, _ = rollout_scene
-    g = torch.Generator().manual_seed(0)
-    q = world.q_init.repeat(64, 1)
-    q[:, :6] += (torch.rand(64, 6, generator=g) - 0.5).to(q)
-    p, R, _, _, joints, _ = adapter.physical(q)
-    for column, name in zip(adapter.columns, T1.head_joints):
-        lo, hi = hard_joint_limits(T1)[name]
-        joints[:, column] = (lo + (hi - lo) * torch.rand(64, generator=g, dtype=torch.float64)).to(q)
-    spheres = world.kinematics.compute_kinematics(JointState.from_position(q)).robot_spheres.reshape(64, -1, 4)
-    h2 = world.kinematics.kinematics_config.get_sphere_index_from_link_name("H2").long()
-    offset = q.new_tensor([0.0625, 0, 0.243 + 0.06185]).reshape(3, 1)
-    before = typed(spheres, p, R, joints, adapter, h2, offset)
-    after = _moving_head(spheres, p, R, joints[:, adapter.columns], head_spheres(world))
-    torch.testing.assert_close(after, before, atol=1e-6, rtol=0)
-    assert (after[:, h2, :3] - spheres[:, h2, :3]).norm(dim=-1).amax() > 0.01  # the head did turn
-    others = torch.ones(spheres.shape[1], dtype=torch.bool, device=q.device)
-    others[h2] = False
-    assert torch.equal(after[:, others], spheres[:, others])
 
 
 @needs_cuda

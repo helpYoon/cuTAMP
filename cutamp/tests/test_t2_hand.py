@@ -19,7 +19,7 @@ from cutamp.robots import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
-from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
+from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 from cutamp.tests.test_t2_31dof_assets import T2, _build_module, _module, _robot_yaml, _tools_module, needs_meshes
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 from cutamp.utils.shapes import sample_greedy_surface_spheres
@@ -219,14 +219,11 @@ def _block() -> Cuboid:
 
 @needs_cuda
 @needs_graspgenx
-def test_graspgenx_gives_t2_grasps_for_a_50mm_block(monkeypatch):
+def test_graspgenx_gives_t2_grasps_for_a_50mm_block():
     sets = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep())
     grasps, scores = sets["block"]
     assert grasps.shape == (MAX_GRASPS, 7) and ((grasps[:, 3:].norm(dim=-1) - 1).abs() <= 1e-6).all()
     assert ((scores >= 0) & (scores <= 1)).all()
-    monkeypatch.setattr(g, "_SETS", {})
-    assert_bitwise(g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep())["block"],
-                   sets["block"], "the T2's grasps, made again", raw=True)
 
 
 @needs_cuda

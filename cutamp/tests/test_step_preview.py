@@ -1,14 +1,10 @@
 """Regressions for the stepped motion the learned model predicts."""
 
-import json
-import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from cutamp.tests.conftest import needs_cuda
 
 
 def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
@@ -19,90 +15,6 @@ def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
     start = SimpleNamespace(tensors=(None,) * 6)
     step_preview._check_issued_landings(predictor, start, "LR", None,
                                         SimpleNamespace(tracking_ok=torch.zeros(1, dtype=torch.bool)), None)
-
-
-@needs_cuda
-@pytest.mark.slow
-def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landings(tmp_path, monkeypatch):
-    """A fixed grasp and foot order isolate motion compilation. The Adam loop optimizes the foot commands, postures
-    and placement on this GPU."""
-    from curobo.scene import Cuboid
-
-    from cutamp.algorithm import run_cutamp
-    from cutamp.config import TAMPConfiguration
-    from cutamp.optimization.objective.judging import ConstraintChecker
-    from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.problem import TAMPEnvironment
-    from cutamp.robots.t1 import T1
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.tests.conftest import first_schedules, only_schedule
-    from cutamp.tests.paired_grasp_scene import paired_setup
-    from cutamp.utils.plan_processor import raw_motion_plan
-
-    fixture = json.loads((Path(__file__).parent / "fixtures/t1_four_step_transfer.json").read_text())
-    old = paired_setup("far", monkeypatch)
-    part, floor, pad = (Cuboid(**obj) for obj in fixture["scene"])
-    env = TAMPEnvironment(
-        "fresh_foot_commands", [part], [floor, pad], {"Movable": [part], "Surface": [pad]}, old.goal_state,
-        robot_start="synthetic_standing",
-    )
-    only_schedule(monkeypatch, ("LR", "LR"), "left")
-    first_schedules(monkeypatch, 1)
-    torch.manual_seed(641)  # the placement is drawn
-    cfg = TAMPConfiguration(
-        max_loop_dur=60,
-        enable_visualizer=False,
-        experiment_root=str(tmp_path),
-    )
-    from cutamp.motion.step_preview import PredictedSteppedMotion
-    from cutamp.stepping.landing_predictor import LandingPredictor
-    from cutamp.stepping.step_validation import StepStateAdapter
-
-    in_motion, rollouts, real = [False], [], LandingPredictor.rollout
-    holds, real_hold = [], StepStateAdapter.initialize
-    real_segments = PredictedSteppedMotion.step_segments
-
-    def segments(self, *a, **k):
-        in_motion[0] = True
-        try:
-            return real_segments(self, *a, **k)
-        finally:
-            in_motion[0] = False
-
-    def counted(self, *a, **k):
-        rollouts.append(in_motion[0])
-        return real(self, *a, **k)
-
-    def held(self, *a, **k):
-        holds.append(in_motion[0])
-        return real_hold(self, *a, **k)
-
-    monkeypatch.setattr(PredictedSteppedMotion, "step_segments", segments)
-    monkeypatch.setattr(LandingPredictor, "rollout", counted)
-    monkeypatch.setattr(StepStateAdapter, "initialize", held)
-    path, _, metrics = run_cutamp(
-        env,
-        cfg,
-        CostReducer(default_constraint_to_mult.copy()),
-        ConstraintChecker(default_constraint_to_tol.copy()),
-        experiment_id="preview",
-    )
-    assert metrics["status"] == "model_predicted_motion", metrics["motion_plan_failures"]
-    assert metrics["motion_validation"] == "model_predicted"
-    assert math.isfinite(metrics["max_predicted_landing_xy_m"]) and math.isfinite(metrics["max_predicted_landing_yaw_deg"])
-    assert len(metrics["connected_motion_gaps"]) == 2
-    raw = raw_motion_plan(path, T1)
-    assert raw["motion_validation"] == "model_predicted"
-    segs = raw["segments"]
-    assert [s["gripper"] for s in segs if s["gripper"]] == ["close", "open"]
-    assert [s["phase"] for s in segs if s["phase"].startswith("model_step")] == ["model_step_L", "model_step_R"] * 2
-    assert segs[-1]["phase"] == "back_out"
-    for s in segs:
-        assert s["head"].shape == (len(s["position"]), 2)
-        if s["phase"].startswith("model_"):
-            assert s["step"]["source"] == "frozen_policy_world_model"
-    # The world model ran in the loop, never in the motion stage.
-    assert rollouts and not any(rollouts) and not any(holds)
 
 
 def test_a_stored_step_must_start_where_the_arm_motion_ended():

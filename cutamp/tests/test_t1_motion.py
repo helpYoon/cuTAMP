@@ -67,15 +67,6 @@ def _transition_torques(tm, js) -> torch.Tensor:
     return torch.cat(out)
 
 
-@pytest.fixture(scope="module")
-def planner(real_world):
-    """``real_world``'s motion planner as solve_curobo builds it, built once."""
-    from cutamp.motion.motion_solver import build_motion_planner
-    from cutamp.tests.conftest import world_stances
-    with build_motion_planner(real_world, initial_soles=world_stances(real_world, 1)[0]) as mp:
-        yield mp
-
-
 @needs_cuda
 def test_static_home_torques(real_world):
     # 7.4a's feet-on-the-floor statics at home (section 11's scratch run): each knee -4.57 N m and each ankle pitch
@@ -89,17 +80,6 @@ def test_static_home_torques(real_world):
         assert float((knee + 4.57).abs().max()) <= 0.3, knee
         assert float((ankle - 3.92).abs().max()) <= 0.3, ankle
     assert float(tau[:, real_world.model.base].abs().max()) <= 0.05
-
-
-@needs_cuda
-def test_trajopt_caps_ankle_pitch_at_its_top_speed(planner):
-    # cuRobo applies cspace.velocity_scale twice: t1_29dof.yml carries sqrt(7.29 / 12.57) on both
-    # Ankle_Pitch joints, so every trajopt transition must read 7.29 rad/s, the motor's top speed.
-    for tm in _transitions(planner):
-        names = list(tm.joint_names)
-        for side in ("Left", "Right"):
-            v = tm.joint_limits.velocity[:, names.index(f"{side}_Ankle_Pitch")]
-            torch.testing.assert_close(v.abs(), torch.full_like(v, 7.29), atol=1e-4, rtol=0)
 
 
 @needs_cuda

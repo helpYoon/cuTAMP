@@ -10,7 +10,7 @@ import pytest
 import roma
 import torch
 
-from cutamp.tests.conftest import balanced, make_blocks_t1_world, needs_cuda, world_stances
+from cutamp.tests.conftest import balanced, needs_cuda, world_stances
 
 
 def _ik(world, target, arm):
@@ -95,10 +95,10 @@ def _fk_pose(world, q, frame):
 
 
 @needs_cuda
-def test_tool_jacobian_matches_finite_differences():
+def test_tool_jacobian_matches_finite_differences(real_world):
     # Rows 0-2 = world-frame linear, rows 3-5 = world-frame angular. GN's
     # update law assumes exactly this; fail loudly if cuRobo changes it.
-    world = make_blocks_t1_world()
+    world = real_world
     frame = world.tool_frame_for_arm("left")
     kin = world.kinematics_jac
     frame_idx = list(kin.tool_frames).index(frame)
@@ -124,13 +124,13 @@ def test_tool_jacobian_matches_finite_differences():
 
 
 @needs_cuda
-def test_gn_project_balanced_keeps_com_in_and_closes_pose():
+def test_gn_project_balanced_keeps_com_in_and_closes_pose(real_world):
     # Balance-first GN: from a warm start it converges; from a target well out
     # of balanced reach it ends CoM-inside and closer to the target than it
     # started (closest balanced pose, not an unbalanced exact one).
     from cutamp.optimization.ik.projection import gn_project_balanced
 
-    world = make_blocks_t1_world()
+    world = real_world
     B = 8
     target = torch.eye(4, device="cuda").unsqueeze(0).expand(B, 4, 4).contiguous()
     target[:, :3, 3] = torch.tensor([0.35, 0.25, 0.25], device="cuda")
@@ -165,12 +165,12 @@ def test_gn_project_balanced_keeps_com_in_and_closes_pose():
 
 
 @needs_cuda
-def test_gn_project_balanced_pins_per_row():
+def test_gn_project_balanced_pins_per_row(real_world):
     # Each row keeps its own dep's frozen columns and tool frame (a right row on the left frame
     # would chase a target half a metre away).
     from cutamp.optimization.ik.projection import gn_project_balanced
 
-    world = make_blocks_t1_world()
+    world = real_world
     model = world.model
     q, T, arms = _four_dep_stack(world)
     q1 = gn_project_balanced(world, q, T, arms, stances=world_stances(world, len(q)))

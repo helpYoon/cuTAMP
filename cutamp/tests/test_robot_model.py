@@ -42,22 +42,6 @@ FLOOR_INSERT_TARGET = (
     -0.016577258706092834, 0.13110794126987457, -0.46397921442985535, -0.06657664477825165, -0.12375742197036743)
 
 
-def test_t1_is_the_generalised_type_with_its_own_facts():
-    from cutamp.robots import model, t1
-    m = t1.T1
-    assert all(getattr(t1, n) is getattr(model, n)
-               for n in ("Support", "joint_span", "trunk_pose_from_q", "hip_height", "hip_height_percent"))
-    assert (m.robot, m.name, m.pad_sweeps, m.hip_chain) == ("t1", "t1_29dof", None, ())
-    assert m.tool_frames == t1.TOOL_FRAME_FOR_ARM and m.finger_joints == t1.GRIPPER_JOINT_NAMES
-    assert (m.fingers_open, m.fingers_closed) == (t1.GRIPPER_OPEN, t1.GRIPPER_CLOSED)
-    assert m.hand_links["left"] == ("left_base_link", "left_hand_link", "left_Link1", "left_Link11", "left_Link2", "left_Link22")
-    assert m.hand_sphere_links == {"left": ("left_hand_link", "AL6"), "right": ("right_hand_link", "AR6")}
-    assert m.head_joints == ("AAHead_yaw", "Head_pitch") and m.foot_box == (0.224868, 0.1, 0.04366)
-    assert (m.hip_point, m.hip_heights) == (t1.HIP_POINT_IN_TRUNK, (t1.HIP_HEIGHT_UPRIGHT, t1.HIP_HEIGHT_DEEPEST))
-    assert m.sweep_volume == {"left": t1.SWEEP_VOLUME_PATH, "right": t1.SWEEP_VOLUME_PATH}
-    assert m.mesh_root == t1.T1_29DOF_DIR and m.home_lean == (0.0, 0.0)
-
-
 def test_the_t1_carries_its_stepping_facts():
     from cutamp.robots.model import StepFacts
     from cutamp.robots.t1 import T1, T1_29DOF_DIR

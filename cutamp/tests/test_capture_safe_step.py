@@ -44,8 +44,3 @@ def test_rollout_viewer_takes_the_conf_and_the_gripper_state(real_world):
             want.append((dof, (state["left"], state["right"])))
     assert len(want) > 2 and vis.shown == want
 
-
-def test_constant_builders_never_evict():
-    from cutamp.optimization.ik.projection import _row_layout
-
-    assert _row_layout.cache_info().maxsize is None

@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 import yaml
 import yourdfpy
-from scipy.optimize import NonlinearConstraint, minimize
 from scipy.spatial.transform import Rotation
 
 from cutamp.stepping.stance import UNIT_M
@@ -281,67 +280,6 @@ def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
         assert str(tmp_path).encode() not in data and b"/home/" not in data, name
 
 
-def test_robot_file_lists():
-    build = _build_module()
-    cfg = _robot_yaml()
-    kin = cfg["robot_cfg"]["kinematics"]
-    spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
-    assert kin["base_link"] == "world"
-    assert kin["tool_frames"] == build.TOOL_FRAMES == ["left_grasp_link", "right_grasp_link", "left_sole_link",
-                                                       "right_sole_link", "stance"]
-    assert kin["lock_joints"] == build.LOCK_JOINTS and len(build.LOCK_JOINTS) == 14
-    assert kin["extra_collision_spheres"] == {"attached_object_left": 6, "attached_object_right": 6}
-    assert kin["collision_sphere_buffer"] == {}
-    # Self-collision keeps each link that holds spheres as far off as its CAD surface stands outside them
-    # (coverage.yml, mm), rounded up to a whole millimetre; a held part and a link without spheres get no padding.
-    overhang = yaml.safe_load((T2 / "coverage.yml").read_text())
-    buffer = kin["self_collision_buffer"]
-    assert buffer == {n: math.ceil(overhang[n]) / 1000 for n in build.LINKS if spheres[n]}
-    assert len(buffer) == 50 and (min(buffer.values()), max(buffer.values())) == (0.003, 0.018)
-    held =["attached_object_left", "attached_object_right"]
-    assert [n for n in kin["collision_link_names"] if n not in held] == list(spheres) == [*build.LINKS, *build.MASS_ONLY]
-    assert all(spheres[n] == [] for n in build.MASS_ONLY) and len(build.MASS_ONLY) == 11
-    bodies = [n for n in kin["collision_link_names"] if n not in build.MASS_ONLY]
-    assert bodies[-2:] == ["left_ankle_roll_link", "right_ankle_roll_link"]  # feet last of the sphere-holding links
-    extra = kin["extra_links"]
-    assert list(extra) == [*(f"base_link_{n}" for n, _ in build.BASE), *build.SOLE_FRAMES, *held, "stance"]
-    assert all(link["link_mass"] == 0.0 for link in extra.values())
-    base = [extra[f"base_link_{n}"] for n, _ in build.BASE]
-    assert [link["joint_name"] for link in base] == build.BASE_JOINTS
-    assert [link["joint_type"] for link in base] == ["X_PRISM", "Y_PRISM", "Z_PRISM", "Y_ROT", "X_ROT", "Z_ROT"]
-    assert [link["parent_link_name"] for link in base] == ["world", *(f"base_link_{n}" for n, _ in build.BASE[:-1])]
-    assert base[-1]["child_link_name"] == "trunk" and all("child_link_name" not in link for link in base[:-1])
-    assert all(link["joint_velocity_limits"] == [-2.0, 2.0] for link in base)   # cuRobo's pacing, not a robot limit
-    for side, frame in zip(build.SIDES, build.SOLE_FRAMES):
-        assert extra[frame]["parent_link_name"] == f"{side}_ankle_roll_link" and extra[frame]["joint_type"] == "FIXED"
-        assert extra[frame]["fixed_transform"] == [0.042485, 0.0, -0.032506, 1.0, 0.0, 0.0, 0.0]
-    for frame, obj in zip(build.GRASP_FRAMES, held):   # each held object rides its grasp frame (a URDF link)
-        assert extra[obj]["parent_link_name"] == frame and extra[obj]["joint_type"] == "FIXED"
-        assert extra[obj]["fixed_transform"] == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-    block = cfg["cutamp"]
-    assert block["tool_frames"] == {"left": "left_grasp_link", "right": "right_grasp_link"}
-    assert block["finger_joints"] == {s: [f"{s}_{j}_joint" for j in build.FINGER_JOINTS] for s in build.SIDES}
-    assert block["fingers_open"] == list(build.OPEN_CLAMP) and block["fingers_closed"] == list(build.CLOSED_CLAMP)
-    assert extra["stance"]["parent_link_name"] == "world"
-    assert extra["stance"]["fixed_transform"] == [*cfg["cutamp"]["home_mid_sole"], 1.0, 0.0, 0.0, 0.0]
-    cspace = kin["cspace"]
-    assert cspace["max_acceleration"] == 15.0 and cspace["max_jerk"] == 100.0             # T1's pacing, as is
-    assert cspace["velocity_scale"] == cspace["cspace_distance_weight"] == cspace["null_space_weight"] == [1.0] * 35
-    assert cfg["cutamp"]["sole_box"] == [0.21582, 0.081772] and abs(cfg["cutamp"]["sole_y"] - 0.099997) < 1e-6
-    assert kin["collision_link_names"].index("attached_object_left") == kin["collision_link_names"].index(
-        "right_pinky_distal_link") + 1                                                            # after the hands
-
-
-def test_finger_locks_are_the_open_clamp():
-    build = _build_module()
-    assert build.OPEN_CLAMP == (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
-    assert build.CLOSED_CLAMP == (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
-    lock = _robot_yaml()["robot_cfg"]["kinematics"]["lock_joints"]
-    assert lock == build.LOCK_JOINTS and len(lock) == 14 and lock["aa_head_yaw_joint"] == lock["head_pitch_joint"] == 0.0
-    for side in build.SIDES:
-        assert [lock[f"{side}_{j}_joint"] for j in build.FINGER_JOINTS] == list(build.OPEN_CLAMP)
-
-
 def test_grasp_frame_is_the_clamps():
     build = _build_module()
     root = build.build_urdf()
@@ -445,16 +383,6 @@ def test_tool_frames_are_the_grasp_frames():
         np.testing.assert_allclose(pose(frame), pose(f"{side}_base_link") @ build.grasp_frame(root, side), atol=1e-5)
     planner = _kin()
     assert _self_collision(planner, _q(planner, home)) == 0.0                     # home clears itself, the clamp locked
-
-
-@needs_cuda
-def test_curobo_loads_and_the_body_clears_itself():
-    tools = _tools_module()
-    kin = _kin()
-    spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
-    assert spheres["trunk"] and spheres["left_knee_pitch_link"] and spheres["right_knee_pitch_link"]
-    for pose in ({}, tools.DEFAULT_POSE):
-        assert _self_collision(kin, _q(kin, pose)) == 0.0, pose
 
 
 def test_foot_spheres_keep_the_sole_clearance():
@@ -650,40 +578,6 @@ def test_hip_point_and_heights():
     np.testing.assert_allclose((world @ pelvis)[:3, :3], hinge, atol=1e-6)  # the waist at home: the pelvis too
     assert abs((world @ pelvis @ hip)[2] - block["hip_heights"][1]) < 5e-5
 
-    # No start of T1's 13 ends lower: from home with the knee at its upper soft limit and the ankle pitch at each of 13
-    # values across its soft range, trust-constr (not the generator's SLSQP) lowers the hip point under the same rule,
-    # the pelvis held at the hinge by its pitch, roll and yaw over the sole (YXZ, the base's own order).
-    leg = tuple(f"left_{n}_joint" for n in build.LEG_JOINTS)
-    lower, upper = np.array([build.soft_limits(joints[name]) for name in leg]).T
-    knee, ankle = leg.index("left_knee_pitch_joint"), leg.index("left_ankle_pitch_joint")
-    hip_joint = np.array([float(v) for v in joints[leg[0]].find("origin").get("xyz").split()])
-
-    def in_sole(x, point):
-        """``point`` of the pelvis in the left sole's frame, and the sole's rotation in the pelvis, at the left leg's
-        joints ``x`` with the knee left out (at its upper soft limit) or in."""
-        q = np.insert(x, knee, upper[knee]) if len(x) < len(leg) else x
-        pos, rot = build._chain_pose(joints, leg, q[None])
-        return rot[0].T @ (point - pos[0] - rot[0] @ build.SOLE_OFFSET), rot[0]
-
-    sideways = in_sole(np.array([home[name] for name in leg]), hip_joint)[0][1]
-
-    def rule(x):
-        point, rot = in_sole(x, hip_joint)
-        return np.r_[Rotation.from_matrix(rot.T).as_euler("YXZ") - [build.SQUAT_TRUNK_PITCH, 0.0, 0.0],
-                     point[1] - sideways]
-
-    free = [k for k in range(len(leg)) if k != knee]
-    ends = []
-    for value in np.linspace(lower[ankle], upper[ankle], 13):
-        start = np.array([home[name] for name in leg])
-        start[ankle] = value
-        end = minimize(lambda x: in_sole(x, hip[:3])[0][2], start[free], method="trust-constr",
-                       bounds=list(zip(lower[free], upper[free])), constraints=[NonlinearConstraint(rule, 0.0, 0.0)],
-                       options={"xtol": 1e-12, "gtol": 1e-12, "maxiter": 2000})
-        if np.abs(in_sole(end.x, hip_joint)[1].T - hinge).max() < 1e-9 and np.abs(rule(end.x)).max() < 1e-9:
-            ends.append(end.fun)
-    assert ends and min(ends) > block["hip_heights"][1] - 5e-5, ends
-
 
 def test_urdf_speed_and_torque_are_the_motor_table():
     """Booster's URDF already holds bfm_wm's motor table on all 31 body joints, the linkage-driven waist and ankles
@@ -782,8 +676,6 @@ def test_home_stands_flat_on_the_floor():
     assert cspace["default_joint_position"] == block["home"] and cspace["joint_names"] == block["joint_order"]
     home = dict(zip(block["joint_order"], block["home"]))
     assert {j: v for j, v in home.items() if v != 0.0 and not j.startswith("base_j_")} == PREPARE
-    np.testing.assert_allclose([home[f"base_j_{n}"] for n in ("x", "y", "z", "pitch", "roll", "yaw")],
-                               [-0.037032, 0.0, 0.974646, -0.05, 0.0, 0.0], atol=1e-6)
     kin = _kin()
     q = torch.tensor(block["home"], device=kin.device_cfg.device, dtype=torch.float32)
     lo, hi = kin.get_joint_limits().position

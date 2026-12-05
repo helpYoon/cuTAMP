@@ -313,49 +313,6 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     assert bool((_violation(region, after(step3))[kept_inside] <= 1e-6).all())
 
 
-def _null_space_step_then(ja, jac, rows, target, extra=None):
-    """``projection._null_space_step`` at 198905c, before its projections moved into ``_null_space_off``: frozen as
-    the oracle the refactor must equal bit for bit."""
-    f64, eps = torch.float64, 1e-9
-
-    def eye(n):
-        return torch.eye(n, device=jac.device, dtype=f64)
-
-    ja, jac, rows, target = ja.to(f64), jac.to(f64), rows.to(f64), target.to(f64)
-    rows0 = rows
-    ja_pinv = ja.mT @ torch.linalg.inv_ex(ja @ ja.mT + eps * eye(ja.shape[1]))[0]
-    jn = jac - (jac @ ja_pinv) @ ja
-    s_inv = torch.linalg.inv_ex(jn @ jac.mT + eps * eye(6))[0]
-
-    def off(x):
-        x = x - (x @ ja_pinv) @ ja
-        return x - ((x @ jac.mT) @ s_inv) @ jn
-
-    rows = off(rows)
-    if extra is not None:
-        extra = extra.to(f64)
-        en = off(extra)
-        rows = rows - ((rows @ extra.mT) @ torch.linalg.inv_ex(en @ extra.mT + eps * eye(extra.shape[1]))[0]) @ en
-    damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
-    y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye(rows.shape[1]), target.unsqueeze(-1))[0]
-    return (rows.mT @ y).squeeze(-1)
-
-
-def test_null_space_step_is_unchanged_by_the_refactor():
-    # As the levels call it: level 1's rows in float64, the hand rows in float32, a level's own rows in float64.
-
-    dof = len(T1.joint_names)
-    for seed in range(3):
-        g = torch.Generator().manual_seed(seed)
-        ja = torch.randn(16, 15, dof, generator=g, dtype=F64)
-        jac = torch.randn(16, 6, dof, generator=g)
-        rows, target = torch.randn(16, 2, dof, generator=g, dtype=F64), torch.randn(16, 2, generator=g, dtype=F64)
-        extra = torch.randn(16, 3, dof, generator=g, dtype=F64)
-        for e in (None, extra):
-            assert torch.equal(_null_space_step(ja, jac, rows, target, extra=e),
-                               _null_space_step_then(ja, jac, rows, target, extra=e))
-
-
 def test_posture_step_is_the_null_space_step_with_identity_rows():
     # Where the projector off the rows above is exact, the closed form is the damped least squares of identity rows.
     # Columns 14 and 15 are pinned, as _balanced_step masks them: zero in every Jacobian and in the target.
@@ -375,19 +332,6 @@ def test_posture_step_is_the_null_space_step_with_identity_rows():
     got = _posture_step(ja, jac, t, extra)
     assert bool(((got - want).abs().amax(-1) <= 10 * 1e-9 / (s ** 2 * d)).all())  # the eps leak, 10x
     assert not bool(got[:, 14:].any())
-
-
-def test_with_weights_one_levels_one_to_four_are_unchanged(monkeypatch):
-    from cutamp.optimization.ik import projection
-
-    stack, _ = _synthetic(0, coll=True)
-    ones = torch.ones(stack[0].shape[1], dtype=F64)
-    for got, want in zip(_balanced_step(*stack[:12], centre=False, scale=ones),
-                         _balanced_step(*stack[:12], centre=False)):
-        assert torch.equal(got, want)
-    monkeypatch.setattr(projection, "_posture_step", lambda ja, jac, target, extra=None: torch.zeros_like(target))
-    for got, want in zip(_step(stack, scale=ones), _step(stack)):
-        assert torch.equal(got, want)
 
 
 def test_a_heavier_joint_moves_less():

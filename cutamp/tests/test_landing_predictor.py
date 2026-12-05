@@ -114,21 +114,6 @@ def test_a_step_is_done_when_the_foot_is_down_at_its_last_tick():
     assert checks.hold_ok[0]
 
 
-@pytest.mark.parametrize("lag", [2, 5])
-def test_the_t1s_nominal_dynamics_are_todays(lag):
-    """The T1's file (format 2) records no context: the loader's table for it gives the context the planner built
-    before the controller's facts were read from the file, bit for bit."""
-    from types import SimpleNamespace
-
-    from cutamp.stepping.landing_predictor import controller_facts, nominal_landing_dynamics
-
-    t1 = SimpleNamespace(device=torch.device("cpu"), **controller_facts({"format": 2}))
-    today = torch.zeros(4, 38)
-    today[:, 0] = 0.25 / 0.45
-    today[:, -5:] = (lag - 5) / 3
-    assert torch.equal(nominal_landing_dynamics(t1, 4, lag), today)
-
-
 def test_a_values_only_call_keeps_the_fuser_and_a_differentiable_one_does_not():
     from cutamp.stepping.landing_predictor import prediction_precision
 

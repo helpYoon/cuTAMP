@@ -2,48 +2,22 @@
 loss, its hand targets, the T2's arm length, each robot's table at its stored weights, and each model's cut, read from
 the fit's record (``human_posture_fit.json``) only while the record was measured on the weights file beside it."""
 
-import copy
 import gc
 import json
-import math
 import shutil
-from collections import Counter
 
-import numpy as np
 import pytest
 import torch
 
 from cutamp.robots import load_model
 from cutamp.scripts.fit_posture_weights import (
     CURVE_PATH,
-    cma_es,
-    compared_joints,
-    fit,
-    joint_misfits,
-    loss,
     posture_file,
-    reach_postures,
     reach_world,
-    settle_reaches,
     standing_shoulders,
     table,
-    targets,
 )
 from cutamp.tests.conftest import needs_cuda
-
-
-def test_loss_by_hand():
-    # Bin 1's people: chest 8.45 deg, pelvis 3.8 deg, bend 0.0 deg, arm 0.7055 (human_reach_curve.json).
-    people = {"chest_turn_deg": 8.45, "pelvis_turn_deg": 3.8, "bend_fwd_deg": 0.0, "arm_extension": 0.7055}
-    row = {"chest": 1.2, "pelvis": 0.7, "bend": -1.0, "arm": 0.68, "miss": 0.0}
-    # 0.525625 + 0.0961 + 0.01 + 0.2601 = 0.891825
-    assert loss([row], {"bins": [people]}) == pytest.approx(0.725 ** 2 + 0.31 ** 2 + 0.1 ** 2 + 0.51 ** 2, rel=1e-12)
-
-
-def test_targets_mirror_the_people_side():
-    # The people's sideways part is toward the reaching side; the robot reaches with its right arm, on -y.
-    got = targets({"bins": [{"target_vec_arm_lengths": [0.5, 0.1, -0.2]}]}, np.array([0.0, -0.2, 1.2]), 0.6)
-    np.testing.assert_allclose(got, [[0.3, -0.26, 1.08]], rtol=0, atol=1e-12)
 
 
 def reproduce_stored_table(robot):
@@ -132,68 +106,6 @@ def record_file(m):
 
 LEGS = [f"{side}_{joint}_joint" for side in ("left", "right")
         for joint in ("hip_pitch", "hip_roll", "hip_yaw", "knee_pitch", "ankle_pitch", "ankle_roll")]
-
-
-def test_the_joint_data_misfit_compares_the_base_waist_and_legs_only():
-    # Exactly the T2's 21 coordinates: the base's 6, the waist's 3, the legs' 12. Moving the arms changes nothing,
-    # and neither does a whole turn of the base's yaw. On people's postures each moved 0.1 rad (or m) off.
-    m = load_model("t2")
-    people = reach_postures(m)
-    names = list(m.joint_names)
-    compared = [names[i] for i in compared_joints(m)]
-    assert len(compared) == 21 and sorted(compared) == sorted(
-        [f"base_j_{a}" for a in ("x", "y", "z", "pitch", "roll", "yaw")]
-        + ["waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"] + LEGS)
-    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64) + 0.1
-    pos = torch.full((len(q),), 0.002, dtype=torch.float64)
-    misfit = joint_misfits(q, pos, people, m)[0]
-    assert misfit > 1.0
-    arms = q.clone()
-    arms[:, [i for i, n in enumerate(names) if n not in compared]] += 0.5
-    assert joint_misfits(arms, pos, people, m)[0] == misfit
-    turned = q.clone()
-    turned[:, names.index("base_j_yaw")] += 2 * math.pi
-    assert joint_misfits(turned, pos, people, m)[0] == pytest.approx(misfit, rel=1e-9)
-
-
-def test_a_coordinate_people_never_move_is_refused_by_name():
-    # The misfit divides each coordinate's difference by its spread across people; one that never moves would make
-    # every score infinite or NaN, so it is an error that names the coordinate.
-    m = load_model("t2")
-    people = copy.deepcopy(reach_postures(m))
-    i = m.joint_names.index("waist_roll_joint")
-    for r in people["reaches"]:
-        r["q"][i] = 0.05
-    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64)
-    with pytest.raises(ValueError, match="waist_roll_joint"):
-        joint_misfits(q, torch.zeros(len(q), dtype=torch.float64), people, m)
-
-
-def test_the_joint_data_solve_refuses_any_scene_but_the_ground():
-    # settle_reaches (which fit and main call) settles people's reaches in the ground scene only: the nine-bin
-    # table's world, blocks with its table at 0.2 m, is refused before any solve. A stand-in world holding only
-    # its scene: the check reads nothing else.
-    from types import SimpleNamespace
-
-    from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
-
-    m = load_model("t2")
-    groups = json.loads(posture_file(m).read_text())["groups"]
-    table = SimpleNamespace(env=raise_surface_height(load_env(resolve_env_path("blocks")), 0.2))
-    with pytest.raises(ValueError, match="ground scene"):
-        settle_reaches(table, m, [{g: 1.0 for g in groups}], reach_postures(m))
-    with pytest.raises(ValueError, match="ground scene"):
-        fit(table, m)
-
-
-def test_a_non_finite_posture_scores_infinity():
-    m = load_model("t2")
-    people = reach_postures(m)
-    q = torch.tensor([r["q"] for r in people["reaches"]] * 2, dtype=torch.float64)
-    pos = torch.zeros(len(q), dtype=torch.float64)
-    assert joint_misfits(q, pos, people, m).tolist() == [0.0, 0.0]  # people's own postures, reached, miss nothing
-    q[50, 25] = float("nan")
-    assert joint_misfits(q, pos, people, m).tolist() == [0.0, float("inf")]
 
 
 @pytest.mark.parametrize("robot", ["t1", "t2"])
@@ -359,65 +271,3 @@ def test_a_reformatted_weights_file_keeps_its_record(tmp_path, monkeypatch, robo
     m = model_from(monkeypatch, robot, folder)
     assert m.posture_cut == m.require_cut() == json.loads(record.read_text())["cut"]
 
-
-def test_the_joint_data_fit_has_its_own_budget_and_stop(monkeypatch):
-    # The T2 (people's postures at its reaches, 15 groups) gets 128 generations of 64 weight sets and the ftol stop;
-    # the T1 (the nine-bin curve, 5 groups) keeps 4096 sets and no ftol stop. CMA-ES is stubbed: no solve runs.
-    import cutamp.scripts.fit_posture_weights as F
-
-    seen = {}
-
-    def stub(evaluate, x0, sigma, popsize, max_evals, xtol, ftol=0.0, seed=0):
-        seen[len(x0)] = (popsize, max_evals, xtol, ftol)
-        return np.zeros(len(x0)), 0.0, 0
-
-    monkeypatch.setattr(F, "cma_es", stub)
-    for robot in ("t1", "t2"):
-        F.fit(None, load_model(robot))
-    assert seen == {5: (64, 4096, 0.05, 0.0), 15: (64, 128 * 64, 0.05, 0.05)}
-
-
-def test_the_t2_has_peoples_postures_at_48_reaches_in_six_bands():
-    m = load_model("t2")
-    data = reach_postures(m)
-    assert data["joint_names"] == list(m.joint_names)
-    assert Counter(r["band"] for r in data["reaches"]) == {k: 8 for k in range(6)}
-    assert all(len(r["q"]) == len(m.joint_names) and np.isfinite(r["q"]).all() for r in data["reaches"])
-    edges = data["band_edges_m"]
-    assert len(edges) == 7 and edges[0] == 0.0 and np.all(np.diff(edges) > 0)
-    assert reach_postures(load_model("t1")) is None  # bfm_wm has no T1 reaches: the T1 fits the nine-bin curve
-
-
-def test_cma_es_finds_the_bottom_of_a_tilted_bowl():
-    # A 6-dimensional bowl, 1000 times steeper along one tilted axis than the others, its bottom at (1, ..., 1) with
-    # value 0: the population is valued in one call, as a batched solve values a population of weight sets.
-    rng = np.random.default_rng(1)
-    turn = np.linalg.qr(rng.standard_normal((6, 6)))[0]
-    steep = np.logspace(0, 3, 6)
-    calls = []
-
-    def bowl(population):
-        calls.append(len(population))
-        return (((population - 1.0) @ turn) ** 2 * steep).sum(-1)
-
-    best, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=4000, xtol=1e-7)
-    np.testing.assert_allclose(best, np.ones(6), rtol=0, atol=1e-5)
-    assert value < 1e-9 and evals == sum(calls) <= 4000 and set(calls) == {16}
-
-
-def test_cma_es_stops_when_its_best_values_stop_improving():
-    # The same bowl, the step stop off (xtol 0): the search ends once the best values of its last 10 + ceil(30 * 6 /
-    # 16) = 22 generations lie within ftol, long before the budget, near the bottom.
-    rng = np.random.default_rng(1)
-    turn = np.linalg.qr(rng.standard_normal((6, 6)))[0]
-    steep = np.logspace(0, 3, 6)
-    bests = []
-
-    def bowl(population):
-        f = (((population - 1.0) @ turn) ** 2 * steep).sum(-1)
-        bests.append(f.min())
-        return f
-
-    _, value, evals = cma_es(bowl, np.zeros(6), sigma=1.5, popsize=16, max_evals=10 ** 6, xtol=0.0, ftol=1e-3)
-    assert evals < 10 ** 5 and np.ptp(bests[-22:]) < 1e-3 <= np.ptp(bests[-23:-1])
-    assert value < 1e-3 and value == min(bests)

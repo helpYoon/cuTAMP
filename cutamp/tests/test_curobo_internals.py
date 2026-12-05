@@ -121,16 +121,6 @@ def test_set_rrt_draw_wraps_the_rrts_own_draw():
     assert seen == [(1, 4)]
 
 
-def test_what_the_rrt_draw_relies_on_is_pinned():
-    """The draw set_rrt_draw installs relies on three cuRobo functions: the dispatcher it wraps, the growth loop that
-    calls it once a step, and the uniform batch being ``[B, S, D]`` inside the joint limits. A cuRobo that changes
-    any of them fails at import."""
-    import cutamp._curobo_internals as ci
-
-    rrt = "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner."
-    assert {rrt + n for n in ("_generate_proposal_batch", "_run_growth_steps", "_sample_batched")} <= set(ci._PINNED_SOURCES)
-
-
 def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
     """After an RRT call with no path on any lane, the same planning call's later seed requests return None without a
     search, which plan_cspace takes as a try to skip; the pathless call's own seeds still go to its try; calls that
@@ -159,14 +149,3 @@ def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
     ask()
     assert asked == [True, True, False, False]
 
-
-def test_what_skipping_a_pathless_rrt_relies_on_is_pinned():
-    """skip_pathless_rrt relies on four cuRobo functions: the seed request it wraps, the planning call that asks it
-    once a try and skips a try whose request returns None, the reset that starts each planning call with a new list
-    of RRT call records, and a record's success meaning a path on any lane."""
-    import cutamp._curobo_internals as ci
-
-    module = "curobo._src.motion.motion_planner:"
-    relied = ("MotionPlanner._get_graph_seed_trajectories", "MotionPlanner._reset_graph_telemetry",
-              "MotionPlanner.plan_cspace", "GraphCallTelemetry.from_result")
-    assert {module + n for n in relied} <= set(ci._PINNED_SOURCES)

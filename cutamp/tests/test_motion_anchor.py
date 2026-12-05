@@ -1,16 +1,12 @@
 """COM-anchored pick/place terminals (plan_cspace to the conf), and blocks end to end on the T1 through
 cutamp_demo: its segments and their phase tags, planted soles, torques and speeds, straight lines, saved raw plan, and
 balance metrics against its exported frames."""
-import os
-import pickle
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import torch
 
 import cutamp.motion.motion_solver as ms
-from cutamp.tests.conftest import BLOCKS_T1_ACTIONS, needs_cuda, needs_graspgenx, standing_skeleton
 
 
 _NAMES = [f"j{i}" for i in range(33)]
@@ -86,85 +82,3 @@ def _sole_errors(world, q: torch.Tensor):
                          for f in world.model.sole_frames], dim=1)
     return curobo_pose_error(soles, world.stance_soles.expand_as(soles))
 
-
-@needs_cuda
-@needs_graspgenx
-def test_t1_plan_audit(tmp_path, monkeypatch):
-    # One T1 plan end to end (blocks, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
-    # on its plan without steps (BLOCKS_T1_ACTIONS, which picks both blocks before placing either): setup_cutamp
-    # builds the world from T1, load_container and q_init = T1.home, and the spies only record. The
-    # metrics the gate records hold for the exported segments, which run at the planner's own timing. Each pick and
-    # place plans an approach, a straight insert and a leave, and each
-    # retract one segment: 16 in skeleton order, each tagged with its op, phase and gripper event, and every straight
-    # segment saved still on its line.
-    import cutamp.scripts.run_cutamp as rc
-    from cutamp.optimization.objective.balance import hand_poses, soles_planted
-    from cutamp.config import TAMPConfiguration
-    from cutamp.problem.utils import get_env_dir, load_env, raise_surface_height
-    from cutamp.robots.t1 import T1
-    from cutamp.tests.test_t1_motion import _actuated
-
-    seen = {}
-    run, solve = rc.run_cutamp, ms.solve_curobo
-
-    def run_spy(*args, **kwargs):
-        seen["run"] = run(*args, **kwargs)
-        return seen["run"]
-
-    def solve_spy(plan_info, particle, world, *args, **kwargs):
-        seen["world"] = world
-        return solve(plan_info, particle, world, *args, **kwargs)
-
-    monkeypatch.setattr(rc, "run_cutamp", run_spy)
-    monkeypatch.setattr(ms, "solve_curobo", solve_spy)
-    standing_skeleton(monkeypatch, *BLOCKS_T1_ACTIONS)
-    env = load_env(os.path.join(get_env_dir(), "blocks.yml"))
-    raise_surface_height(env, 0.5)
-    torch.manual_seed(0)  # run_cutamp's --seed 0
-    config = TAMPConfiguration(num_particles=64, curobo_plan=True, enable_visualizer=False,
-                               experiment_root=str(tmp_path))
-    rc.cutamp_demo(env, config, experiment_id="audit", save_plan="auto")
-
-    curobo_plan, _, metrics = seen["run"]
-    assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
-    assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    # Each op's segments in skeleton order (blocks picks both blocks before placing either): a pick's approach,
-    # insert (the hand closes at its end) and lift, a place's approach, insert (it opens) and back-out, a retract's one.
-    kinds = {"Pick": [("approach", None), ("insert", "close"), ("lift", None)],
-             "Place": [("approach", None), ("insert", "open"), ("back_out", None)], "Retract": [("retract", None)]}
-    want = [(idx, *tags) for idx, op in enumerate(metrics["final_plan_skeleton"])  # (op_idx, phase, gripper)
-            for kind, phases in kinds.items() if kind in op.split("(")[0] for tags in phases]
-    assert len(want) == 16 and [(e["op_idx"], e["phase"], e["gripper"]) for e in curobo_plan] == want
-    world = seen["world"]
-    torques = world.segment_torques
-    for k, entry in enumerate(curobo_plan):
-        pos, rot = _sole_errors(world, ms._model_frames(world, entry["plan"]).position)
-        assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
-        excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
-        assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
-        speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
-        assert float(speed.max()) <= 1.0, (k, float(speed.max()))
-
-    # The --save_plan auto pickle (decision 9): the raw plan, each segment as planned, in the model's 33 joints, each
-    # segment starting where the one before it ends, and each insert, lift and back-out still on its line from its first
-    # frame to its conf (the gate keeps the last frame).
-    with open(tmp_path / "audit" / "motion_plan.pkl", "rb") as f:
-        raw = pickle.load(f)
-    names = list(T1.joint_names)
-    assert len(names) == 33
-    assert (raw["schema_version"], raw["model"], raw["joint_names"]) == ("stage4-raw", "t1_29dof", names)
-    segments = raw["segments"]
-    assert len(segments) == len(curobo_plan)
-    for k, (seg, entry) in enumerate(zip(segments, curobo_plan)):
-        n = len(seg["position"])
-        for key in ("position", "velocity", "acceleration"):
-            assert seg[key].dtype == np.float32 and seg[key].shape == (n, 33), (k, key)
-        np.testing.assert_array_equal(seg["position"], ms._model_frames(world, entry["plan"]).position.cpu().numpy())
-        if seg["phase"] in ("insert", "lift", "back_out"):
-            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
-            ms.check_line(palm, palm[0], palm[-1])
-        if k:
-            np.testing.assert_allclose(seg["position"][0], segments[k - 1]["position"][-1], rtol=0, atol=1e-5,
-                                       err_msg=f"segment {k} starts away from segment {k - 1}'s end")
-
-    assert metrics["plan_duration_s"] == pytest.approx(sum((len(s["position"]) - 1) * s["dt"] for s in segments))

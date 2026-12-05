@@ -3,13 +3,13 @@
 import pytest
 import torch
 
-from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda
+from cutamp.tests.conftest import needs_cuda
 
 
 @needs_cuda
-def test_site_kinematics_are_dedicated():
+def test_site_kinematics_are_dedicated(real_world):
     from cutamp.problem.tamp_world import FK_SITES
-    world = make_blocks_t1_world()
+    world = real_world
     kins = [world.site_kinematics(s) for s in FK_SITES]
     assert len({id(k) for k in (*kins, world.kinematics, world.kinematics_jac)}) == len(FK_SITES) + 2 == 6
     assert all(world.site_kinematics(s) is k for s, k in zip(FK_SITES, kins))
@@ -22,13 +22,13 @@ def test_site_kinematics_are_dedicated():
 
 
 @needs_cuda
-def test_same_shape_sites_keep_their_grads():
+def test_same_shape_sites_keep_their_grads(real_world):
     # Two same-shape FK calls on one instance before backward corrupt the first's gradient; sites keep them apart.
     # cuRobo v0.9.0's FK backward sums sphere gradients with float atomics, so a repeated call differs in the last
     # bits (up to 3e-5 on |g| <= 420, 2026-11-06); the corrupted gradient is off by its own size (491).
     from curobo.kinematics import Kinematics
     from curobo.types import JointState
-    world = make_blocks_t1_world()
+    world = real_world
     torch.manual_seed(0)
     q1, q2 = [(world.q_init + 0.4 * torch.randn(48, world.q_init.numel(), device="cuda")).requires_grad_()
               for _ in range(2)]

@@ -224,8 +224,8 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
     # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
-    # planner. Then test_t1_plan_audit's checks (test_motion_anchor) on the world solve_curobo saw, and the
-    # --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
+    # planner. Then the plan's audit on the world solve_curobo saw (soles planted, torques and speeds within
+    # their limits on every arm segment, each straight segment on its line), and the --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
     import cutamp.scripts.run_cutamp as rc
     seen, run, solve = {}, rc.run_cutamp, ms.solve_curobo
 

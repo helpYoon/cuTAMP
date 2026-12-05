@@ -8,6 +8,7 @@ alive and nothing is freed. The workspaces then stop growing on their own: torch
 that multiplies on one gets one workspace for it. Two threads do (the caller's, and autograd's for the backward), so
 at most 2 x 32 x 8.125 = 520 MiB in a process."""
 
+import gc
 import subprocess
 import sys
 from pathlib import Path
@@ -108,31 +109,6 @@ def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
 
 
 @needs_cuda
-def test_the_workspaces_stop_growing_once_the_stream_pool_has_gone_round():
-    """Graphs kept alive, each captured on a new stream after a matrix multiply and its backward on it: the workspaces
-    grow to at most one for each of torch's 32 pooled streams and each of the two threads (this one, and autograd's
-    for the backward), 8.125 MiB each, and from the 40th capture to the 70th by nothing."""
-    a, b = torch.randn(64, 3, 3, device="cuda", requires_grad=True), torch.randn(64, 3, 1, device="cuda")
-    (a @ b).sum().backward()
-    torch.cuda.synchronize()
-    alive, allocated = [], [torch.cuda.memory_allocated()]
-    for _ in range(70):
-        side = torch.cuda.Stream()
-        side.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(side):
-            (a @ b).sum().backward()
-        torch.cuda.current_stream().wait_stream(side)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=side):
-            out = a.detach() @ b
-        alive.append((graph, out))
-        torch.cuda.synchronize()
-        allocated.append(torch.cuda.memory_allocated())
-    assert allocated[70] - allocated[40] <= TOLERANCE_BYTES, allocated
-    assert allocated[70] - allocated[0] <= 2 * 32 * 8.125 * 2**20 + TOLERANCE_BYTES, allocated
-
-
-@needs_cuda
 def test_the_workspaces_stay_while_a_captured_graph_lives():
     """A graph captured on a stream bakes in that stream's cuBLAS workspace: while one is alive nothing is freed, and
     it still replays right."""
@@ -148,6 +124,8 @@ def test_the_workspaces_stay_while_a_captured_graph_lives():
     with torch.cuda.graph(graph, stream=side):
         out = a @ b
     torch.cuda.synchronize()
+    gc.unfreeze()
+    gc.collect()  # the clear collects first: an earlier test's garbage must not count as freed
     before = torch.cuda.memory_allocated()
     assert free_cublas_workspaces() is False
     assert torch.cuda.memory_allocated() == before

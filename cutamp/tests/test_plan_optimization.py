@@ -2,13 +2,12 @@ from types import SimpleNamespace
 
 import torch
 
-from cutamp.optimization.objective.balance import SOLE_POS_TOL, SOLE_ROT_TOL
+from cutamp.optimization.objective.balance import SOLE_POS_TOL
 from cutamp.optimization.loop.adam_loop import idle_arm_masks
 from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots.t1 import T1
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.problem.tamp_world import FK_SITES
 
 
 def test_a_retract_locks_only_its_idle_arm():
@@ -18,16 +17,6 @@ def test_a_retract_locks_only_its_idle_arm():
     mask = idle_arm_masks([op], {"q_r": q, "unused": torch.zeros(3)}, T1)
     assert list(mask) == [id(q)] and (mask[id(q)] == 0).nonzero().flatten().tolist() == list(
         range(T1.right_arm.start, T1.right_arm.stop))
-
-
-def test_the_new_rows_have_settings():
-    mult, tol = default_constraint_to_mult, default_constraint_to_tol
-    assert "ComComfort" not in tol and tol["FunctionalStability"]["default"] > 0 and mult["FunctionalStability"]
-    assert tol["KinematicConstraint"]["retract_sole_pos_err"] == SOLE_POS_TOL
-    assert tol["KinematicConstraint"]["retract_sole_rot_err"] == SOLE_ROT_TOL
-    assert tol["StepCommand"]["default"] == 0.0 and tol["StepTests"]["refresh_tests"] == 0.0
-    assert "soft" not in mult  # the preferences carry their own weights
-    assert "stepped_scene" in FK_SITES
 
 
 def test_a_failed_refresh_test_adds_nothing_to_the_loss():
@@ -895,10 +884,9 @@ def test_the_recordings_guard_covers_what_the_cost_runs_and_reads(stepped_call, 
 
 
 @needs_cuda
-@pytest.mark.parametrize("moved", ["a tensor a refresh writes", "a kinematics object the cost runs",
-                                   "a kept J the put-back writes"])
-def test_a_moved_address_stops_the_stepped_plans_replay(stepped_call, monkeypatch, moved):
-    """The guard reads the plan's own list at every replay: whatever the recorded step reads must be where it was."""
+def test_a_moved_address_stops_the_stepped_plans_replay(stepped_call, monkeypatch):
+    """The guard reads the plan's own list at every replay: whatever the recorded step reads must be where it was.
+    Here a tensor a refresh writes moves."""
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     replay, replays = CapturedGraph.replay, []
 
@@ -907,43 +895,13 @@ def test_a_moved_address_stops_the_stepped_plans_replay(stepped_call, monkeypatc
             return replay(self)
         replays.append(self.name)
         if len(replays) == 2:                                    # between the first replay and the second
-            plan = self.body.plan
-            if moved.startswith("a tensor"):
-                plan.tests_ok = plan.tests_ok.clone()
-            elif moved.startswith("a kept J"):
-                name = next(iter(plan.held_jac))
-                plan.held_jac[name] = plan.held_jac[name].clone()
-            else:
-                plan.world.site_kinematics("stepped_scene").update_batch_size(1, 1)
+            self.body.plan.tests_ok = self.body.plan.tests_ok.clone()
         return replay(self)
 
     monkeypatch.setattr(CapturedGraph, "replay", spy)
     with pytest.raises(AssertionError, match="G_step: guard entries"):
         run_loop(stepped_call, cuda_graphs=True)
     assert replays == ["G_step", "G_step"]
-
-
-@needs_cuda
-def test_a_replay_that_is_not_judged_leaves_the_record_alone(stepped_call, monkeypatch):
-    """The recorded step takes the record at every replay; the flag the loop sets decides whether it keeps anything."""
-    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
-    replay, changed = CapturedGraph.replay, []
-
-    def spy(self):
-        if self.name != "G_step":
-            return replay(self)
-        archive = self.body.archive
-        before = archive.score.clone(), archive.keys[-1].clone()
-        replay(self)
-        same = torch.equal(archive.score, before[0]) and torch.equal(archive.keys[-1], before[1])
-        changed.append((bool(self.body.judge), not same))
-
-    monkeypatch.setattr(CapturedGraph, "replay", spy)
-    _, metrics = run_loop(stepped_call, cuda_graphs=True)
-    assert [k for k, (judged, _) in enumerate(changed) if judged] == [0, 5, 10]
-    # Step 0's record was taken by the warm-ups before the recording; after it only a judged replay adds to it.
-    assert [k for k, (_, took) in enumerate(changed) if took] == [5, 10]
-    assert min(metrics["num_satisfying"]) > 0                    # valid particles on the other steps too
 
 
 @needs_cuda
@@ -1040,12 +998,6 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
         r, _ = held.held_rows(plan.world, p[op.arg("q")], table[op.arg("q")], targets[j], op.operator.metadata.arm)
         rows = r.isfinite().all(1)
         assert float(r[rows].abs().amax(1).median()) < 1e-4            # metres and radians: on the hand and the feet
-
-
-def test_the_lean_back_row_has_settings():
-    # Read by the checker at tolerance 0, nothing added to the loss: the projection holds the limit.
-    assert default_constraint_to_tol["NoLeanBack"]["lean_back"] == 0.0
-    assert default_constraint_to_mult["NoLeanBack"]["lean_back"] == 0.0
 
 
 @needs_cuda

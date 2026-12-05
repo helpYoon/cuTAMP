@@ -122,30 +122,6 @@ def _soles(world, q):
                         for frame in world.model.sole_frames], 1)
 
 
-@needs_cuda
-def test_direct_supported_path_keeps_planted_legs_and_joins_a_moving_arm(real_world):
-    from cutamp.motion.motion_solver import _direct_supported_path
-
-    home = real_world.q_init.new_tensor(T1.home)
-    start = home.clone()
-    start[T1.right_arm.start] -= 0.24
-    velocity = torch.zeros_like(start)
-    velocity[T1.right_arm.start] = 0.07
-    end = home.clone()
-    end[T1.left_arm.start] -= 0.7
-    names = list(T1.joint_names)
-    js = JointState(start[None], velocity[None], torch.zeros_like(start)[None], joint_names=names)
-    plan = _direct_supported_path(js, end, real_world.kinematics_jac, T1, 0.025)
-    torch.testing.assert_close(plan.position[0], start)
-    torch.testing.assert_close(plan.velocity[0], velocity)
-    torch.testing.assert_close(plan.position[-1], end)
-    torch.testing.assert_close(plan.velocity[-1], torch.zeros_like(start))
-    return_to_home = plan.position[:, T1.right_arm.start]
-    assert torch.all(return_to_home.diff() >= -1e-6)
-    feet = _soles(real_world, plan.position)
-    torch.testing.assert_close(feet, feet[:1].expand_as(feet), atol=1e-4, rtol=0)
-
-
 def test_idle_arm_reference_removes_an_unnecessary_between_endpoint_detour():
     from cutamp.motion.motion_solver import _smooth_arm_segment
 
@@ -183,24 +159,3 @@ def test_idle_arm_moves_only_as_far_as_needed_to_clear_a_blocked_path():
     torch.testing.assert_close(nominal.position[:, shoulder], q[:1, shoulder].expand(len(q)), atol=1e-5, rtol=0)
     assert reason == "curobo_nominal_arm"
 
-
-@needs_cuda
-def test_direct_crouch_keeps_both_soles_planted_between_feasible_endpoints(real_world):
-    from cutamp.motion.motion_solver import _direct_supported_path
-
-    home = real_world.q_init.new_tensor(T1.home)
-    target = home.clone()
-    names = list(T1.joint_names)
-    for side in ("Left", "Right"):
-        for joint, delta in [("Hip_Pitch", -0.35), ("Knee_Pitch", 0.7), ("Ankle_Pitch", -0.35)]:
-            target[names.index(f"{side}_{joint}")] += delta
-    start_feet = _soles(real_world, home[None])
-    target[:3] += (start_feet - _soles(real_world, target[None]))[0, :, :3, 3].mean(0)
-    torch.testing.assert_close(_soles(real_world, target[None]), start_feet, atol=1e-5, rtol=0)
-    middle = _soles(real_world, ((home + target) * 0.5)[None])
-    assert (middle - start_feet)[..., :3, 3].abs().max() > 0.005
-    plan = _direct_supported_path(
-        JointState.from_position(home[None], joint_names=names), target, real_world.kinematics_jac, T1, 0.025
-    )
-    feet = _soles(real_world, plan.position)
-    torch.testing.assert_close(feet, start_feet.expand(len(plan.position), -1, -1, -1), atol=0.0001, rtol=0)

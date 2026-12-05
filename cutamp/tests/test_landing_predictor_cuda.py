@@ -17,7 +17,7 @@ from cutamp.stepping.landing_predictor import (
     nominal_landing_dynamics,
     prediction_precision,
 )
-from cutamp.tests.conftest import needs_cuda
+from cutamp.tests.conftest import landing_predictor, needs_cuda
 
 LANDING_BUNDLE = T1.step.bundle  # the T1's
 T2_BUNDLE = T2_STEP.bundle
@@ -44,7 +44,7 @@ def predictor():
 
 @pytest.fixture(scope="module")
 def t2():
-    return LandingPredictor(T2_BUNDLE)
+    return landing_predictor(T2_BUNDLE)
 
 
 # The T2 planner's actuator delay in physics steps (the file's nominal_raw keeps bfm_wm's evaluation delay, 4)
@@ -144,7 +144,6 @@ def test_a_context_of_the_wrong_size_is_refused(t2):
 
 
 @needs_cuda
-@torch.no_grad()
 @torch.no_grad()  # values only, as the planner runs the model
 def test_captured_rollout_matches_eager_and_retains_prior_results(predictor):
     bundle = Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE))
@@ -259,28 +258,6 @@ def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
         prediction = predictor.rollout(start, edge.order, commands)
         assert prediction.tracking_ok.item()
         assert predictor.rollout(start, "", commands[:, :0]).terminal is start
-
-
-@needs_cuda
-def test_importing_external_history_into_fresh_module_preserves_command_jacobian(predictor):
-    """A public planner run may construct its own predictor after an observation packet was prepared."""
-    independent = LandingPredictor(Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE)))
-    context = torch.zeros(1, 38, device=predictor.device)
-    context[:, 0] = 0.25 / 0.45
-    context[:, -5:] = -1.0
-    observed = predictor.standing_start(context)
-    u = context.new_tensor([[[0.12, 0.21, 0.0]]]).requires_grad_()
-    with prediction_precision():
-        out = independent.rollout(observed, "L", u)
-        (derivative,) = torch.autograd.grad(out.steps[0].achieved[0, 0, 0], u)
-    delta = torch.zeros_like(u)
-    delta[:, :, 0] = 0.001
-    with torch.no_grad():
-        left = independent.rollout(observed, "L", u - delta)
-        right = independent.rollout(observed, "L", u + delta)
-    fd = (right.steps[0].achieved[0, 0, 0] - left.steps[0].achieved[0, 0, 0]) / 0.002
-    torch.testing.assert_close(derivative[0, 0, 0], fd, atol=0.004, rtol=0.008)
-    torch.testing.assert_close(derivative[0, 0], u.new_tensor([0.899625, -0.016141, 0.011681]), rtol=0.006, atol=0.0003)
 
 
 @needs_cuda

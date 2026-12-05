@@ -4,9 +4,7 @@ object shape, bit-identical in every process, and outside the run's random state
 import importlib.util
 import os
 import platform
-import random
 import sys
-import threading
 from importlib.machinery import ModuleSpec
 from types import SimpleNamespace
 
@@ -20,7 +18,7 @@ from cutamp.robots import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.config import TAMPConfiguration
 from cutamp.problem.utils import get_env_dir, load_env
-from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
+from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 
 T1_SWEEP = load_sweep_volume(T1.sweep_volume["left"])  # the T1's gripper
@@ -84,19 +82,6 @@ def _readme_folders(monkeypatch, tmp_path, made=("model", "grippers")) -> dict:
     for var in names:  # _checked_model_dir writes os.environ itself: monkeypatch restores what it set
         monkeypatch.setenv(var, "")
     return {var: str(tmp_path / name) for var, name in names.items()}
-
-
-def _rng_states():
-    """Python's, numpy's, torch's CPU and every CUDA generator's state, comparable with ``==``."""
-    kind, keys, *rest = np.random.get_state()
-    return (random.getstate(), (kind, keys.tobytes(), *rest), torch.get_rng_state().numpy().tobytes(),
-            [s.numpy().tobytes() for s in torch.cuda.get_rng_state_all()])
-
-
-def _flags():
-    """The two TF32 flags and torch's deterministic mode, with its warn-only flag."""
-    return (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32,
-            torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
 
 
 def test_mesh_hash_is_shared_by_shape():
@@ -201,45 +186,3 @@ def test_block_grasps(monkeypatch):
     approach_up = grasp_7dof_to_mat4x4(grasps)[:, 2, 2]  # Z_G . z_obj
     assert (approach_up.abs() < 0.1).any()
 
-
-@needs_cuda
-@needs_graspgenx
-def test_generation_repeats_and_keeps_the_run_rng(monkeypatch):
-    blocks, made = _blocks(), []
-    # Cold, then warm, with both TF32 flags on as cuRobo's import leaves them; then warm with them off.
-    for cold, tf32 in ((True, True), (False, True), (False, False)):
-        monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", tf32)
-        monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", tf32)
-        monkeypatch.setattr(g, "_SETS", {})
-        if cold:
-            g._load_model.cache_clear()  # the model is built again, drawing from torch's CPU generator
-        rng, flags = _rng_states(), _flags()
-        made.append(g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"])
-        assert _rng_states() == rng, f"cold={cold} tf32={tf32}: a generator's state changed"
-        assert _flags() == flags, f"cold={cold} tf32={tf32}: {_flags()} != {flags}"
-    assert_bitwise(made[1], made[0], "warm vs cold", raw=True)
-    assert_bitwise(made[2], made[0], "TF32 off vs on", raw=True)
-
-
-@needs_cuda
-@needs_graspgenx
-def test_a_background_load_is_the_only_load(monkeypatch):
-    # run_cutamp starts the model's load on a background thread. grasp_sets waits for it and samples with that model:
-    # one load, a foreground load's grasps bit for bit, and every generator as the caller left it.
-    blocks = _blocks()
-    monkeypatch.setattr(g, "_SETS", {})
-    want = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"]  # a foreground load, if this process has no sampler yet
-    server, loads = sys.modules["graspgenx.grasp_server"], []
-    load = server.load_grasp_gen_model
-    monkeypatch.setattr(
-        server, "load_grasp_gen_model", lambda cfg: loads.append(threading.current_thread().name) or load(cfg)
-    )
-    monkeypatch.setattr(g, "_SETS", {})
-    monkeypatch.setattr(g, "_LOAD", None)
-    g._load_model.cache_clear()
-    rng = _rng_states()
-    g.start_sampler_load()
-    got = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)["block2"]
-    assert loads == ["graspgenx-load"]
-    assert _rng_states() == rng, "a generator's state changed"
-    assert_bitwise(got, want, "background vs foreground load", raw=True)

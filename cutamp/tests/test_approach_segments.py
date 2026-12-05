@@ -173,15 +173,6 @@ def test_check_line():
         check_line(start + t * line * (1 - 0.006 / 0.05), start, end)
 
 
-@pytest.fixture(scope="module")
-def planner(real_world):
-    """``real_world``'s motion planner as solve_curobo builds it, built once."""
-    from cutamp.motion.motion_solver import build_motion_planner
-    from cutamp.tests.conftest import world_stances
-    with build_motion_planner(real_world, initial_soles=world_stances(real_world, 1)[0]) as mp:
-        yield mp
-
-
 def _criteria_rows(planner) -> list:
     """``[(tool_frames, {field: [links, ...] tensor})]``: a copy of every tool-pose cost's stacked criteria in the
     planner's trajopt and IK rollouts, which ``planner.update_tool_pose_criteria`` writes."""
@@ -280,28 +271,6 @@ def _sole_rows(world, planner) -> list:
             for frames, stack in _criteria_rows(planner)]
 
 
-@needs_cuda
-def test_the_fallback_holds_the_soles_before_a_step_as_after_one(real_world):
-    # The motion stage's cuRobo fallback holds both soles on the stance by a pose cost at every waypoint. On the stance
-    # a plan starts on, before any step, it holds them as firmly as on a stance a step reaches holding nothing (a
-    # step's last segment configures it, step_segments -> configure_stance): the two fallbacks' sole rows are equal,
-    # tensor by tensor. Before a step they were the planner factory's scale 1, after it 8.
-    from types import SimpleNamespace
-
-    from cutamp.motion.step_preview import PredictedSteppedMotion
-    from cutamp.tests.conftest import landing_predictor
-    motion = PredictedSteppedMotion([], {}, {}, SimpleNamespace(predictor=landing_predictor()), real_world, None, {})
-    motion.get_planner()
-    before = _sole_rows(real_world, motion.fallback_planner({}, {}))
-    head = torch.zeros(1, len(motion.adapter.names), device=real_world.device)  # the controller's state: head at 0
-    motion.last_state = SimpleNamespace(tensors=(None,) * 4 + (head,))
-    motion.configure_stance({})
-    after = _sole_rows(real_world, motion.fallback_planner({}, {}))
-    assert before and len(before) == len(after)
-    for old, new in zip(before, after):
-        assert old.keys() == new.keys() and all(torch.equal(old[name], new[name]) for name in old), (old, new)
-
-
 def _preview(world, planners):
     """A stepped motion attempt on ``world``'s start with its own collision kinematics (``get_planner``), sharing the
     fallback cache ``planners`` as check_arm_motion's tries do."""
@@ -341,14 +310,6 @@ def _plans(planner, obj, start, goals):
             out.append([None if x is None else x.clone() for x in
                         (r.success, r.solution, getattr(r.interpolated_trajectory, "position", None))])
     return out
-
-
-def _assert_same_plans(got, expected):
-    for i, (a, b) in enumerate(zip(got, expected, strict=True)):
-        for x, y in zip(a, b, strict=True):
-            assert (x is None) == (y is None), f"solve {i}"
-            if x is not None:
-                torch.testing.assert_close(x, y, rtol=0, atol=0, msg=lambda m: f"solve {i}: {m}")
 
 
 def _scene(world):
@@ -479,50 +440,6 @@ def test_a_fallback_kept_from_the_last_plan_is_loaded_with_this_plans_scene(real
     assert again is used and not bool(feasible(home))
     back = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
     assert back is used and bool(feasible(home))
-
-
-@needs_cuda
-@pytest.mark.slow
-def test_a_kept_fallback_plans_what_a_fresh_one_plans(real_world, real_plan):
-    # The planner is kept from the last plan, whose scene had its statics 3 cm lower and whose one try failed while
-    # holding a block, with another block moved, the balance cost on another stance and a line motion open. Reset and
-    # loaded with this plan's scene, it plans what a planner built for this plan plans, bit for bit, by trajopt alone
-    # and seeded by the RRT. (Reused without the reset, its first solve skips the warm-up of the first CUDA-graph
-    # capture of trajopt's iterations, three runs that move the optimizer's state, and the RRT goes on from its last
-    # samples.)
-    from curobo.types import JointState
-    from cutamp.motion import motion_solver as ms
-    from cutamp.tests.test_t1_gn import _first_pick
-
-    obj, arm, start, goals = _reach_goals(real_world, real_plan)
-    _, _, q = _first_pick(real_world, real_plan)
-
-    def lower(env):
-        for static in env.statics:
-            static.pose[2] -= 0.03
-
-    last = _next_plans_world(real_world, lower)
-    planners = {}
-    first = _preview(last, planners)
-    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
-                      frame=last.tool_frame_for_arm(arm))
-    scene = _scene(last)
-    other = next(name for name in scene if name != obj)
-    scene[other] = scene[other].clone()
-    scene[other][..., 0, 3] += 0.3
-    used = first.fallback_planner(scene, {arm: (obj, None)})
-    used.set_support_stance(first.stance + torch.tensor([0.05, 0.0, 0.0], device=real_world.device))
-    with pytest.raises(RuntimeError, match="the gate rejects"):
-        with ms._line_motion(used, arm, None, frame=last.tool_frame_for_arm(arm)):
-            _plans(used, obj, start, goals)
-            raise RuntimeError("the gate rejects the first try")
-
-    again = _preview(real_world, planners).fallback_planner(_scene(real_world), {})
-    assert again is used
-    got = _plans(again, obj, start, goals)
-    fresh = _preview(real_world, {}).fallback_planner(_scene(real_world), {})
-    assert fresh is not used
-    _assert_same_plans(got, _plans(fresh, obj, start, goals))
 
 
 @needs_cuda

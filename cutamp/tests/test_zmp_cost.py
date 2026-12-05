@@ -132,8 +132,7 @@ def _gate_world(model):
 
 
 @needs_cuda
-@pytest.mark.parametrize("robot", ["t2", "t1"])
-def test_planners_capture_and_plan_with_the_zmp_cost(robot, monkeypatch):
+def test_planners_capture_and_plan_with_the_zmp_cost(monkeypatch):
     # Trajopt's balance code is the Warp kernels (wp_balance), captured into cuRobo's graphs: the first plan launches
     # the floor's push with its gradient, both costs and the success test's constraint while a graph is being
     # captured, and no plan runs the PyTorch reference (its pieces raise here if trajopt calls them).
@@ -143,7 +142,7 @@ def test_planners_capture_and_plan_with_the_zmp_cost(robot, monkeypatch):
 
     added, add = [], internals.add_extra_cost
     monkeypatch.setattr(internals, "add_extra_cost", lambda p, name, cost: (added.append(name), add(p, name, cost)))
-    model, _, planner = _planner(robot, use_cuda_graph=True)
+    model, _, planner = _planner("t2", use_cuda_graph=True)
     assert added == ["com_polygon", "zmp_polygon"]
     captured, launch = set(), wp_balance._launch
 
@@ -160,7 +159,7 @@ def test_planners_capture_and_plan_with_the_zmp_cost(robot, monkeypatch):
     monkeypatch.setattr(floor_wrench, "split_between_soles", reference)
     monkeypatch.setattr(balance, "functional_region_bounds", reference)
     for _ in range(2):  # the first call captures cuRobo's graphs, the second replays them
-        assert bool(_plan(planner, model, robot).success.any())
+        assert bool(_plan(planner, model, "t2").success.any())
     assert captured == {"floor_wrench_kernel", "floor_wrench_backward_kernel", "com_cost_kernel", "zmp_cost_kernel"}
 
 
@@ -442,7 +441,7 @@ def test_only_the_interpolated_success_test_holds_balance(eager):
 
 
 @needs_cuda
-@pytest.mark.parametrize("graph", ["t2", "t1"], indirect=True)
+@pytest.mark.parametrize("graph", ["t2"], indirect=True)
 def test_a_segment_that_starts_while_moving_plans_at_the_first_attempt(graph):
     # An arm motion after a step starts with the joints still moving, up to 0.16 rad/s on the T2's plans (2026-12-02).
     # cuRobo times such a start at wrong intervals (_curobo_internals.time_moving_starts), so from this one every

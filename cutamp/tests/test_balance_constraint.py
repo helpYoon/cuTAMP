@@ -1,7 +1,7 @@
 """Tests for the COM polygon penalty math, hard gate, and mask."""
 import pytest
 
-from cutamp.tests.conftest import make_blocks_t1_world, needs_cuda, world_stances
+from cutamp.tests.conftest import needs_cuda, world_stances
 
 #: A lean from home that carries the CoM far past the support's front edge ({joint: delta}): the floating base carries
 #: the whole body 30 cm ahead of the stance its support region stays on.
@@ -18,13 +18,13 @@ def _moved(world, moves: dict):
 
 
 @needs_cuda
-def test_the_balance_check_excludes_extreme_lean():
+def test_the_balance_check_excludes_extreme_lean(real_world):
     """The balance check on the world's stance returns the expected shape, classifies
     home poses as inside (the CoM over the support's centre) and the
     EXTREME_LEAN as OUTSIDE the functional stability region."""
     import torch
     from cutamp.tests.conftest import balanced
-    world = make_blocks_t1_world()
+    world = real_world
     home = world.q_init.detach().clone()
     bent = _moved(world, EXTREME_LEAN)
     q_batch = torch.stack([home, home, home, bent], dim=0)  # [4, full_dof]
@@ -67,11 +67,11 @@ def test_constraint_checker_filters_com_violators():
 
 
 @needs_cuda
-def test_curobo_batched_com_kernel_returns_per_batch_distinct():
+def test_curobo_batched_com_kernel_returns_per_batch_distinct(real_world):
     """A B=4 batched robot_com must equal four B=1 calls: cuRobo's CoM kernel (CUDA) is outside the source guard."""
     import torch
     from curobo.types import JointState
-    world = make_blocks_t1_world()
+    world = real_world
     kin = world.kinematics
     full_names = list(world.kinematics.joint_names)
 
@@ -112,14 +112,14 @@ def test_curobo_batched_com_kernel_returns_per_batch_distinct():
 
 
 @needs_cuda
-def test_compute_com_polygon_penalties_is_differentiable():
+def test_compute_com_polygon_penalties_is_differentiable(real_world):
     """The shared helper must return tensors that carry an autograd
     connection back to the input joint positions. This is the property
     that makes the hard FunctionalStability constraint actually usable as an
     Adam gradient source (the prior (~mask).float() lost this)."""
     from cutamp.optimization.objective.balance import COM_TOL, compute_com_polygon_penalties
 
-    world = make_blocks_t1_world()
+    world = real_world
 
     # Use a configuration with the COM outside the support polygon so the
     # penalty is non-zero and the gradient is non-trivially non-zero.
@@ -143,12 +143,12 @@ def test_compute_com_polygon_penalties_is_differentiable():
     # Leaning configuration has COM outside the polygon, so the gradient
     # through the FK chain and penalty function is non-zero.
     assert q.grad.abs().sum().item() > 0, (
-        f"Expected non-zero gradient on q (COM is outside polygon); got all-zero grad."
+        "Expected non-zero gradient on q (COM is outside polygon); got all-zero grad."
     )
 
 
 @needs_cuda
-def test_compute_com_polygon_penalties_grads_match_per_conf():
+def test_compute_com_polygon_penalties_grads_match_per_conf(real_world):
     """With several confs, each conf's gradient must equal its gradient
     computed alone. world.kinematics keeps FK outputs and backward state in
     buffers shared by same-shape calls, so one FK call per conf left every
@@ -159,7 +159,7 @@ def test_compute_com_polygon_penalties_grads_match_per_conf():
     from curobo.types import JointState
 
     torch.manual_seed(0)
-    world = make_blocks_t1_world()
+    world = real_world
     home = world.q_init.detach().clone()
     qs = {f"left_q{i}": (home + 0.4 * torch.randn(16, home.numel(), device=home.device)).requires_grad_(True)
           for i in range(3)}
