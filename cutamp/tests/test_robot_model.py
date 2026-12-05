@@ -23,7 +23,7 @@ CPU = DeviceCfg(device=torch.device("cpu"))
 _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
 
 #: The first and last frames, float32-exact in the model's 35 joints, of a direct insert the motion stage rejected on
-#: its joint limits in the T2's floor pick (the 2026-11-30 diagnosis: `run_cutamp --robot t2 --env blocks_t1 --seed 0`
+#: its joint limits in the T2's floor pick (the 2026-11-30 diagnosis: `run_cutamp --robot t2 --env blocks --seed 0`
 #: on ad4dcdf, t2_floor_probe.pkl's 'limits' record 9, LeftPick(block3, grasp1, left_q1) insert). The right hip roll
 #: is on its upper limit at both ends, the left ankle pitch on its limit at the end.
 FLOOR_INSERT_START = (
@@ -119,7 +119,7 @@ def test_cli_takes_the_robot(monkeypatch):
     import cutamp.scripts.run_cutamp as rc
     seen = []
     monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append(config))
-    for argv, robot in (([], "t1"), (["--robot", "t2", "--env", "blocks_t1", "--surface_height", "0.75"], "t2")):
+    for argv, robot in (([], "t1"), (["--robot", "t2", "--env", "blocks", "--surface_height", "0.75"], "t2")):
         monkeypatch.setattr(sys, "argv", ["run_cutamp", *argv])
         rc.entrypoint()
         assert seen[-1].robot == robot

@@ -4,7 +4,7 @@
 # skeleton the planner tries first reaches it without crossing the body, and the pad on its right.
 # Run at height 0 (no --surface_height): raise_surface_height would lift the box and the pad, not the boards.
 
-name: shelf_t1
+name: shelf
 geometries:
   cuboid:
     # 5 x 5 x 12 cm on the lower board (top at 0.75): centre at z = 0.75 + 0.06, lifted 6 mm so the lowest of its

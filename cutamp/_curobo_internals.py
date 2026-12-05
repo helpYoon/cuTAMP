@@ -260,7 +260,7 @@ def reset_planner(planner) -> None:
     next solve captures it again.
 
     That capture's three warm-up runs move the optimizer's best tracker, L-BFGS history and line search before the
-    first real iteration, so a fresh planner's first solve is not a warm one's (0.02-0.04 rad apart on blocks_t1
+    first real iteration, so a fresh planner's first solve is not a warm one's (0.02-0.04 rad apart on blocks
     reaches). cuRobo guards its initial-state graph against this (``GradientOptCore.reinitialize``), not this one. The
     executor is reset directly, with the iteration state ``GradientOptCore.reset_cuda_graph`` drops with it: that
     method would re-capture every graph, and the runtime switch it sits behind is off. Every other graph, and the

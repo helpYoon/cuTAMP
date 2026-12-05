@@ -148,7 +148,7 @@ def rollout_scene():
     dc = DeviceCfg()
     q = dc.to_device(REAL_LEGS.home)
     world = TAMPWorld(
-        load_env(str(Path(get_env_dir()) / "blocks_t1.yml")), dc, load_container(REAL_LEGS, dc), q, grasps={}
+        load_env(str(Path(get_env_dir()) / "blocks.yml")), dc, load_container(REAL_LEGS, dc), q, grasps={}
     )
     adapter = StepStateAdapter(predictor, REAL_LEGS)
     context = q.new_zeros(1, 38)
@@ -351,8 +351,8 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
 
 @needs_cuda
 def test_clear_shift_lifts_a_ball_out_of_the_real_floor(rollout_scene):
-    """cuRobo's sign and gradient on a real scene: a ball 3 mm into blocks_t1's floor (top at z = 0), a metre from the
-    goal pad, moves straight up until it is the margin clear."""
+    """cuRobo's sign and gradient on a real scene: a ball 3 mm into the blocks scene's floor (top at z = 0), a metre
+    from the goal pad, moves straight up until it is the margin clear."""
     from cutamp.motion.approach import clear_shift
 
     world = rollout_scene[2]

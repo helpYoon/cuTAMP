@@ -35,8 +35,8 @@ BOTTOM = -0.025
 
 
 def _block():
-    """``(block, spheres)``: blocks_t1's 5 cm block at the origin, on the CPU, with the 50 surface spheres TAMPWorld
-    gives it."""
+    """``(block, spheres)``: the blocks scene's 5 cm block at the origin, on the CPU, with the 50 surface spheres
+    TAMPWorld gives it."""
     block = Cuboid(name="block", pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dims=[0.05, 0.05, 0.05], device_cfg=CPU)
     return block, sample_greedy_surface_spheres(block, n_spheres=50, sphere_radius=0.005)
 
@@ -157,7 +157,7 @@ def test_an_object_given_no_grasps_has_no_candidates(real_world, monkeypatch):
 @needs_cuda
 def test_pick_pool_is_every_grasp_the_hand_can_take(real_world):
     # No approach cone (user, 2026-11-08: "Top grasps are not always a good grasp"): each pick judges every grasp
-    # grasp_candidates keeps, top or side, from any direction. With the cone, blocks_t1's pools were 222 and 221.
+    # grasp_candidates keeps, top or side, from any direction. With the cone, the blocks scene's pools were 222 and 221.
     from cutamp.sampling.grasps import pick_pools
 
     skeleton, _, _ = _first_plan(real_world)
@@ -171,7 +171,8 @@ def test_pick_pool_is_every_grasp_the_hand_can_take(real_world):
 
 
 def _first_plan(world):
-    """``(skeleton, obj, arm)``: blocks_t1's task plan (``BLOCKS_T1_ACTIONS``), and its first pick's object and arm."""
+    """``(skeleton, obj, arm)``: the blocks scene's task plan (``BLOCKS_T1_ACTIONS``), and its first pick's object
+    and arm."""
     from cutamp.tests.conftest import BLOCKS_T1_ACTIONS, skeleton_through
 
     skeleton = skeleton_through(world.initial_state, world.goal_state, *BLOCKS_T1_ACTIONS)
@@ -201,8 +202,8 @@ def test_no_grasp_left_names_the_rules(real_world, monkeypatch):
 
 
 def test_place_yaw_follows_the_grasp():
-    # blocks_t1's goal pad and stance. A side grasp whose approach Z_G is +x_obj approaches the placed object along the
-    # placement's yaw, which must lie within AZIMUTH_CONE of the direction from the stance to the placement. A
+    # The blocks scene's goal pad and stance. A side grasp whose approach Z_G is +x_obj approaches the placed object
+    # along the placement's yaw, which must lie within AZIMUTH_CONE of the direction from the stance to the placement. A
     # top-down grasp's yaw stays uniform. The scene is empty (zero collision), so each row keeps its first candidate,
     # and the bounds are wide, so no candidate is moved after its yaw is set.
     from cutamp.sampling.placements import draw_placements

@@ -204,7 +204,7 @@ class _BestSnapshot:
     further (user, 2026-11-25). A plan of rank 0 that is not the best one, such as a centred fold, ends nothing.
     """
 
-    # ponytail: calibrated on one blocks_t1 trace; revisit if varying-heights traces disagree.
+    # ponytail: calibrated on one blocks trace; revisit if varying-heights traces disagree.
     MIN_LOSS_DELTA = 0.05
 
     def __init__(self):

@@ -54,7 +54,7 @@ def drop_grasps(
     ``G_from_tool`` ``[4, 4]``: the tool frame in G (the robot container's ``tool_from_ee`` of the hand's tool frame).
     """
     # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
-    # spheres by about 0.1 mm and flipped 3 of blocks_t1's 4,100 grasps per hand.
+    # spheres by about 0.1 mm and flipped 3 of the blocks scene's 4,100 grasps per hand.
     hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_tool.double())  # [K, S, 4], obj frame
     below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
     touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0

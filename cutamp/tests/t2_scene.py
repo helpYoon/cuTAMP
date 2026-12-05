@@ -1,4 +1,4 @@
-"""The T2's first scene and its planning world, for the tests: T1's blocks scene on a 0.75 m table (``--env blocks_t1
+"""The T2's first scene and its planning world, for the tests: T1's blocks scene on a 0.75 m table (``--env blocks
 --surface_height 0.75``), the robot at its home, each hand with its own GraspGenX grasps.
 
 A test module takes the world by assigning the fixtures to the same names in its own namespace (pytest finds a fixture
@@ -27,11 +27,11 @@ if TYPE_CHECKING:
 
 
 def t2_blocks_env(height: float = 0.75) -> TAMPEnvironment:
-    """blocks_t1 with its blocks and goal pad raised onto a table top ``height`` metres up
+    """blocks with its blocks and goal pad raised onto a table top ``height`` metres up
     (``problem.utils.raise_surface_height``); nothing else in the scene changes."""
     from cutamp.problem.utils import get_env_dir, load_env, raise_surface_height
 
-    return raise_surface_height(load_env(os.path.join(get_env_dir(), "blocks_t1.yml")), height)
+    return raise_surface_height(load_env(os.path.join(get_env_dir(), "blocks.yml")), height)
 
 
 def make_t2_world() -> TAMPWorld:

@@ -1,6 +1,6 @@
 """Each pick and place as an approach, a straight insert and a leave along the grasp's axis: the pre and
 post hand targets, the FK line check, the active hand's criteria row and the held block's gap to the floor the lift
-starts from. blocks_t1's segments end to end are test_motion_anchor's plan audit."""
+starts from. The blocks scene's segments end to end are test_motion_anchor's plan audit."""
 
 import math
 
@@ -97,7 +97,7 @@ def test_clear_shift():
 def test_clear_shift_does_not_stall_on_float32_rounding():
     """On cuRobo's own distance, a shift can leave the deepest sphere one float32 rounding step inside (about a
     nanometre), and a further shift that small does not move a coordinate a metre from the origin. Clusters of small
-    spheres pushed up into the underside of shelf_t1's upper board (z = 0.98 m), with straight down free: every one
+    spheres pushed up into the underside of shelf's upper board (z = 0.98 m), with straight down free: every one
     is cleared, to the margin less the tolerance. No sphere's centre is pushed past the underside: one past the
     middle of the 20 mm board is nearer its top face, and the scene's gradient sends it up (a pose more than half
     through a thin obstacle is not this test's case)."""
@@ -111,7 +111,7 @@ def test_clear_shift_does_not_stall_on_float32_rounding():
     from cutamp.utils.common import get_world_cfg
 
     dc = DeviceCfg()
-    env = load_env(str(Path(get_env_dir()) / "shelf_t1.yml"))
+    env = load_env(str(Path(get_env_dir()) / "shelf.yml"))
     scene = WorldCollisionCost(get_world_cfg(env, include_movables=False), dc)
     torch.manual_seed(0)
     tried = 0
@@ -236,7 +236,7 @@ def test_line_motion_restores_the_row(planner):
 
 @needs_cuda
 def test_attached_block_clears_the_floor(real_world, real_plan, planner):
-    # blocks_t1 on the floor (h 0.0): with the first pick's block attached at its grasp conf, where the lift starts,
+    # blocks on the floor (h 0.0): with the first pick's block attached at its grasp conf, where the lift starts,
     # the RRT's feasibility check (on the planner's spheres) passes. The same spheres moved just into the floor fail
     # it, so the RRT that seeds the graph-seeded attempts sees the held block and the floor.
     import cutamp.motion.motion_solver as ms

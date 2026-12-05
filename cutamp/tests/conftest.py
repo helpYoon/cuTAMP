@@ -52,7 +52,7 @@ def link_kinematics(world):
     return kin
 
 
-#: blocks_t1's task plan: block3 in the left hand, block2 in the right, both picked before either is placed (the
+#: the blocks scene's task plan: block3 in the left hand, block2 in the right, both picked before either is placed (the
 #: plan the tests' hash-seed notes were measured on, PYTHONHASHSEED 0).
 BLOCKS_T1_ACTIONS = (("LeftPick", "block3"), ("RightPick", "block2"), ("LeftPlace", "block3"), ("RightPlace", "block2"))
 
@@ -135,7 +135,7 @@ def with_steps(skeleton, gaps, initial, goal):
 
 
 def make_blocks_t1_world():
-    """Build the standard blocks_t1 TAMPWorld used by GPU integration tests, on ``REAL_LEGS``, starting at its home,
+    """Build the standard blocks TAMPWorld used by GPU integration tests, on ``REAL_LEGS``, starting at its home,
     with the GraspGenX grasps the planner would request at the default particle count (the first build in a process
     loads the model, which then stays). Without GraspGenX it skips the calling test, or every test of the calling
     fixture."""
@@ -150,7 +150,7 @@ def make_blocks_t1_world():
     from cutamp.robots.model import load_sweep_volume
     from cutamp.sampling.grasps import grasp_sets
     dc = DeviceCfg()
-    env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
+    env = load_env(os.path.join(get_env_dir(), "blocks.yml"))
     robot = load_container(REAL_LEGS, dc)
     q_init = torch.as_tensor(REAL_LEGS.home, dtype=torch.float32, device=dc.device)
     sets = grasp_sets(env.movables, dc.device, max_grasps=TAMPConfiguration().num_particles,
@@ -198,7 +198,7 @@ def _real_world_slot():
 
 @pytest.fixture(scope="module")
 def real_world(_real_world_slot):
-    """The blocks_t1 world on the real-leg model. A module using it must not build a second world (two OOM a 24 GiB
+    """The blocks world on the real-leg model. A module using it must not build a second world (two OOM a 24 GiB
     card)."""
     return _real_world_slot[0]
 
@@ -236,7 +236,7 @@ def zero_step_plan(world, num_particles: int = 64, actions=BLOCKS_T1_ACTIONS, se
 
 @pytest.fixture(scope="module")
 def real_plan(real_world):
-    """``[skeleton, particles]``: blocks_t1's task plan (``BLOCKS_T1_ACTIONS``) without steps and the starting
+    """``[skeleton, particles]``: the blocks scene's task plan (``BLOCKS_T1_ACTIONS``) without steps and the starting
     particles of its 64-particle plan on ``real_world`` (:func:`zero_step_plan`), without the grasp indices. Read-only:
     tests run on ``clone_particles(particles)``. A list, so teardown can free the particles while pytest still holds
     the yielded object; ``real_world``'s slot then empties the cache."""
@@ -265,7 +265,7 @@ def only_schedule(monkeypatch, orders, arm):
 def standing_skeleton(monkeypatch, *actions):
     """In place of the plan search's plans, propose one plan that takes no step: the world's task plan whose picks and
     places are ``actions`` (:func:`skeleton_through`), with no chosen landings. Filtering the plan search for such a
-    plan walks every stepped schedule its reach evidence ranks ahead first: on blocks_t1's floor it was still in
+    plan walks every stepped schedule its reach evidence ranks ahead first: on the blocks scene's floor it was still in
     ``LandingOptions.edges`` after 11 minutes (2026-11-21)."""
     from cutamp.task_planning import plan_search as search_module
 

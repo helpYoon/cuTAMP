@@ -1,4 +1,4 @@
-"""The new scenes: shelf_t1, cylinder_t1 and cup_t1, the procedural cup, and the fit of their held
+"""The new scenes: shelf, cylinder and cup, the procedural cup, and the fit of their held
 objects."""
 import numpy as np
 import pytest
@@ -8,7 +8,7 @@ from cutamp.problem.utils import TABLE_THICKNESS, load_env, raise_surface_height
 from cutamp.tests.conftest import needs_cuda
 
 #: Each new scene and the ``--surface_height`` run_cases.sh runs it at.
-SCENES = {"shelf_t1": 0.0, "cylinder_t1": 0.5, "cup_t1": 0.5}
+SCENES = {"shelf": 0.0, "cylinder": 0.5, "cup": 0.5}
 
 
 def _scene(name: str):
@@ -21,7 +21,7 @@ def _xy_bounds(obj) -> np.ndarray:
 
 
 def test_cup_is_watertight():
-    cup = next(o for o in _scene("cup_t1").movables if o.name == "cup").get_trimesh_mesh()  # as the planner loads it
+    cup = next(o for o in _scene("cup").movables if o.name == "cup").get_trimesh_mesh()  # as the planner loads it
     assert cup.is_watertight
     # Its outer diameter; 1 um for the OBJ's 8-digit coordinates, which leave ring vertices up to 3 nm out.
     assert 2 * np.hypot(cup.vertices[:, 0], cup.vertices[:, 1]).max() <= 0.05 + 1e-6
@@ -45,7 +45,7 @@ def test_scenes_load(name):
 
 
 @needs_cuda
-@pytest.mark.parametrize("name, obj_name", [("shelf_t1", "box"), ("cylinder_t1", "cylinder"), ("cup_t1", "cup")])
+@pytest.mark.parametrize("name, obj_name", [("shelf", "box"), ("cylinder", "cylinder"), ("cup", "cup")])
 def test_held_fit(name, obj_name):
     """The spheres ``motion_solver._attach_object`` fits to the held object at its pick: cuRobo's VOXEL fit of the
     posed trimesh of ``held_fit_obstacle`` (the cup's convex hull) at the object's start (``AttachmentManager``'s),

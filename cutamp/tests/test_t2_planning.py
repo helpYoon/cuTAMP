@@ -164,7 +164,7 @@ def _arm_segments(world, plan):
 @needs_cuda
 @needs_graspgenx
 def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
-    # The left-hand pick of block3 above, in blocks_t1 as the scene ships it (`--env blocks_t1`): the block on the
+    # The left-hand pick of block3 above, in blocks as the scene ships it (`--env blocks`): the block on the
     # floor, no table. The T2 plans it, with the motion check, within the 120 s the scene runs allow; since the T2
     # steps, the search's first plan steps once before the pick (2026-12-02). Standing, two motion defects made this
     # fail: the direct path's leg closure pushed a leg joint on its limit past it, so the limit check rejected the
@@ -182,7 +182,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
         return solve(plan_info, particle, world, *args, **kwargs)
 
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
-    env = _left_pick(load_env(str(Path(get_env_dir()) / "blocks_t1.yml")))
+    env = _left_pick(load_env(str(Path(get_env_dir()) / "blocks.yml")))
     assert all(obj.pose[2] < 0.1 for obj in env.movables)  # on the floor
     cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=64, max_loop_dur=120, enable_visualizer=False,
                             cuda_graphs=False, experiment_root=str(tmp_path))
@@ -221,7 +221,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 @needs_graspgenx
 @pytest.mark.slow
 def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
-    # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks_t1
+    # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
     # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
     # planner. Then test_real_legs_plan_audit's checks (test_motion_anchor) on the world solve_curobo saw, and the
@@ -235,7 +235,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: seen.setdefault("run", run(*a, **kw)))
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
-    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--robot", "t2", "--env", "blocks_t1", "--surface_height", "0.75",
+    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--robot", "t2", "--env", "blocks", "--surface_height", "0.75",
                                       "--seed", "0", "--disable_visualizer", "--experiment_root", str(tmp_path),
                                       "--experiment_id", "t2_blocks", "--save_plan", "auto"])
     rc.entrypoint()                                          # the scene's own goal: no test edits it

@@ -44,7 +44,7 @@ def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     mean heading, the angle of its part along the heading over its vertical part, less that angle of home's up axis
     turned to that heading, which is home's pitch (:func:`_trunk_angles`). 0 at home on a stance of any heading.
     Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
-    with the trunk upside down, and past 90 degrees its slope points there (blocks_t1 folded a place 120 degrees back
+    with the trunk upside down, and past 90 degrees its slope points there (blocks folded a place 120 degrees back
     on it, 2026-11-25)."""
     p, r, h = _trunk_angles(q, stance, model)
     home_pitch, _ = model.home_lean
@@ -91,7 +91,7 @@ def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
     rule's measure and the first key of the order a plan's valid rows are tried in
     (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`; the user, 2026-11-25 and again 2026-11-30): in a
     strict order one unit of an earlier preference outweighs any amount of a later one, and a plan folded 117 degrees
-    back won on 15 mm of centring (blocks_t1, 2026-11-25)."""
+    back won on 15 mm of centring (blocks, 2026-11-25)."""
     return (lean / UNIT_RAD).floor() + (off_centre / UNIT_M).floor() + (bow / UNIT_RAD).floor()
 
 

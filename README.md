@@ -36,7 +36,7 @@ from tag `paper-g1-comfix`. Both need the cuRobo fork helpYoon/curobo (with
 > speed, acceleration and jerk caps allow, and its success test would drop a
 > segment over an effort there that fits slower, so that test leaves torque to
 > the gate (`_trajopt_metrics_dict`). Trajopt's first solve runs 100 L-BFGS iterations, not v0.9.0's 50:
-> on the five blocks_t1 cases v0.9.0 planned worst, 50 planned 4 and 100 all 5
+> on the five blocks cases v0.9.0 planned worst, 50 planned 4 and 100 all 5
 > (`TRAJOPT_INITIAL_ITERS`). cuRobo's FK backward adds each link's sphere and
 > tool-frame gradients with float atomics, whose order varies between warps.
 > Since stage 4's line segments (each pick's and place's straight insert and
@@ -581,7 +581,7 @@ provenance.
   an object), then the
   object is attached/detached via the AttachmentManager. A held mesh is fit on
   its convex hull (`held_fit_obstacle`): cuRobo's VOXEL fit inscribes its
-  spheres, and a thin wall such as cup_t1's holds none of use. Playback walks
+  spheres, and a thin wall such as cup's holds none of use. Playback walks
   `accum_plans` and hands each entry to the visualizer. The run metrics get the
   gate's `traj_com_min_margin` and `traj_zmp_min_margin` (distances inside the
   functional stability region), plus `plan_duration_s` and
@@ -709,15 +709,15 @@ provenance.
   height, that covers their xy box; the floor and the other statics stay
   put). Each scene in `assets/` has a `floor`, a static cuboid whose top is at
   z = 0:
-  - `blocks_t1`: two blocks and a goal pad on the floor;
-  - `shelf_t1`: a box on the lower of two boards, to be placed on a pad on
+  - `blocks`: two blocks and a goal pad on the floor;
+  - `shelf`: a box on the lower of two boards, to be placed on a pad on
     the same board. The upper board leaves no room for a top-down hand, so
     the box needs a side or angled grasp. It runs at height 0, and the box
     stands on the robot's left, since a one-object scene plans the left arm
     first;
-  - `cylinder_t1` and `cup_t1`: a standing cylinder, and a cup mesh
+  - `cylinder` and `cup`: a standing cylinder, and a cup mesh
     (`meshes/cup.obj`, a revolved, watertight cup), each with
-    blocks_t1's pad, run at `--surface_height 0.5`.
+    the blocks scene's pad, run at `--surface_height 0.5`.
 
 - [`utils/visualizer.py`](cutamp/utils/visualizer.py) — Rerun visualizer.
   `log_joint_trajectory_with_mat4x4s(traj, mat4x4s, …)` accepts any number
@@ -746,7 +746,7 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
 - [`run_cutamp.py`](cutamp/scripts/run_cutamp.py) — main entry point
   (installed as `cutamp-demo`). `--robot` picks the robot, `t1` (the default)
   or `t2`; `--env` picks the scene, a shipped
-  name (`blocks_t1`, the default, `shelf_t1`, `cylinder_t1`, `cup_t1`,
+  name (`blocks`, the default, `shelf`, `cylinder`, `cup`,
   `two_steps_floor_transfer`, `two_steps_right_transfer`) or an
   env file's path; `--surface_height` raises its movables and surfaces onto a
   table top, `--seed` seeds the sampling, and `--save_plan PATH` (or `auto`,
@@ -836,8 +836,8 @@ uv run python -m cutamp.scripts.run_cutamp -n 64
 uv run python -m cutamp.scripts.run_cutamp -n 64 --save_plan auto
 
 # Another scene: the shelf (at height 0), or the cylinder or the cup on a 0.5 m table top
-uv run python -m cutamp.scripts.run_cutamp -n 64 --env shelf_t1
-uv run python -m cutamp.scripts.run_cutamp -n 64 --env cylinder_t1 --surface_height 0.5
+uv run python -m cutamp.scripts.run_cutamp -n 64 --env shelf
+uv run python -m cutamp.scripts.run_cutamp -n 64 --env cylinder --surface_height 0.5
 
 # Eager Adam steps and refreshes (no CUDA graphs)
 uv run python -m cutamp.scripts.run_cutamp --no_cuda_graphs
@@ -855,7 +855,7 @@ IK projection every `reik_interval` steps, not costed.
 `--robot t2` plans on the Booster T2 with Revo2 hands:
 
 ```bash
-uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks_t1 --surface_height 0.75
+uv run python -m cutamp.scripts.run_cutamp --robot t2 --env blocks --surface_height 0.75
 ```
 
 The T2 steps through the T1's code path, on its own stepping files

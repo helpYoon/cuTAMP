@@ -155,11 +155,11 @@ def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg
 TRAJOPT_POSITION_BOUND_WEIGHT = 1e6
 """Trajopt's joint-position bound cost weight, cuRobo's 1e4 times 100. The bound is a soft cost there (active within
 1% of a joint's range of it) and the success test a hard one; home's ankle pitch is the envelope's cap, so every
-return to home ends on it, and at 1e4 paths crossed it mid-motion (by up to 0.014 rad) and failed: 12 of 15 blocks_t1
+return to home ends on it, and at 1e4 paths crossed it mid-motion (by up to 0.014 rad) and failed: 12 of 15 blocks
 cases planned, 15 of 15 at 1e6 (2026-11-06)."""
 
 TRAJOPT_INITIAL_ITERS = 100
-"""L-BFGS iterations in trajopt's first solve: cuRobo v0.8's budget (v0.9.0's is 50). On the five blocks_t1 cases
+"""L-BFGS iterations in trajopt's first solve: cuRobo v0.8's budget (v0.9.0's is 50). On the five blocks cases
 v0.9.0 planned worst (timeopt off), 50 planned 4 of 5 and 100 all 5, with 16 candidates for 19 (2026-11-06)."""
 
 

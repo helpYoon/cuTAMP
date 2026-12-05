@@ -25,7 +25,7 @@ def _env(robot):
     from cutamp.problem.utils import load_env, resolve_env_path
     from cutamp.tests.t2_scene import t2_blocks_env
 
-    return t2_blocks_env() if robot == "t2" else load_env(resolve_env_path("blocks_t1"))
+    return t2_blocks_env() if robot == "t2" else load_env(resolve_env_path("blocks"))
 
 
 def _home_soles(model, device_cfg) -> torch.Tensor:
@@ -458,7 +458,7 @@ def test_a_segment_that_starts_while_moving_plans_at_the_first_attempt(graph):
     assert first.tolist() == pytest.approx(expected, abs=1e-3)
 
 
-#: The T2's place approach on shelf_t1 (op 4, the left hand taking its block to the shelf), from home to this pre-place
+#: The T2's place approach on shelf (op 4, the left hand taking its block to the shelf), from home to this pre-place
 #: conf, in the model's joint order: from the T2 check runs of 2026-11-30 (t2_shelf_s0's segment 4), where at cuRobo's
 #: own pace its ZMP left the functional region by 19.0 cm and the old gate slowed it 3x.
 SHELF_PLACE_APPROACH_GOAL = (
@@ -469,7 +469,7 @@ SHELF_PLACE_APPROACH_GOAL = (
 
 @needs_cuda
 def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
-    # plan_cspace with _plan_arm_to_conf's 20 attempts, on the T2's planner for shelf_t1 (graphs on, the scene's
+    # plan_cspace with _plan_arm_to_conf's 20 attempts, on the T2's planner for shelf (graphs on, the scene's
     # objects where they start: nothing held), returns a segment every delivered frame of which is inside the
     # functional region, by the gate's measure and by cuRobo's success test on those frames. Judged on trajopt's own
     # frames too, the call failed all 20 attempts (13 s) although its first attempt's interpolated frames were inside
@@ -485,7 +485,7 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
 
     model, dc = load_model("t2"), DeviceCfg()
     soles = _home_soles(model, dc)
-    planner = get_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf_t1")), include_movables=True),
+    planner = get_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf")), include_movables=True),
                                     use_cuda_graph=True, device_cfg=dc, initial_soles=soles)
     names = list(planner.trajopt_solver.joint_names)
     assert names == list(model.joint_names)

@@ -1,4 +1,4 @@
-"""COM-anchored pick/place terminals (plan_cspace to the conf), and blocks_t1 end to end on the real legs through
+"""COM-anchored pick/place terminals (plan_cspace to the conf), and blocks end to end on the real legs through
 cutamp_demo: its segments and their phase tags, planted soles, torques and speeds, straight lines, saved raw plan, and
 balance metrics against its exported frames."""
 import os
@@ -90,7 +90,7 @@ def _sole_errors(world, q: torch.Tensor):
 @needs_cuda
 @needs_graspgenx
 def test_real_legs_plan_audit(tmp_path, monkeypatch):
-    # One real-legs plan end to end (blocks_t1, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
+    # One real-legs plan end to end (blocks, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
     # on its plan without steps (BLOCKS_T1_ACTIONS, which picks both blocks before placing either): setup_cutamp
     # builds the world from REAL_LEGS, load_container and q_init = REAL_LEGS.home, and the spies only record. The
     # metrics the gate records hold for the exported segments, which run at the planner's own timing. Each pick and
@@ -118,7 +118,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     monkeypatch.setattr(rc, "run_cutamp", run_spy)
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
     standing_skeleton(monkeypatch, *BLOCKS_T1_ACTIONS)
-    env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
+    env = load_env(os.path.join(get_env_dir(), "blocks.yml"))
     raise_surface_height(env, 0.5)
     torch.manual_seed(0)  # run_cutamp's --seed 0
     config = TAMPConfiguration(num_particles=64, curobo_plan=True, enable_visualizer=False,
@@ -128,7 +128,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     curobo_plan, _, metrics = seen["run"]
     assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    # Each op's segments in skeleton order (blocks_t1 picks both blocks before placing either): a pick's approach,
+    # Each op's segments in skeleton order (blocks picks both blocks before placing either): a pick's approach,
     # insert (the hand closes at its end) and lift, a place's approach, insert (it opens) and back-out, a retract's one.
     kinds = {"Pick": [("approach", None), ("insert", "close"), ("lift", None)],
              "Place": [("approach", None), ("insert", "open"), ("back_out", None)], "Retract": [("retract", None)]}

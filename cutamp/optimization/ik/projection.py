@@ -245,7 +245,7 @@ def _prioritized_step(jac_com, com, active, com_target, jac, r, damping, jac_sol
 
     Both levels run in float64: cuRobo turns TF32 matmuls on, and the 14-row
     Gram (condition number ~1e3) amplified their ~1e-3 relative error into
-    level 2's null space. On 64 balanced blocks_t1 pick confs reaching 3 cm,
+    level 2's null space. On 64 balanced blocks pick confs reaching 3 cm,
     float32 left 3 with a sole 1.5-12 mm off the stance after a call, float64
     none over 0.35 mm.
 
@@ -282,9 +282,9 @@ def _null_space_off(ja, jac, extra=None):
     inversion: ``N1 = I - ja^+ ja``, then each further block ``b`` projected off the ones above it (``b N``) and its
     Schur complement ``b N b^T + eps I``, so no inverse is over 16 x 16 and the call captures, and no
     ``[B, dof, dof]`` projector is formed. Taking level 2's ``jn jn^T`` (``jac N1^2 jac^T``) for the hand's complement
-    instead is right only where the regularized ``N1`` is idempotent: on blocks_t1's floor picks, where level 1 is
-    near-singular (a singular value ~2e-4) and level 3 has no exact freedom left, that step moved the hand up to
-    0.4 m per step. Float64, as levels 1-2, with ``eps`` 1e-9: the leak into any row of ``A`` is at most
+    instead is right only where the regularized ``N1`` is idempotent: on the blocks scene's floor picks, where
+    level 1 is near-singular (a singular value ~2e-4) and level 3 has no exact freedom left, that step moved the hand
+    up to 0.4 m per step. Float64, as levels 1-2, with ``eps`` 1e-9: the leak into any row of ``A`` is at most
     ``sqrt(eps) / 2`` per unit step; there it was under 1.5e-5 against 1.3e-3 at levels 1-2's 1e-6, and at 1e-12 the
     16-row inverse lost 1.5e-2 to rounding (2026-11-06)."""
     f64, eps = torch.float64, 1e-9
@@ -361,7 +361,7 @@ def _centring_step(ja, jac, jac_com, com_lin, extra):
     the CoM's squared distance from the centre.
 
     Without the level, GN's minimum-norm steps leave the CoM wherever level 1 stops it, at the region's edge: GN IK's
-    blocks_t1 first picks sat at a median 0.95 (x) and 0.96 (|y|) of the way out, with the base slid 0.12-0.18 m
+    blocks first picks sat at a median 0.95 (x) and 0.96 (|y|) of the way out, with the base slid 0.12-0.18 m
     sideways onto one leg, and trajopt's move there from home needed 1.06-1.37 of the Left_Ankle_Roll's effort
     (2026-11-06).
 
@@ -587,7 +587,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     # change recomputes the same step, and stopping early needs a host read.
     # A joint the box-scaled step would carry past a limit is frozen too, and
     # the step is then scaled inside the limits: scaling alone stalls a level
-    # whenever its step pushes a joint at a limit (on blocks_t1's pick confs
+    # whenever its step pushes a joint at a limit (on the blocks scene's pick confs
     # it left the CoM outside on 16 of 46 rows).
     # A plane is active where the CoM or the CoM a round's step would give (linear) is past it, and stays so for the
     # call: ``seen`` keeps each plane's largest violation over ``com`` and the earlier rounds' ``com_lin``. Level 1's
@@ -821,7 +821,7 @@ def gn_project_balanced(
     :func:`_sole_closing_step`, which closes the soles' residual that the last
     iteration leaves (second-order drift of a saturated step) without moving
     the hand. Together they hold the soles within 0.1 mm after each call on
-    blocks_t1's pick confs, out-of-reach targets included.
+    the blocks scene's pick confs, out-of-reach targets included.
 
     ``arms`` holds one arm per IK dep (a bare ``str`` is one): rows are
     ``len(arms)`` equal dep-major blocks, block ``i`` on ``arms[i]``'s tool

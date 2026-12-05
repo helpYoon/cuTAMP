@@ -68,7 +68,7 @@ def test_constructing_world_preserves_ik_robot_config():
     from cutamp.robots.curobo import curobo_cfg
 
     dc = DeviceCfg()
-    env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
+    env = load_env(str(Path(get_env_dir()) / "blocks.yml"))
     for _ in range(2):
         TAMPWorld(env, dc, load_container(REAL_LEGS, dc), dc.to_device(REAL_LEGS.home), grasps={})
         assert isinstance(curobo_cfg(REAL_LEGS)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)

@@ -8,10 +8,10 @@ from cutamp.robots.t1 import REAL_LEGS
 from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
 from cutamp.tests.conftest import needs_cuda
 
-#: The T1's direct back-out after its right hand placed block2 on blocks_t1's table at 0.5 m (RightPlace's back_out),
-#: from the place conf to the retreat conf in the model's joint order, on the home stance, as a T1 table run asked for
-#: it on 2026-12-01: at the speed-limit duration (21 frames of 25 ms) its ZMP left the functional stability region by
-#: 0.64 cm with its mass centre 4.15 cm inside, so the motion stage asked cuRobo.
+#: The T1's direct back-out after its right hand placed block2 on the blocks scene's table at 0.5 m (RightPlace's
+#: back_out), from the place conf to the retreat conf in the model's joint order, on the home stance, as a T1 table run
+#: asked for it on 2026-12-01: at the speed-limit duration (21 frames of 25 ms) its ZMP left the functional stability
+#: region by 0.64 cm with its mass centre 4.15 cm inside, so the motion stage asked cuRobo.
 T1_TABLE_BACK_OUT_START = (
     -0.073495, -0.0486016, 0.640489, 0.0987519, -0.000217235, 0.728439, 0.2, -1.3, 0, -0.5, 0, 0, 0, -0.808444,
     1.10183, 0.447624, 0.205103, 0.608665, -0.24718, -0.463661, -0.357894, -0.729054, -0.236529, -0.286042, 0.860715,

@@ -46,8 +46,8 @@ def test_learned_and_geometric_proposals_share_the_raw_generation_budget(monkeyp
 
 
 def _blocks():
-    """blocks_t1's movables: block2 and block3, two 5 cm blocks at different poses."""
-    return load_env(os.path.join(get_env_dir(), "blocks_t1.yml")).movables
+    """The blocks scene's movables: block2 and block3, two 5 cm blocks at different poses."""
+    return load_env(os.path.join(get_env_dir(), "blocks.yml")).movables
 
 
 def _graspgenx_modules() -> set:

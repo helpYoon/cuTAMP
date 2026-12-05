@@ -290,7 +290,7 @@ def test_a_deep_fold_does_not_go_first_on_better_centring():
     # Two valid rows whose score and rank are the planner's own (plan_score, plan_rank): one upright and 12 mm off
     # centre, one folded 117 degrees forward and centred to 1 mm; neither leans to the side, and their human cost and
     # effort are equal. A strict order on balance puts the fold first (rank 0 against 2); the summed score keeps it
-    # last (40 against 2), the case plan_score's docstring records (blocks_t1, 2026-11-25).
+    # last (40 against 2), the case plan_score's docstring records (blocks, 2026-11-25).
     import math
 
     from cutamp.optimization.objective.step_costs import plan_rank, plan_score

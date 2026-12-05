@@ -186,7 +186,7 @@ def test_gn_project_balanced_pins_per_row():
         assert bool((pos < 2e-3).all() & (rot < 2e-2).all()), (
             f"{arm}: pos {pos.max().item():.4f} rot {rot.max().item():.4f}"
         )
-    # A real blocks_t1 refresh interleaves the arms (left_q1, right_q1, left_q3, right_q3).
+    # A real blocks refresh interleaves the arms (left_q1, right_q1, left_q3, right_q3).
     perm = torch.cat([torch.arange(8, device="cuda") + 8 * b for b in (0, 2, 1, 3)])
     inter = ("left", "right", "left", "right")
     q_int = gn_project_balanced(world, q[perm], T[perm], inter, stances=world_stances(world, len(q[perm])))

@@ -171,7 +171,7 @@ def test_a_coordinate_people_never_move_is_refused_by_name():
 
 def test_the_joint_data_solve_refuses_any_scene_but_the_ground():
     # settle_reaches (which fit and main call) settles people's reaches in the ground scene only: the nine-bin
-    # table's world, blocks_t1 with its table at 0.2 m, is refused before any solve. A stand-in world holding only
+    # table's world, blocks with its table at 0.2 m, is refused before any solve. A stand-in world holding only
     # its scene: the check reads nothing else.
     from types import SimpleNamespace
 
@@ -179,7 +179,7 @@ def test_the_joint_data_solve_refuses_any_scene_but_the_ground():
 
     m = load_model("t2")
     groups = json.loads(posture_file(m).read_text())["groups"]
-    table = SimpleNamespace(env=raise_surface_height(load_env(resolve_env_path("blocks_t1")), 0.2))
+    table = SimpleNamespace(env=raise_surface_height(load_env(resolve_env_path("blocks")), 0.2))
     with pytest.raises(ValueError, match="ground scene"):
         settle_reaches(table, m, [{g: 1.0 for g in groups}], reach_postures(m))
     with pytest.raises(ValueError, match="ground scene"):

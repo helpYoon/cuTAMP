@@ -1,8 +1,8 @@
 # T1 cup environment (design 7.7): the procedural cup (meshes/cup.obj, revolved and watertight: 5 cm across, 10 cm tall,
-# 4 mm wall, 5 mm base) and the goal pad, laid out like cylinder_t1. Run at --surface_height 0.5: the cup and the pad
+# 4 mm wall, 5 mm base) and the goal pad, laid out like cylinder. Run at --surface_height 0.5: the cup and the pad
 # go up onto a table top (raise_surface_height).
 
-name: cup_t1
+name: cup
 geometries:
   mesh:
     # The mesh's frame is at its centre: z = 0.05, lifted 6 mm so the lowest of its 5 mm surface spheres sits 1 mm
@@ -19,7 +19,7 @@ geometries:
       dims: [4.0, 4.0, 0.1]
       pose: [0, 0, -0.05, 1, 0, 0, 0]
 
-    # Goal pad: blocks_t1's, 1 cm thick (top at 0.01).
+    # Goal pad: the blocks scene's, 1 cm thick (top at 0.01).
     goal:
       color: [186, 255, 201]
       dims: [0.45, 0.45, 0.01]

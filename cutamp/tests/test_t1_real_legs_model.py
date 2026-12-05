@@ -1,5 +1,5 @@
 """The planning model as data: the real legs' layout
-and the blocks_t1 world on the real legs, standing on the home stance. The GPU tests share conftest's module-scoped
+and the blocks world on the real legs, standing on the home stance. The GPU tests share conftest's module-scoped
 ``real_world``: one world per module."""
 
 import xml.etree.ElementTree as ET

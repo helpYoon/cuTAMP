@@ -18,7 +18,7 @@ from cutamp.problem.utils import (
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 from cutamp.domain.constraints import StablePlacement
 
-BLOCKS = os.path.join(get_env_dir(), "blocks_t1.yml")
+BLOCKS = os.path.join(get_env_dir(), "blocks.yml")
 
 
 @pytest.mark.parametrize("flags, expected", [([], 641), (["--seed", "0"], 0)])
@@ -46,13 +46,13 @@ def test_quaternions_are_unit_after_load():
 
 def test_mesh_path_resolves_from_any_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    mesh = next(o for o in load_env(resolve_env_path("cup_t1")).movables if o.name == "cup")
+    mesh = next(o for o in load_env(resolve_env_path("cup")).movables if o.name == "cup")
     assert os.path.isabs(mesh.file_path)
     assert os.path.exists(mesh.file_path)
 
 
 def test_mesh_env_round_trip(tmp_path):
-    env = load_env(resolve_env_path("cup_t1"))
+    env = load_env(resolve_env_path("cup"))
     before = next(o for o in env.movables if o.name == "cup")
     out = tmp_path / "round.yml"
     out.write_text(yaml.safe_dump(get_env_dict(env)))
@@ -63,7 +63,7 @@ def test_mesh_env_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("name, start, seed", [
-    ("blocks_t1", "home", None), ("two_steps_floor_transfer", "synthetic_standing", 641),
+    ("blocks", "home", None), ("two_steps_floor_transfer", "synthetic_standing", 641),
 ])
 def test_scene_start_and_demo_seed_round_trip(tmp_path, name, start, seed):
     env = load_env(resolve_env_path(name))
@@ -105,9 +105,9 @@ def test_suffix_tolerances():
 def test_resolve_env_path(tmp_path):
     other = tmp_path / "x.yml"
     other.write_text("")
-    assert resolve_env_path("blocks_t1") == resolve_env_path("blocks_t1.yml") == resolve_env_path(BLOCKS) == BLOCKS
+    assert resolve_env_path("blocks") == resolve_env_path("blocks.yml") == resolve_env_path(BLOCKS) == BLOCKS
     assert resolve_env_path(str(other)) == str(other)
-    for arg in (str(tmp_path), "shelf_t2", str(tmp_path / "shelf_t1.yml")):  # a folder, an unknown name, no file
+    for arg in (str(tmp_path), "shelf_t2", str(tmp_path / "shelf.yml")):  # a folder, an unknown name, no file
         with pytest.raises(FileNotFoundError, match="Environment file not found"):
             load_env(resolve_env_path(arg))
 
@@ -144,10 +144,10 @@ def _poses(env) -> dict:
 
 
 def test_raise_refuses_statics_it_would_leave_behind():
-    # At a nonzero height only the floor and the Surfaces may be static: shelf_t1's boards would stay below the box.
-    env = load_env(resolve_env_path("shelf_t1"))
+    # At a nonzero height only the floor and the Surfaces may be static: shelf's boards would stay below the box.
+    env = load_env(resolve_env_path("shelf"))
     before = _poses(env)
-    with pytest.raises(ValueError, match="shelf_t1's statics lower_board, upper_board would stay put"):
+    with pytest.raises(ValueError, match="shelf's statics lower_board, upper_board would stay put"):
         raise_surface_height(env, 0.5)
     assert _poses(env) == before  # nothing moved, and no table top
 
@@ -156,6 +156,6 @@ def test_raise_refuses_an_object_named_table():
     env = load_env(BLOCKS)
     next(o for o in env.statics if o.name == "goal").name = "table"  # a Surface: the height check passes it
     before = _poses(env)
-    with pytest.raises(ValueError, match="blocks_t1 already has an object named 'table'"):
+    with pytest.raises(ValueError, match="blocks already has an object named 'table'"):
         raise_surface_height(env, 0.5)
     assert _poses(env) == before

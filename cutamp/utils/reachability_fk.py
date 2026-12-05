@@ -85,8 +85,8 @@ def _hand_hulls(model, locked_joints):
 
 
 def floor_world(model):
-    """``model`` at home over nothing but the floor (``blocks_t1``'s), without grasps: the world the growth's IK reads."""
-    floor = [obj for obj in load_env(resolve_env_path("blocks_t1")).statics if obj.name == "floor"]
+    """``model`` at home over nothing but the floor (``blocks``'s), without grasps: the world the growth's IK reads."""
+    floor = [obj for obj in load_env(resolve_env_path("blocks")).statics if obj.name == "floor"]
     cfg = DeviceCfg()
     return TAMPWorld(env=TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()),
                      device_cfg=cfg, robot=load_container(model, cfg),

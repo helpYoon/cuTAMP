@@ -82,7 +82,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
 
     dc = DeviceCfg()
     home = dc.to_device(REAL_LEGS.home)
-    env = load_env(str(Path(get_env_dir()) / "blocks_t1.yml"))
+    env = load_env(str(Path(get_env_dir()) / "blocks.yml"))
     world = TAMPWorld(env, dc, load_container(REAL_LEGS, dc), home, grasps={})
     stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     skeleton = [

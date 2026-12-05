@@ -548,7 +548,7 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     from cutamp.domain.domain import FLUENTS
     from cutamp.tests.conftest import only_schedule
 
-    env = load_env(resolve_env_path("blocks_t1"))
+    env = load_env(resolve_env_path("blocks"))
     env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
     block = next(obj for obj in env.movables if obj.name == "block3")
     block.pose[:3] = [0.38, 0.23, 0.73]

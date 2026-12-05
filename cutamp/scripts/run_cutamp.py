@@ -9,7 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Run cuTAMP on blocks_t1, e.g. ``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
+"""Run cuTAMP on blocks, e.g. ``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
 
 import logging
 import pickle
@@ -154,8 +154,8 @@ def entrypoint():
         help="Generate a complete motion. Use --no-motion_plan for keyframes.",
     )
     parser.add_argument(
-        "--env", type=str, default="blocks_t1",
-        help="Environment: a shipped name (blocks_t1, ...) or the path of an env YAML file.",
+        "--env", type=str, default="blocks",
+        help="Environment: a shipped name (blocks, ...) or the path of an env YAML file.",
     )
     parser.add_argument(
         "--seed", type=int, default=None,

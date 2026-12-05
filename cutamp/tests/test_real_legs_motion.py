@@ -1,6 +1,6 @@
 """Motion planning on the real legs with planted feet and the torque checks: the floor's push on
 every trajopt transition, SegmentTorques against trajopt's own torques, trajopt's success test leaving torque to the
-balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. blocks_t1 end
+balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. blocks end
 to end on the real legs is test_motion_anchor's."""
 
 import functools
@@ -150,7 +150,8 @@ def _plan_reach(world, real_plan, planner):
     home = torch.tensor(world.model.home, device=world.device)
     start = JointState.from_position(home[None], joint_names=names)
     # A fresh planner's plan, whichever test plans first: a warm planner's first attempt differs (reset_planner), and on
-    # blocks_t1's first reach its ZMP passes 0.008 cm outside the functional region, which trajopt's success test fails.
+    # the blocks scene's first reach its ZMP passes 0.008 cm outside the functional region, which trajopt's success
+    # test fails.
     reset_planner(planner)
     for q in particles[conf][_accepted(world, real_plan, conf)][:8]:  # reaches the IK check accepts; some may not plan
         try:

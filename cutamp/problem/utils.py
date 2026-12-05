@@ -147,12 +147,12 @@ def raise_surface_height(env: TAMPEnvironment, height: float) -> TAMPEnvironment
     """Elevate the manipulation surface by ``height`` metres (mutates in place).
 
     Shifts the z of every Movable and every Surface object up by ``height`` and adds a static ``table`` top,
-    ``TABLE_THICKNESS`` thick with its top at ``height``, flush with their xy box (a 5 cm overhang left blocks_t1 s0/s2
+    ``TABLE_THICKNESS`` thick with its top at ``height``, flush with their xy box (a 5 cm overhang left blocks s0/s2
     at h 0.5 no plannable candidate); the floor stays put. ``height == 0`` leaves the env unchanged (the ground
     variant). Used by run_cutamp's ``--surface_height``.
 
     A nonzero ``height`` raises ``ValueError``, before anything moves, where the env has any other static, which
-    would stay behind (shelf_t1's boards), or already has an object named ``table``.
+    would stay behind (shelf's boards), or already has an object named ``table``.
     """
     if height == 0.0:
         return env
@@ -184,7 +184,7 @@ def _xy_half_extents(obj: Obstacle) -> Tuple[float, float]:
         return (c * obj.dims[0] + s * obj.dims[1]) / 2, (s * obj.dims[0] + c * obj.dims[1]) / 2
     if isinstance(obj, Cylinder):
         return obj.radius, obj.radius
-    if isinstance(obj, Mesh):  # e.g. cup_t1's cup: its posed vertices' farthest reach from its xy position
+    if isinstance(obj, Mesh):  # e.g. cup's cup: its posed vertices' farthest reach from its xy position
         x, y = np.abs(obj.get_trimesh_mesh(transform_with_pose=True).vertices[:, :2] - obj.pose[:2]).max(axis=0)
         return float(x), float(y)
     raise NotImplementedError(f"No table footprint for {type(obj)} {obj.name}")

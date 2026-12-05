@@ -236,7 +236,7 @@
   ]
  },
  "raised_reach": {
-  "about": "blocks_t1 with its table raised 0.75 m, seed 0: RightPick(block2) approach, from home at rest on the home stance. The legs alone keep the soles (the path went to cuRobo for a swept arm collision).",
+  "about": "blocks with its table raised 0.75 m, seed 0: RightPick(block2) approach, from home at rest on the home stance. The legs alone keep the soles (the path went to cuRobo for a swept arm collision).",
   "start": [
    -0.03703199326992035,
    0.0,

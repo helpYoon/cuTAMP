@@ -213,7 +213,7 @@ def test_thumb_and_index_hold():
 
 
 def _block() -> Cuboid:
-    """A 50 mm cube at the unit pose: blocks_t1's block shape."""
+    """A 50 mm cube at the unit pose: the blocks scene's block shape."""
     return Cuboid(name="block", pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dims=[0.05, 0.05, 0.05])
 
 

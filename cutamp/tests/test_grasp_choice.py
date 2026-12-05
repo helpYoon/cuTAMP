@@ -345,8 +345,8 @@ def _fresh(world):
 
 
 def _blocks_proposal(world):
-    """blocks_t1's plan without steps through ``BLOCKS_T1_ACTIONS`` (the left hand's pick of block3, the right's of
-    block2, then their places), as the plan search hands it on, and its picks."""
+    """The blocks scene's plan without steps through ``BLOCKS_T1_ACTIONS`` (the left hand's pick of block3, the right's
+    of block2, then their places), as the plan search hands it on, and its picks."""
     from cutamp.task_planning.plan_search import RankedPlan
     from cutamp.tests.conftest import BLOCKS_T1_ACTIONS, skeleton_through
 
@@ -375,7 +375,7 @@ def _sample(proposal, world, tol, n=16):
 @needs_cuda
 @needs_graspgenx
 def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
-    # The T2 on blocks_t1 at 0.75 m: both picks are made standing, so both are costed, and every candidate holds a
+    # The T2 on blocks at 0.75 m: both picks are made standing, so both are costed, and every candidate holds a
     # grasp the hand reaches whose pick posture costs no more than the T2's cut.
     from cutamp.sampling.grasp_choice import standing_costs
     from cutamp.stepping.landing_predictor import prediction_precision

@@ -91,7 +91,7 @@ def _plan_arm_to_conf(
     One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, each with one
     finetune pass; an attempt whose RRT finds no path is the last: ``_curobo_internals.skip_pathless_rrt``). On the
     fork, which made 5, calling it again with the same start and goal returned
-    the same trajectory (blocks_t1: 54 of 54 repeats bit-identical, none succeeded).
+    the same trajectory (blocks: 54 of 54 repeats bit-identical, none succeeded).
     """
     target_js = JointState.from_position(conf.reshape(1, -1), joint_names=list(planner.kinematics.joint_names))
     # _disabled_world_obstacle no-ops on name=None. cuRobo's trajopt differentiates its cost with autograd and never
@@ -221,7 +221,7 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, fra
     ``HELD_OBJECT_SPHERES``, 6, enough coverage for a 5 cm cube.
 
     A held Mesh is fit on its convex hull (``held_fit_obstacle``), the conservative shape for a held object. VOXEL's
-    spheres are inscribed in the mesh, and a thin wall holds none of use: cup_t1's 4 mm wall holds none over 2 mm, so
+    spheres are inscribed in the mesh, and a thin wall holds none of use: cup's 4 mm wall holds none over 2 mm, so
     its fit fell back to 2 mm surface spheres. cuRobo takes the hull itself only when the mesh fills under 0.1 of its
     bbox (the cup: 0.257).
     """

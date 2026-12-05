@@ -2,7 +2,7 @@
 # Uses LeftHandEmpty and RightHandEmpty fluents for goal state
 # Ground variant: blocks and goal pad sit on the floor (top at z = 0).
 
-name: blocks_t1
+name: blocks
 geometries:
   cuboid:
     # Movables on the ground. Block dim = 0.05 → center at z = 0.025; lifted 6 mm so the lowest of each block's

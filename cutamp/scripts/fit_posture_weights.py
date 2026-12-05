@@ -182,15 +182,15 @@ def loss(rows, curve: dict) -> float:
 
 
 def reach_world(model: RobotModel, height: float = 0.2):
-    """blocks_t1 with its table lowered to 0.2 m (``run_cutamp --surface_height 0.2``), out of the reaches' way, on
-    ``model``, at its home, with no grasps; ``height`` 0 is blocks_t1 as it is, its blocks on the floor (the ground
+    """blocks with its table lowered to 0.2 m (``run_cutamp --surface_height 0.2``), out of the reaches' way, on
+    ``model``, at its home, with no grasps; ``height`` 0 is blocks as it is, its blocks on the floor (the ground
     scene the joint-data fit settles people's reaches in, as its what-if did)."""
     from curobo.types import DeviceCfg
 
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
 
-    env = raise_surface_height(load_env(resolve_env_path("blocks_t1")), height)
+    env = raise_surface_height(load_env(resolve_env_path("blocks")), height)
     dc = DeviceCfg()
     return TAMPWorld(env=env, device_cfg=dc, robot=load_container(model, dc),
                      q_init=torch.as_tensor(model.home, dtype=torch.float32, device=dc.device), grasps={})
@@ -300,9 +300,9 @@ def tables(world, model: RobotModel, weight_sets) -> list:
 REACHED_M, REACHED_RAD = 0.005, 0.05
 
 
-#: The scene the joint-data fit settles people's reaches in: blocks_t1 as it is, its blocks on the floor, no table
+#: The scene the joint-data fit settles people's reaches in: blocks as it is, its blocks on the floor, no table
 #: (``reach_world(model, 0.0)``), as its what-if did.
-GROUND_SCENE = "blocks_t1"
+GROUND_SCENE = "blocks"
 
 
 def _scene(env) -> tuple:

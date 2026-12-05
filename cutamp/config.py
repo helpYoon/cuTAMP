@@ -31,9 +31,9 @@ class TAMPConfiguration:
     # lowest cost at the starting weights dropping by MIN_LOSS_DELTA (0.05); after, a valid plan of a lower score.
     # A best plan of rank 0 (no unit of side lean or off centre left) stops the loop at once. 0 disables both.
     # Each particle's best valid state is kept regardless of this setting.
-    # Default 50, still above the max record gap of 35 on the blocks_t1 traces
+    # Default 50, still above the max record gap of 35 on the blocks traces
     # it was calibrated on. On a full 1000-step raised-surface run (2026-08-05)
-    # no record came after step 50, and on 15 blocks_t1 problems (2026-11-07)
+    # no record came after step 50, and on 15 blocks problems (2026-11-07)
     # patience 150 ran 177-687 steps only to restore the same snapshot: the
     # same plans as 50, at 2-3.5x the loop time.
     early_stop_patience: int = 50

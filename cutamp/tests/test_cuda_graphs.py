@@ -67,7 +67,7 @@ def test_guard_trips_on_resize():
 
 
 def _graph_plan(world, **kw):
-    """blocks_t1's plan without steps on ``world``, at 64 particles, recorded, with no early stop."""
+    """The blocks scene's plan without steps on ``world``, at 64 particles, recorded, with no early stop."""
     return zero_step_plan(world, **{**dict(early_stop_patience=0, cuda_graphs=True, enable_visualizer=False), **kw})
 
 

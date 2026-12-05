@@ -51,14 +51,14 @@ def test_place_reenables_only_the_placed_block():
 
 
 def _cup_world():
-    """cup_t1 at its run height (0.5 m), with blocks_t1's block3 added on the floor for the other hand. Attaching needs
-    no grasps, so the world is built without GraspGenX's."""
+    """cup at its run height (0.5 m), with the blocks scene's block3 added on the floor for the other hand. Attaching
+    needs no grasps, so the world is built without GraspGenX's."""
     from curobo.types import DeviceCfg
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
     from cutamp.robots import REAL_LEGS, load_container
     from cutamp.problem.tamp_world import TAMPWorld
-    env = raise_surface_height(load_env(resolve_env_path("cup_t1")), 0.5)
-    block = next(o for o in load_env(resolve_env_path("blocks_t1")).movables if o.name == "block3")
+    env = raise_surface_height(load_env(resolve_env_path("cup")), 0.5)
+    block = next(o for o in load_env(resolve_env_path("blocks")).movables if o.name == "block3")
     env.movables.append(block)
     env.type_to_objects["Movable"].append(block)
     dc = DeviceCfg()
