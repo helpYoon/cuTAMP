@@ -698,10 +698,6 @@ provenance.
 - [`rollout.py`](cutamp/optimization/loop/rollout.py) — FK rollout helpers used by the cost
   graph (forward kinematics on the model's full cspace).
 
-- [`conf_locking.py`](cutamp/optimization/loop/conf_locking.py) — per-conf gradient masks
-  (`build_grad_masks` / `apply_grad_masks`) that zero the inactive arm's
-  DOFs, and for a retract conf the base and body too, so Adam can't move them.
-
 - [`problem/`](cutamp/problem/) — `TAMPEnvironment`, `load_env` (it normalizes
   each pose's quaternion and resolves a mesh's `file_path` against the env
   file's folder), `resolve_env_path` (`--env`: a shipped name or a path) and

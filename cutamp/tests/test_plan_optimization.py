@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import torch
 
 from cutamp.optimization.objective.balance import SOLE_POS_TOL, SOLE_ROT_TOL
-from cutamp.optimization.loop.conf_locking import get_conf_locked_dofs
+from cutamp.optimization.loop.adam_loop import idle_arm_masks
 from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.robots.t1 import REAL_LEGS
@@ -14,8 +14,10 @@ from cutamp.problem.tamp_world import FK_SITES
 def test_a_retract_locks_only_its_idle_arm():
     op = SimpleNamespace(values=("q_start", "traj", "q_r"),
                          operator=SimpleNamespace(metadata=SimpleNamespace(arm="left", action_type="retract")))
-    idle = list(range(REAL_LEGS.right_arm.start, REAL_LEGS.right_arm.stop))
-    assert get_conf_locked_dofs([op], "q_r", REAL_LEGS) == idle
+    q = torch.zeros(len(REAL_LEGS.joint_names))
+    mask = idle_arm_masks([op], {"q_r": q, "unused": torch.zeros(3)}, REAL_LEGS)
+    assert list(mask) == [id(q)] and (mask[id(q)] == 0).nonzero().flatten().tolist() == list(
+        range(REAL_LEGS.right_arm.start, REAL_LEGS.right_arm.stop))
 
 
 def test_the_new_rows_have_settings():

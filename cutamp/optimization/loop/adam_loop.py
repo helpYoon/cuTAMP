@@ -19,7 +19,6 @@ from torch.optim import Adam
 from tqdm import tqdm
 
 from cutamp.optimization.loop import cuda_graphs
-from cutamp.optimization.loop.conf_locking import apply_grad_masks, build_grad_masks
 from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
@@ -28,6 +27,20 @@ from cutamp.utils.timer import TorchTimer
 from cutamp.utils.visualizer import Visualizer
 
 _log = logging.getLogger(__name__)
+
+
+def idle_arm_masks(plan_skeleton, confs: Dict[str, torch.Tensor], model) -> Dict[int, torch.Tensor]:
+    """``{id(posture): mask}`` over ``confs`` (name -> posture): 0.0 on the joints of the arm the posture's action
+    leaves idle, 1.0 elsewhere, for a posture whose first operator in ``plan_skeleton`` is an arm's. Adam's first step
+    moves every joint with a nonzero gradient by about ``lr``, however small the gradient, so the idle arm is held by
+    a zero gradient (``grad.mul_(mask)`` after the backward), not by a cost."""
+    masks = {}
+    for name, posture in confs.items():
+        arm = next((op.operator.metadata.arm for op in plan_skeleton if name in op.values), None)
+        if arm in ("left", "right"):
+            masks[id(posture)] = torch.ones(posture.shape[-1], device=posture.device, dtype=posture.dtype)
+            masks[id(posture)][model.right_arm if arm == "left" else model.left_arm] = 0.0
+    return masks
 
 
 def _adam_param_groups(params: List[Tuple[torch.Tensor, bool]], conf_lr: float) -> List[dict]:
@@ -166,7 +179,9 @@ class _StepBody:
         # The backward runs before the loop's bookkeeping, so the first-solution times include it. It writes only
         # .grad, which the bookkeeping doesn't read.
         loss.backward()
-        apply_grad_masks(self.params, self.grad_masks)
+        for p in self.params:
+            if id(p) in self.grad_masks and p.grad is not None:
+                p.grad.mul_(self.grad_masks[id(p)])
         self.plan.hand_on(self.particles)
         return packed, ((rollout, cost_dict, costs, satisfying_mask) if self.keep_vis else None)
 
@@ -325,9 +340,8 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     optimizer = Adam(params=_adam_param_groups([(particles[name], posture) for name, posture in variables],
                                                config.conf_lr), lr=config.lr)
 
-    # Per-posture gradient mask: hard-zero the joints that should not move during its action (the arm not in use).
-    # See cutamp/optimization/loop/conf_locking.py for the policy.
-    grad_masks = build_grad_masks(plan_skeleton, {name: particles[name] for name, posture in variables if posture},
+    # Per-posture gradient mask: the arm its action leaves idle does not move.
+    grad_masks = idle_arm_masks(plan_skeleton, {name: particles[name] for name, posture in variables if posture},
                                   world.model)
 
     timer.stop("setup_optimizer")

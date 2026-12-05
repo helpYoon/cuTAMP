@@ -142,13 +142,15 @@ def test_noisy_starts_stand_on_the_stance(real_world):
 def test_real_leg_locks(real_plan):
     # On the real legs every pick, place and retract conf locks its idle arm only: the put-back holds a retract on
     # its stance.
-    from cutamp.optimization.loop.conf_locking import get_conf_locked_dofs
+    from cutamp.optimization.loop.adam_loop import idle_arm_masks
     skeleton, _ = real_plan
     retracts, reaches = _ops(skeleton, "retract"), _ops(skeleton, "pick", "place")
     assert retracts and reaches
     for arm, conf in retracts + reaches:
         idle = REAL_LEGS.right_arm if arm == "left" else REAL_LEGS.left_arm
-        assert set(get_conf_locked_dofs(skeleton, conf, REAL_LEGS)) == _span(idle), conf
+        q = torch.zeros(len(REAL_LEGS.joint_names))
+        mask = idle_arm_masks(skeleton, {conf: q}, REAL_LEGS)[id(q)]
+        assert set((mask == 0).nonzero().flatten().tolist()) == _span(idle), conf
 
 
 @needs_cuda
