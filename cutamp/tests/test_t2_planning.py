@@ -148,7 +148,7 @@ def _arm_segments(world, plan):
 
     stance = world.stance_soles
     for k, entry in enumerate(plan):
-        q = ms._full_positions(world, entry["plan"])
+        q = ms._model_frames(world, entry["plan"]).position
         if "step" in entry:
             end = soles(q[-1:])[0]
             yaw = torch.atan2(end[:, 1, 0], end[:, 0, 0])

@@ -138,7 +138,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     world = seen["world"]
     torques = world.segment_torques
     for k, entry in enumerate(curobo_plan):
-        pos, rot = _sole_errors(world, ms._full_positions(world, entry["plan"]))
+        pos, rot = _sole_errors(world, ms._model_frames(world, entry["plan"]).position)
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
@@ -159,7 +159,7 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
         n = len(seg["position"])
         for key in ("position", "velocity", "acceleration"):
             assert seg[key].dtype == np.float32 and seg[key].shape == (n, 33), (k, key)
-        np.testing.assert_array_equal(seg["position"], ms._full_positions(world, entry["plan"]).cpu().numpy())
+        np.testing.assert_array_equal(seg["position"], ms._model_frames(world, entry["plan"]).position.cpu().numpy())
         if seg["phase"] in ("insert", "lift", "back_out"):
             palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])

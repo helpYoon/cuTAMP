@@ -58,9 +58,10 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
     start_pose[0, 3] = .5
     object_path = start_pose.repeat(2, 1, 1)
     object_path[-1, 0, 3] = .75
-    world = SimpleNamespace(kinematics=SimpleNamespace(joint_names=["b", "a"]),
+    world = SimpleNamespace(model=SimpleNamespace(joint_names=["b", "a"]),
                             movables=[SimpleNamespace(name="part")], get_object_pose=lambda part: start_pose)
-    plan = SimpleNamespace(position=torch.tensor([[1., 2.], [3., 4.]]), joint_names=["a", "b"])
+    plan = SimpleNamespace(position=torch.tensor([[1., 2.], [3., 4.]]), velocity=None, acceleration=None,
+                           joint_names=["a", "b"])
     entries = [{"plan": plan, "dt": .02, "arm": None, "held_objs": {"left": ("part", object_path)}, "head": None}]
     viewer = Recording()
     ms.play_curobo_motion(world, entries, viewer)

@@ -149,7 +149,7 @@ def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = No
 
 
 def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> None:
-    """Raise a RuntimeError naming the worst frame unless the palm positions ``palm`` ``[T, 3]`` of a straight
+    """Raise a gate error (``check`` "line") naming the worst frame unless the palm positions ``palm`` ``[T, 3]`` of a straight
     segment follow the line from ``start`` to ``end`` (``[3]`` each): every frame within ``LINE_TOL`` of the line,
     its progress along the line never dropping by more than ``LINE_BACKTRACK`` (so the palm neither backs up nor
     overshoots the end and comes back), and the last frame within ``LINE_END_TOL`` of ``end``. A NaN fails."""
@@ -161,14 +161,14 @@ def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> No
     lateral = (rel - along.unsqueeze(-1) * u).norm(dim=-1)
     k = int(lateral.nan_to_num(nan=math.inf).argmax())
     if not float(lateral[k]) <= LINE_TOL:
-        raise RuntimeError(f"palm strays {1000 * float(lateral[k]):.1f} mm from its line at frame {k} of {n}")
+        raise _gate_error("line", f"palm strays {1000 * float(lateral[k]):.1f} mm from its line at frame {k} of {n}")
     drop = along.cummax(0).values - along
     k = int(drop.nan_to_num(nan=math.inf).argmax())
     if not float(drop[k]) <= LINE_BACKTRACK:
-        raise RuntimeError(f"palm backs up {1000 * float(drop[k]):.1f} mm along its line at frame {k} of {n}")
+        raise _gate_error("line", f"palm backs up {1000 * float(drop[k]):.1f} mm along its line at frame {k} of {n}")
     miss = float((palm[-1] - end).norm())
     if not miss <= LINE_END_TOL:
-        raise RuntimeError(f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
+        raise _gate_error("line", f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
 
 
 # attached_object_{left,right} extra_link names from t1_29dof.yml. Each has build_planner_model.py's
@@ -260,7 +260,7 @@ def _held_obj_poses(world: TAMPWorld, planner, held: dict, plan: JointState) -> 
 
     ``held`` maps an arm to ``(obj_name, grasp_from_obj)``. The body joints (the legs and the Waist) are free during
     single-arm planning, so an inactive arm's held block still moves through the world with the body; visualization
-    needs poses for both arms. ``plan`` is a planner trajectory, put in the model's joint order (``_full_positions``)
+    needs poses for both arms. ``plan`` is a planner trajectory, put in the model's joint order (``_model_frames``)
     for FK through ``planner.kinematics``.
     """
     out = {}
@@ -268,7 +268,7 @@ def _held_obj_poses(world: TAMPWorld, planner, held: dict, plan: JointState) -> 
         if arm not in held:
             continue
         obj_name, grasp_tf = held[arm]
-        js = JointState.from_position(_full_positions(world, plan).to(grasp_tf.device))
+        js = JointState.from_position(_model_frames(world, plan).position.to(grasp_tf.device))
         kin_state = planner.kinematics.compute_kinematics(js)
         tool_frame = world.tool_frame_for_arm(arm)
         world_from_ee = kin_state.tool_poses.get_link_pose(tool_frame, make_contiguous=True).get_matrix()
@@ -517,7 +517,7 @@ def _motion_collisions(planner, world, self_collision, q, dt):
 
 def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     """Check the limits and collisions again on the emitted path."""
-    q = _full_positions(world, plan)
+    q = _model_frames(world, plan).position
     bounds = planner.kinematics.get_joint_limits().position
     if not ((q >= bounds[0] - 1e-6) & (q <= bounds[1] + 1e-6)).all():
         raise _gate_error("joint_limits", "Supported motion leaves the planner joint limits")
@@ -609,7 +609,7 @@ def solve_curobo(
             _check_supported_path_geometry(planner, world, self_collision, path, dt)
             _check_path_rates(planner, path)
             if line:
-                palm = hand_poses(world, _full_positions(world, path), arm)[:, :3, 3]
+                palm = hand_poses(world, _model_frames(world, path).position, arm)[:, :3, 3]
                 check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm)[0, :3, 3])
             return path, stats
 
@@ -623,7 +623,7 @@ def solve_curobo(
                     solved = checked(path)
                     source = "direct_supported"
                 except RuntimeError as exc:
-                    if not hasattr(exc, "check") and not str(exc).startswith("palm "):
+                    if not hasattr(exc, "check"):
                         raise
                     _log.debug("Direct path for %s rejected: %s", what, exc)
                 if solved is None:
@@ -640,7 +640,7 @@ def solve_curobo(
                     if opposite not in held:
                         idle = getattr(world.model, opposite + "_arm")
                         def collides(candidate):
-                            q = _full_positions(world, candidate)
+                            q = _model_frames(world, candidate).position
                             robot, scene = _motion_collisions(planner, world, self_collision, q, dt)
                             return (robot | scene).any()
 
@@ -651,7 +651,7 @@ def solve_curobo(
                             solved = checked(swapped)
                             source = swap
                         except RuntimeError as exc:
-                            if not hasattr(exc, "check") and not str(exc).startswith("palm "):
+                            if not hasattr(exc, "check"):
                                 raise
                             _log.debug("Idle-arm swap for %s rejected: %s", what, exc)
                     if solved is None:
@@ -763,12 +763,12 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
     rr_robot = visualizer.robot
     grippers = {"left": "open", "right": "open"}  # the viewer's robot's own hand shapes
     rr_robot.set_grippers(**grippers)
-    visualizer.set_joint_positions(_full_positions(world, accum_plans[0]["plan"])[0])
+    visualizer.set_joint_positions(_model_frames(world, accum_plans[0]["plan"]).position[0])
     for obj in world.movables:
         visualizer.log_mat4x4(f"world/{obj.name}", world.get_object_pose(obj))
 
     # Play back the accumulated trajectories on the visualizer's "curobo" axis, frame by frame, in the model's full
-    # cspace (its joints, the form RerunRobot takes: _full_positions), so Rerun shows the legs and arms animating.
+    # cspace (its joints, the form RerunRobot takes: _model_frames), so Rerun shows the legs and arms animating.
     def _set_gripper(arm_name, closed):
         grippers[arm_name] = "closed" if closed else "open"
         rr_robot.set_grippers(left=grippers["left"], right=grippers["right"])
@@ -777,7 +777,7 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
     for entry in accum_plans:
         plan = entry["plan"]
         dt, traj_arm, held_objs = entry["dt"], entry["arm"], entry["held_objs"]
-        pos = _full_positions(world, plan)
+        pos = _model_frames(world, plan).position
 
         if traj_arm in ("left", "right"):
             _set_gripper(traj_arm, traj_arm in held_objs)
@@ -787,15 +787,6 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
             traj=pos, mat4x4s=mat4x4s, timeline="curobo", start_time=cur_t, dt=dt, head=entry["head"],
         )
         cur_t += (pos.shape[0] - 1) * dt
-
-
-def _full_positions(world: TAMPWorld, plan_js) -> torch.Tensor:
-    """``[T, full_dof]`` positions of a planner trajectory in ``world.kinematics.joint_names`` order (the model's 33
-    joints), by ``plan_js.joint_names``: every planner trajectory also carries the joints the planner locks (the head,
-    the fingers), which this drops."""
-    pos = plan_js.position.reshape(-1, plan_js.position.shape[-1])
-    js = JointState.from_position(pos, joint_names=list(plan_js.joint_names))
-    return js.reorder(list(world.kinematics.joint_names)).position
 
 
 def _gate_error(check: str, message: str) -> RuntimeError:
@@ -821,12 +812,14 @@ def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
 
 
 def _model_frames(world: TAMPWorld, plan_js: JointState) -> JointState:
-    """``plan_js``'s frames: ``[T, n]`` positions, velocities and accelerations in ``world.model.joint_names`` order, by
-    its joint names. A planner trajectory also carries the joints the planner locks (the head, the fingers)."""
+    """``plan_js``'s frames: ``[T, n]`` positions, velocities and accelerations (None where it has none) in
+    ``world.model.joint_names`` order (``world.kinematics``' too), by its joint names. A planner trajectory also
+    carries the joints the planner locks (the head, the fingers), which this drops."""
     names = list(world.model.joint_names)
     dof = plan_js.position.shape[-1]
     cols = [list(plan_js.joint_names).index(j) for j in names]
-    q, v, a = (x.reshape(-1, dof)[:, cols] for x in (plan_js.position, plan_js.velocity, plan_js.acceleration))
+    q, v, a = (None if x is None else x.reshape(-1, dof)[:, cols]
+               for x in (plan_js.position, plan_js.velocity, plan_js.acceleration))
     return JointState(position=q, velocity=v, acceleration=a, joint_names=names)
 
 
