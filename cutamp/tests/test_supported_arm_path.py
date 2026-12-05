@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from curobo.types import JointState
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
 from cutamp.tests.conftest import needs_cuda
 
@@ -28,8 +28,8 @@ def _from_rest(on, start, target, **balance):
     from cutamp.motion.motion_solver import _direct_supported_path
 
     start, target = (on.q_init.new_tensor(q) for q in (start, target))
-    js = JointState.from_position(start[None], joint_names=list(REAL_LEGS.joint_names))
-    return _direct_supported_path(js, target, on.kinematics_jac, REAL_LEGS, MOTION_INTERPOLATION_DT, **balance)
+    js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
+    return _direct_supported_path(js, target, on.kinematics_jac, T1, MOTION_INTERPOLATION_DT, **balance)
 
 
 def _home_stance(world):
@@ -62,9 +62,9 @@ def test_a_direct_path_inside_at_its_speed_limit_keeps_its_duration_and_frames(r
     from cutamp.motion.motion_solver import _supported_segment_gate
 
     stance = _home_stance(real_world)
-    home = torch.tensor(REAL_LEGS.home)
+    home = torch.tensor(T1.home)
     end = home.clone()
-    end[REAL_LEGS.left_arm.start] -= 0.7
+    end[T1.left_arm.start] -= 0.7
     plain = _from_rest(real_world, home, end)
     _supported_segment_gate(real_world, plain, stance)  # or raises
     kept = _from_rest(real_world, home, end, world=real_world, stance=stance)
@@ -77,9 +77,9 @@ def test_a_short_direct_path_takes_the_time_its_jerk_limit_needs(real_world):
     # The left arm 0.27 rad down from home, from rest: the speed-limit duration is 0.525 s, where the minimum-jerk
     # curve's end jerk (60 x move / duration^3) is 1.12 times the 100 rad/s^3 limit. The path takes the time the
     # limit needs instead.
-    home = torch.tensor(REAL_LEGS.home)
+    home = torch.tensor(T1.home)
     end = home.clone()
-    end[REAL_LEGS.left_arm.start] -= 0.27
+    end[T1.left_arm.start] -= 0.27
     path = _from_rest(real_world, home, end)
     limits = real_world.kinematics_jac.get_joint_limits()
     cols = [path.joint_names.index(name) for name in limits.joint_names]
@@ -103,10 +103,10 @@ def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
                             stance=stance).position)
     assert 1.0 < scale < math.inf and closed == 1 + math.ceil(scale * (count - 1))
     start, target = (real_world.q_init.new_tensor(q) for q in (T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET))
-    js = JointState.from_position(start[None], joint_names=list(REAL_LEGS.joint_names))
+    js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
 
     def inside(n):
-        path = ms._direct_curve(js, target, real_world.kinematics_jac, REAL_LEGS, MOTION_INTERPOLATION_DT, n)
+        path = ms._direct_curve(js, target, real_world.kinematics_jac, T1, MOTION_INTERPOLATION_DT, n)
         return bool(functional_margins(real_world, ms._model_frames(real_world, path), stance)[1].min() >= 0)
 
     least = next(n for n in range(count, 4 * count) if inside(n))
@@ -126,21 +126,21 @@ def _soles(world, q):
 def test_direct_supported_path_keeps_planted_legs_and_joins_a_moving_arm(real_world):
     from cutamp.motion.motion_solver import _direct_supported_path
 
-    home = real_world.q_init.new_tensor(REAL_LEGS.home)
+    home = real_world.q_init.new_tensor(T1.home)
     start = home.clone()
-    start[REAL_LEGS.right_arm.start] -= 0.24
+    start[T1.right_arm.start] -= 0.24
     velocity = torch.zeros_like(start)
-    velocity[REAL_LEGS.right_arm.start] = 0.07
+    velocity[T1.right_arm.start] = 0.07
     end = home.clone()
-    end[REAL_LEGS.left_arm.start] -= 0.7
-    names = list(REAL_LEGS.joint_names)
+    end[T1.left_arm.start] -= 0.7
+    names = list(T1.joint_names)
     js = JointState(start[None], velocity[None], torch.zeros_like(start)[None], joint_names=names)
-    plan = _direct_supported_path(js, end, real_world.kinematics_jac, REAL_LEGS, 0.025)
+    plan = _direct_supported_path(js, end, real_world.kinematics_jac, T1, 0.025)
     torch.testing.assert_close(plan.position[0], start)
     torch.testing.assert_close(plan.velocity[0], velocity)
     torch.testing.assert_close(plan.position[-1], end)
     torch.testing.assert_close(plan.velocity[-1], torch.zeros_like(start))
-    return_to_home = plan.position[:, REAL_LEGS.right_arm.start]
+    return_to_home = plan.position[:, T1.right_arm.start]
     assert torch.all(return_to_home.diff() >= -1e-6)
     feet = _soles(real_world, plan.position)
     torch.testing.assert_close(feet, feet[:1].expand_as(feet), atol=1e-4, rtol=0)
@@ -149,25 +149,25 @@ def test_direct_supported_path_keeps_planted_legs_and_joins_a_moving_arm(real_wo
 def test_idle_arm_reference_removes_an_unnecessary_between_endpoint_detour():
     from cutamp.motion.motion_solver import _smooth_arm_segment
 
-    names = list(REAL_LEGS.joint_names)
-    q = torch.tensor(REAL_LEGS.home).repeat(81, 1)
-    q[40, REAL_LEGS.right_arm.start] += 0.7
-    q[40, REAL_LEGS.left_arm.start] -= 0.3
+    names = list(T1.joint_names)
+    q = torch.tensor(T1.home).repeat(81, 1)
+    q[40, T1.right_arm.start] += 0.7
+    q[40, T1.left_arm.start] -= 0.3
     path = JointState.from_position(q, joint_names=names)
-    preferred = _smooth_arm_segment(path, names[REAL_LEGS.right_arm], 0.025)
+    preferred = _smooth_arm_segment(path, names[T1.right_arm], 0.025)
     torch.testing.assert_close(
-        preferred.position[:, REAL_LEGS.right_arm], q[:1, REAL_LEGS.right_arm].expand(len(q), 7)
+        preferred.position[:, T1.right_arm], q[:1, T1.right_arm].expand(len(q), 7)
     )
-    torch.testing.assert_close(preferred.position[:, REAL_LEGS.left_arm], q[:, REAL_LEGS.left_arm])
+    torch.testing.assert_close(preferred.position[:, T1.left_arm], q[:, T1.left_arm])
     torch.testing.assert_close(path.position, q)
 
 
 def test_idle_arm_moves_only_as_far_as_needed_to_clear_a_blocked_path():
     from cutamp.motion.motion_solver import _select_idle_arm_route
 
-    names = list(REAL_LEGS.joint_names)
-    q = torch.tensor(REAL_LEGS.home).repeat(61, 1)
-    idle = names[REAL_LEGS.left_arm]
+    names = list(T1.joint_names)
+    q = torch.tensor(T1.home).repeat(61, 1)
+    idle = names[T1.left_arm]
     shoulder = names.index(idle[0])
     q[:, shoulder] += torch.sin(torch.linspace(0, torch.pi, len(q))) * 0.8
     path = JointState.from_position(q, joint_names=names)
@@ -188,9 +188,9 @@ def test_idle_arm_moves_only_as_far_as_needed_to_clear_a_blocked_path():
 def test_direct_crouch_keeps_both_soles_planted_between_feasible_endpoints(real_world):
     from cutamp.motion.motion_solver import _direct_supported_path
 
-    home = real_world.q_init.new_tensor(REAL_LEGS.home)
+    home = real_world.q_init.new_tensor(T1.home)
     target = home.clone()
-    names = list(REAL_LEGS.joint_names)
+    names = list(T1.joint_names)
     for side in ("Left", "Right"):
         for joint, delta in [("Hip_Pitch", -0.35), ("Knee_Pitch", 0.7), ("Ankle_Pitch", -0.35)]:
             target[names.index(f"{side}_{joint}")] += delta
@@ -200,7 +200,7 @@ def test_direct_crouch_keeps_both_soles_planted_between_feasible_endpoints(real_
     middle = _soles(real_world, ((home + target) * 0.5)[None])
     assert (middle - start_feet)[..., :3, 3].abs().max() > 0.005
     plan = _direct_supported_path(
-        JointState.from_position(home[None], joint_names=names), target, real_world.kinematics_jac, REAL_LEGS, 0.025
+        JointState.from_position(home[None], joint_names=names), target, real_world.kinematics_jac, T1, 0.025
     )
     feet = _soles(real_world, plan.position)
     torch.testing.assert_close(feet, start_feet.expand(len(plan.position), -1, -1, -1), atol=0.0001, rtol=0)

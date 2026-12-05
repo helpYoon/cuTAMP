@@ -12,14 +12,14 @@ from curobo.types import DeviceCfg
 
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps
 from cutamp.sampling.placements import AZIMUTH_CONE
-from cutamp.robots import REAL_LEGS
+from cutamp.robots import T1
 from cutamp.robots.model import load_sweep_volume, tool_from_ee, tool_link_spheres
 from cutamp.tests.conftest import needs_cuda
 from cutamp.utils.common import grasp_7dof_to_mat4x4, mat4x4_to_grasp_7dof
 from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 CPU = DeviceCfg(device=torch.device("cpu"))
-T1_TOOL = tool_from_ee(REAL_LEGS, CPU)["left_base_link"]  # G_from_tool: the T1's hands share it
+T1_TOOL = tool_from_ee(T1, CPU)["left_base_link"]  # G_from_tool: the T1's hands share it
 
 #: Each hand's first ``*_hand_link`` sphere and its wrist (AL6 / AR6) sphere in its ``*_base_link`` frame at home
 #: (Hand_Roll 0), worked
@@ -44,7 +44,7 @@ def _block():
 def _hand(arm: str) -> torch.Tensor:
     """``arm``'s gripper spheres, its first ``*_hand_link`` sphere and its wrist sphere, in its tool frame as
     ``TAMPWorld.hand_spheres`` places them (which also holds the ``*_hand_link``'s fitted spheres)."""
-    return torch.cat([tool_link_spheres(REAL_LEGS, arm, CPU), torch.tensor(WRIST_SPHERES[arm])])
+    return torch.cat([tool_link_spheres(T1, arm, CPU), torch.tensor(WRIST_SPHERES[arm])])
 
 
 def _top_down() -> torch.Tensor:
@@ -53,7 +53,7 @@ def _top_down() -> torch.Tensor:
     rot = torch.tensor([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])  # columns: X_G = +y_obj, Y_G = +x_obj, Z_G = -z_obj
     pose = torch.eye(4)
     pose[:3, :3] = rot
-    offset = load_sweep_volume(REAL_LEGS.sweep_volume["left"])["offset_open"]
+    offset = load_sweep_volume(T1.sweep_volume["left"])["offset_open"]
     pose[:3, 3] = torch.tensor([0, 0, 0.005]) - rot @ torch.tensor(offset)
     return pose
 

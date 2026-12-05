@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.robots.t2 import T2_STEP
 from cutamp.stepping.landing_predictor import (
     FORMAT_2,
@@ -19,7 +19,7 @@ from cutamp.stepping.landing_predictor import (
 )
 from cutamp.tests.conftest import needs_cuda
 
-LANDING_BUNDLE = REAL_LEGS.step.bundle  # the T1's
+LANDING_BUNDLE = T1.step.bundle  # the T1's
 T2_BUNDLE = T2_STEP.bundle
 
 
@@ -239,10 +239,10 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(predictor):
 
 @needs_cuda
 def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.task_planning.landing_options import TargetRegion, load_landing_options
 
-    search, _ = load_landing_options(REAL_LEGS)
+    search, _ = load_landing_options(T1)
     target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
     from types import SimpleNamespace
 

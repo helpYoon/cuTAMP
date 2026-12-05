@@ -113,8 +113,8 @@ def _plan_unbalanceable(planner, model, soles, max_attempts):
 
 
 def _hooked(planner):
-    """Every trajopt transition the floor push is hooked into (test_real_legs_motion._transitions)."""
-    from cutamp.tests.test_real_legs_motion import _transitions
+    """Every trajopt transition the floor push is hooked into (test_t1_motion._transitions)."""
+    from cutamp.tests.test_t1_motion import _transitions
 
     return _transitions(planner)
 

@@ -1,7 +1,7 @@
 """Tests for the T1 robot module under cuRobo's single MotionPlanner.
 
 This file checks the robot container's two tool frames and their gripper
-spheres. It also covers the outputs of real-leg runs (decision 9): the raw
+spheres. It also covers the outputs of T1 runs (decision 9): the raw
 plan and the Rerun viewer.
 """
 
@@ -20,8 +20,8 @@ def t1_container():
     if not torch.cuda.is_available():
         pytest.skip("CUDA not available")
     from curobo.types import DeviceCfg
-    from cutamp.robots import REAL_LEGS, load_container
-    return load_container(REAL_LEGS, DeviceCfg())
+    from cutamp.robots import T1, load_container
+    return load_container(T1, DeviceCfg())
 
 
 def test_t1_has_two_tool_frames(t1_container):
@@ -39,7 +39,7 @@ def test_nominal_kinematics_reuses_parser_but_owns_spheres(monkeypatch, request)
 
     curobo._nominal_kinematics_cfg.cache_clear()
     request.addfinalizer(curobo._nominal_kinematics_cfg.cache_clear)
-    model = replace(t1.REAL_LEGS)
+    model = replace(t1.T1)
     parses = []
     def parse(cfg, *, device_cfg):
         parses.append(cfg)
@@ -64,22 +64,22 @@ def test_constructing_world_preserves_ik_robot_config():
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_container
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.robots.curobo import curobo_cfg
 
     dc = DeviceCfg()
     env = load_env(str(Path(get_env_dir()) / "blocks.yml"))
     for _ in range(2):
-        TAMPWorld(env, dc, load_container(REAL_LEGS, dc), dc.to_device(REAL_LEGS.home), grasps={})
-        assert isinstance(curobo_cfg(REAL_LEGS)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)
+        TAMPWorld(env, dc, load_container(T1, dc), dc.to_device(T1.home), grasps={})
+        assert isinstance(curobo_cfg(T1)["robot_cfg"]["kinematics"]["extra_links"]["base_link_pitch"], dict)
 
 
 def _raw_plan_input():
     """A two-segment plan as solve_curobo returns one, every value distinct: each JointState a batch of one, in the
-    real legs' joint order reversed plus the head's two locked joints."""
+    T1's joint order reversed plus the head's two locked joints."""
     from curobo.types import JointState
-    from cutamp.robots.t1 import REAL_LEGS
-    names = list(REAL_LEGS.joint_names)[::-1] + ["AAHead_yaw", "Head_pitch"]
+    from cutamp.robots.t1 import T1
+    names = list(T1.joint_names)[::-1] + ["AAHead_yaw", "Head_pitch"]
 
     def frames(n, start):
         x = start + torch.arange(n * len(names), dtype=torch.float32).reshape(1, n, len(names))
@@ -92,14 +92,14 @@ def _raw_plan_input():
 
 
 def test_raw_motion_plan_in_model_order():
-    # A real-leg plan is saved raw (decision 9): float32 [T, 33] in the model's joint order, whatever order cuRobo's
+    # A T1 plan is saved raw (decision 9): float32 [T, 33] in the model's joint order, whatever order cuRobo's
     # JointStates carry, each segment with its op, phase and gripper event.
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.utils.plan_processor import raw_motion_plan
     plan = _raw_plan_input()
-    raw = raw_motion_plan(plan, REAL_LEGS)
-    names = list(REAL_LEGS.joint_names)
-    assert (raw["schema_version"], raw["model"], raw["joint_names"]) == ("stage4-raw", "real_legs", names)
+    raw = raw_motion_plan(plan, T1)
+    names = list(T1.joint_names)
+    assert (raw["schema_version"], raw["model"], raw["joint_names"]) == ("stage4-raw", "t1_29dof", names)
     assert len(raw["segments"]) == len(plan)
     tags = ("arm", "dt", "op_idx", "phase", "gripper")
     for seg, entry in zip(raw["segments"], plan):
@@ -156,8 +156,8 @@ yourdfpy_float = pytest.mark.filterwarnings("ignore:Conversion of an array with 
 
 @needs_cuda
 @yourdfpy_float
-def test_rerun_robot_real_legs(tmp_path):
-    # The real-leg viewer (decision 9). The root's Transform3D is the base pose, the Trunk's world pose: at a tilt
+def test_rerun_robot_t1(tmp_path):
+    # The T1 viewer (decision 9). The root's Transform3D is the base pose, the Trunk's world pose: at a tilt
     # with pitch, roll and yaw all non-zero, cuRobo's FK of the Trunk, so a wrong order of the base's YXZ angles
     # fails (each other order is checked to differ). Every actuated URDF joint gets a value by name: the model's
     # from q, the fingers from the gripper state, the head 0; both hands then land where cuRobo puts them. A conf
@@ -165,21 +165,21 @@ def test_rerun_robot_real_legs(tmp_path):
     import roma
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg, JointState
-    from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, REAL_LEGS
+    from cutamp.robots.t1 import GRIPPER_CLOSED, GRIPPER_OPEN, T1
     from cutamp.robots.curobo import load_rerun, curobo_cfg
 
-    names = list(REAL_LEGS.joint_names)
-    q = torch.tensor(REAL_LEGS.home, dtype=torch.float64)
+    names = list(T1.joint_names)
+    q = torch.tensor(T1.home, dtype=torch.float64)
     base = {"base_j_x": 0.05, "base_j_y": -0.03, "base_j_z": -0.02, "base_j_pitch": 0.4, "base_j_roll": -0.3,
             "base_j_yaw": 0.6}
-    assert sorted(base) == sorted(names[REAL_LEGS.base])
+    assert sorted(base) == sorted(names[T1.base])
     for joint, delta in base.items():
         q[names.index(joint)] += delta
     others = [i for i, n in enumerate(names) if n not in base]
     q[others] += 0.01 * torch.arange(1, len(others) + 1, dtype=q.dtype)  # every other joint a distinct value
 
     path = tmp_path / "viewer.rrd"
-    robot = _record(path, lambda: load_rerun(REAL_LEGS, load_mesh=False),
+    robot = _record(path, lambda: load_rerun(T1, load_mesh=False),
                     lambda r: r.set_grippers(left=GRIPPER_CLOSED, right=GRIPPER_OPEN),
                     lambda r: r.set_joint_positions(q.tolist()))
     for wrong in (q.tolist()[:-1], q.tolist() + list(GRIPPER_CLOSED)):
@@ -187,7 +187,7 @@ def test_rerun_robot_real_legs(tmp_path):
             robot.set_joint_positions(wrong)
 
     frames = ["Trunk", "left_base_link", "right_base_link"]
-    kin = Kinematics(KinematicsCfg.from_robot_yaml_file(copy.deepcopy(curobo_cfg(REAL_LEGS)), tool_frames=frames,
+    kin = Kinematics(KinematicsCfg.from_robot_yaml_file(copy.deepcopy(curobo_cfg(T1)), tool_frames=frames,
                                                         device_cfg=DeviceCfg()))
     q_kin = q[[names.index(n) for n in kin.joint_names]].float().to(kin.device_cfg.device)
     ks = kin.compute_kinematics(JointState.from_position(q_kin[None]))
@@ -212,5 +212,5 @@ def test_rerun_robot_real_legs(tmp_path):
     for hand in frames[1:]:
         np.testing.assert_allclose(root @ robot.urdf.get_transform(hand), fk[hand], rtol=0, atol=1e-5, err_msg=hand)
 
-    columns = robot.get_rr_columns(torch.stack([torch.tensor(REAL_LEGS.home, dtype=torch.float64), q]))
+    columns = robot.get_rr_columns(torch.stack([torch.tensor(T1.home, dtype=torch.float64), q]))
     np.testing.assert_allclose(_column_poses(columns["t1"])[1], fk["Trunk"], rtol=0, atol=1e-5)

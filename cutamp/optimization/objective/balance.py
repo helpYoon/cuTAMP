@@ -275,7 +275,7 @@ def physical_support_margin(com_xy: torch.Tensor, soles_xyyaw: torch.Tensor,
 
 def com_zmp_in_support(world, plan_js):
     """``(com_xy [T, 2], zmp_xy [T, 2])`` of a plan's frames (position, velocity and acceleration, by joint name) in
-    the support frame, about its origin (the home mid-sole) and on the sole plane (test_real_legs_support.py).
+    the support frame, about its origin (the home mid-sole) and on the sole plane (test_t1_support.py).
 
     The ZMP is the multibody one, exact: the floor's wrench on the robot is RNEA's first-pass base wrench
     (``world.segment_torques.floor``), so with its moment about the origin, the ZMP is (-M_y, M_x) / F_z. That counts

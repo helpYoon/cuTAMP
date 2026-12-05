@@ -10,11 +10,11 @@ from cutamp.utils.common import curobo_pose_error
 from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
 from cutamp.optimization.objective.step_costs import side_lean
 from cutamp.robots.model import hip_height_percent
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import planar
 from cutamp.tests.conftest import needs_cuda
-from cutamp.tests.test_real_legs_gn import FAR, _first_pick, _hand_error, _moved_targets
-from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _poses
+from cutamp.tests.test_t1_gn import FAR, _first_pick, _hand_error, _moved_targets
+from cutamp.tests.test_t1_init import POS_TOL, ROT_TOL, _poses
 
 #: A stance two steps from the world's own, outside the world's base box.
 SHIFT = (0.60, -0.40)
@@ -40,7 +40,7 @@ def _sole_errors(world, q, stances):
 
 def _tilt(q):
     """``[B]`` float64: the Trunk tilt from the vertical, ``arccos(cos(pitch) cos(roll))`` of the base."""
-    names = list(REAL_LEGS.joint_names)
+    names = list(T1.joint_names)
     q = q.double()
     c = q[:, names.index("base_j_pitch")].cos() * q[:, names.index("base_j_roll")].cos()
     return torch.arccos(c.clamp(-1.0, 1.0))
@@ -56,15 +56,15 @@ def _margin(world, q, stances):
 def _hull_and_region(stances, hip=60.0):
     """The stance's hull planes (:func:`physical_support_planes`) beside its functional stability region's at hip
     height ``hip``: the region lies inside the hull, so no hull plane is a side of their intersection."""
-    hull = physical_support_planes(stances, REAL_LEGS.sole_box)
-    region = functional_region_planes(stances, REAL_LEGS.sole_box, torch.tensor([hip]))
+    hull = physical_support_planes(stances, T1.sole_box)
+    region = functional_region_planes(stances, T1.sole_box, torch.tensor([hip]))
     return torch.cat([hull[0], region[0]], -2), torch.cat([hull[1], region[1]], -1)
 
 
 def _side_by_side():
     """``[1, 2, 3]``: the world's stance from the model's own data, its home mid-sole and sole spacing."""
     from curobo.config_io import load_yaml
-    block = load_yaml(str(REAL_LEGS.cfg_path))["cutamp"]
+    block = load_yaml(str(T1.cfg_path))["cutamp"]
     x, y = block["home_mid_sole"][0], block["sole_y"]
     return torch.tensor([[[x, y, 0.0], [x, -y, 0.0]]])
 
@@ -82,7 +82,7 @@ def test_the_sides_keep_the_region():
         normals, bounds = _hull_and_region(stances)
         sides = support_region_sides(normals, bounds)
         assert int(sides.isfinite().sum()) < int(bounds.isfinite().sum())    # not vacuous: planes were dropped
-        points = physical_support_centroid(stances, REAL_LEGS.sole_box) + grid
+        points = physical_support_centroid(stances, T1.sole_box) + grid
         want, got = (margin_from_support_planes(points, normals[0], b[0]) for b in (bounds, sides))
         inside = want >= 0
         assert 0 < int(inside.sum()) < len(points)
@@ -162,12 +162,12 @@ def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
     stances = _home(real_world, len(q0))
     stances[:, 1, 0] += 0.03
     tilted = q0.clone()
-    roll = list(REAL_LEGS.joint_names).index("base_j_roll")
+    roll = list(T1.joint_names).index("base_j_roll")
     tilted[:, roll] += 0.3 * torch.where(q0[:, roll] >= 0, 1.0, -1.0)      # further the way each conf already leans
     q = tilted
     for _ in range(5):
         q = gn_project_balanced(real_world, q, targets, arm, stances=stances)
-    sideways = [float(side_lean(x, stances, REAL_LEGS).abs().median()) for x in (q, tilted)]
+    sideways = [float(side_lean(x, stances, T1).abs().median()) for x in (q, tilted)]
     assert sideways[0] < sideways[1]
     assert float(_tilt(q).mean()) < float(_tilt(tilted).mean())
     assert float(_hand_error(real_world, q, targets, arm).median()) <= POS_TOL

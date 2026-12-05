@@ -2,7 +2,7 @@
 T1 Robot Module — Single-MotionPlanner Humanoid Support for cuTAMP
 ================================================================================
 
-The planning model of the Booster T1, ``REAL_LEGS`` (a :class:`~cutamp.robots.model.RobotModel`): bfm_wm's
+The planning model of the Booster T1, ``T1`` (a :class:`~cutamp.robots.model.RobotModel`): bfm_wm's
 pinned 33-DOF T1
 (``assets/t1_29dof``), its legs on six massless base joints whose limits are the legs' reach, standing
 on the home stance, its limits cut to route A's envelope (``assets/envelopes``). The 21-DOF simplified
@@ -107,8 +107,8 @@ def _foot_box(urdf_path: Path) -> Tuple[float, float, float]:
     raise ValueError(f"{urdf_path.name} has no left_foot_link")
 
 
-def _load_real_legs() -> RobotModel:
-    """The real-leg model, from the ``cutamp`` block that build_planner_model.py writes into
+def _load_t1() -> RobotModel:
+    """The T1 model, from the ``cutamp`` block that build_planner_model.py writes into
     t1_29dof.yml: cuRobo's joint order for that file's tool frames, home (bfm_wm's default_q, on the base pose
     that stands the soles flat on the floor) and the sole geometry; and the T1's hand, head, foot and hip facts."""
     cfg_path = T1_29DOF_DIR / "t1_29dof.yml"
@@ -125,7 +125,7 @@ def _load_real_legs() -> RobotModel:
     if len(home) != len(names):
         raise ValueError(f"{cfg_path.name}: {len(home)} home values for {len(names)} joints")
     return RobotModel(
-        name="real_legs",
+        name="t1_29dof",
         cfg_path=cfg_path,
         asset_root=T1_29DOF_DIR,
         joint_names=names,
@@ -167,4 +167,4 @@ def _load_real_legs() -> RobotModel:
     )
 
 
-REAL_LEGS = _load_real_legs()
+T1 = _load_t1()

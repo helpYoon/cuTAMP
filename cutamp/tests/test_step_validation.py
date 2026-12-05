@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.stepping.step_validation import StepStateAdapter
 from cutamp.tests.conftest import needs_cuda
 
@@ -24,9 +24,9 @@ def test_the_t1s_derived_links_are_the_typed_ones():
     ankle joints move; the head, H2, turned by the yaw joint then the pitch joint at their offsets."""
     from cutamp.stepping.step_validation import foot_links, head_chain
 
-    assert foot_links(REAL_LEGS) == (("Shank_Left", "Ankle_Cross_Left", "left_foot_link"),
+    assert foot_links(T1) == (("Shank_Left", "Ankle_Cross_Left", "left_foot_link"),
                                      ("Shank_Right", "Ankle_Cross_Right", "right_foot_link"))
-    yaw, pitch = head_chain(REAL_LEGS)
+    yaw, pitch = head_chain(T1)
     assert (yaw.name, pitch.name, pitch.child) == ("AAHead_yaw", "Head_pitch", "H2")
     assert (yaw.xyz, pitch.xyz) == ((0.0625, 0.0, 0.243), (0.0, 0.0, 0.06185))
     assert (yaw.axis, pitch.axis) == ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
@@ -58,15 +58,15 @@ def test_the_adapter_round_trips_a_t2_posture(t2_predictor):
 def test_the_adapter_refuses_a_model_of_another_robot(t2_predictor):
     """The T2's controller cannot drive the T1's model: the controller's joints the T1 lacks are not its head joints."""
     with pytest.raises(ValueError, match="not its head joints"):
-        StepStateAdapter(t2_predictor, REAL_LEGS)
+        StepStateAdapter(t2_predictor, T1)
 
 
 def test_named_state_and_noncommuting_angular_velocity():
     from types import SimpleNamespace
 
-    meta = {"joint_names": ["AAHead_yaw", "Head_pitch", *reversed(REAL_LEGS.joint_names[6:])]}
-    adapter = StepStateAdapter(SimpleNamespace(metadata=meta), REAL_LEGS)
-    q = torch.tensor(REAL_LEGS.home).double().repeat(3, 1)
+    meta = {"joint_names": ["AAHead_yaw", "Head_pitch", *reversed(T1.joint_names[6:])]}
+    adapter = StepStateAdapter(SimpleNamespace(metadata=meta), T1)
+    q = torch.tensor(T1.home).double().repeat(3, 1)
     q[1:, :6] += torch.tensor([0.03, -0.04, 0.01, 0.19, -0.33, 0.52])
     q[1, 10] += 0.1
     q[2, 16] -= 0.12
@@ -95,17 +95,17 @@ def test_source_sole_frames_and_observed_handoffs():
     from cutamp.robots.curobo import get_kinematics
     from cutamp.stepping.landing_predictor import LandingPredictor
 
-    pred = LandingPredictor(REAL_LEGS.step.bundle)
-    adapter = StepStateAdapter(pred, REAL_LEGS)
-    q = torch.tensor(REAL_LEGS.home, device="cuda").repeat(3, 1)
+    pred = LandingPredictor(T1.step.bundle)
+    adapter = StepStateAdapter(pred, T1)
+    q = torch.tensor(T1.home, device="cuda").repeat(3, 1)
     q[1:, :6] += q.new_tensor([0.07, 0.04, -0.02, 0.11, 0.09, 0.19])
     q[1, 6] += 0.23
     q[2, 21] -= 0.10
-    fk = get_kinematics(REAL_LEGS, DeviceCfg()).compute_kinematics(JointState.from_position(q))
+    fk = get_kinematics(T1, DeviceCfg()).compute_kinematics(JointState.from_position(q))
     T = torch.stack(
         [
             fk.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-            for f in REAL_LEGS.sole_frames
+            for f in T1.sole_frames
         ],
         dim=1,
     )
@@ -144,13 +144,13 @@ def rollout_scene():
     from cutamp.robots import load_container
     from cutamp.stepping.landing_predictor import LandingPredictor
 
-    predictor = LandingPredictor(REAL_LEGS.step.bundle)
+    predictor = LandingPredictor(T1.step.bundle)
     dc = DeviceCfg()
-    q = dc.to_device(REAL_LEGS.home)
+    q = dc.to_device(T1.home)
     world = TAMPWorld(
-        load_env(str(Path(get_env_dir()) / "blocks.yml")), dc, load_container(REAL_LEGS, dc), q, grasps={}
+        load_env(str(Path(get_env_dir()) / "blocks.yml")), dc, load_container(T1, dc), q, grasps={}
     )
-    adapter = StepStateAdapter(predictor, REAL_LEGS)
+    adapter = StepStateAdapter(predictor, T1)
     context = q.new_zeros(1, 38)
     context[:, 0] = 0.25 / 0.45
     context[:, -5:] = -1
@@ -187,8 +187,8 @@ def test_the_t1s_head_spheres_move_as_its_typed_head_moved_them(rollout_scene):
     q = world.q_init.repeat(64, 1)
     q[:, :6] += (torch.rand(64, 6, generator=g) - 0.5).to(q)
     p, R, _, _, joints, _ = adapter.physical(q)
-    for column, name in zip(adapter.columns, REAL_LEGS.head_joints):
-        lo, hi = hard_joint_limits(REAL_LEGS)[name]
+    for column, name in zip(adapter.columns, T1.head_joints):
+        lo, hi = hard_joint_limits(T1)[name]
         joints[:, column] = (lo + (hi - lo) * torch.rand(64, generator=g, dtype=torch.float64)).to(q)
     spheres = world.kinematics.compute_kinematics(JointState.from_position(q)).robot_spheres.reshape(64, -1, 4)
     h2 = world.kinematics.kinematics_config.get_sphere_index_from_link_name("H2").long()

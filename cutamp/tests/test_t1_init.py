@@ -1,4 +1,4 @@
-"""A plan's starting particles on the stance. On the real legs:
+"""A plan's starting particles on the stance. On the T1:
 - every pick, place and retract conf of a plan without steps (``real_plan``) stands on the stance, each pick and place
   with its CoM held by the balance constraint (the functional stability region);
 - the tests' noisy start (:func:`_noisy_start`) stands on the stance, its base re-solved there (the stance is the
@@ -10,9 +10,9 @@ The GPU tests share conftest's module-scoped ``real_world`` and ``real_plan``: o
 import roma
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.tests.conftest import needs_cuda
-from cutamp.tests.test_t1_real_legs_model import hips_crossed
+from cutamp.tests.test_t1_model import hips_crossed
 
 #: The IK's success tolerances, and the balance gate's sole drift (decision 5).
 POS_TOL, ROT_TOL = 0.005, 0.05
@@ -139,17 +139,17 @@ def test_noisy_starts_stand_on_the_stance(real_world):
 
 
 @needs_cuda
-def test_real_leg_locks(real_plan):
-    # On the real legs every pick, place and retract conf locks its idle arm only: the put-back holds a retract on
+def test_t1_locks(real_plan):
+    # On the T1 every pick, place and retract conf locks its idle arm only: the put-back holds a retract on
     # its stance.
     from cutamp.optimization.loop.adam_loop import idle_arm_masks
     skeleton, _ = real_plan
     retracts, reaches = _ops(skeleton, "retract"), _ops(skeleton, "pick", "place")
     assert retracts and reaches
     for arm, conf in retracts + reaches:
-        idle = REAL_LEGS.right_arm if arm == "left" else REAL_LEGS.left_arm
-        q = torch.zeros(len(REAL_LEGS.joint_names))
-        mask = idle_arm_masks(skeleton, {conf: q}, REAL_LEGS)[id(q)]
+        idle = T1.right_arm if arm == "left" else T1.left_arm
+        q = torch.zeros(len(T1.joint_names))
+        mask = idle_arm_masks(skeleton, {conf: q}, T1)[id(q)]
         assert set((mask == 0).nonzero().flatten().tolist()) == _span(idle), conf
 
 

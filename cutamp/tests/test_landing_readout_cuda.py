@@ -5,7 +5,7 @@ from dataclasses import fields
 import pytest
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.stepping import landing_predictor as lp
 from cutamp.tests.conftest import needs_cuda
 
@@ -18,7 +18,7 @@ def _per_tick_readout(model, physical):
 @needs_cuda
 @pytest.mark.parametrize(("batch", "order"), [(1, "L"), (2, "LR")])
 def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batch, order, monkeypatch):
-    bundle = REAL_LEGS.step.bundle
+    bundle = T1.step.bundle
     if not bundle.is_file():
         pytest.skip("Requires the exported seed-3 deployment")
     predictor = lp.LandingPredictor(bundle)

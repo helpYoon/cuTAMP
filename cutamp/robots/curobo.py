@@ -402,14 +402,14 @@ class RerunRobot:
         m = trunk_pose_from_q(self.model, q_curobo).numpy()
         rr.log(self.name, rr.Transform3D(translation=m[:3, 3], mat3x3=m[:3, :3]))
 
-    def _real_legs_conf(self, joint_positions: list) -> list:
+    def _model_conf(self, joint_positions: list) -> list:
         """``joint_positions``, checked to be a conf: the model's joints, in ``model.joint_names`` order."""
         n = len(self.model.joint_names)
         if len(joint_positions) != n:
             raise ValueError(f"Expected the {self.model.name} model's {n} joints, got {len(joint_positions)} values")
         return joint_positions
 
-    def _real_legs_urdf_cfg(self, q: list) -> list:
+    def _urdf_cfg(self, q: list) -> list:
         """Every one of the URDF's actuated joints, by name, at the conf ``q``."""
         value = {**self._locked, **dict(zip(self.model.joint_names, q))}
         for side, state in self._grippers.items():
@@ -422,9 +422,9 @@ class RerunRobot:
         elif hasattr(joint_positions, "__iter__"):
             joint_positions = list(joint_positions)
 
-        q = self._real_legs_conf(joint_positions)
+        q = self._model_conf(joint_positions)
         self._log_base_transform(q)
-        self.urdf.update_cfg(self._real_legs_urdf_cfg(q))
+        self.urdf.update_cfg(self._urdf_cfg(q))
         log_scene(scene=self.urdf.scene, node=self.urdf.base_link, path=self.name, add_mesh=False)
 
     def get_rr_columns(self, joint_positions: torch.Tensor, *, head=None) -> Dict[str, rr.Transform3D.columns]:
@@ -447,10 +447,10 @@ class RerunRobot:
         if joint_positions.ndim != 2:
             raise ValueError(f"joint_positions must be a 2D tensor of shape (n, d), got {joint_positions.shape}")
 
-        confs = [self._real_legs_conf(q) for q in joint_positions.tolist()]
+        confs = [self._model_conf(q) for q in joint_positions.tolist()]
         base_mats = trunk_pose_from_q(self.model, confs).numpy()
         base_columns = rr.Transform3D.columns(mat3x3=base_mats[:, :3, :3], translation=base_mats[:, :3, 3])
-        joint_positions = torch.tensor([self._real_legs_urdf_cfg(q) for q in confs], dtype=torch.float64)
+        joint_positions = torch.tensor([self._urdf_cfg(q) for q in confs], dtype=torch.float64)
 
         if head is not None:
             if head.shape != (len(confs), 2):

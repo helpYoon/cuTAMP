@@ -1,4 +1,4 @@
-"""COM-anchored pick/place terminals (plan_cspace to the conf), and blocks end to end on the real legs through
+"""COM-anchored pick/place terminals (plan_cspace to the conf), and blocks end to end on the T1 through
 cutamp_demo: its segments and their phase tags, planted soles, torques and speeds, straight lines, saved raw plan, and
 balance metrics against its exported frames."""
 import os
@@ -89,10 +89,10 @@ def _sole_errors(world, q: torch.Tensor):
 
 @needs_cuda
 @needs_graspgenx
-def test_real_legs_plan_audit(tmp_path, monkeypatch):
-    # One real-legs plan end to end (blocks, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
+def test_t1_plan_audit(tmp_path, monkeypatch):
+    # One T1 plan end to end (blocks, seed 0, 64 particles, the surface at 0.5 m, the motion plan saved raw),
     # on its plan without steps (BLOCKS_T1_ACTIONS, which picks both blocks before placing either): setup_cutamp
-    # builds the world from REAL_LEGS, load_container and q_init = REAL_LEGS.home, and the spies only record. The
+    # builds the world from T1, load_container and q_init = T1.home, and the spies only record. The
     # metrics the gate records hold for the exported segments, which run at the planner's own timing. Each pick and
     # place plans an approach, a straight insert and a leave, and each
     # retract one segment: 16 in skeleton order, each tagged with its op, phase and gripper event, and every straight
@@ -101,8 +101,8 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     from cutamp.optimization.objective.balance import hand_poses, soles_planted
     from cutamp.config import TAMPConfiguration
     from cutamp.problem.utils import get_env_dir, load_env, raise_surface_height
-    from cutamp.robots.t1 import REAL_LEGS
-    from cutamp.tests.test_real_legs_motion import _actuated
+    from cutamp.robots.t1 import T1
+    from cutamp.tests.test_t1_motion import _actuated
 
     seen = {}
     run, solve = rc.run_cutamp, ms.solve_curobo
@@ -150,9 +150,9 @@ def test_real_legs_plan_audit(tmp_path, monkeypatch):
     # frame to its conf (the gate keeps the last frame).
     with open(tmp_path / "audit" / "motion_plan.pkl", "rb") as f:
         raw = pickle.load(f)
-    names = list(REAL_LEGS.joint_names)
+    names = list(T1.joint_names)
     assert len(names) == 33
-    assert (raw["schema_version"], raw["model"], raw["joint_names"]) == ("stage4-raw", "real_legs", names)
+    assert (raw["schema_version"], raw["model"], raw["joint_names"]) == ("stage4-raw", "t1_29dof", names)
     segments = raw["segments"]
     assert len(segments) == len(curobo_plan)
     for k, (seg, entry) in enumerate(zip(segments, curobo_plan)):

@@ -241,7 +241,7 @@ def test_attached_block_clears_the_floor(real_world, real_plan, planner):
     # it, so the RRT that seeds the graph-seeded attempts sees the held block and the floor.
     import cutamp.motion.motion_solver as ms
     from curobo.types import JointState
-    from cutamp.tests.test_real_legs_gn import _first_pick
+    from cutamp.tests.test_t1_gn import _first_pick
 
     skeleton, _ = real_plan
     obj = next(op for op in skeleton if op.operator.metadata.action_type == "pick").values[0]
@@ -319,7 +319,7 @@ def _reach_goals(world, plan):
     """``(obj, arm, start, goals)``: the first pick's block and arm, home, and two plan_cspace calls toward two of its
     accepted confs, one by trajopt alone and one seeded by the RRT, one attempt each."""
     from curobo.types import JointState
-    from cutamp.tests.test_real_legs_gn import _first_pick
+    from cutamp.tests.test_t1_gn import _first_pick
     skeleton, _ = plan
     obj = next(op for op in skeleton if op.operator.metadata.action_type == "pick").values[0]
     arm, _, q = _first_pick(world, plan)
@@ -362,7 +362,7 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(real_world,
     from curobo.types import JointState
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import hand_poses
-    from cutamp.tests.test_real_legs_gn import _first_pick
+    from cutamp.tests.test_t1_gn import _first_pick
 
     obj, arm, start, _ = _reach_goals(real_world, real_plan)
     _, _, q = _first_pick(real_world, real_plan)
@@ -492,7 +492,7 @@ def test_a_kept_fallback_plans_what_a_fresh_one_plans(real_world, real_plan):
     # samples.)
     from curobo.types import JointState
     from cutamp.motion import motion_solver as ms
-    from cutamp.tests.test_real_legs_gn import _first_pick
+    from cutamp.tests.test_t1_gn import _first_pick
 
     obj, arm, start, goals = _reach_goals(real_world, real_plan)
     _, _, q = _first_pick(real_world, real_plan)

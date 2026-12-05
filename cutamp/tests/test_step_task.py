@@ -10,7 +10,7 @@ import torch
 
 from cutamp.domain import domain
 from cutamp.robots.model import ComfortReach
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.sampling import steps
 from cutamp.task_planning.astar import astar
 from cutamp.task_planning.landing_options import LandingOptions
@@ -22,7 +22,7 @@ from cutamp.task_planning.step_task import StepTask
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 NEAR, FAR = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0)  # left-foot commands: the stance frame moves 0.06 and 0.12 m forward
 CELLS = ((0.3, 0.005, 0.555), (0.3, 0.005, 0.655))  # where a mapped hand reaches, in the stance frame
-RATE = reach_per_step(REAL_LEGS)  # the metres of reach one of the T1's steps is worth
+RATE = reach_per_step(T1)  # the metres of reach one of the T1's steps is worth
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
         get_object=lambda name: things[name],
         arm_home_ee_world={"left": torch.tensor([0.0, 0.2, 0.5]), "right": torch.tensor([0.0, -0.2, 0.5])},
         movables=[things[name] for name in ("block", "junk") if name in things], statics=[things["table"]],
-        get_object_pose=pose_of, model=dataclasses.replace(REAL_LEGS, comfort=line), stance_soles=soles,
+        get_object_pose=pose_of, model=dataclasses.replace(T1, comfort=line), stance_soles=soles,
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=cells) for arm in arms])
@@ -397,10 +397,10 @@ def test_the_metres_a_step_is_worth_are_half_the_farthest_landing_ahead_the_step
     from cutamp.robots import load_t2
     from cutamp.stepping.step_region import load_step_region
 
-    assert reach_per_step(REAL_LEGS) == pytest.approx(0.16) and reach_per_step(load_t2()) == pytest.approx(0.21)
-    region = load_step_region(REAL_LEGS)
+    assert reach_per_step(T1) == pytest.approx(0.16) and reach_per_step(load_t2()) == pytest.approx(0.21)
+    region = load_step_region(T1)
     ahead = region.xs[region.accepted.any(axis=(0, 2, 3))].max()
-    assert reach_per_step(REAL_LEGS) == ahead / 2 and not region.accepted[:, region.xs > ahead].any()
+    assert reach_per_step(T1) == ahead / 2 and not region.accepted[:, region.xs > ahead].any()
 
 
 def test_two_steps_are_taken_before_a_place_they_bring_near(monkeypatch):

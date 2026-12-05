@@ -73,7 +73,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.problem.utils import get_env_dir, load_env
     from cutamp.robots import load_container
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.optimization.loop.rollout import RolloutFunction
     from cutamp.scripts.utils import default_constraint_to_mult
     from cutamp.domain.domain import LeftPick, LeftPlace, RightPick
@@ -81,9 +81,9 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     from cutamp.tests.conftest import default_checker, fixed_stances
 
     dc = DeviceCfg()
-    home = dc.to_device(REAL_LEGS.home)
+    home = dc.to_device(T1.home)
     env = load_env(str(Path(get_env_dir()) / "blocks.yml"))
-    world = TAMPWorld(env, dc, load_container(REAL_LEGS, dc), home, grasps={})
+    world = TAMPWorld(env, dc, load_container(T1, dc), home, grasps={})
     stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     skeleton = [
         LeftPick.ground({"obj": "block3", "grasp": "g1", "q": "left_q1"} | stance),
@@ -98,7 +98,7 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     wrist_confs = ("left_q1", "left_q2", "right_q1")
     for i, name in enumerate(wrist_confs, start=1):
         q = home.repeat(4, 1)
-        q[i, REAL_LEGS.joint_names.index("base_j_x")] += .16
+        q[i, T1.joint_names.index("base_j_x")] += .16
         particles[name] = q.requires_grad_()
 
     rollout = RolloutFunction(skeleton, world)(particles)
@@ -113,5 +113,5 @@ def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
     assert checker.get_mask(comfort).tolist() == [True, False, False, False]
     reduced = CostReducer(default_constraint_to_mult)(comfort)
     for i, grad in enumerate(torch.autograd.grad(reduced.sum(), [particles[n] for n in wrist_confs]), start=1):
-        assert grad[i, REAL_LEGS.joint_names.index("base_j_x")] > 0
+        assert grad[i, T1.joint_names.index("base_j_x")] > 0
         assert torch.count_nonzero(grad[mask[:, i - 1]]) == 0

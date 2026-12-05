@@ -16,14 +16,14 @@ import torch
 from curobo.scene import Cuboid
 
 import cutamp.sampling.grasps as g
-from cutamp.robots import REAL_LEGS
+from cutamp.robots import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.config import TAMPConfiguration
 from cutamp.problem.utils import get_env_dir, load_env
 from cutamp.tests.conftest import assert_bitwise, needs_cuda, needs_graspgenx
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 
-T1_SWEEP = load_sweep_volume(REAL_LEGS.sweep_volume["left"])  # the T1's gripper
+T1_SWEEP = load_sweep_volume(T1.sweep_volume["left"])  # the T1's gripper
 
 DEVICE = torch.device("cuda", 0)
 N = TAMPConfiguration().num_particles  # the planner requests one grasp per particle

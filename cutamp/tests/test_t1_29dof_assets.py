@@ -1,4 +1,4 @@
-"""The pinned copy of bfm_wm's T1, its MuJoCo fixture and the real-leg planner model derived from it.
+"""The pinned copy of bfm_wm's T1, its MuJoCo fixture and the T1 planner model derived from it.
 
 ``write_mujoco_fixture.py`` runs once on bfm_wm's own MuJoCo and stores its FK, masses, inertias and soft limits
 on bfm_wm's t1.xml in ``mujoco_fixture.npz``, and the planner model is checked against it. The model is built here

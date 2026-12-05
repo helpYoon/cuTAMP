@@ -44,10 +44,10 @@ FLOOR_INSERT_TARGET = (
 
 def test_t1_is_the_generalised_type_with_its_own_facts():
     from cutamp.robots import model, t1
-    m = t1.REAL_LEGS
+    m = t1.T1
     assert all(getattr(t1, n) is getattr(model, n)
                for n in ("Support", "_span", "trunk_pose_from_q", "hip_height", "hip_height_percent"))
-    assert (m.robot, m.name, m.pad_sweeps, m.hip_chain) == ("t1", "real_legs", None, ())
+    assert (m.robot, m.name, m.pad_sweeps, m.hip_chain) == ("t1", "t1_29dof", None, ())
     assert m.tool_frames == t1.TOOL_FRAME_FOR_ARM and m.finger_joints == t1.GRIPPER_JOINT_NAMES
     assert (m.fingers_open, m.fingers_closed) == (t1.GRIPPER_OPEN, t1.GRIPPER_CLOSED)
     assert m.hand_links["left"] == ("left_base_link", "left_hand_link", "left_Link1", "left_Link11", "left_Link2", "left_Link22")
@@ -60,8 +60,8 @@ def test_t1_is_the_generalised_type_with_its_own_facts():
 
 def test_the_t1_carries_its_stepping_facts():
     from cutamp.robots.model import StepFacts
-    from cutamp.robots.t1 import REAL_LEGS, T1_29DOF_DIR
-    f, root = REAL_LEGS.step, Path(__file__).resolve().parents[2]
+    from cutamp.robots.t1 import T1, T1_29DOF_DIR
+    f, root = T1.step, Path(__file__).resolve().parents[2]
     assert isinstance(f, StepFacts)
     assert f.bundle == root / "models" / "t1_landing" / "landing-seed3.pt"
     assert (f.step_set, f.reach_map) == (T1_29DOF_DIR / "step_set.npz", T1_29DOF_DIR / "t1-nominal-hand-map.npz")
@@ -87,7 +87,7 @@ def test_t2_model_is_the_generators_block():
     from cutamp.config import ROBOTS
     from cutamp.robots import load_model, t1
     m, block = load_model("t2"), _robot_yaml()["cutamp"]
-    assert ROBOTS == ("t1", "t2") and load_model("t1") is t1.REAL_LEGS
+    assert ROBOTS == ("t1", "t2") and load_model("t1") is t1.T1
     assert (m.robot, m.name) == ("t2", "t2_31dof") and load_model("t2") is m
     assert (m.cfg_path, m.asset_root) == (T2 / "t2_31dof.yml", T2)
     assert m.joint_names == tuple(block["joint_order"]) and len(m.home) == 35 and m.home == tuple(block["home"])

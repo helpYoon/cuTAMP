@@ -55,15 +55,15 @@ def _cup_world():
     needs no grasps, so the world is built without GraspGenX's."""
     from curobo.types import DeviceCfg
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
-    from cutamp.robots import REAL_LEGS, load_container
+    from cutamp.robots import T1, load_container
     from cutamp.problem.tamp_world import TAMPWorld
     env = raise_surface_height(load_env(resolve_env_path("cup")), 0.5)
     block = next(o for o in load_env(resolve_env_path("blocks")).movables if o.name == "block3")
     env.movables.append(block)
     env.type_to_objects["Movable"].append(block)
     dc = DeviceCfg()
-    q_init = torch.as_tensor(REAL_LEGS.home, dtype=torch.float32, device=dc.device)
-    return TAMPWorld(env=env, device_cfg=dc, robot=load_container(REAL_LEGS, dc), q_init=q_init, grasps={})
+    q_init = torch.as_tensor(T1.home, dtype=torch.float32, device=dc.device)
+    return TAMPWorld(env=env, device_cfg=dc, robot=load_container(T1, dc), q_init=q_init, grasps={})
 
 
 def _enabled(planner) -> dict:

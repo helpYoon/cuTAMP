@@ -118,23 +118,23 @@ def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
 
 
 def test_side_lean_is_measured_across_the_feet():
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.optimization.objective.step_costs import forward_lean, side_lean
-    names = list(REAL_LEGS.joint_names)
+    names = list(T1.joint_names)
     q = torch.zeros(3, len(names))
     q[0, names.index("base_j_roll")] = 0.3          # a roll, feet pointing along x
     q[1, names.index("base_j_pitch")] = 0.3         # a bow, feet pointing along x
     q[2, names.index("base_j_pitch")] = 0.3         # the same bow, feet turned a quarter turn
     stance = torch.zeros(3, 2, 3)
     stance[2, :, 2] = torch.pi / 2
-    lean = side_lean(q, stance, REAL_LEGS)
+    lean = side_lean(q, stance, T1)
     torch.testing.assert_close(lean.abs(), torch.tensor([0.3, 0.0, 0.3]).sin(), atol=1e-6, rtol=0)
     # The forward lean is the rest of the tilt: the bow along the feet, positive forward, as an angle. Folded past
     # 90 degrees back it reads past -90, where a sine would read the fold as nearly upright.
-    torch.testing.assert_close(forward_lean(q, stance, REAL_LEGS), torch.tensor([0.0, 0.3, 0.0]), atol=1e-6, rtol=0)
+    torch.testing.assert_close(forward_lean(q, stance, T1), torch.tensor([0.0, 0.3, 0.0]), atol=1e-6, rtol=0)
     folded = torch.zeros(1, len(names))
     folded[0, names.index("base_j_pitch")] = -2.1
-    torch.testing.assert_close(forward_lean(folded, stance[:1], REAL_LEGS), torch.tensor([-2.1]), atol=1e-6, rtol=0)
+    torch.testing.assert_close(forward_lean(folded, stance[:1], T1), torch.tensor([-2.1]), atol=1e-6, rtol=0)
 
 
 def test_the_rank_counts_whole_units():

@@ -41,9 +41,9 @@ def test_cli_reaches_cutamp_demo(monkeypatch):
 def test_guard_trips_on_resize():
     from curobo.types import JointState
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph, graph_ptrs
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.robots.curobo import get_kinematics
-    kin = get_kinematics(REAL_LEGS)
+    kin = get_kinematics(T1)
     q = (0.1 * torch.randn(4, len(kin.joint_names), device="cuda")).requires_grad_()
 
     def body():  # square(): cuRobo's FK backward needs a contiguous grad, and sum()'s is expanded

@@ -1,7 +1,7 @@
-"""Motion planning on the real legs with planted feet and the torque checks: the floor's push on
+"""Motion planning on the T1 with planted feet and the torque checks: the floor's push on
 every trajopt transition, SegmentTorques against trajopt's own torques, trajopt's success test leaving torque to the
 balance gate, the gate's multibody ZMP against a float64 reference, and its sole, CoM and torque checks. blocks end
-to end on the real legs is test_motion_anchor's."""
+to end on the T1 is test_motion_anchor's."""
 
 import functools
 import math
@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.tests.conftest import needs_cuda
 
 DT = 0.025  # the hand-built segments' frame spacing, s
@@ -142,7 +142,7 @@ def _plan_reach(world, real_plan, planner):
     from curobo.types import JointState
     from cutamp._curobo_internals import reset_planner
     from cutamp.motion.motion_solver import _plan_arm_to_conf
-    from cutamp.tests.test_real_legs_gn import _accepted
+    from cutamp.tests.test_t1_gn import _accepted
     skeleton, particles = real_plan
     op = next(op for op in skeleton if op.operator.metadata.action_type == "pick")
     obj, conf = op.values[0], op.values[-1]
@@ -208,11 +208,11 @@ def _actuated(world) -> list:
 
 def _there_and_back(world, moves, T, eps=0.01):
     """``moves`` ({joint: delta} from home) out and back over T s every DT s, as sin^2(pi t / T), the base re-solved at
-    every frame so that both soles stay on the stance (test_real_legs_init._stand_on_the_stance, which puts the
+    every frame so that both soles stay on the stance (test_t1_init._stand_on_the_stance, which puts the
     left sole there: the legs must move alike for the right one to follow), every velocity and acceleration by
     central differences over eps s (the ends' from the ends held)."""
     from curobo.types import JointState
-    from cutamp.tests.test_real_legs_init import _stand_on_the_stance
+    from cutamp.tests.test_t1_init import _stand_on_the_stance
     names = list(world.model.joint_names)
     home = torch.tensor(world.model.home, device=world.device, dtype=torch.float64)
     lower, upper = world.kinematics.get_joint_limits().position
@@ -233,7 +233,7 @@ def _there_and_back(world, moves, T, eps=0.01):
 
 def _hips_bowed(world, angle):
     """Home with both hips bowed forward by ``angle`` rad, the base re-solved onto the stance."""
-    from cutamp.tests.test_real_legs_init import _stand_on_the_stance
+    from cutamp.tests.test_t1_init import _stand_on_the_stance
     names, q = list(world.model.joint_names), torch.tensor(world.model.home, device=world.device)
     for side in ("Left", "Right"):
         q[names.index(f"{side}_Hip_Pitch")] -= angle
@@ -277,7 +277,7 @@ def _planner_urdf():
 
 
 def _reference_zmp(q_of_t, t, h=1e-4, g=9.81):
-    """``(zmp_xy, com_xy)`` at time ``t`` of the trajectory ``q_of_t`` (float64 confs in ``REAL_LEGS.joint_names``
+    """``(zmp_xy, com_xy)`` at time ``t`` of the trajectory ``q_of_t`` (float64 confs in ``T1.joint_names``
     order), about the home mid-sole on flat ground, from first principles: float64 FK on t1_planner.urdf's joints as
     yourdfpy parses them (each child at its parent times the joint's origin and its rotation about its axis, yourdfpy's
     own product), the Trunk placed by trunk_pose_from_q and the joints the planner locks (head, fingers) at 0; every
@@ -299,8 +299,8 @@ def _reference_zmp(q_of_t, t, h=1e-4, g=9.81):
     inertia = np.stack([i.origin[:3, :3] @ i.inertia @ i.origin[:3, :3].T for _, i in links])  # about it, too
 
     def poses(q, frames):
-        value = dict(zip(REAL_LEGS.joint_names, q.tolist()))
-        X = {root: trunk_pose_from_q(REAL_LEGS, q).numpy()}  # the root-Trunk joint is the identity
+        value = dict(zip(T1.joint_names, q.tolist()))
+        X = {root: trunk_pose_from_q(T1, q).numpy()}  # the root-Trunk joint is the identity
 
         def pose(link):
             if link not in X:
@@ -312,7 +312,7 @@ def _reference_zmp(q_of_t, t, h=1e-4, g=9.81):
         return np.stack([pose(f) for f in frames])
 
     extra = yaml.safe_load((T1_29DOF_DIR / "t1_29dof.yml").read_text())["robot_cfg"]["kinematics"]["extra_links"]
-    feet = poses(np.array(REAL_LEGS.home), ("left_foot_link", "right_foot_link"))
+    feet = poses(np.array(T1.home), ("left_foot_link", "right_foot_link"))
     soles = [F[:3, :3] @ extra[f"{side}_sole_link"]["fixed_transform"][:3] + F[:3, 3]
              for F, side in zip(feet, ("left", "right"))]
     mid_sole = np.mean(soles, 0)[:2]
@@ -338,7 +338,7 @@ def _reference_zmp(q_of_t, t, h=1e-4, g=9.81):
 
 
 @needs_cuda
-def test_real_legs_zmp_matches_multibody_reference(real_world):
+def test_t1_zmp_matches_multibody_reference(real_world):
     # Home to a leaning conf in 0.6 s, min-jerk in every joint, the base's six with them: the hips bow 0.5 rad, the
     # knees bend 0.3 and the ankles 0.15, the Waist turns 0.4, the left shoulder swings 1 rad forward and the right
     # elbow bends 0.8, the base re-solved so that the end conf stands on the stance (its Trunk pitched 0.35 rad and
@@ -348,7 +348,7 @@ def test_real_legs_zmp_matches_multibody_reference(real_world):
     # ZMP within 2.7e-5 m of the reference, against tolerances of 2e-4 and 3e-4 m.
     from cutamp.optimization.objective.balance import com_zmp_in_support
     from cutamp.motion.motion_solver import _model_frames
-    from cutamp.tests.test_real_legs_init import _stand_on_the_stance
+    from cutamp.tests.test_t1_init import _stand_on_the_stance
     world, names, T = real_world, list(real_world.model.joint_names), 0.6
     home = torch.tensor(world.model.home, dtype=torch.float64)
     bent = home.clone()
@@ -488,23 +488,23 @@ def test_gate_names_torque_in_every_torque_form():
     # assert pins which of the two messages names torque.
     from cutamp.motion.motion_solver import _check_torques, _check_velocity
 
-    n = len(REAL_LEGS.joint_names)
+    n = len(T1.joint_names)
 
     class Torques:  # world.segment_torques's interface: [T, dof] torques, an effort and a speed limit per joint,
         # and the joints outside the base
         def __init__(self, tau):
             self.tau, self.effort, self.velocity = tau, torch.ones(n), torch.ones(n)
-            self.limbs = torch.tensor([j for j in range(n) if j not in range(n)[REAL_LEGS.base]])
+            self.limbs = torch.tensor([j for j in range(n) if j not in range(n)[T1.base]])
 
         def __call__(self, js):
             return torch.full((getattr(js, "position", torch.zeros(3, n)).shape[0], n), self.tau)
 
     def world(tau):
-        return SimpleNamespace(model=REAL_LEGS, segment_torques=Torques(tau))
+        return SimpleNamespace(model=T1, segment_torques=Torques(tau))
 
     rest = torch.zeros(3, n)
     js = SimpleNamespace(position=rest, velocity=rest + 8.0, acceleration=rest,
-                         joint_names=list(REAL_LEGS.joint_names))  # 8x the speed limit
+                         joint_names=list(T1.joint_names))  # 8x the speed limit
     raised = []
     for check, args in ((_check_torques, (world(2.0), None)), (_check_velocity, (world(0.5), js))):
         with pytest.raises(RuntimeError) as e:
@@ -517,7 +517,7 @@ def test_gate_names_torque_in_every_torque_form():
 def test_torque_check_fails_a_nan_torque():
     # A NaN torque fails the gate's torque check, and names its joint; torques within every effort pass.
     from cutamp.motion.motion_solver import _check_torques
-    n = len(REAL_LEGS.joint_names)
+    n = len(T1.joint_names)
 
     class Torques:  # world.segment_torques's interface: [T, dof] torques and an effort per joint
         effort = torch.ones(n)
@@ -529,10 +529,10 @@ def test_torque_check_fails_a_nan_torque():
             return self.tau
 
     tau = torch.zeros(3, n)
-    _check_torques(SimpleNamespace(model=REAL_LEGS, segment_torques=Torques(tau)), None)
+    _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau)), None)
     tau[1, 7] = math.nan
-    with pytest.raises(RuntimeError, match=f"torque passes {REAL_LEGS.joint_names[7]}'s"):
-        _check_torques(SimpleNamespace(model=REAL_LEGS, segment_torques=Torques(tau)), None)
+    with pytest.raises(RuntimeError, match=f"torque passes {T1.joint_names[7]}'s"):
+        _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau)), None)
 
 
 def test_soles_planted_at_the_checker_tolerances():

@@ -33,7 +33,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
     from cutamp.optimization.objective.judging import ConstraintChecker
     from cutamp.optimization.objective.judging import CostReducer
     from cutamp.problem import TAMPEnvironment
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
     from cutamp.tests.conftest import first_schedules, only_schedule
     from cutamp.tests.paired_grasp_scene import paired_setup
@@ -91,7 +91,7 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
     assert metrics["motion_validation"] == "model_predicted"
     assert math.isfinite(metrics["max_predicted_landing_xy_m"]) and math.isfinite(metrics["max_predicted_landing_yaw_deg"])
     assert len(metrics["connected_motion_gaps"]) == 2
-    raw = raw_motion_plan(path, REAL_LEGS)
+    raw = raw_motion_plan(path, T1)
     assert raw["motion_validation"] == "model_predicted"
     segs = raw["segments"]
     assert [s["gripper"] for s in segs if s["gripper"]] == ["close", "open"]
@@ -107,12 +107,12 @@ def test_public_stepped_preview_connects_pick_and_place_with_checked_model_landi
 
 def test_a_stored_step_must_start_where_the_arm_motion_ended():
     from cutamp.motion import step_preview
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.stepping.step_validation import StepStateAdapter
 
     adapter = StepStateAdapter(SimpleNamespace(metadata={"joint_names": ["AAHead_yaw", "Head_pitch",
-                                                                         *REAL_LEGS.joint_names[6:]]}), REAL_LEGS)
-    q = torch.tensor(REAL_LEGS.home).double()[None]
+                                                                         *T1.joint_names[6:]]}), T1)
+    q = torch.tensor(T1.home).double()[None]
     preview = object.__new__(step_preview.PredictedSteppedMotion)
     preview.adapter, preview.deadline, preview.by_op = adapter, None, {0: (0, 0)}
     preview.inputs = {0: (SimpleNamespace(tensors=adapter.physical(q)), None, None, None)}  # a stored start, no hold

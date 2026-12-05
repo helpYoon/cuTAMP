@@ -1,7 +1,7 @@
-"""The real legs' FK rotations must carry correct gradients to the configurations.
+"""The T1's FK rotations must carry correct gradients to the configurations.
 
 These checks guard cuRobo's FK backward, a CUDA kernel that the source guard does not cover. Besides the hands, the
-rollout's soles (``sole_rot_err``, in Adam's loss) carry rotation gradients on the real legs; their CoM, a position,
+rollout's soles (``sole_rot_err``, in Adam's loss) carry rotation gradients on the T1; their CoM, a position,
 is a sanity check. A wrong orientation gradient grows with the link's rotation from the world's axes, and planted soles
 have none (the stance's soles sit at the identity), so the checks run on tilted confs (``_tilt``). One world,
 ``real_world``: a module using it must not build a second.
@@ -35,7 +35,7 @@ def _assert_fd(results: dict) -> None:
 
 
 def _tilt(q: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
-    """``q`` plus N(0, 0.3 rad) noise on every joint, which tilts a real-leg conf's soles by about 0.8 rad (median)
+    """``q`` plus N(0, 0.3 rad) noise on every joint, which tilts a T1 conf's soles by about 0.8 rad (median)
     from the stance: at planted soles a body-frame decode is the world-frame one, so an FK backward that confused
     them would still pass."""
     return q.detach() + 0.3 * torch.randn(q.shape, device=q.device, generator=gen)
@@ -49,7 +49,7 @@ def _real_confs(real_plan, gen: torch.Generator) -> torch.Tensor:
 
 
 @needs_cuda
-def test_real_legs_rollout_rotation_gradients_match_finite_differences(real_world, real_plan):
+def test_t1_rollout_rotation_gradients_match_finite_differences(real_world, real_plan):
     from cutamp.optimization.loop.rollout import RolloutFunction
 
     skeleton, particles = real_plan
@@ -70,7 +70,7 @@ def test_real_legs_rollout_rotation_gradients_match_finite_differences(real_worl
 
 
 @needs_cuda
-def test_real_legs_com_gradient_matches_finite_differences(real_world, real_plan):
+def test_t1_com_gradient_matches_finite_differences(real_world, real_plan):
     # A sanity check: the CoM is a position, which cuRobo's FK backward gets right. All 33 joints move,
     # the floating base's six among them, on the FK that the FunctionalStability constraint differentiates.
     from cutamp.optimization.objective.balance import _fk_state

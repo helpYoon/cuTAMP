@@ -10,7 +10,7 @@ import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import domain
 from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_endpoint
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.sampling import steps
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning import landing_options
@@ -69,7 +69,7 @@ def harness(monkeypatch, tmp_path):
     from cutamp.tests.test_landing_options import atlas
 
     # The T1 with no step model file: a test that refines a plan stands in for the loader. Other robots are their own.
-    model = replace(REAL_LEGS, step=replace(REAL_LEGS.step, bundle=tmp_path / "no-checkpoint"))
+    model = replace(T1, step=replace(T1.step, bundle=tmp_path / "no-checkpoint"))
     load_model = alg.load_model
     monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t1" else load_model(name))
     goal = frozenset([domain.On.ground("block", "table")])
@@ -299,16 +299,16 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
     assert attempts[0]["orders"] == ["none", "none"]
     assert seen.index("rank") < seen.index("generate") and seen.count("generate") == 1
     assert seen.index("generate") < seen.index("wait")
-    foot_half = torch.tensor(foot_half_extents(REAL_LEGS), dtype=torch.float64)
+    foot_half = torch.tensor(foot_half_extents(T1), dtype=torch.float64)
 
     def landings(stances):
         """Every foot order whose set is not empty, from ``stances``, with the harness's one landing."""
         yield "none", stances
         for first, second in ("LR", "RL"):
-            one = steps.stepped(stances, first, 0, 0, None, foot_half, REAL_LEGS)
+            one = steps.stepped(stances, first, 0, 0, None, foot_half, T1)
             if len(one):
                 yield first, one
-                two = steps.stepped(one, second, 0, 1, None, foot_half, REAL_LEGS)
+                two = steps.stepped(one, second, 0, 1, None, foot_half, T1)
                 if len(two):
                     yield first + second, two
 
@@ -493,11 +493,11 @@ def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path):
     import dataclasses
     import os
 
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.task_planning.reachability import ReachMap
 
     path = tmp_path / "nominal.npz"
-    model = dataclasses.replace(REAL_LEGS, step=dataclasses.replace(REAL_LEGS.step, reach_map=path))
+    model = dataclasses.replace(T1, step=dataclasses.replace(T1.step, reach_map=path))
     with pytest.raises(FileNotFoundError, match="Reach map"):
         landing_options.load_landing_options(model)
     path.write_bytes(b"not an archive")

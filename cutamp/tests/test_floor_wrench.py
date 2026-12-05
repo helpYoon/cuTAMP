@@ -205,7 +205,7 @@ def test_floor_wrench_replays_in_a_cuda_graph(biped):
 @needs_cuda
 def test_install_floor_wrench_needs_dynamics(biped):
     # A planner built without dynamics is refused. That the hook lands on every trajopt transition and only there,
-    # with the CoM on, is test_real_legs_motion's, on the real planner.
+    # with the CoM on, is test_t1_motion's, on the real planner.
     from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
     from curobo.types import DeviceCfg
 

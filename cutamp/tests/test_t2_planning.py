@@ -23,7 +23,7 @@ from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
-from cutamp.tests.test_real_legs_motion import _actuated
+from cutamp.tests.test_t1_motion import _actuated
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
 #: The Revo2 hand's two shapes, each hand's six driven joints (thumb turn, thumb curl, the four fingers' curl): the
@@ -48,7 +48,7 @@ def test_the_viewer_runs_without_booster_assets(tmp_path, caplog):
 @needs_cuda
 @yourdfpy_float
 def test_rerun_robot_t2(tmp_path):
-    # test_rerun_robot_real_legs on the T2. The "t2" entity's pose is cuRobo's trunk pose at a tilted, shifted conf,
+    # test_rerun_robot_t1 on the T2. The "t2" entity's pose is cuRobo's trunk pose at a tilted, shifted conf,
     # and both palms land where cuRobo puts them. Every actuated URDF joint gets a value by name: the model's from q,
     # the head's two at their locked 0, each hand's six driven finger joints from its shape (the coupled ones follow
     # by the URDF). A conf takes exactly the model's joints. The trajectory path (get_rr_columns) logs the same root.
@@ -224,7 +224,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # The test of done (the design's "Done means both blocks with both hands"): `run_cutamp --robot t2 --env blocks
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
     # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
-    # planner. Then test_real_legs_plan_audit's checks (test_motion_anchor) on the world solve_curobo saw, and the
+    # planner. Then test_t1_plan_audit's checks (test_motion_anchor) on the world solve_curobo saw, and the
     # --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
     import cutamp.scripts.run_cutamp as rc
     seen, run, solve = {}, rc.run_cutamp, ms.solve_curobo

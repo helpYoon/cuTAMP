@@ -140,7 +140,7 @@ def _q(kin, pose: dict):
 
 
 def _self_collision(kin, q) -> float:
-    """cuRobo's self-collision cost at ``q``, as cuTAMP's cost function builds it (test_t1_real_legs_model.py)."""
+    """cuRobo's self-collision cost at ``q``, as cuTAMP's cost function builds it (test_t1_model.py)."""
     from curobo._src.cost.cost_self_collision import SelfCollisionCost
     from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
     from curobo.types import JointState

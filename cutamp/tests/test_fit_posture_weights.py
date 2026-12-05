@@ -243,7 +243,7 @@ def model_from(monkeypatch, robot, folder):
 
     if robot == "t1":
         monkeypatch.setattr(t1, "T1_29DOF_DIR", folder)
-        return t1._load_real_legs()
+        return t1._load_t1()
     monkeypatch.setattr(t2, "T2_31DOF_DIR", folder)
     return t2.load_t2.__wrapped__()  # not load_t2's cached model
 

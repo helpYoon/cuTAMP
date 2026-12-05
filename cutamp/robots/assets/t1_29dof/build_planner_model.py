@@ -1,4 +1,4 @@
-"""Derive cuTAMP's real-leg planner model from the pinned copy of bfm_wm's T1.
+"""Derive cuTAMP's T1 planner model from the pinned copy of bfm_wm's T1.
 
 Writes the planner model and its wrist visuals into ``--out`` (default: this folder). They depend on the pinned copy, cuTAMP's gripper
 (``../t1_description/gripper.urdf``) and the upper-body collision model (``upper_body_spheres.yml`` and the collision
@@ -94,7 +94,7 @@ ANKLE_PITCH = ("Left_Ankle_Pitch", "Right_Ankle_Pitch")  # capped at the motor's
 # Trajopt's internal timing. Trajopt times each segment against these, so they shape each path, its time profile and
 # its fastest pace. The balance gate checks that timing as it is (motion_solver._supported_segment_gate), so their
 # shape and pace reach every exported motion. They are not robot facts: the
-# acceleration and jerk caps are trajopt's pace limits for the real legs, and the base's velocity limit is cuRobo's
+# acceleration and jerk caps are trajopt's pace limits for the T1, and the base's velocity limit is cuRobo's
 # default for extra links (link_params.py:32), written out. With non-binding caps in their place (1e4, 1e6, 1e3) both
 # seed-0 runs of P2's check set failed every candidate's first trajopt on torque, when its success test still judged
 # torque at its own pace (before 2026-11-09). Trajopt keeps these: they set every exported motion's pace.

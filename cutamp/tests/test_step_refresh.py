@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.stepping.landing_predictor import LandingPredictor
 from cutamp.stepping.stance import rel_pose
 from cutamp.optimization.loop.step_refresh import NUDGE, refresh_gap
@@ -20,7 +20,7 @@ def landed(refresh):
 
 @pytest.fixture(scope="module")
 def predictor():
-    return LandingPredictor(Path(os.environ.get("CUTAMP_LANDING_BUNDLE", REAL_LEGS.step.bundle)), use_cuda_graph=True)
+    return LandingPredictor(Path(os.environ.get("CUTAMP_LANDING_BUNDLE", T1.step.bundle)), use_cuda_graph=True)
 
 
 def standing(predictor, n):

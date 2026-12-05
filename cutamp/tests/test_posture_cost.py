@@ -159,13 +159,13 @@ def test_step_set_fingerprint_covers_the_human_posture(tmp_path):
     # The model is the T1's with its cuRobo YAML and weights file copied to tmp_path (the same asset root).
     import shutil
 
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.stepping.step_set import step_set_fingerprint
 
-    for name in (REAL_LEGS.cfg_path.name, "human_posture.json"):
-        shutil.copy(REAL_LEGS.cfg_path.parent / name, tmp_path / name)
-    model = dataclasses.replace(REAL_LEGS, cfg_path=tmp_path / REAL_LEGS.cfg_path.name)
-    assert step_set_fingerprint(model) == step_set_fingerprint(REAL_LEGS)  # the copy stands in for the tree's files
+    for name in (T1.cfg_path.name, "human_posture.json"):
+        shutil.copy(T1.cfg_path.parent / name, tmp_path / name)
+    model = dataclasses.replace(T1, cfg_path=tmp_path / T1.cfg_path.name)
+    assert step_set_fingerprint(model) == step_set_fingerprint(T1)  # the copy stands in for the tree's files
     path = tmp_path / "human_posture.json"
     data = json.loads(path.read_text())
     path.write_text(json.dumps(data))

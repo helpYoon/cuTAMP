@@ -23,7 +23,7 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
 
         {
             "schema_version": "stage4-raw",
-            "model": model.name,                     # "real_legs" | "t2_31dof"
+            "model": model.name,                     # "t1_29dof" | "t2_31dof"
             "joint_names": list(model.joint_names),  # the base's six joints included
             "segments": [{
                 "arm": "left" | "right" | None,

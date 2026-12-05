@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from cutamp.robots.model import ComfortReach
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.task_planning import landing_options
 from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
 from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options, reach_distance
@@ -126,17 +126,17 @@ def test_nominal_build_samples_one_stance_and_saves_the_growth(tmp_path, monkeyp
     monkeypatch.setitem(sys.modules, "cutamp.utils.reachability_fk",
                         SimpleNamespace(HandMapSampler=Sampler, GROWTH_VOXEL_M=0.015))
     path = tmp_path / "nominal.npz"
-    build_map(path, REAL_LEGS, 10, 7, 0.03, "cuda")
+    build_map(path, T1, 10, 7, 0.03, "cuda")
     assert len(sampled) == 1
     saved = ReachMap.load(path)
     layer, = saved.layers(HOME, "right")
     assert layer["posture"] == "grown" and layer["ijk"].tolist() == [[3, 6, 10], [3, 6, 11]]
     postures.remove("crouch")
     with pytest.raises(RuntimeError, match="standing and crouching"):
-        build_map(path, REAL_LEGS, 10, 7, 0.03, "cuda")
+        build_map(path, T1, 10, 7, 0.03, "cuda")
     for holes in (0.01, 0.02, -0.03):  # cells the growth's 1.5 cm ones do not fill
         with pytest.raises(ValueError, match="multiple"):
-            build_map(path, REAL_LEGS, 10, 7, holes, "cuda")
+            build_map(path, T1, 10, 7, holes, "cuda")
 
 
 def random_pairs(n, seed):
@@ -172,7 +172,7 @@ def nearest(index, center, half, yaw):
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
 ])
 def test_reaches_matches_the_hand_index(target):
-    search, _ = load_landing_options(REAL_LEGS)
+    search, _ = load_landing_options(T1)
     soles = random_pairs(2000, seed=0)  # [2000, 2, 3]: right sole 0.15-0.45 m to the right of the left, turns within 0.6 rad
     center, half = np.asarray(target.center), tuple(np.asarray(target.size) / 2)
     expected = []
@@ -192,7 +192,7 @@ def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch)
     # above a flat pad, and each such stance then tests every cell around the pad: hundreds of them.
     tested, real = [], landing_options._box_gaps_rows
     monkeypatch.setattr(landing_options, "_box_gaps_rows", lambda *a: tested.append(len(a[0])) or real(*a))
-    search, _ = load_landing_options(REAL_LEGS)
+    search, _ = load_landing_options(T1)
     pad = TargetRegion("left", (0.55, 0.0, 0.035), (0.45, 0.45, 0.05))
     reached = search.reaches(random_pairs(2000, seed=0), pad)
     assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)

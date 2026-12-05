@@ -7,7 +7,7 @@ from cutamp.tests.conftest import needs_cuda
 def test_self_overlap_is_signed_and_has_its_gradient(real_world):
     from curobo.types import JointState
     from cutamp.optimization.ik.projection import self_sphere_overlaps
-    from cutamp.tests.test_t1_real_legs_model import hips_crossed
+    from cutamp.tests.test_t1_model import hips_crossed
 
     kin = real_world.kinematics
     home, crossed = real_world.q_init.flatten(), hips_crossed(real_world)
@@ -29,10 +29,10 @@ def test_self_overlap_is_signed_and_has_its_gradient(real_world):
 
 
 def test_real_step_grid_has_model_fingerprint_and_supports_paired_seed():
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
     from cutamp.stepping.step_bound import planner_step_bound
 
-    b = planner_step_bound(REAL_LEGS, torch.device("cpu"), torch.float32)
+    b = planner_step_bound(T1, torch.device("cpu"), torch.float32)
     c = torch.tensor([[0.12, 0.21, 0.0], [0.12, -0.21, 0.0]])
     sides = torch.tensor([True, False])
     assert (b.g(c, sides) <= 0).all()

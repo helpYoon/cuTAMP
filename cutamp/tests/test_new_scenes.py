@@ -55,9 +55,9 @@ def test_held_fit(name, obj_name):
     from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
 
     from cutamp.motion.motion_solver import held_fit_obstacle
-    from cutamp.robots.t1 import REAL_LEGS
+    from cutamp.robots.t1 import T1
 
-    slots = yaml.safe_load(REAL_LEGS.cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]
+    slots = yaml.safe_load(T1.cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]
     assert slots["attached_object_left"] == slots["attached_object_right"]
     obj = next(o for o in _scene(name).movables if o.name == obj_name)
     fit = fit_spheres_to_mesh(held_fit_obstacle(obj).get_trimesh_mesh(transform_with_pose=True),

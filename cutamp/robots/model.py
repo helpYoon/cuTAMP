@@ -1,7 +1,7 @@
 """The planning model type every robot plans on, :class:`RobotModel`, and what is read from one alone: the trunk's
 pose and the hip height of a conf, the hand's GraspGenX description, its tool transforms and its tool links' spheres.
 
-Each robot's module builds its model from its own files (``cutamp.robots.t1.REAL_LEGS``).
+Each robot's module builds its model from its own files (``cutamp.robots.t1.T1``).
 """
 
 import hashlib
@@ -71,7 +71,7 @@ class ComfortReach:
 class RobotModel:
     """A robot's planning model: its cuRobo config, cspace layout, home and support region, and the facts about its
     hands, head, feet and hips that the planner reads."""
-    name: str                            # the model's name, which every saved plan records ("real_legs" on the T1)
+    name: str                            # the model's name, which every saved plan records ("t1_29dof" on the T1)
     cfg_path: Path                       # the cuRobo robot YAML
     asset_root: Path                     # where its relative asset paths resolve
     joint_names: Tuple[str, ...]         # == world.kinematics.joint_names

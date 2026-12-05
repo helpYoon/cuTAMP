@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from cutamp.config import TAMPConfiguration
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 
 _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
 #: Skips unless a GPU is visible; reads no CUDA state, so collection initializes none.
@@ -135,7 +135,7 @@ def with_steps(skeleton, gaps, initial, goal):
 
 
 def make_blocks_t1_world():
-    """Build the standard blocks TAMPWorld used by GPU integration tests, on ``REAL_LEGS``, starting at its home,
+    """Build the standard blocks TAMPWorld used by GPU integration tests, on ``T1``, starting at its home,
     with the GraspGenX grasps the planner would request at the default particle count (the first build in a process
     loads the model, which then stays). Without GraspGenX it skips the calling test, or every test of the calling
     fixture."""
@@ -151,10 +151,10 @@ def make_blocks_t1_world():
     from cutamp.sampling.grasps import grasp_sets
     dc = DeviceCfg()
     env = load_env(os.path.join(get_env_dir(), "blocks.yml"))
-    robot = load_container(REAL_LEGS, dc)
-    q_init = torch.as_tensor(REAL_LEGS.home, dtype=torch.float32, device=dc.device)
+    robot = load_container(T1, dc)
+    q_init = torch.as_tensor(T1.home, dtype=torch.float32, device=dc.device)
     sets = grasp_sets(env.movables, dc.device, max_grasps=TAMPConfiguration().num_particles,
-                      sweep_volume=load_sweep_volume(REAL_LEGS.sweep_volume["left"]))
+                      sweep_volume=load_sweep_volume(T1.sweep_volume["left"]))
     grasps = {(name, arm): s for name, s in sets.items() for arm in ("left", "right")}  # the hands share one gripper
     return TAMPWorld(env=env, device_cfg=dc, robot=robot, q_init=q_init, grasps=grasps)
 
@@ -198,14 +198,14 @@ def _real_world_slot():
 
 @pytest.fixture(scope="module")
 def real_world(_real_world_slot):
-    """The blocks world on the real-leg model. A module using it must not build a second world (two OOM a 24 GiB
+    """The blocks world on the T1 model. A module using it must not build a second world (two OOM a 24 GiB
     card)."""
     return _real_world_slot[0]
 
 
-def landing_predictor(bundle=REAL_LEGS.step.bundle):
+def landing_predictor(bundle=T1.step.bundle):
     """The trained landing predictor of the step model ``bundle``, the one the planner loads (a model's
-    ``step.bundle``; by default the T1's, ``REAL_LEGS.step.bundle``), loaded once per process and bundle."""
+    ``step.bundle``; by default the T1's, ``T1.step.bundle``), loaded once per process and bundle."""
     return _loaded_predictor(Path(bundle))
 
 

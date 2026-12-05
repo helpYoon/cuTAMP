@@ -1,6 +1,6 @@
 # cuTAMP with Booster T1
 
-cuTAMP plans on two robots, chosen with `--robot`: the real-legs T1 (`t1`, the
+cuTAMP plans on two robots, chosen with `--robot`: the T1 (`t1`, the
 default), bfm_wm's T1 on its home stance, and the Booster T2 (`t2`)
 ([Booster T2](#booster-t2)). Both step.
 The simplified 21-DOF model and the paper's ablation reproduce from branch
@@ -311,7 +311,7 @@ shared `TAMPWorld`.
 ## T1 Single-Planner Architecture (cuRobo v0.9.0)
 
 cuTAMP plans for the T1 humanoid through a **single MotionPlanner** on one
-planning model, `REAL_LEGS` (a `RobotModel`, the type in `robots/model.py`,
+planning model, `T1` (a `RobotModel`, the type in `robots/model.py`,
 built in `robots/t1.py`): bfm_wm's T1
 (`assets/t1_29dof/`) on a six-joint floating base, built from `t1_29dof.yml`.
 The T2 plans through the same code on its own `RobotModel` (`robots/t2.py`):
@@ -494,7 +494,7 @@ provenance.
   (`T2_STEP`); no envelope cuts its limits.
 
 - [`t1.py`](cutamp/robots/t1.py) — T1 module:
-  - the planning model as data (a `RobotModel`), its one instance `REAL_LEGS`:
+  - the planning model as data (a `RobotModel`), its one instance `T1`:
     the cspace and its joint groups (`base`, `body`, `left_arm`,
     `right_arm`), home, support frame (`Support`: the frame the floor's wrench
     and the ZMP are measured in, at the home mid-sole), sole frames and

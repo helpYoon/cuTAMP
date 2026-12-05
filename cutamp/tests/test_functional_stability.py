@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.t1 import (HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, REAL_LEGS, hip_height,
+from cutamp.robots.t1 import (HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, T1, hip_height,
                               hip_height_percent, trunk_pose_from_q)
 from cutamp.tests.conftest import needs_cuda
 
@@ -16,7 +16,7 @@ HOME_SOLES = torch.tensor([[0.0101, 0.10625, 0.0], [0.0101, -0.10625, 0.0]], dty
 
 
 def test_the_hip_point_is_the_waist_joints_origin_between_the_two_hips():
-    urdf = ET.parse(REAL_LEGS.asset_root / "t1_planner.urdf")
+    urdf = ET.parse(T1.asset_root / "t1_planner.urdf")
     origin = lambda name: np.fromstring(urdf.find(f"joint[@name='{name}']").find("origin").get("xyz"), sep=" ")
     assert urdf.find("joint[@name='Waist']").find("parent").get("link") == "Trunk"
     np.testing.assert_allclose(origin("Waist"), HIP_POINT_IN_TRUNK)
@@ -26,29 +26,29 @@ def test_the_hip_point_is_the_waist_joints_origin_between_the_two_hips():
 
 def test_hip_height_is_the_trunk_pose_applied_to_the_hip_point():
     torch.manual_seed(0)
-    q = torch.zeros(64, len(REAL_LEGS.joint_names), dtype=torch.float64)
-    names = REAL_LEGS.joint_names
+    q = torch.zeros(64, len(T1.joint_names), dtype=torch.float64)
+    names = T1.joint_names
     for joint, spread in (("x", 1.0), ("y", 1.0), ("z", 0.3), ("pitch", 1.0), ("roll", 0.6), ("yaw", 3.0)):
         q[:, names.index(f"base_j_{joint}")] = (torch.rand(64, dtype=torch.float64) - 0.5) * 2 * spread
     q[:, names.index("base_j_z")] += 0.6
-    expected = (trunk_pose_from_q(REAL_LEGS, q) @ torch.tensor([*HIP_POINT_IN_TRUNK, 1.0], dtype=torch.float64))[:, 2]
-    torch.testing.assert_close(hip_height(REAL_LEGS, q), expected, atol=1e-12, rtol=0)
+    expected = (trunk_pose_from_q(T1, q) @ torch.tensor([*HIP_POINT_IN_TRUNK, 1.0], dtype=torch.float64))[:, 2]
+    torch.testing.assert_close(hip_height(T1, q), expected, atol=1e-12, rtol=0)
 
 
 def test_hip_height_percent_runs_from_the_deepest_squat_to_upright():
-    home = torch.tensor(REAL_LEGS.home, dtype=torch.float64)
-    assert hip_height(REAL_LEGS, home).item() == pytest.approx(HIP_HEIGHT_UPRIGHT, abs=5e-4)
-    assert hip_height_percent(REAL_LEGS, home).item() == pytest.approx(100, abs=0.2)
+    home = torch.tensor(T1.home, dtype=torch.float64)
+    assert hip_height(T1, home).item() == pytest.approx(HIP_HEIGHT_UPRIGHT, abs=5e-4)
+    assert hip_height_percent(T1, home).item() == pytest.approx(100, abs=0.2)
     low = home.clone()
-    low[REAL_LEGS.joint_names.index("base_j_z")] -= HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST
-    assert hip_height_percent(REAL_LEGS, low).item() == pytest.approx(0, abs=0.2)
+    low[T1.joint_names.index("base_j_z")] -= HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST
+    assert hip_height_percent(T1, low).item() == pytest.approx(0, abs=0.2)
 
 
 @needs_cuda
 def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
     from cutamp.utils.reachability_fk import HandMapSampler, PostureSeed, _sole_transforms
 
-    sampler = HandMapSampler(REAL_LEGS, samples=1)
+    sampler = HandMapSampler(T1, samples=1)
     names = sampler.joint_names
     knee = float(sampler.limits[1, names.index("Left_Knee_Pitch")])
     lo, hi = sampler.limits[:, names.index("Left_Ankle_Pitch")]
@@ -57,7 +57,7 @@ def test_the_deepest_hip_height_is_the_knee_limits_squat_on_flat_soles():
     for ankle in np.linspace(lo, hi, 13):
         q = sampler._planted_pose(goals, PostureSeed(0.6, knee, float(ankle)))
         if q is not None:
-            heights.append(hip_height(REAL_LEGS, q.double().cpu()).item())
+            heights.append(hip_height(T1, q.double().cpu()).item())
     assert min(heights) == pytest.approx(HIP_HEIGHT_DEEPEST, abs=1e-3)
 
 
@@ -165,10 +165,10 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    cost = ComOverAchievedStanceCost(cfg, soles, REAL_LEGS)
-    upright = torch.tensor(REAL_LEGS.home, dtype=torch.float32)
+    cost = ComOverAchievedStanceCost(cfg, soles, T1)
+    upright = torch.tensor(T1.home, dtype=torch.float32)
     deepest = upright.clone()
-    deepest[REAL_LEGS.joint_names.index("base_j_z")] -= hip_height(REAL_LEGS, upright) - HIP_HEIGHT_DEEPEST
+    deepest[T1.joint_names.index("base_j_z")] -= hip_height(T1, upright) - HIP_HEIGHT_DEEPEST
     com = torch.zeros(1, 4, 4)
     com[0, :2, 0] = -0.06  # behind the centre: upright, then at the deepest squat
     com[0, 2:, 1] = 0.07   # to the left: upright, then at the deepest squat
@@ -180,13 +180,13 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
     # to each side) the same point to the left is 8.15 mm inside, in the barrier's band, and rising widens the region
     # sideways (0.4995 at 40 %, 0.5665 at 60 %), so the cost falls with the Trunk's height.
     half = upright.clone()
-    half[REAL_LEGS.joint_names.index("base_j_z")] -= hip_height(REAL_LEGS, upright) - (HIP_HEIGHT_UPRIGHT + HIP_HEIGHT_DEEPEST) / 2
+    half[T1.joint_names.index("base_j_z")] -= hip_height(T1, upright) - (HIP_HEIGHT_UPRIGHT + HIP_HEIGHT_DEEPEST) / 2
     half = half[None, None].requires_grad_(True)
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com[:, 3:]),
                             joint_state=SimpleNamespace(position=half))
     penalty = cost.forward(state).sum()
     assert penalty.item() == pytest.approx((0.02 - 0.00815) ** 2, rel=2e-3)
-    slope = torch.autograd.grad(penalty, half)[0][0, 0, REAL_LEGS.joint_names.index("base_j_z")]
+    slope = torch.autograd.grad(penalty, half)[0][0, 0, T1.joint_names.index("base_j_z")]
     assert torch.isfinite(slope) and slope < 0
 
 
@@ -198,7 +198,7 @@ def _zmp_cost():
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    return ZmpOverAchievedStanceCost(cfg, soles, REAL_LEGS, support_tool=0, joint_names=REAL_LEGS.joint_names)
+    return ZmpOverAchievedStanceCost(cfg, soles, T1, support_tool=0, joint_names=T1.joint_names)
 
 
 def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
@@ -209,11 +209,11 @@ def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
 
     from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
 
-    names = list(REAL_LEGS.joint_names)
-    base_last = names[REAL_LEGS.base.stop:] + names[REAL_LEGS.base]
+    names = list(T1.joint_names)
+    base_last = names[T1.base.stop:] + names[T1.base]
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
     with pytest.raises(ValueError, match="joint order"):
-        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), REAL_LEGS, support_tool=0, joint_names=base_last)
+        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), T1, support_tool=0, joint_names=base_last)
 
 
 def _floor_state(fz, zmp, com):
@@ -224,7 +224,7 @@ def _floor_state(fz, zmp, com):
 
     from cutamp.motion.floor_wrench import base_axes
 
-    q = torch.tensor(REAL_LEGS.home, dtype=torch.float32).repeat(len(fz), 1)
+    q = torch.tensor(T1.home, dtype=torch.float32).repeat(len(fz), 1)
     force = torch.stack([torch.full_like(fz, 30.0), torch.full_like(fz, -20.0), fz], -1)
     about_origin = torch.stack([zmp[:, 1] * fz, -zmp[:, 0] * fz, torch.zeros_like(fz)], -1)
     pelvis, pitch, roll = q[:, :3], q[:, 3], q[:, 4]

@@ -16,7 +16,7 @@ from cutamp.optimization.ik.projection import _side_lean_row
 from cutamp.optimization.objective.step_costs import forward_lean, plan_score, side_lean
 from cutamp.robots import load_model
 from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
-from cutamp.robots.t1 import HIP_POINT_IN_TRUNK, REAL_LEGS
+from cutamp.robots.t1 import HIP_POINT_IN_TRUNK, T1
 from cutamp.stepping.stance import stance_heading
 from cutamp.tests import t2_scene
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx, world_stances
@@ -82,7 +82,7 @@ def test_the_t2s_home_scores_no_lean():
 
 
 def test_t1s_lean_and_hip_height_are_bit_for_bit_what_they_were():
-    m, n, dof = REAL_LEGS, 256, len(REAL_LEGS.joint_names)
+    m, n, dof = T1, 256, len(T1.joint_names)
     g = torch.Generator().manual_seed(0)
     cols = (_col(m, "base_j_pitch"), _col(m, "base_j_roll"))
     for dtype in (torch.float32, torch.float64):  # the planner's confs, and the IK rows' own precision
@@ -103,7 +103,7 @@ def test_lean_rows_measure_from_home():
     # The IK's side lean row is the plan's side lean (step_costs.side_lean) linearized in the base's pitch and roll, on
     # a model whose home leans 0.05 rad back and 0.02 rad to the right, at stances of any heading: its target is minus
     # the lean, its rows the lean's slope on the columns ``free`` leaves.
-    m, n = REAL_LEGS, 64
+    m, n = T1, 64
     home = list(m.home)
     home[_col(m, "base_j_pitch")], home[_col(m, "base_j_roll")] = -0.05, 0.02
     leaning = dataclasses.replace(m, home=tuple(home))
@@ -190,7 +190,7 @@ T1_FORWARD_LEAN = (
 
 
 def test_the_t1s_leans_are_unchanged():
-    m, n = REAL_LEGS, 16
+    m, n = T1, 16
     g = torch.Generator().manual_seed(0)
     q = ((torch.rand(n, len(m.joint_names), generator=g, dtype=torch.float64) * 2 - 1) * math.pi).float()
     stance = ((torch.rand(n, 2, 3, generator=g, dtype=torch.float64) * 2 - 1) * math.pi).float()

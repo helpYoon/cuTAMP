@@ -1,5 +1,5 @@
-"""The planning model as data: the real legs' layout
-and the blocks world on the real legs, standing on the home stance. The GPU tests share conftest's module-scoped
+"""The planning model as data: the T1's layout
+and the blocks world on the T1, standing on the home stance. The GPU tests share conftest's module-scoped
 ``real_world``: one world per module."""
 
 import xml.etree.ElementTree as ET
@@ -11,7 +11,7 @@ import torch
 import yaml
 
 from cutamp.config import TAMPConfiguration
-from cutamp.robots.t1 import REAL_LEGS
+from cutamp.robots.t1 import T1
 from cutamp.tests.conftest import link_kinematics, needs_cuda
 
 CUTAMP = Path(__file__).resolve().parents[1]
@@ -86,7 +86,7 @@ def test_forearm_cannot_pass_through_trunk(real_world, side, angles):
 
 def hips_crossed(world) -> torch.Tensor:
     """Home with both Hip_Roll joints at their inward soft limits, so the thighs cross: a self-colliding conf
-    (test_real_legs_init's retract test reuses it)."""
+    (test_t1_init's retract test reuses it)."""
     names, (lo, hi) = list(world.model.joint_names), world.joint_limits
     q = _home(world)
     q[names.index("Left_Hip_Roll")] = lo[names.index("Left_Hip_Roll")]  # +x roll swings a foot to +y: left is out
@@ -107,8 +107,8 @@ def _yaml_soft_limits() -> dict:
     return {name: (hard[name][0] + clip[name], hard[name][1] - clip[name]) for name in cspace["joint_names"]}
 
 
-def test_real_legs_layout():
-    m = REAL_LEGS
+def test_t1_layout():
+    m = T1
     assert len(m.joint_names) == 33
     assert m.joint_names[m.base] == tuple(f"base_j_{n}" for n in ("x", "y", "z", "pitch", "roll", "yaw"))
     assert m.joint_names[m.left_arm][0] == "Left_Shoulder_Pitch" and m.joint_names[m.right_arm][-1] == "Right_Hand_Roll"
@@ -222,11 +222,11 @@ def test_torso_hip_collision_in_deep_place(real_world, side, reflect):
 
 
 @needs_cuda
-def test_world_on_real_legs(real_world):
+def test_world_on_t1(real_world):
     m = real_world.model
     lo, hi = real_world.joint_limits
     home = _home(real_world)
-    assert m is REAL_LEGS and real_world.joint_limits.shape == (2, 33)
+    assert m is T1 and real_world.joint_limits.shape == (2, 33)
     assert torch.equal(real_world.q_init, home) and bool(((lo <= home) & (home <= hi)).all())
     assert {"left_sole_link", "right_sole_link", "stance"} <= set(real_world.kinematics.tool_frames)
     assert [real_world.tool_frame_for_arm(arm) for arm in ("left", "right")] == ["left_base_link", "right_base_link"]
@@ -241,16 +241,16 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
     from cutamp.robots.curobo import get_motion_planner
     from cutamp.utils.common import get_world_cfg
     soft = _yaml_soft_limits()
-    for joint, (lo, hi) in REAL_LEGS.envelope.joint_ranges.items():
+    for joint, (lo, hi) in T1.envelope.joint_ranges.items():
         soft[joint] = (max(soft[joint][0], lo), min(soft[joint][1], hi))
     s = real_world.stance_soles
     soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
-    planner = get_motion_planner(REAL_LEGS, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
+    planner = get_motion_planner(T1, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
     builds = {"kinematics": real_world.kinematics, "kinematics_jac": real_world.kinematics_jac,
               "planner": planner.kinematics}
     for what, kin in builds.items():
         names = list(kin.joint_names)
-        assert names == list(REAL_LEGS.joint_names), what
+        assert names == list(T1.joint_names), what
         lo, hi = kin.get_joint_limits().position.double().cpu().numpy()
         want_lo, want_hi = np.array([soft[n] for n in names]).T
         assert np.abs(lo - want_lo).max() < 1e-6 and np.abs(hi - want_hi).max() < 1e-6, what

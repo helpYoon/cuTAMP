@@ -65,7 +65,7 @@ class TAMPConfiguration:
     # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a row identical to one
     # whose motion failed is skipped and not counted (the user, 2026-11-30).
     # Mitigates per-particle trajopt failures that look feasible but never converge.
-    # 10 (the user, 2026-11-05): a stage 3 gate run on the real legs first planned on its 6th candidate.
+    # 10 (the user, 2026-11-05): a stage 3 gate run on the T1 first planned on its 6th candidate.
     motion_plan_max_retries: int = 10
 
     ## Visualizer Args

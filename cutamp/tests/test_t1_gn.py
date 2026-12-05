@@ -1,4 +1,4 @@
-"""GN and the gates on the real legs. On the real legs:
+"""GN and the gates on the T1. On the T1:
 - 12 sole rows in GN's level 1 hold both soles on the stance, beside the active CoM rows, and the base columns are
   free;
 - level 1 holds the CoM in the stance's functional stability region;
@@ -12,7 +12,7 @@ The GPU tests share conftest's module-scoped ``real_world``. Most draw their con
 import torch
 
 from cutamp.tests.conftest import balanced, clone_particles, fixed_stances, link_kinematics, needs_cuda, world_stances
-from cutamp.tests.test_real_legs_init import POS_TOL, ROT_TOL, _home, _noisy_start, _poses, _sole_errors
+from cutamp.tests.test_t1_init import POS_TOL, ROT_TOL, _home, _noisy_start, _poses, _sole_errors
 
 #: The 3 cm move of every hand target in the GN tests.
 MOVE = (0.03, 0.0, 0.0)

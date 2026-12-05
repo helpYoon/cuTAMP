@@ -15,7 +15,7 @@ from curobo.scene import Cuboid
 
 import cutamp
 import cutamp.sampling.grasps as g
-from cutamp.robots import REAL_LEGS
+from cutamp.robots import T1
 from cutamp.robots.model import load_sweep_volume
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
@@ -233,7 +233,7 @@ def test_graspgenx_gives_t2_grasps_for_a_50mm_block(monkeypatch):
 @needs_graspgenx
 def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):          # Review Focus 5
     monkeypatch.setattr(g, "_SETS", {})  # every set below is made in this test, whatever ran before
-    t1_sweep = load_sweep_volume(REAL_LEGS.sweep_volume["left"])
+    t1_sweep = load_sweep_volume(T1.sweep_volume["left"])
     t1 = g.grasp_sets([_block()], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=t1_sweep)["block"]
     server, loads = sys.modules["graspgenx.grasp_server"], []
     load = server.load_grasp_gen_model
