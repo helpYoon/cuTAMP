@@ -717,7 +717,7 @@ provenance.
     stands on the robot's left, since a one-object scene plans the left arm
     first;
   - `cylinder_t1` and `cup_t1`: a standing cylinder, and a cup mesh
-    (`meshes/cup.obj`, from `scripts/make_cup_mesh.py`), each with
+    (`meshes/cup.obj`, a revolved, watertight cup), each with
     blocks_t1's pad, run at `--surface_height 0.5`.
 
 - [`utils/visualizer.py`](cutamp/utils/visualizer.py) — Rerun visualizer.
@@ -761,14 +761,6 @@ live in [`conftest.py`](cutamp/tests/conftest.py). Run with:
   robot's human posture weights to the BONES-SEED reach curve and measures its
   cut (`--robot t1|t2`; `--keep-weights` measures only); writes
   `human_posture.json` and the record `human_posture_fit.json`.
-- [`make_cup_mesh.py`](cutamp/scripts/make_cup_mesh.py) — writes cup_t1's
-  `meshes/cup.obj`, a revolved, watertight cup.
-- [`real_legs_report.py`](cutamp/scripts/real_legs_report.py) — the saved
-  plans under a directory of `run_cutamp` experiment directories: per joint,
-  the peak torque against its effort and the peak speed against the motor's
-  knee speed and cuRobo's limit; per run, the largest Trunk tilt and sole
-  drift, the gate's margins, and any segment past an effort
-  (`PREFIX.json`, `PREFIX.md`).
 - [`utils.py`](cutamp/scripts/utils.py) — the default cost multipliers and
   constraint tolerances, and `setup_logging`.
 
@@ -850,17 +842,7 @@ uv run python -m cutamp.scripts.run_cutamp -n 64 --env cylinder_t1 --surface_hei
 
 # Eager Adam steps and refreshes (no CUDA graphs)
 uv run python -m cutamp.scripts.run_cutamp --no_cuda_graphs
-
-# Several runs, each saving its plan, then the real-leg report over them
-for s in 0 1 2; do
-    uv run python -m cutamp.scripts.run_cutamp -n 64 --save_plan auto \
-        --disable_visualizer --seed $s --experiment_root /tmp/study --experiment_id run_s$s
-done
-uv run python -m cutamp.scripts.real_legs_report --study /tmp/study --out /tmp/study/real_legs
 ```
-
-The report measures sole drift from the home stance, so its sole-drift columns
-mean something only for plans that take no step.
 
 `uv run python -m cutamp.scripts.run_cutamp -h` lists every option.
 

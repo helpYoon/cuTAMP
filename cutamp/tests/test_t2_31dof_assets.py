@@ -3,7 +3,6 @@
 one."""
 
 import ast
-import copy
 import hashlib
 import importlib.util
 import math
@@ -15,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import trimesh
 import yaml
 import yourdfpy
 from scipy.optimize import NonlinearConstraint, minimize
@@ -273,7 +271,7 @@ def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
             "spec.loader.exec_module(build)\n"
             "build.main(['--out', sys.argv[2]])\n"
             "loaded = sorted({'torch', 'curobo'} & set(sys.modules))\n"
-            "assert not loaded, loaded  # the sphere editor's save runs this: no GPU library\n")
+            "assert not loaded, loaded  # the build needs no GPU library\n")
     run = subprocess.run([sys.executable, "-B", "-c", code, str(T2 / "build_planner_model.py"), str(tmp_path)],
                          capture_output=True, text=True, env=env)
     assert run.returncode == 0, run.stderr
@@ -449,51 +447,6 @@ def test_tool_frames_are_the_grasp_frames():
     assert _self_collision(planner, _q(planner, home)) == 0.0                     # home clears itself, the clamp locked
 
 
-def test_gap_counts_a_neighbour_only_when_it_covers_at_every_angle():
-    tools = _tools_module()
-    p = np.array([[0.0, 0.0, 0.03]])
-    own = np.array([[0.0, 0.0, 0.0, 0.01]])                       # reaches z = 0.01: the point is 20 mm out
-    assert abs(tools.gap(p, own, []) - 0.02) < 1e-12
-    always = np.array([[[0.0, 0.0, 0.03, 0.005]], [[0.0, 0.0, 0.031, 0.005]]])   # covers at both angles
-    assert tools.gap(p, own, [always]) == 0.0
-    sometimes = np.array([[[0.0, 0.0, 0.03, 0.005]], [[0.0, 0.0, 0.05, 0.005]]])  # 15 mm out at the second angle
-    assert abs(tools.gap(p, own, [sometimes]) - 0.015) < 1e-12
-
-
-def test_overhang_is_measured_from_the_surface_under_the_sphere():
-    tools = _tools_module()
-    top = np.array([[x, y, 0.01] for x in (-0.02, 0.0, 0.02) for y in (-0.02, 0.0, 0.02)])
-    sphere = np.array([[0.0, 0.0, 0.005, 0.008]])                 # reaches z = 0.013 over a face at z = 0.010
-    assert abs(tools.overhang(top, np.array([0.0, 0.0, 1.0]), sphere) - 0.003) < 1e-12
-
-
-def test_constants():
-    tools = _tools_module()
-    assert abs(tools.SOLE_CLEARANCE - 0.0103955) < 1e-9 and tools.PAD_LIMIT == 0.0025
-    assert tools.DEFAULT_POSE["left_knee_pitch_joint"] == 0.4 and tools.DEFAULT_POSE["right_shoulder_roll_joint"] == 1.3
-    assert len(tools.DEFAULT_POSE) == 12
-
-
-@needs_meshes
-def test_a_changed_mesh_is_refused(tmp_path, monkeypatch):
-    tools = _tools_module()
-    (tmp_path / "meshes").mkdir()
-    for f in (tools.MESHES / "meshes").iterdir():
-        os.symlink(f, tmp_path / "meshes" / f.name)
-    (tmp_path / "meshes" / "trunk.STL").unlink()
-    (tmp_path / "meshes" / "trunk.STL").write_bytes((tools.MESHES / "meshes" / "trunk.STL").read_bytes() + b"\0")
-    monkeypatch.setattr(tools, "MESHES", tmp_path)
-    with pytest.raises(RuntimeError, match="trunk.STL"):
-        tools.link_mesh("trunk")
-
-
-def test_missing_meshes_are_named(tmp_path, monkeypatch):
-    tools = _tools_module()
-    monkeypatch.setattr(tools, "MESHES", tmp_path / "absent")
-    with pytest.raises(RuntimeError, match="booster_assets"):
-        tools.link_mesh("trunk")
-
-
 @needs_cuda
 def test_curobo_loads_and_the_body_clears_itself():
     tools = _tools_module()
@@ -518,147 +471,6 @@ def test_skip_reasons_cover_every_skipped_pair():
     ignore = cfg["robot_cfg"]["kinematics"]["self_collision_ignore"]
     pairs = {"|".join(sorted((a, b))) for a, others in ignore.items() for b in others}
     assert pairs == set(cfg["cutamp"]["skip_reasons"])
-
-
-EDITOR_FIXTURE = """\
-collision_spheres:
-  trunk:  # hand: a middle sphere and two pairs
-  - {center: [0.04, 0.0, 0.18], radius: 0.07}
-  - {center: [0.076, 0.048, 0.002], radius: 0.07}
-  - {center: [0.076, -0.048, 0.002], radius: 0.07}
-  - {center: [0.028, 0.06, 0.098], radius: 0.05}
-  - {center: [0.028, -0.06, 0.098], radius: 0.05}
-  left_knee_pitch_link:  # fitter
-  - {center: [0.03, 0.0, -0.1], radius: 0.06}
-  left_ankle_roll_link:  # hand: grid of equal spheres
-  - {center: [0.0, 0.0, 0.011], radius: 0.033}
-self_collision_extra_ignore:
-- {a: trunk, b: left_knee_pitch_link, why: "a reason kept by hand"}
-"""
-
-
-def _editor(tmp_path):
-    """The editor's model on a small sphere file of its own (EDITOR_FIXTURE), so that editing the robot's real layout
-    never breaks these tests."""
-    module = _module("sphere_editor")
-    file = tmp_path / "t2_spheres_source.yml"
-    file.write_text(EDITOR_FIXTURE)
-    return module.Spheres(file), file
-
-
-def test_editor_keeps_a_midline_link_its_own_mirror(tmp_path):
-    s, _ = _editor(tmp_path)
-    build = _build_module()
-    i = next(k for k, row in enumerate(s.rows["trunk"]) if row[1] > 1e-6)
-    j = s.twin("trunk", i)
-    assert j is not None and s.rows["trunk"][j][1] < 0
-    s.move("trunk", i, [0.05, 0.03, 0.1])
-    assert s.rows["trunk"][i][:3] == [0.05, 0.03, 0.1] and s.rows["trunk"][j][:3] == [0.05, -0.03, 0.1]
-    s.resize("trunk", j, 0.05)
-    assert s.rows["trunk"][i][3] == s.rows["trunk"][j][3] == 0.05
-    k = s.add("trunk")                                   # a new sphere starts on the middle
-    s.move("trunk", k, [0.01, 0.02, 0.03])
-    assert s.rows["trunk"][k][:3] == [0.01, 0.0, 0.03] and s.twin("trunk", k) is None   # and stays there
-    a, b = s.split("trunk", k)                           # until it is split into a pair
-    assert s.rows["trunk"][a][1] == -s.rows["trunk"][b][1] != 0 and s.twin("trunk", a) == b
-    m = s.merge("trunk", a)                              # and a pair can go back onto the middle as one
-    assert s.rows["trunk"][m][1] == 0.0 and s.twin("trunk", m) is None
-    count = len(s.rows["trunk"])
-    s.delete("trunk", s.twin("trunk", 0) if s.twin("trunk", 0) is not None else i)   # a sphere goes with its twin
-    assert len(s.rows["trunk"]) in (count - 1, count - 2)
-    pair = next(k for k, row in enumerate(s.rows["trunk"]) if abs(row[1]) > 1e-6)
-    count = len(s.rows["trunk"])
-    s.delete("trunk", pair)
-    assert len(s.rows["trunk"]) == count - 2
-    build.mirror_spheres(s.source(), build.build_urdf())  # the generator's symmetry check never fails
-
-
-def test_editor_leaves_a_left_link_free_and_the_generator_mirrors_it(tmp_path):
-    s, _ = _editor(tmp_path)
-    build = _build_module()
-    s.move("left_knee_pitch_link", 0, [0.03, 0.01, -0.3])
-    s.resize("left_knee_pitch_link", 0, 0.05)
-    assert s.twin("left_knee_pitch_link", 0) is None
-    out = build.mirror_spheres(s.source(), build.build_urdf())
-    assert out["right_knee_pitch_link"][0] == {"center": [0.03, -0.01, -0.3], "radius": 0.05}
-    with pytest.raises(ValueError):
-        s.resize("left_knee_pitch_link", 0, 0.0)         # a radius must be positive
-    with pytest.raises(ValueError):
-        s.split("left_knee_pitch_link", 0)               # only a midline link has pairs
-
-
-def test_editor_undo_takes_back_one_action_at_a_time(tmp_path):
-    s, _ = _editor(tmp_path)
-    start = copy.deepcopy(s.rows)
-    assert not s.undo()                                   # nothing to take back yet
-    s.checkpoint("move")
-    s.move("trunk", 1, [0.05, 0.03, 0.1])
-    s.checkpoint("resize")
-    s.resize("trunk", 1, 0.05)
-    moved = copy.deepcopy(s.rows)
-    moved["trunk"][1][3] = moved["trunk"][s.twin("trunk", 1)][3] = start["trunk"][1][3]
-    assert s.undo() and s.rows == moved                   # the resize goes, the move stays
-    assert s.undo() and s.rows == start
-    assert not s.undo()
-    s.checkpoint("resize")                                # a slider sends many values: one action
-    s.resize("trunk", 1, 0.05)
-    s.checkpoint("resize")
-    s.resize("trunk", 1, 0.06)
-    assert s.undo() and s.rows == start
-    s.checkpoint("delete")
-    s.delete("trunk", 1)                                  # a deleted pair comes back
-    assert len(s.rows["trunk"]) == len(start["trunk"]) - 2
-    assert s.undo() and s.rows == start
-
-
-def test_editor_highlight_survives_a_delete_at_the_end_of_the_list(tmp_path):
-    """Deleting the last sphere of a link leaves the selection pointing past the end; the redraw must cope."""
-    module = _module("sphere_editor")
-    s, _ = _editor(tmp_path)
-    last = len(s.rows["trunk"]) - 1
-    s.delete("trunk", last)                               # with its twin, if it has one
-    picked, mate = module.marks(s, "trunk", "trunk", last)
-    assert picked == len(s.rows["trunk"]) - 1 and mate == s.twin("trunk", picked)
-    assert module.marks(s, "head_pitch_link", "trunk", last) == (None, None)   # another link shows no selection
-    s.rows["trunk"].clear()
-    assert module.marks(s, "trunk", "trunk", 0) == (None, None)                # nor does an emptied link
-
-
-def test_editor_ignores_a_radius_typed_below_the_smallest_allowed():
-    """The radius box sends every value on the way to the one meant: a 0 while the box is being cleared, a 4 on the
-    way to 45. Those are not radii to apply."""
-    module = _module("sphere_editor")
-    assert module.typed_radius(0.0) is None and module.typed_radius(4.0) is None and module.typed_radius(-3.0) is None
-    assert module.typed_radius(5.0) == 0.005 and module.typed_radius(45.0) == 0.045
-
-
-def test_editor_reports_a_failed_action_instead_of_dying_quietly(capsys):
-    """A control's handler that fails must say so in the editor: a failure seen only in the terminal leaves a picture
-    that no longer matches the spheres."""
-    module = _module("sphere_editor")
-    said = []
-
-    def fails(_):
-        raise ValueError("no such sphere")
-
-    module.reporting(fails, said.append)(None)
-    assert len(said) == 1 and "ValueError: no such sphere" in said[0]
-    assert "Traceback" in capsys.readouterr().err            # and the terminal still gets the whole story
-    module.reporting(lambda _: said.append("ran"), said.append)(None)
-    assert said[-1] == "ran"
-
-
-def test_links_without_spheres_are_still_measured():
-    """A link may hold no spheres and lean on its neighbours' (the shoulder housing, the neck): its gap is measured all
-    the same. A hand is measured once it holds any sphere, not while it is still unfitted."""
-    tools, build = _tools_module(), _build_module()
-    one = [{"center": [0.0, 0.0, 0.0], "radius": 0.05}]
-    bare = tools.bare(build.mirror_spheres({"trunk": one, "left_shoulder_roll_link": one}, build.build_urdf()))
-    assert {"left_shoulder_pitch_link", "right_shoulder_pitch_link", "head_yaw_link"} <= set(bare)
-    assert "trunk" not in bare and "right_shoulder_roll_link" not in bare
-    assert not any("thumb" in k or "base_link" in k or "wrist_roll" in k for k in bare)
-    bare = tools.bare(build.mirror_spheres({"trunk": one, "left_base_link": one}, build.build_urdf()))
-    assert {"left_index_distal_link", "right_index_distal_link", "left_wrist_roll_link"} <= set(bare)
 
 
 def _spheres() -> dict:
@@ -723,17 +535,6 @@ def test_right_is_the_left_mirrored_and_the_count_is_recorded():
     assert spheres == build.mirror_spheres(source, build.build_urdf())
     assert not any(k.startswith("right_") for k in source)
     assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total, written here
-
-
-def test_overhang_counts_a_sphere_poking_past_a_tilted_side_of_the_shell():
-    """An object presses on the grasp side squarely or somewhat off: a sphere that rises above nothing straight on can
-    still stand outside the link's outer shell seen from 30 degrees off, and that counts."""
-    tools = _tools_module()
-    slab = np.asarray(trimesh.creation.box(extents=[0.08, 0.08, 0.02]).vertices)   # top face z = 0.01, edges +-0.04
-    up = np.array([0.0, 0.0, 1.0])
-    beside = np.array([[0.045, 0.0, 0.0, 0.008]])                                  # below the top, 5 mm past the edge
-    assert tools.overhang(slab, up, beside, cone=0.0) == 0.0
-    assert 0.0015 < tools.overhang(slab, up, beside) < 0.0022                      # 1.8 mm, 30 degrees off
 
 
 def test_home_is_boosters_prepare_pose_standing_flat():
@@ -937,7 +738,7 @@ def test_joint_order_is_curobos():
 
 @needs_cuda
 def test_limits_are_the_middle_ninety_percent():
-    build, cfg = _build_module(), _robot_yaml()
+    cfg = _robot_yaml()
     kin = _kin()
     names = list(kin.joint_names)
     lo, hi = kin.get_joint_limits().position.double().cpu().numpy()

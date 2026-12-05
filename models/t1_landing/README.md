@@ -26,13 +26,9 @@ cannot be rebuilt from this repository. It is a frozen export:
 - the planner checks only the archive's format number, not which checkpoint it
   was exported from; `sha256sum` below is the check that the file is the shipped one.
 
-An earlier version of the exporter, then `experiments/export_t1_landing.py` and now
-`experiments/export_landing.py --robot t1`, made `landing-seed3.pt` (the hashes the file
-records are of that version); the script runs with bfm_wm's Python and, for the T1, writes
-under `data/`, which is not tracked. It imports the controller and world model from
-`experiments/landing_model.py` (then `experiments/t1_landing_model.py`, once the
-landing-accuracy scorer `score_t1_landing_accuracy.py`; git history keeps it); the planner
-no longer reads its table.
+An earlier version of the exporter, `experiments/export_t1_landing.py` (in git history), made
+`landing-seed3.pt` (the hashes the file records are of that version), with bfm_wm's Python; today's
+`experiments/export_landing.py` exports the T2 only.
 
 ```bash
 sha256sum -c <<'EOF'

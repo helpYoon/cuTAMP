@@ -7,7 +7,6 @@ import hashlib
 import importlib
 import math
 import sys
-import xml.etree.ElementTree as ET
 
 import numpy as np
 import torch
@@ -41,26 +40,6 @@ class FootFK:
         ]
         # The bodies whose fixed rotation is not the identity in either leg; the others skip the product.
         self.turned = [i for i in range(len(chains[0])) if not all(np.array_equal(c[i][2], np.eye(3)) for c in chains)]
-
-    @classmethod
-    def from_urdf(cls, path, names, device, rotations):
-        """The T1's: the vendor URDF's chains from ``trunk`` to each ``*_ankle_roll_link``. Its joint origins carry
-        no rotation (asserted)."""
-        joints = {j.find("child").get("link"): j for j in ET.parse(path).findall("joint")}
-        chains = []
-        for side in ("left", "right"):
-            link = side + "_ankle_roll_link"
-            chain = []
-            while link != "trunk":
-                j = joints[link]
-                assert np.allclose(np.fromstring(j.find("origin").get("rpy"), sep=" "), 0)
-                raw_name = j.get("name").removesuffix("_joint")
-                name = "Waist" if raw_name == "waist_yaw" else raw_name.title()
-                chain.append((names.index(name), np.fromstring(j.find("origin").get("xyz"), sep=" "), np.eye(3),
-                              np.fromstring(j.find("axis").get("xyz"), sep=" ")))
-                link = j.find("parent").get("link")
-            chains.append(chain[::-1])
-        return cls(chains, device, rotations)
 
     @classmethod
     def from_mjcf(cls, path, names, feet, device, rotations):
@@ -111,10 +90,9 @@ def pitch_rotation(pitch, device):
 
 class Model:
     """The checkpoint's step controller (bfm_wm's LandNet) and world model on the robot spec ``spec_module`` (a module
-    of bfm_wm's ``robot`` package), with the sole FK of the model the simulator ran: the vendor URDF ``urdf`` (a path
-    under ``root``) when given, the T1's route, else the spec's MuJoCo model."""
+    of bfm_wm's ``robot`` package), with the sole FK of the spec's MuJoCo model, the one the simulator ran."""
 
-    def __init__(self, root, spec_module, checkpoint, device, urdf=None):
+    def __init__(self, root, spec_module, checkpoint, device):
         sys.path.insert(0, str(root))
         from robot.spec import check_robot_numbers
         from src import landing
@@ -138,8 +116,7 @@ class Model:
         self.q0 = torch.tensor(spec.default_joint_pos_list(), dtype=torch.float32, device=device)
         J = spec.num_joints
         names = list(spec.joint_names)
-        self.kin = (FootFK.from_urdf(root / urdf, names, device, rotations) if urdf is not None
-                    else FootFK.from_mjcf(spec.mjcf_path, names, spec.feet, device, rotations))
+        self.kin = FootFK.from_mjcf(spec.mjcf_path, names, spec.feet, device, rotations)
         self.layout = XiLayout(spec, "cpu")
         # The start: robot_cfg's initial height, and its rotation, a turn about y alone (wxyz)
         init = spec.robot_cfg().init_state

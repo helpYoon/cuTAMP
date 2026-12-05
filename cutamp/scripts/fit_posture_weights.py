@@ -10,7 +10,7 @@ people's were (:func:`measure`): chest turn, pelvis turn, forward bend, arm exte
 The fit (:func:`fit`) moves one weight per group of ``human_posture.json`` (the arms' stays 1) until bins 0 to 7 match
 people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batched solve (:func:`tables`). A robot
 with people's own postures at their reaches (``human_reach_postures.json``, :func:`reach_postures`: the T2's, from
-bfm_wm's retargeted BONES-SEED clips, ``build_reach_postures.py``) is fitted to those instead: each reach's full hand
+bfm_wm's retargeted BONES-SEED clips; the file records its sources) is fitted to those instead: each reach's full hand
 pose settled from standing in the ground scene (:func:`settle_reaches`), its base, waist and leg joints compared with
 the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). Ported
 from the what-if ``docs/superpowers/specs/assets/2026-11-30-human-posture-cost/t2_fold/joint_fit2.py``. The cut is
@@ -73,8 +73,8 @@ def posture_file(model: RobotModel) -> Path:
 
 
 def reach_postures(model: RobotModel):
-    """The robot's people's postures at their reaches (``human_reach_postures.json`` beside its weights, written by
-    ``cutamp/scripts/build_reach_postures.py``), or ``None`` where it has none (the T1: bfm_wm has no T1 reaches)."""
+    """The robot's people's postures at their reaches (``human_reach_postures.json`` beside its weights), or ``None``
+    where it has none (the T1: bfm_wm has no T1 reaches)."""
     path = model.cfg_path.parent / "human_reach_postures.json"
     return json.loads(path.read_text()) if path.exists() else None
 

@@ -1,7 +1,7 @@
 # The T2's collision spheres, hand-kept: the only file a person writes spheres in. It holds the midline links and the
 # left-side links; build_planner_model.py mirrors each left link onto its right link and writes t2_31dof_spheres.yml.
 # Centres and radii are in metres, in the link's own frame. Each link's comment says where its spheres came from:
-# "fitter" (cuRobo's sphere fitter, sphere_tools.py draft) or "hand" (placed by hand from the picture).
+# "fitter" (cuRobo's sphere fitter, MORPHIT) or "hand" (placed by hand from the picture).
 collision_spheres:
   trunk:  # hand: placed by the user in the editor, from the 24-sphere start
   - {center: [0.04, 0.0, 0.1819], radius: 0.07}

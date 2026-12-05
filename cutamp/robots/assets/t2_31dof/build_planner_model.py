@@ -37,7 +37,7 @@ from scipy.spatial.transform import Rotation
 HERE = Path(__file__).resolve().parent
 VENDOR_URDF = HERE / "urdf" / "T2_31dof_Revo2Hand.urdf"
 SOURCE = HERE / "t2_spheres_source.yml"
-# How far each link's CAD surface stands outside its spheres, in mm (written by sphere_tools.py table --write).
+# How far each link's CAD surface stands outside its spheres, in mm (written by sphere_tools.py --write).
 COVERAGE = HERE / "coverage.yml"
 PLANNER_URDF, SPHERES_YML, ROBOT_YML = "t2_planner.urdf", "t2_31dof_spheres.yml", "t2_31dof.yml"
 REACH_JSON = "sole_base_reach.json"
@@ -676,8 +676,7 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
 def _stance() -> tuple:
     """``home()``'s three values, the two legs' reach (``leg_reach``) and ``base_limits`` of it, checked, and
     ``hip_heights``: a ValueError names a joint whose home lies outside its soft range, or a base coordinate outside
-    its limits. Worked out once a process: the reach takes a few seconds, and none of it depends on the spheres (the
-    sphere editor's save runs ``main`` each time)."""
+    its limits. Worked out once a process: the reach takes a few seconds."""
     root = build_urdf()
     pose, mid_sole, sole_y = home(root)
     joints = {j.get("name"): j for j in root.findall("joint")}

@@ -1,4 +1,4 @@
-# Written by sphere_tools.py table --write: how far each link's CAD surface stands outside the spheres of
+# Written by sphere_tools.py --write: how far each link's CAD surface stands outside the spheres of
 # the approved layout, in mm, rounded up to 0.1 (sphere_tools.link_gaps). A later edit may not exceed it.
 trunk: 12.3
 head_pitch_link: 7.7

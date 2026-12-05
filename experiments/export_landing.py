@@ -35,22 +35,14 @@ class Robot:
     spec: str  # bfm_wm's robot spec module
     checkpoint: str  # under bfm_wm
     sha256: str  # the checkpoint's
-    urdf: str | None  # the sole FK's vendor URDF under bfm_wm; None: the spec's MuJoCo model
     sources: tuple[str, ...]  # files under bfm_wm whose hashes the archive records, beside SOURCES
     output: str  # under the cuTAMP checkout
 
 
 ROBOTS = {
-    # The shipped T1 file (models/t1_landing) was made by an earlier version of this route and is not re-exported.
-    "t1": Robot("robot.t1", "logs/land_r4_d10_al2_s3/ckpt_004000.pt",
-                "766d602d8cabf1ccacfad7b59d7d09baac53ad17b59b9f6ead57e09739435f8b",
-                "assets/t1/t1_description/urdf/T1_29dof.urdf",
-                ("robot/t1.py", "assets/t1/t1_description/urdf/T1_29dof.urdf", "assets/t1/mujoco/t1_actuators.npz"),
-                "data/t1-reachability/landing-accuracy/landing-seed3.pt"),
     # The checkpoint was trained in a copy of bfm_wm (models/t2_landing/README.md); put it at this path to re-export.
     "t2": Robot("robot.t2_measured", "logs/all_s1_landC/ckpt_004000.pt",
                 "b7b216d946fb10dc4eb36b565a5439fe0acbd718410397c0aec424ed05d55ecb",
-                None,
                 ("robot/t2.py", "robot/t2_measured.py", "robot/t1.py", "assets/t2/t2_description/mjcf/t2.xml"),
                 "models/t2_landing/landing-all-s1-landC.pt"),
 }
@@ -135,17 +127,16 @@ def export(robot_name, bfm_root, output):
     checkpoint = bfm_root / robot.checkpoint
     if sha(checkpoint) != robot.sha256:
         raise ValueError(f"Unexpected {robot_name} landing checkpoint: {checkpoint}")
-    model = Model(bfm_root, robot.spec, checkpoint, "cuda", urdf=robot.urdf)
+    model = Model(bfm_root, robot.spec, checkpoint, "cuda")
     module = LandingTick(model).eval().requires_grad_(False)
     J, dim, cfg = len(model.q0), model.layout.dim, model.cfg
     print(f"{robot_name}: {model.spec.name}, {J} joints, a {dim}-number context, clock "
           f"{cfg.clock_base:g} + {cfg.clock_per_m:g} per metre in {cfg.clock_range}, sole {model.spec.sole}")
 
-    if robot.urdf is None:
-        dp, dR = check_feet_against_mujoco(model)
-        print(f"sole FK against MuJoCo's mj_forward (8 random poses): position {dp:.2e} m, rotation {dR:.2e}")
-        # float32 rounding over a nine-joint chain about 1 m long: a few 1e-7
-        assert dp < 1e-5 and dR < 1e-5, "the sole FK is not MuJoCo's"
+    dp, dR = check_feet_against_mujoco(model)
+    print(f"sole FK against MuJoCo's mj_forward (8 random poses): position {dp:.2e} m, rotation {dR:.2e}")
+    # float32 rounding over a nine-joint chain about 1 m long: a few 1e-7
+    assert dp < 1e-5 and dR < 1e-5, "the sole FK is not MuJoCo's"
 
     # The standing start: both soles level and down, within the planner's own lines (cutamp.stepping.landing_predictor:
     # landing_errors' 1 deg, LandingProfile.deadline_height's 2 cm)
