@@ -170,11 +170,11 @@ def test_a_failed_run_raises_its_own_error_when_the_clear_fails(monkeypatch):
         raise ValueError("the run's own")
 
     monkeypatch.setattr(alg, "free_cublas_workspaces", sticky)
-    monkeypatch.setattr(alg, "_run_step_planner", failed_run)
+    monkeypatch.setattr(alg, "_run_planner", failed_run)
     config = SimpleNamespace(curobo_plan=False)
     with pytest.raises(ValueError, match="the run's own"):
         alg.run_cutamp(None, config, None, None, experiment_id="x")
-    monkeypatch.setattr(alg, "_run_step_planner", lambda *args, **kwargs: "plan")
+    monkeypatch.setattr(alg, "_run_planner", lambda *args, **kwargs: "plan")
     with pytest.raises(RuntimeError, match="illegal memory access"):
         alg.run_cutamp(None, config, None, None, experiment_id="x")
 

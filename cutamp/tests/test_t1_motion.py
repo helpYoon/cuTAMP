@@ -382,7 +382,7 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
     # 2026-12-01). The gate rejects it on the ZMP.
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import (
-        _fk_state, com_zmp_in_support, functional_margins, physical_support_margin,
+        fk_state, com_zmp_in_support, functional_margins, physical_support_margin,
     )
     from cutamp.stepping.stance import planar
     world, stance = real_world, planar(real_world.stance_soles)
@@ -390,7 +390,7 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
     frames = ms._model_frames(world, path)
     com, zmp = functional_margins(world, frames, stance)
     assert float(com.min()) >= 0 and float(zmp.min()) < 0
-    to_world = (_fk_state(world, world.q_init).tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
+    to_world = (fk_state(world, world.q_init).tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
                 .get_matrix().reshape(4, 4))
     xy = com_zmp_in_support(world, frames)[1] @ to_world[:2, :2].T + to_world[:2, 3]
     assert float(physical_support_margin(xy, stance.to(xy).expand(len(xy), 2, 3), world.model.sole_box).min()) > 0.02

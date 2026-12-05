@@ -124,7 +124,7 @@ class _FeasibleArchive:
 
 def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the score
-    (:func:`cutamp.optimization.objective.step_costs.plan_score`), the rank (:func:`cutamp.optimization.objective.step_costs.plan_rank`) and the worst joint effort
+    (:func:`cutamp.optimization.objective.plan_costs.plan_score`), the rank (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort
     the plan's cost publishes (2026-11-25)."""
     soft = cost_dict["soft"]
     return soft["score"], soft["rank"], soft["effort"]
@@ -192,7 +192,7 @@ class _StepBody:
             p.grad = None
 
 
-class _BestSnapshot:
+class _EarlyStop:
     """The Adam loop's early-stop bookkeeping.
 
     Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
@@ -352,13 +352,13 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
 
     # Adam: find satisfying particles and descend the soft costs. Step 0 judges the starting values before any update:
     # if the best of them is already a valid plan of rank 0 (and early_stop_patience > 0), the loop stops there with no
-    # Adam update (_BestSnapshot); otherwise the start's satisfying particles are step 0's count.
+    # Adam update (_EarlyStop); otherwise the start's satisfying particles are step 0's count.
     with torch.no_grad():
         init_cost_dict = plan(plan.rollout(particles), particles)
 
     pbar = tqdm(range(num_steps))
     time_exceeded = False
-    best_snapshot = _BestSnapshot()
+    early_stop = _EarlyStop()
     archive = _FeasibleArchive({k: v for k, v in particles.items() if v.requires_grad}, *_quality(init_cost_dict))
     # The body puts the postures back, runs on the arm's rollout and hands the gradients on.
     body = _StepBody(
@@ -393,13 +393,13 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
 
             # Early-stop bookkeeping, on the judged steps only.
             if judged:
-                best_snapshot.update(step, min_cost)
-            if judged and best_snapshot.should_stop(step, config.early_stop_patience, archive):
+                early_stop.update(step, min_cost)
+            if judged and early_stop.should_stop(step, config.early_stop_patience, archive):
                 ranked = ""
-                if best_snapshot._score_step is not None:
-                    ranked = f"; best score {best_snapshot._best_score:.0f} at step {best_snapshot._score_step}"
+                if early_stop._score_step is not None:
+                    ranked = f"; best score {early_stop._best_score:.0f} at step {early_stop._score_step}"
                 why = f"no meaningful progress for {config.early_stop_patience} steps"
-                if best_snapshot.centred:
+                if early_stop.centred:
                     why = "the best plan has no unit of side lean or off centre left"
                 _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step

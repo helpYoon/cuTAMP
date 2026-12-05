@@ -235,7 +235,7 @@ def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
         ZMP_FZ_FLOOR,
         ComOverStanceCostCfg,
         ZmpOverAchievedStanceCost,
-        _fk_state,
+        fk_state,
         com_zmp_in_support,
         functional_margins,
     )
@@ -259,7 +259,7 @@ def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
         force, _, _ = e.world.segment_torques.floor(frames)
         assert float(force[:, 2].min()) > ZMP_FZ_FLOOR  # the cost divides by F_z itself on every frame
         _, zmp = com_zmp_in_support(e.world, frames)
-        X = (_fk_state(e.world, e.world.q_init).tool_poses
+        X = (fk_state(e.world, e.world.q_init).tool_poses
              .get_link_pose(e.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
         gate_zmp = zmp @ X[:2, :2].T + X[:2, 3]
         span = gate_zmp.amax(0) - gate_zmp.amin(0)

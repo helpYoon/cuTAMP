@@ -50,7 +50,7 @@ from scipy.spatial.transform import Rotation
 
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import CURVE_PATH, RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
-from cutamp.task_planning.reachability import _rot, stance_frame
+from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 ARM = "right"  # the arm that reaches; the people's reaches are one-handed, mirrored to it (targets)
 #: Bins 0 to 7 are fitted; bin 8 (1.5 arm lengths and beyond, a reach with a full stretch and a deep bend) is reported,
@@ -141,7 +141,8 @@ def standing_shoulders(model: RobotModel) -> dict:
         soles.append([sole[0, 3], sole[1, 3], math.atan2(sole[1, 0], sole[0, 0])])
         heights.append(sole[2, 3])
     frame = stance_frame(np.array(soles))
-    return {arm: [*((at[name][:2] - frame[:2]) @ _rot(-frame[2])).tolist(), float(at[name][2] - np.mean(heights))]
+    return {arm: [*((at[name][:2] - frame[:2]) @ yaw_rotation(-frame[2])).tolist(),
+                  float(at[name][2] - np.mean(heights))]
             for arm, name in (("left", "ls"), ("right", "rs"))}
 
 

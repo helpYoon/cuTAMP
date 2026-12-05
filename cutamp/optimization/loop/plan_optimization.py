@@ -24,7 +24,7 @@ from cutamp.utils.placement import project_supported_placement
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
-from cutamp.optimization.objective.step_costs import (
+from cutamp.optimization.objective.plan_costs import (
     GROWTH,
     WEIGHT_CAP,
     RequirementWeights,

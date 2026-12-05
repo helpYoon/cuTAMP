@@ -3,12 +3,12 @@ import math
 
 import torch
 
-from cutamp.optimization.objective.balance import (_fk_state, functional_region_planes, margin_from_support_planes,
+from cutamp.optimization.objective.balance import (fk_state, functional_region_planes, margin_from_support_planes,
                                                    physical_support_centroid, physical_support_planes,
                                                    support_region_sides)
 from cutamp.utils.common import curobo_pose_error
 from cutamp.optimization.ik.projection import gn_project_balanced, stance_sole_goals
-from cutamp.optimization.objective.step_costs import side_lean
+from cutamp.optimization.objective.plan_costs import side_lean
 from cutamp.robots.model import hip_height_percent
 from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import planar
@@ -48,7 +48,7 @@ def _tilt(q):
 
 def _margin(world, q, stances):
     """``[B]``: each conf's mass centre inside the functional stability region of its stance, at its hip height."""
-    com = _fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
+    com = fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
     region = functional_region_planes(stances, world.model.sole_box, hip_height_percent(world.model, q))
     return margin_from_support_planes(com[..., :2], *region)
 

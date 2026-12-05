@@ -97,7 +97,7 @@ class ConstraintChecker:
                 self.constraint_to_tol[(constraint_type, name)] = tol
         self._warned_default_tol = set()
 
-    def _get_tol(self, constraint_type: str, name: str) -> float:
+    def get_tol(self, constraint_type: str, name: str) -> float:
         """``name``'s tolerance (:func:`_lookup`), or 0 with one warning where the table has none."""
         tol = _lookup(self.constraint_to_tol, constraint_type, name)
         if tol is not None:
@@ -117,7 +117,7 @@ class ConstraintChecker:
                 continue
 
             mask_dict[cost_type] = {
-                name: values <= self._get_tol(cost_type, name) for name, values in cost_info["values"].items()
+                name: values <= self.get_tol(cost_type, name) for name, values in cost_info["values"].items()
             }
         return mask_dict
 
@@ -145,4 +145,4 @@ class IKTol(NamedTuple):
     @classmethod
     def from_checker(cls, checker: ConstraintChecker) -> "IKTol":
         kc = KinematicConstraint.type
-        return cls(*(checker._get_tol(kc, n) for n in ("pos_err", "rot_err", "sole_pos_err", "sole_rot_err")))
+        return cls(*(checker.get_tol(kc, n) for n in ("pos_err", "rot_err", "sole_pos_err", "sole_rot_err")))

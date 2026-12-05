@@ -18,7 +18,7 @@ from scipy.spatial.transform import Rotation
 from cutamp.task_planning.reachability import (
     ReachMap,
     _box_gaps_rows,
-    _rot,
+    yaw_rotation,
     stance_frame,
 )
 from cutamp.utils.common import file_version
@@ -29,7 +29,7 @@ def _tuples(rows):
     return tuple(tuple(float(v) for v in row) for row in rows)
 
 
-def _local_bounds(geometry):
+def local_bounds(geometry):
     """cuRobo mesh bounds use the local object frame and include its scale."""
     if geometry is None:
         return None
@@ -63,7 +63,7 @@ class TargetRegion:
     @classmethod
     def pick(cls, arm, geometry):
         """Transform the object's local box once; a tilted box uses its world AABB."""
-        bounds = _local_bounds(geometry)
+        bounds = local_bounds(geometry)
         pose = getattr(geometry, "pose", None)
         if bounds is None or pose is None:
             return cls(arm, None, None)
@@ -83,7 +83,7 @@ class TargetRegion:
     @classmethod
     def place(cls, arm, geometry, surface):
         """Extrude a flat destination patch's top by the upright object's local height."""
-        bounds = _local_bounds(geometry)
+        bounds = local_bounds(geometry)
         if bounds is None or surface is None:
             return cls(arm, None, None)
         patch = cls.pick(arm, surface)
@@ -118,7 +118,7 @@ class TargetRegion:
 def carried(pairs, local):
     """The point ``local`` (x, y) of the stance frame, at each of the sole pairs ``[k, 2, 3]``: ``[k, 2]``, world."""
     frame = stance_frame(pairs)
-    return frame[:, :2] + local @ np.moveaxis(_rot(frame[:, 2]), -1, 0)
+    return frame[:, :2] + local @ np.moveaxis(yaw_rotation(frame[:, 2]), -1, 0)
 
 
 def reach_distance(pairs, target, mask, comfort):
@@ -128,7 +128,8 @@ def reach_distance(pairs, target, mask, comfort):
     ``spots``. Without a comfort region, a target's box or a pair in ``mask``: ``None``."""
     if comfort is None or target.center is None or not mask.any():
         return None
-    offset = (carried(pairs, np.asarray(comfort.shoulders[target.arm][:2])) - target.center[:2]) @ _rot(-target.yaw)
+    shoulder = carried(pairs, np.asarray(comfort.shoulders[target.arm][:2]))
+    offset = (shoulder - target.center[:2]) @ yaw_rotation(-target.yaw)
     distance = np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
     return float(distance[mask].min())
 
@@ -195,12 +196,12 @@ class LandingOptions:
         if (not target.solid_pick or target.center is None or half is None
                 or target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0):
             return None
-        offset = np.matmul(pairs[..., :2] - np.asarray(target.center[:2]), _rot(-target.yaw))
+        offset = np.matmul(pairs[..., :2] - np.asarray(target.center[:2]), yaw_rotation(-target.yaw))
         yaw = pairs[..., 2] - target.yaw
         c, s = np.cos(yaw), np.sin(yaw)
         eye = np.broadcast_to(np.eye(2), (*yaw.shape, 2, 2))
         axes = np.concatenate((eye, np.stack((np.stack((c, s), -1), np.stack((-s, c), -1)), -2)), -2)
-        back = np.stack((np.stack((c, -s), -1), np.stack((s, c), -1)), -2)  # _rot(-yaw) per sole
+        back = np.stack((np.stack((c, -s), -1), np.stack((s, c), -1)), -2)  # yaw_rotation(-yaw) per sole
         extent = np.abs(axes) @ half[:2] + np.abs(axes @ back) @ self.sole_half
         return np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
 
@@ -238,7 +239,7 @@ class LandingOptions:
         xy, yaw = frame[:, :2], frame[:, 2]
         center = np.asarray(target.center)
         local = np.empty((len(soles), 3))
-        local[:, :2] = np.matmul((center[:2] - xy)[:, None], np.moveaxis(_rot(-yaw), -1, 0))[:, 0]
+        local[:, :2] = np.matmul((center[:2] - xy)[:, None], np.moveaxis(yaw_rotation(-yaw), -1, 0))[:, 0]
         local[:, 2] = center[2]
         return self.hands[target.arm].within(local, np.asarray(target.size) / 2, target.yaw - yaw)
 

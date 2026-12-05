@@ -137,7 +137,7 @@ def run_cutamp(
         start_sampler_load()
     raised = True
     try:
-        result = _run_step_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
+        result = _run_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
         raised = False
         return result
     finally:
@@ -214,7 +214,7 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_
     return result
 
 
-def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
+def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     start = monotonic()
     from cutamp.optimization.loop.plan_result import PlanResult, furthest_endpoint
 

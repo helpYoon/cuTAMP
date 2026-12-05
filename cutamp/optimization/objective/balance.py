@@ -210,14 +210,14 @@ def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:
     the rows in ``len(arms)`` equal blocks, block ``i`` on ``arms[i]``. ``get_matrix`` builds a new tensor, so the next
     FK call cannot overwrite it."""
     arms = (arms,) if isinstance(arms, str) else arms
-    state = _fk_state(world, q)
+    state = fk_state(world, q)
     pose = {arm: state.tool_poses.get_link_pose(world.tool_frame_for_arm(arm), make_contiguous=True)
             .get_matrix().reshape(-1, 4, 4) for arm in set(arms)}
     n = len(q) // len(arms)
     return torch.cat([pose[arm][i * n:(i + 1) * n] for i, arm in enumerate(arms)])
 
 
-def _fk_state(world, q_batch: torch.Tensor, kin=None):
+def fk_state(world, q_batch: torch.Tensor, kin=None):
     """FK ``q_batch`` (``[B, full_dof]`` or ``[full_dof]``) through ``kin`` (default ``world.kinematics``);
     return its kinematics state. Differentiable through cuRobo's FK chain."""
     from curobo.types import JointState
@@ -298,7 +298,7 @@ def functional_margins(world, frames, stance):
     from cutamp.robots.model import hip_height_percent
 
     s = stance.reshape(2, 3).to(world.q_init)
-    to_world = (_fk_state(world, world.q_init).tool_poses
+    to_world = (fk_state(world, world.q_init).tool_poses
                 .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
     com, zmp = com_zmp_in_support(world, frames)
     hip = hip_height_percent(world.model, frames.position)
@@ -331,7 +331,7 @@ def least_balanced_time_scale(world, frames, stance) -> float:
                        acceleration=torch.zeros_like(frames.acceleration), joint_names=frames.joint_names)
     (F1, M1, _), (F0, M0, _) = world.segment_torques.floor(frames), world.segment_torques.floor(still)
     s = stance.reshape(2, 3).to(world.q_init)
-    X = (_fk_state(world, world.q_init).tool_poses
+    X = (fk_state(world, world.q_init).tool_poses
          .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4)).double()
     hip = hip_height_percent(world.model, frames.position)
     normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
@@ -377,7 +377,7 @@ def compute_com_polygon_penalties(
     # One FK for all confs, on its own site (TAMPWorld.site_kinematics).
     qs = [particles[name] for name in conf_names]
     q_all = torch.cat(qs)
-    com_world = _fk_state(world, q_all, world.site_kinematics("com")).robot_com[..., :3].reshape(-1, 3)
+    com_world = fk_state(world, q_all, world.site_kinematics("com")).robot_com[..., :3].reshape(-1, 3)
     soles = torch.cat([achieved_stances[name] for name in conf_names])
     n, b = functional_region_planes(soles, world.model.sole_box, hip_height_percent(world.model, q_all))
     pen = com_barrier(-margin_from_support_planes(com_world[..., :2], n, b))

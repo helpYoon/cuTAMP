@@ -247,7 +247,7 @@ graph LR
    best-seen particles; once a particle is valid the countdown restarts only
    when a valid plan reaches a lower score. A plan's score adds whole units of
    its worst side lean (0.05 rad), its worst off-centre distance (5 mm) and
-   its worst forward lean (0.05 rad) (`step_costs.plan_score`); that score is
+   its worst forward lean (0.05 rad) (`plan_costs.plan_score`); that score is
    the optimizer's stop rule and the first key of the motions' order (step 4).
    `ConstraintChecker` decides which particles satisfy.
 4. **Motion planning** — up to `motion_plan_max_retries` satisfying rows, in
@@ -652,7 +652,7 @@ provenance.
 
 - [`adam_loop.py`](cutamp/optimization/loop/adam_loop.py) — Adam-based optimization over
   particles; respects `left_q0` / `right_q0` as fixed initial-state. Holds the
-  best-seen snapshot and early stop (`_BestSnapshot`) and the CUDA step graph
+  best-seen snapshot and early stop (`_EarlyStop`) and the CUDA step graph
   (`G_step`; `--no_cuda_graphs` runs it eagerly); the plan's refresh is
   `PlanOptimization.refresh`.
 
@@ -794,7 +794,7 @@ not wait for the forward lean alone to fall further.
 
 A stepped plan's loss carries three preferences for every pick and place
 posture, each in its unit: side lean, centring and joint effort
-(`step_costs.py`). Every requirement it keeps as a cost has a weight per
+(`plan_costs.py`). Every requirement it keeps as a cost has a weight per
 particle that doubles at each refresh while the particle violates it
 (`RequirementWeights`), and the step's own checks enter as straight lines in
 the commands, their value and slope read at the last refresh.

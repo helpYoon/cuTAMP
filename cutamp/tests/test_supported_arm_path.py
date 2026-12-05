@@ -115,9 +115,9 @@ def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
 
 def _soles(world, q):
     """``[N, 2, 4, 4]``: both soles' poses at each row of ``q``."""
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
 
-    state = _fk_state(world, q.to(world.q_init))
+    state = fk_state(world, q.to(world.q_init))
     return torch.stack([state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
                         for frame in world.model.sole_frames], 1)
 

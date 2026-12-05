@@ -128,7 +128,7 @@ class SegmentTorques:
     It runs on ``config``, ``model``'s KinematicsCfg (``TAMPWorld.kinematics``'s, which
     :func:`cutamp.robots.curobo.get_kinematics` builds and checks the joint order of). Calling it on a ``plan_js``
     (position, velocity and acceleration, by joint name) returns the second pass's ``[T, dof]`` torques in
-    ``model.joint_names`` order. It also runs inside a stepped plan's recorded Adam step (``step_costs.joint_effort``):
+    ``model.joint_names`` order. It also runs inside a stepped plan's recorded Adam step (``plan_costs.joint_effort``):
     cuRobo's ``Dynamics.setup_batch_size`` allocates its buffers on every call, so a recording owns the ones it
     allocated, and ``kin`` is in that recording's guard (``PlanOptimization.recorded``). ``limbs`` indexes the joints
     outside the base. ``effort`` ``[dof]`` is cuRobo's bound on each joint's |torque|: the pinned URDF's effort, and

@@ -311,13 +311,13 @@ def ik_check(world, q, world_from_ee, arms, movables, tol):
     itself. ``ok``: safe, with the hand on ``world_from_ee`` within ``tol``. The GN tests' IK oracle."""
     from curobo.types import Pose
 
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
     from cutamp.optimization.ik.projection import _row_layout, _row_tool_pose, collision_penetration
 
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     _, is_left = _row_layout(world.model, arms, q.shape[0], q.shape[1], q.device, q.dtype)
-    state = _fk_state(world, q)
+    state = fk_state(world, q)
     pos, quat = _row_tool_pose(state, world.tool_frame_for_arm("left"), world.tool_frame_for_arm("right"), is_left)
     pos_err, rot_err = curobo_pose_error(
         Pose(position=pos.contiguous(), quaternion=quat.contiguous()).get_matrix(), world_from_ee,

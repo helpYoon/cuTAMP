@@ -96,7 +96,7 @@ def test_the_refreshes_bow_the_t2_less_at_a_saved_floor_pick():
         settled_posture,
     )
     from cutamp.optimization.objective.posture_cost import standing_posture
-    from cutamp.optimization.objective.step_costs import forward_lean
+    from cutamp.optimization.objective.plan_costs import forward_lean
 
     m = load_model("t2")
     world = reach_world(m, 0.0)

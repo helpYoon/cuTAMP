@@ -1,10 +1,10 @@
-"""Unit tests for _BestSnapshot (the Adam loop's early stop) and _FeasibleArchive (each particle's best valid state).
+"""Unit tests for _EarlyStop (the Adam loop's early stop) and _FeasibleArchive (each particle's best valid state).
 
 CPU-only: exercises the bookkeeping, not the optimizer.
 """
 import torch
 
-from cutamp.optimization.loop.adam_loop import _BestSnapshot, _FeasibleArchive
+from cutamp.optimization.loop.adam_loop import _EarlyStop, _FeasibleArchive
 
 
 def _particles(val: float) -> dict:
@@ -17,27 +17,27 @@ def _no_valid_plan() -> _FeasibleArchive:
 
 
 def test_before_a_valid_plan_only_a_loss_drop_restarts_the_countdown():
-    snap, archive = _BestSnapshot(), _no_valid_plan()
+    snap, archive = _EarlyStop(), _no_valid_plan()
     snap.update(0, 5.0)
     # A drop below the threshold is noise: it does not reset patience.
-    snap.update(10, 5.0 - 0.5 * _BestSnapshot.MIN_LOSS_DELTA)
+    snap.update(10, 5.0 - 0.5 * _EarlyStop.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 0
     assert snap.should_stop(51, 50, archive)
     # The best particle's loss dropping by the threshold resets the clock.
-    snap.update(60, 5.0 - 2 * _BestSnapshot.MIN_LOSS_DELTA)
+    snap.update(60, 5.0 - 2 * _EarlyStop.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 60
     assert not snap.should_stop(100, 50, archive)
 
 
 def test_patience_zero_disables_early_stop():
-    snap = _BestSnapshot()
+    snap = _EarlyStop()
     snap.update(0, 5.0)
     assert not snap.should_stop(10_000, 0, _no_valid_plan())
 
 
 def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
     p = _particles(0.)
-    snap = _BestSnapshot()
+    snap = _EarlyStop()
     feasible = torch.tensor([False, False, False, False])
     score = torch.tensor([9., 3., 2., 1.])
     keys = score, torch.full((4,), 5.), torch.zeros(4)  # the score, a rank above 0 and the joint effort
@@ -53,7 +53,7 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
     archive.observe(p, feasible, *keys)
     snap.update(4, 10.)
     assert not stop(4)
-    snap.update(5, 10. - 2 * _BestSnapshot.MIN_LOSS_DELTA)
+    snap.update(5, 10. - 2 * _EarlyStop.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 5                  # more valid particles and a loss drop no longer restart it
     assert not stop(6) and stop(7)
     score[0] = 5.                                       # a valid plan of a lower score does, from its step
@@ -66,7 +66,7 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
 
 def test_for_a_plan_a_lower_effort_alone_does_not_restart_the_countdown():
     p = _particles(0.)
-    snap = _BestSnapshot()
+    snap = _EarlyStop()
     feasible = torch.tensor([True, False, False, False])
     score, effort = torch.tensor([3., 0., 0., 0.]), torch.tensor([.9, 0., 0., 0.])
     archive = _FeasibleArchive(p, score, score, effort)
@@ -120,7 +120,7 @@ def test_preserve_best_feasible_center_for_each_particle():
 def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
     # Particle 0 is centred but folded (rank 0, score 40); particle 1 is upright and 3 units off centre (score 23).
     p = _particles(0.)
-    snap = _BestSnapshot()
+    snap = _EarlyStop()
     score, rank, effort = torch.tensor([40., 23., 9., 9.]), torch.tensor([0., 3., 0., 0.]), torch.full((4,), .5)
     feasible = torch.tensor([True, True, False, False])
     archive = _FeasibleArchive(p, score, rank, effort)

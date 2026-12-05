@@ -13,7 +13,7 @@ import torch
 import yourdfpy
 
 from cutamp.optimization.ik.projection import _side_lean_row
-from cutamp.optimization.objective.step_costs import forward_lean, plan_score, side_lean
+from cutamp.optimization.objective.plan_costs import forward_lean, plan_score, side_lean
 from cutamp.robots import load_model
 from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
 from cutamp.robots.t1 import HIP_POINT_IN_TRUNK, T1
@@ -40,7 +40,7 @@ def _col(m, name: str) -> int:
 
 
 # The base's side and forward lean, the IK's side lean row and the T1's hip height as e9a73c8 computes them
-# (step_costs.side_lean and forward_lean, projection._side_lean_row, robots.t1.hip_height on HIP_POINT_IN_TRUNK):
+# (plan_costs.side_lean and forward_lean, projection._side_lean_row, robots.t1.hip_height on HIP_POINT_IN_TRUNK):
 # today's formulas frozen as the oracle that T1's numbers must still equal.
 def _side_lean_row_then(q, cols, free, heading):
     f64 = torch.float64
@@ -100,7 +100,7 @@ def test_t1s_lean_and_hip_height_are_bit_for_bit_what_they_were():
 
 
 def test_lean_rows_measure_from_home():
-    # The IK's side lean row is the plan's side lean (step_costs.side_lean) linearized in the base's pitch and roll, on
+    # The IK's side lean row is the plan's side lean (plan_costs.side_lean) linearized in the base's pitch and roll, on
     # a model whose home leans 0.05 rad back and 0.02 rad to the right, at stances of any heading: its target is minus
     # the lean, its rows the lean's slope on the columns ``free`` leaves.
     m, n = T1, 64
@@ -174,7 +174,7 @@ def test_home_turned_to_any_heading_has_no_lean(robot):
     assert target.abs().max() < 1e-6
 
 
-#: step_costs.side_lean and forward_lean on test_the_t1s_leans_are_unchanged's 16 T1 postures and stances, in float32
+#: plan_costs.side_lean and forward_lean on test_the_t1s_leans_are_unchanged's 16 T1 postures and stances, in float32
 #: (the planner's confs), recorded from the functions on fa6ddf1, before the leans were measured from a home turned to
 #: the stance's heading.
 T1_SIDE_LEAN = (
@@ -288,7 +288,7 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     from cutamp.optimization.ik.projection import gn_project_balanced
     from cutamp.optimization.objective.balance import (
         COM_TOL,
-        _fk_state,
+        fk_state,
         compute_com_polygon_penalties,
         hand_poses,
         physical_support_centroid,
@@ -297,7 +297,7 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     q = w.q_init[None].clone()
     stances = world_stances(w, 1)
     penalty = compute_com_polygon_penalties(w, {"q": q}, {"q": stances})["q"]
-    offset = _fk_state(w, q).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
+    offset = fk_state(w, q).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")
     assert penalty.item() <= COM_TOL

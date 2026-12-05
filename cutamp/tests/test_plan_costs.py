@@ -4,7 +4,7 @@ import torch
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.stepping.stance import UNIT_M
-from cutamp.optimization.objective.step_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
+from cutamp.optimization.objective.plan_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
 
 
 def make():
@@ -75,7 +75,7 @@ def test_a_row_configured_to_weigh_nothing_stays_at_zero():
 
 
 def test_lines_read_the_value_and_the_slope_from_the_copies():
-    from cutamp.optimization.objective.step_costs import lines
+    from cutamp.optimization.objective.plan_costs import lines
     from cutamp.optimization.loop.step_refresh import NUDGE
     n, c = 2, 3
     own = torch.tensor([[0.5, -1.0], [2.0, 0.0]])                                # [n, K]
@@ -87,7 +87,7 @@ def test_lines_read_the_value_and_the_slope_from_the_copies():
 
 
 def test_lines_are_flat_where_a_copy_cannot_be_trusted():
-    from cutamp.optimization.objective.step_costs import lines
+    from cutamp.optimization.objective.plan_costs import lines
     n, c = 2, 3
     values = torch.rand(4 * n, 2)
     ticks = torch.zeros(n, c, dtype=torch.bool)
@@ -104,7 +104,7 @@ def test_lines_are_flat_where_a_copy_cannot_be_trusted():
 
 
 def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
-    from cutamp.optimization.objective.step_costs import lines
+    from cutamp.optimization.objective.plan_costs import lines
     n, c = 2, 3
     values = torch.rand(4 * n, 2)
     values[0, 1], values[1, 0] = float("nan"), float("inf")      # the particles' own rows
@@ -119,7 +119,7 @@ def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
 
 def test_side_lean_is_measured_across_the_feet():
     from cutamp.robots.t1 import T1
-    from cutamp.optimization.objective.step_costs import forward_lean, side_lean
+    from cutamp.optimization.objective.plan_costs import forward_lean, side_lean
     names = list(T1.joint_names)
     q = torch.zeros(3, len(names))
     q[0, names.index("base_j_roll")] = 0.3          # a roll, feet pointing along x
@@ -138,14 +138,14 @@ def test_side_lean_is_measured_across_the_feet():
 
 
 def test_the_rank_counts_whole_units():
-    from cutamp.optimization.objective.step_costs import RANK_BASE, plan_rank
+    from cutamp.optimization.objective.plan_costs import RANK_BASE, plan_rank
     rank = plan_rank(torch.tensor([0.04, 0.06, 0.06]), torch.tensor([0.011, 0.001, 0.006]))
     assert rank.tolist() == [2.0, RANK_BASE, RANK_BASE + 1.0]
 
 
 def test_the_score_adds_whole_units_of_every_preference():
     # Side lean, off centre and forward lean, each in whole units, added: 15 mm off centre does not outweigh a fold.
-    from cutamp.optimization.objective.step_costs import plan_score
+    from cutamp.optimization.objective.plan_costs import plan_score
     lean, off_centre = torch.tensor([0.04, 0.06, 0.0, 0.0]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
     bow = torch.tensor([0.0, 0.12, 2.04, 1.04])
     assert plan_score(lean, off_centre, bow).tolist() == [2.0, 3.0, 40.0, 23.0]

@@ -22,6 +22,7 @@ from cutamp.optimization.loop.plan_result import _take
 from cutamp.optimization.objective.balance import hand_poses
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.stepping.step_validation import (
+    CONTROL_DT,
     StepStateAdapter,
     boundary_errors,
     compatible_boundary,
@@ -405,12 +406,12 @@ class PredictedSteppedMotion:
         plan = JointState(
             position=q,
             velocity=v,
-            acceleration=torch.gradient(v, spacing=0.02, dim=0)[0].contiguous(),
+            acceleration=torch.gradient(v, spacing=CONTROL_DT, dim=0)[0].contiguous(),
             joint_names=list(self.world.model.joint_names),
         )
         return plan, dict(
             phase=phase,
-            dt=0.02,
+            dt=CONTROL_DT,
             source="frozen_policy_world_model",
             head=trace[4][0, :, self.adapter.columns].detach(),
             **details,

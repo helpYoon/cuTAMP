@@ -33,7 +33,7 @@ from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.landing_options import TargetRegion, carried, reach_distance
-from cutamp.task_planning.reachability import _rot, stance_frame
+from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
 
@@ -152,7 +152,7 @@ class StepTask:
         self.palms = {}
         for arm, position in world.arm_home_ee_world.items():
             xyz = position.detach().cpu().numpy().astype(float)
-            self.palms[arm] = ((xyz[:2] - frame[:2]) @ _rot(-frame[2]), xyz[2])
+            self.palms[arm] = ((xyz[:2] - frame[:2]) @ yaw_rotation(-frame[2]), xyz[2])
         initial = world.initial_state
         unpicked = {a.values[0] for a in initial if a.name == "HasNotPickedUp"}
         #: The objects the goal needs picked, and where the goal wants each one placed.

@@ -46,7 +46,7 @@ def test_t1_is_the_generalised_type_with_its_own_facts():
     from cutamp.robots import model, t1
     m = t1.T1
     assert all(getattr(t1, n) is getattr(model, n)
-               for n in ("Support", "_span", "trunk_pose_from_q", "hip_height", "hip_height_percent"))
+               for n in ("Support", "joint_span", "trunk_pose_from_q", "hip_height", "hip_height_percent"))
     assert (m.robot, m.name, m.pad_sweeps, m.hip_chain) == ("t1", "t1_29dof", None, ())
     assert m.tool_frames == t1.TOOL_FRAME_FOR_ARM and m.finger_joints == t1.GRIPPER_JOINT_NAMES
     assert (m.fingers_open, m.fingers_closed) == (t1.GRIPPER_OPEN, t1.GRIPPER_CLOSED)

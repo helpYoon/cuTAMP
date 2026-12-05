@@ -97,8 +97,8 @@ def test_suffix_tolerances():
     checker = ConstraintChecker(default_constraint_to_tol.copy())
     reducer = CostReducer(default_constraint_to_mult)
     for surface in ("shelf", "goal"):
-        assert checker._get_tol(StablePlacement.type, f"{surface}_in_xy") == 1e-3
-        assert checker._get_tol(StablePlacement.type, f"{surface}_support") == 1e-2
+        assert checker.get_tol(StablePlacement.type, f"{surface}_in_xy") == 1e-3
+        assert checker.get_tol(StablePlacement.type, f"{surface}_support") == 1e-2
         assert reducer._get_multiplier(StablePlacement.type, f"{surface}_support") == 2.0
 
 

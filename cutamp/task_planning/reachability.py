@@ -11,7 +11,7 @@ import numpy as np
 _CORNER_SIGNS = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
 
 
-def _rot(yaw):
+def yaw_rotation(yaw):
     """Rotation matrix for row-vector points."""
     c, s = np.cos(yaw), np.sin(yaw)
     return np.array([[c, s], [-s, c]])
@@ -41,7 +41,7 @@ def canonical_stance(soles):
     soles = _soles_array(soles)
     frame = stance_frame(soles)
     local = soles.copy()
-    local[:, :2] = (soles[:, :2] - frame[:2]) @ _rot(-frame[2])
+    local[:, :2] = (soles[:, :2] - frame[:2]) @ yaw_rotation(-frame[2])
     local[:, 2] = _wrap(soles[:, 2] - frame[2])
     return local, frame
 

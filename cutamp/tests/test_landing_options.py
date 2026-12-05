@@ -6,7 +6,7 @@ import pytest
 from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import T1
 from cutamp.task_planning import landing_options
-from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, _rot, canonical_stance
+from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, yaw_rotation, canonical_stance
 from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options, reach_distance
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
@@ -178,7 +178,7 @@ def test_reaches_matches_the_hand_index(target):
     expected = []
     for feet in soles:  # the task planner's own per-stance test, LandingOptions.reaches
         _, frame = canonical_stance(feet)
-        local = (*((center[:2] - frame[:2]) @ _rot(-frame[2])), center[2])
+        local = (*((center[:2] - frame[:2]) @ yaw_rotation(-frame[2])), center[2])
         gap = nearest(search.hands[target.arm], local, half, target.yaw - frame[2])
         expected.append(gap <= 1e-12)
     got = search.reaches(soles, target)

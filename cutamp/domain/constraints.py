@@ -50,4 +50,4 @@ class StepTests(Constraint):
 class NoLeanBack(Constraint):
     """At every posture: the trunk leans back no further than the limit the IK projection holds
     (``cutamp.optimization.ik.projection.GN_LEAN_BACK``, from human reaches; the lean is
-    ``cutamp.optimization.objective.step_costs.forward_lean``). Read by the checker, nothing added to the loss."""
+    ``cutamp.optimization.objective.plan_costs.forward_lean``). Read by the checker, nothing added to the loss."""

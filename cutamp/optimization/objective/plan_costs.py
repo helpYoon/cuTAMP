@@ -79,7 +79,7 @@ def joint_effort(world, q: Tensor) -> Tensor:
 def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
     """Whole units of a plan's worst side ``lean`` (radians), then of its worst ``off_centre`` (metres), in strict
     order, smaller first: 0 where both are under one unit, which is what ends the Adam loop
-    (:meth:`cutamp.optimization.loop.adam_loop._BestSnapshot.should_stop`), and, after the :func:`plan_score` and the
+    (:meth:`cutamp.optimization.loop.adam_loop._EarlyStop.should_stop`), and, after the :func:`plan_score` and the
     human posture cost, the third key of the order a plan's valid rows are tried in
     (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`)."""
     return (lean / UNIT_RAD).floor() * RANK_BASE + (off_centre / UNIT_M).floor().clamp(max=RANK_BASE - 1)
@@ -140,7 +140,7 @@ class RequirementWeights:
                 if key not in self.weight or self.weight[key].shape != values.shape:
                     self.start[key] = start_weight(cost_type, name, self.reducer)
                     self.weight[key] = torch.full_like(values.detach(), self.start[key])
-                tolerance = self.checker._get_tol(cost_type, name)
+                tolerance = self.checker.get_tol(cost_type, name)
                 violated = (values.detach() - tolerance / 2).clamp_min(0) > 0
                 if key in self.violated and self.violated[key].shape == violated.shape:
                     self.violated[key].copy_(violated)

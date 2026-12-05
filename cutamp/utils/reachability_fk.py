@@ -21,7 +21,7 @@ from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.problem.utils import TAMPEnvironment, load_env, resolve_env_path
 from cutamp.robots import curobo_cfg, get_kinematics, load_container
 from cutamp.robots.envelope import ENVELOPES_DIR
-from cutamp.robots.model import _span, hip_height_percent, load_sweep_volume
+from cutamp.robots.model import joint_span, hip_height_percent, load_sweep_volume
 from cutamp.stepping.step_set import source_urdf
 from cutamp.stepping.step_validation import leg_joints
 from cutamp.utils.common import sole_matrices
@@ -126,7 +126,7 @@ class HandMapSampler:
         self.leg_index = [[self.joint_names.index(n) for n in leg] for leg in leg_joints(model)]
         # The sampled trunk joints: the body's joints that are not the legs' (T1: Waist; T2: its pitch, roll, yaw).
         legs = set(model.joint_names[model.legs])
-        self.waist_index = _span(model.joint_names, [n for n in model.joint_names[model.body] if n not in legs])
+        self.waist_index = joint_span(model.joint_names, [n for n in model.joint_names[model.body] if n not in legs])
         locked = curobo_cfg(model)["robot_cfg"]["kinematics"]["lock_joints"]
         hulls, mesh_assets = _hand_hulls(model, locked)
         self.gripper_hulls = {arm: torch.as_tensor(points, device=self.device) for arm, points in hulls.items()}

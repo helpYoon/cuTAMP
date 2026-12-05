@@ -27,7 +27,7 @@ class TAMPConfiguration:
 
     # Optimization hyperparams
     num_opt_steps: int = 1_000
-    # Stop Adam after this many steps without meaningful progress (_BestSnapshot): before any particle is valid, the
+    # Stop Adam after this many steps without meaningful progress (_EarlyStop): before any particle is valid, the
     # lowest cost at the starting weights dropping by MIN_LOSS_DELTA (0.05); after, a valid plan of a lower score.
     # A best plan of rank 0 (no unit of side lean or off centre left) stops the loop at once. 0 disables both.
     # Each particle's best valid state is kept regardless of this setting.
@@ -40,7 +40,7 @@ class TAMPConfiguration:
     lr: float = 7e-3  # default LR for optimizer
     conf_lr: float = 2.226e-2  # LR for robot configurations
 
-    # The whole search's budget in seconds, timed from planner entry (_run_step_planner's deadline). None: no cap.
+    # The whole search's budget in seconds, timed from planner entry (_run_planner's deadline). None: no cap.
     max_loop_dur: Optional[float] = None
 
     # Every refresh_interval Adam steps the plan refreshes (PlanOptimization.refresh): the world model runs at the

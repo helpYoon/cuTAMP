@@ -28,7 +28,7 @@ from cutamp.robots.model import (  # noqa: F401 (hip_height, hip_height_percent:
     RobotModel,
     StepFacts,
     Support,
-    _span,
+    joint_span,
     checked_posture_cut,
     read_comfort,
     read_human_posture,
@@ -114,11 +114,11 @@ def _load_t1() -> RobotModel:
     cfg_path = T1_29DOF_DIR / "t1_29dof.yml"
     block = load_yaml(str(cfg_path))["cutamp"]
     names = tuple(block["joint_order"])
-    base = _span(names, [n for n in names if n.startswith("base_j_")])
-    left_arm, right_arm = _span(names, LEFT_ARM_JOINT_NAMES), _span(names, RIGHT_ARM_JOINT_NAMES)
+    base = joint_span(names, [n for n in names if n.startswith("base_j_")])
+    left_arm, right_arm = joint_span(names, LEFT_ARM_JOINT_NAMES), joint_span(names, RIGHT_ARM_JOINT_NAMES)
     taken = set(names[base] + names[left_arm] + names[right_arm])
-    body = _span(names, [n for n in names if n not in taken])
-    legs = _span(names, [n for n in names if any(k in n for k in ("_Hip_", "_Knee_", "_Ankle_"))])
+    body = joint_span(names, [n for n in names if n not in taken])
+    legs = joint_span(names, [n for n in names if any(k in n for k in ("_Hip_", "_Knee_", "_Ankle_"))])
     if (base, left_arm, right_arm, body) != (slice(0, 6), slice(6, 13), slice(13, 20), slice(20, 33)):
         raise ValueError(f"{cfg_path.name}: base, arms and body moved in the joint order {names}")
     home = tuple(float(v) for v in block["home"])

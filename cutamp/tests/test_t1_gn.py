@@ -311,7 +311,7 @@ def test_kinematic_constraint_checks_the_soles(real_world, real_plan):
 def test_trunk_pose_from_q_has_the_fk_trunks_vertical(real_world):
     # The plans' report reads the tilt from trunk_pose_from_q's R[2, 2], the base's cos(pitch) cos(roll): it
     # must be cuRobo FK's Trunk R[2, 2] on confs that pitch, roll and yaw at once.
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
     from cutamp.robots.t1 import trunk_pose_from_q
     names = list(real_world.model.joint_names)
     g = torch.Generator().manual_seed(0)
@@ -319,7 +319,7 @@ def test_trunk_pose_from_q_has_the_fk_trunks_vertical(real_world):
     for joint, span in (("base_j_pitch", 0.6), ("base_j_roll", 0.3), ("base_j_yaw", 1.0)):
         q[:, names.index(joint)] = (2 * torch.rand(16, generator=g) - 1) * span
     q = q.to(real_world.device)
-    ks = _fk_state(real_world, q, link_kinematics(real_world))
+    ks = fk_state(real_world, q, link_kinematics(real_world))
     trunk = ks.tool_poses.get_link_pose("Trunk", make_contiguous=True)
     cos = trunk_pose_from_q(real_world.model, q.cpu())[..., 2, 2]
     assert torch.allclose(trunk.get_matrix()[..., 2, 2].cpu().double(), cos, atol=1e-5)

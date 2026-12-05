@@ -14,6 +14,8 @@ from torch import Tensor
 from cutamp.motion.floor_wrench import base_axes
 from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
 
+CONTROL_DT = 0.02  # s: the step controller's tick (50 Hz)
+
 
 @dataclass
 class StepStart:
@@ -250,9 +252,9 @@ def obb_gap(A, ah, B, bh):
 
 def _local_box(obj, like):
     """``(centre [3], half [3])`` of ``obj``'s box in its own frame, as tensors like ``like``: a copy from the host."""
-    from cutamp.task_planning.landing_options import _local_bounds
+    from cutamp.task_planning.landing_options import local_bounds
 
-    bounds = _local_bounds(obj)
+    bounds = local_bounds(obj)
     if bounds is None:
         raise ValueError(f"No bounds for scene object {obj.name}")
     a, b = like.new_tensor(bounds)
@@ -618,7 +620,7 @@ def model_step_record(adapter, initial, step, command, row=0, *, preparation=Non
     record = {
         "foot": step.side,
         "command": array(command[row]),
-        "dt_s": 0.02,
+        "dt_s": CONTROL_DT,
         "step_ticks": int(step.clock[row]),
         "hold_ticks": ticks - int(step.clock[row]),
         "joint_names": list(adapter.names),
@@ -643,7 +645,7 @@ def model_step_record(adapter, initial, step, command, row=0, *, preparation=Non
         record["preparation"] = {
             "mode": "HOLD",
             "hold_ticks": frames - 1,
-            "dt_s": 0.02,
+            "dt_s": CONTROL_DT,
             "history_source": preparation.initial.history_source,
             "initial": snapshot(preparation.initial),
             "terminal": record["initial"],

@@ -64,7 +64,7 @@ GN_COM_MARGIN = 0.005
 # as the CoM is driven GN_COM_MARGIN inside its edge: a solver margin that absorbs the linearization error, not
 # a clearance a plan must keep. No band ahead of contact: a pick's palm sits 2-3 mm from its own block.
 GN_COLL_MARGIN = 0.005
-#: The furthest a posture's trunk may lean back (:func:`cutamp.optimization.objective.step_costs.forward_lean`,
+#: The furthest a posture's trunk may lean back (:func:`cutamp.optimization.objective.plan_costs.forward_lean`,
 #: negative), radians: a limit, held at level 1 and read by the checker (``NoLeanBack``). 10 degrees: of 3,796 human
 #: reaches to targets in front with the feet planted (BONES-SEED), 99 % lean back under 5.1 degrees and 2 exceed 10;
 #: the backward leans in that data reach targets behind, which the planner steps to. Before it, 27 to 45 % of a T2
@@ -373,7 +373,7 @@ def _centring_step(ja, jac, jac_com, com_lin, extra):
 
 def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
     """``(rows [B, 1, dof], target [B, 1])``, float64: the side lean a stepped plan's preferences read
-    (:func:`cutamp.optimization.objective.step_costs.side_lean`, the trunk's up axis along the left of the stance heading ``heading`` ``[B]``),
+    (:func:`cutamp.optimization.objective.plan_costs.side_lean`, the trunk's up axis along the left of the stance heading ``heading`` ``[B]``),
     linear in the base's pitch and roll (``cols``) at ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus its
     value there. The lean is measured from home's up axis turned to ``heading``, as the plan's is: ``home`` is home's
     pitch and roll (the model's ``home_lean``), and its roll's part is a constant. The forward bow has no row: those
@@ -390,7 +390,7 @@ def _side_lean_row(q, cols, free, heading, home=(0.0, 0.0)):
 def _upright_rows(q, free, heading, standing, model):
     """``(rows [B, 2, dof], target [B, 2])``, float64: level 5's upright form, the trunk's bow and its turn, linear at
     ``q`` ``[B, dof]`` on the columns ``free`` leaves, and minus their values there. Row 0 is the forward lean
-    (:func:`cutamp.optimization.objective.step_costs.forward_lean`, the angle ``atan2(a, z)`` of the trunk's up axis
+    (:func:`cutamp.optimization.objective.plan_costs.forward_lean`, the angle ``atan2(a, z)`` of the trunk's up axis
     along ``heading`` ``[B]`` over its vertical part, less home's pitch) in the base's pitch and roll: an angle's slope
     points back to upright from any tilt, where a sine's turns past 90 degrees. Row 1 is the base's yaw from
     ``standing`` ``[B, dof]``'s, the stance's heading plus home's yaw, the short way round
@@ -404,7 +404,7 @@ def _upright_rows(q, free, heading, standing, model):
 
 def _forward_lean_row(q, free, heading, model):
     """``(row [B, 1, dof], lean [B])``, float64: the forward lean of ``q`` ``[B, dof]`` on the stance heading
-    ``heading`` ``[B]`` (:func:`cutamp.optimization.objective.step_costs.forward_lean`) and its slope in the base's
+    ``heading`` ``[B]`` (:func:`cutamp.optimization.objective.plan_costs.forward_lean`) and its slope in the base's
     pitch and roll on the columns ``free`` leaves: :func:`_upright_rows`' row 0, and the row level 1 holds the lean's
     limit with (``GN_LEAN_BACK``)."""
     f64 = torch.float64
@@ -782,7 +782,7 @@ def gn_project_balanced(
     2. Least squares on the pose residual in whatever freedom level 1 leaves (``position_only``: on its position
        alone, the hand's turn free).
     3. to 5. With the collision row on and ``preferences``, on every iteration but the last, a plan's preferences in the order of its
-       rank (:func:`~cutamp.optimization.objective.step_costs.plan_rank`), each in whatever freedom the levels above leave:
+       rank (:func:`~cutamp.optimization.objective.plan_costs.plan_rank`), each in whatever freedom the levels above leave:
        the side lean toward 0, across the row's stance heading (the mean of its two soles' yaws,
        :func:`_side_lean_row`), measured from home's trunk angle (``world.model.home_lean``), as the plan's is; the
        CoM toward the support's centre

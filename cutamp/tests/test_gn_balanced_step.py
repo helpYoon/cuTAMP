@@ -17,7 +17,7 @@ from cutamp.optimization.ik.projection import (
     _upright_rows,
 )
 from cutamp.optimization.objective.posture_cost import posture_cost, posture_offset, posture_scale, standing_posture
-from cutamp.optimization.objective.step_costs import forward_lean
+from cutamp.optimization.objective.plan_costs import forward_lean
 from cutamp.robots import load_model
 from cutamp.robots.t1 import T1
 
@@ -221,10 +221,10 @@ def test_planes_that_are_not_sides_change_nothing():
 
 
 def test_the_side_lean_row_reads_the_heading():
-    # A stepped plan's side lean (step_costs.side_lean, the trunk's up axis along the left of the stance's heading) as
+    # A stepped plan's side lean (plan_costs.side_lean, the trunk's up axis along the left of the stance's heading) as
     # one row. Nothing above it here, so the row's own columns show: at heading 0 the roll alone moves and the forward
     # bow stays; a quarter turn on, the pitch does.
-    from cutamp.optimization.objective.step_costs import side_lean
+    from cutamp.optimization.objective.plan_costs import side_lean
 
     dof, B = len(T1.joint_names), 3
     q = torch.zeros(B, dof)
@@ -251,7 +251,7 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     from unittest import mock
 
     from cutamp.optimization.ik import projection
-    from cutamp.optimization.objective.step_costs import side_lean
+    from cutamp.optimization.objective.plan_costs import side_lean
 
     monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
 

@@ -6,7 +6,7 @@ from cutamp.optimization.objective.judging import CostReducer
 
 def test_default_multiplier_fallback_used_when_name_missing():
     """When (cost_type, name) is missing but (cost_type, 'default') exists,
-    the default multiplier applies. Mirrors ConstraintChecker._get_tol's
+    the default multiplier applies. Mirrors ConstraintChecker.get_tol's
     existing fallback so plan-skeleton-dependent constraint names
     (left_q0, right_q3, ...) can share a single default weight."""
     cost_config = {"MyCostType": {"default": 7.0}}

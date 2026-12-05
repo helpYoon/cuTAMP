@@ -161,12 +161,12 @@ def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_worl
 
     steps.cost = cost
     made, observed, stops = [], [], []
-    init, observe, should_stop = op._FeasibleArchive.__init__, op._FeasibleArchive.observe, op._BestSnapshot.should_stop
+    init, observe, should_stop = op._FeasibleArchive.__init__, op._FeasibleArchive.observe, op._EarlyStop.should_stop
     monkeypatch.setattr(op._FeasibleArchive, "__init__",
                         lambda self, p, *keys: (made.append(keys), init(self, p, *keys))[1])
     monkeypatch.setattr(op._FeasibleArchive, "observe",
                         lambda self, p, f, *keys: (observed.append(keys), observe(self, p, f, *keys))[1])
-    monkeypatch.setattr(op._BestSnapshot, "should_stop",
+    monkeypatch.setattr(op._EarlyStop, "should_stop",
                         lambda self, *a: (stops.append(a[0]), should_stop(self, *a))[1])
     run_optimizer(steps, plan.config)
     assert len(made) == 1 and len(observed) == 12 and stops == [0, 5, 10]   # a record per step, masked unless judged

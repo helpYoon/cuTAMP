@@ -20,12 +20,12 @@ def test_zmp_frame_is_the_stance(real_world):
     # At rest the multibody ZMP is the CoM, and both are measured from the stance: the home mid-sole, z = 0 on the
     # sole plane. The stance is massless, so it moves neither.
     from curobo.types import JointState
-    from cutamp.optimization.objective.balance import _fk_state, com_zmp_in_support
+    from cutamp.optimization.objective.balance import fk_state, com_zmp_in_support
     home = _home(real_world)
     rest = torch.zeros_like(home.expand(3, -1))
     com, zmp = com_zmp_in_support(real_world, JointState(position=home.expand(3, -1), velocity=rest, acceleration=rest,
                                                          joint_names=list(real_world.model.joint_names)))
-    want = _fk_state(real_world, home).robot_com[..., :2].reshape(1, 2) - _mid_sole_xy(real_world)
+    want = fk_state(real_world, home).robot_com[..., :2].reshape(1, 2) - _mid_sole_xy(real_world)
     torch.testing.assert_close(com, want.expand(3, 2), rtol=0.0, atol=1e-6)
     torch.testing.assert_close(zmp, com, rtol=0.0, atol=1e-6)
     kp = real_world.kinematics.kinematics_config

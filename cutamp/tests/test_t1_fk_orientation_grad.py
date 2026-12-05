@@ -73,7 +73,7 @@ def test_t1_rollout_rotation_gradients_match_finite_differences(real_world, real
 def test_t1_com_gradient_matches_finite_differences(real_world, real_plan):
     # A sanity check: the CoM is a position, which cuRobo's FK backward gets right. All 33 joints move,
     # the floating base's six among them, on the FK that the FunctionalStability constraint differentiates.
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
 
     gen = torch.Generator(device=real_world.device).manual_seed(0)
     q0 = _real_confs(real_plan, gen)
@@ -81,7 +81,7 @@ def test_t1_com_gradient_matches_finite_differences(real_world, real_plan):
     W = torch.randn(q0.shape[0], 3, device=q0.device, generator=gen)
 
     def weighted_com(x) -> torch.Tensor:
-        return (_fk_state(real_world, x["q"], kin).robot_com[..., :3].reshape(-1, 3) * W).sum(-1)
+        return (fk_state(real_world, x["q"], kin).robot_com[..., :3].reshape(-1, 3) * W).sum(-1)
 
     d = torch.randn(q0.shape, device=q0.device, generator=gen)
     _assert_fd({"robot_com": _fd_check(weighted_com, {"q": q0}, {"q": d})})

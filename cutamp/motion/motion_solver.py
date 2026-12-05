@@ -841,10 +841,10 @@ def _soles_on_stance(world, frames, stance) -> bool:
     """Whether both soles are on ``stance`` (two sole poses x, y, yaw) at every frame of ``frames`` (the model's joint
     order, :func:`_model_frames`), within the planted-soles tolerance (``balance.soles_planted``)."""
     from cutamp.optimization.ik.projection import stance_sole_goals
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
 
-    soles = sole_matrices(_fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
+    soles = sole_matrices(fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
     goal = stance_sole_goals(stance.reshape(2, 3))
     return bool(soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all())
 

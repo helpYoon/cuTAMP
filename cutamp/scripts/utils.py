@@ -28,11 +28,11 @@ from cutamp.optimization.objective.balance import COM_TOL, SOLE_POS_TOL, SOLE_RO
 
 default_constraint_to_mult = {
     # No KinematicConstraint entry: put-back holds the hand and sole rows, so their loss weight is 0
-    # (step_costs.start_weight).
+    # (plan_costs.start_weight).
     StablePlacement.type: {"*_support": 2.0},
     TRAJECTORY_LENGTH: {"traj_length": 1e-3},
     # FunctionalStability penalty values are O(1e-4 to 1e-3) in m²; 10 is the weight its rows start at in Adam's
-    # loss (step_costs.start_weight), set to match the hand's pos_err (mult 1.0 × value O(1e-2)) back when that row
+    # loss (plan_costs.start_weight), set to match the hand's pos_err (mult 1.0 × value O(1e-2)) back when that row
     # was in the loss. "default" applies to every per-conf name — relies on CostReducer's (type, "default") fallback.
     FunctionalStability.type: {"default": 10.0},
     # A stepped plan's commands: the travel range and step bound rows (step_refresh.command_rows).

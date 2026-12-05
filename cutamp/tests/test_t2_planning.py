@@ -138,11 +138,11 @@ def _arm_segments(world, plan):
     until a step, and after one the soles where the step ended, put flat on the floor (z 0, their heading kept). A
     step's own segments (an entry with ``"step"``) are the step model's motion, which the motion stage's step checks
     passed: they are not yielded."""
-    from cutamp.optimization.objective.balance import _fk_state
+    from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
 
     def soles(q):
-        state = _fk_state(world, q)
+        state = fk_state(world, q)
         return torch.stack([state.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
                             for f in world.model.sole_frames], dim=1)  # [T, 2, 4, 4]
 
@@ -195,7 +195,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     print(f"T2 floor pick: {metrics['total_steps']} step(s), skeleton {metrics['final_plan_skeleton']}")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
     # No posture of the plan leans back past the limit the IK projection holds and the checker reads
-    # (projection.GN_LEAN_BACK, 10 degrees; step_costs.forward_lean, positive is a bow). With the weights before the
+    # (projection.GN_LEAN_BACK, 10 degrees; plan_costs.forward_lean, positive is a bow). With the weights before the
     # 2026-12-01 joint-data fit the T2 folded back about 130 degrees to reach the floor; with them it bows forward 103
     # to 109, and since 2026-12-04 the limit bans the fold.
     from cutamp.optimization.ik.projection import GN_LEAN_BACK

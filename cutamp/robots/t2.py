@@ -17,7 +17,7 @@ from cutamp.robots.model import (
     RobotModel,
     StepFacts,
     Support,
-    _span,
+    joint_span,
     checked_posture_cut,
     read_comfort,
     read_human_posture,
@@ -61,7 +61,7 @@ def load_t2() -> RobotModel:
     names = tuple(block["joint_order"])
     legs = [n for n in names if any(k in n for k in ("_hip_", "_knee_", "_ankle_"))]
     arms = {side: [n for n in names if n.startswith(f"{side}_") and n not in legs] for side in SIDES}
-    base = _span(names, [n for n in names if n.startswith("base_j_")])
+    base = joint_span(names, [n for n in names if n.startswith("base_j_")])
     taken = set(names[base]) | set(arms["left"]) | set(arms["right"])
     home = tuple(float(v) for v in block["home"])
     if len(home) != len(names):
@@ -73,10 +73,10 @@ def load_t2() -> RobotModel:
         asset_root=T2_31DOF_DIR,
         joint_names=names,
         base=base,
-        body=_span(names, [n for n in names if n not in taken]),  # the waist and the legs
-        legs=_span(names, legs),
-        left_arm=_span(names, arms["left"]),
-        right_arm=_span(names, arms["right"]),
+        body=joint_span(names, [n for n in names if n not in taken]),  # the waist and the legs
+        legs=joint_span(names, legs),
+        left_arm=joint_span(names, arms["left"]),
+        right_arm=joint_span(names, arms["right"]),
         home=home,
         support=Support("stance"),  # the stance link sits at the home mid-sole, on the floor
         sole_frames=tuple(block["sole_frames"]),
@@ -100,7 +100,7 @@ def load_t2() -> RobotModel:
         mesh_root=Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
         / "robots" / "T2" / "T2_31dof_Revo2Hand",
         posture_weights=read_human_posture(cfg_path.parent / "human_posture.json", names,
-                                           (_span(names, arms["left"]), _span(names, arms["right"]))),
+                                           (joint_span(names, arms["left"]), joint_span(names, arms["right"]))),
         posture_cut=checked_posture_cut(cfg_path.parent / "human_posture.json", "t2"),
         comfort=read_comfort(cfg_path.parent / "human_posture.json"),
     )

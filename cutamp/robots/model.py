@@ -127,13 +127,13 @@ class RobotModel:
     def home_lean(self) -> Tuple[float, float]:
         """Home's base pitch and roll, rad (zero on the T1; the T2's trunk stands 0.05 rad back). The leans are
         measured from home's up axis turned to the stance's heading (``side_lean`` and ``forward_lean`` in
-        ``cutamp.optimization.objective.step_costs``): with R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`)
+        ``cutamp.optimization.objective.plan_costs``): with R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`trunk_pose_from_q`)
         the pitch and roll are about world axes, so a turned home's pitch and roll mix and cannot be subtracted from a
         posture's angle by angle; its up axis's parts in the heading's frame are home's own."""
         return tuple(self.home[self.joint_names.index(f"base_j_{a}")] for a in ("pitch", "roll"))
 
 
-def _span(names: Tuple[str, ...], members) -> slice:
+def joint_span(names: Tuple[str, ...], members) -> slice:
     """The slice of ``names`` that ``members`` fill; raises unless they fill it without a gap."""
     idx = sorted(names.index(n) for n in members)
     if not idx or idx != list(range(idx[0], idx[0] + len(idx))):

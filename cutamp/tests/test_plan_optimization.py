@@ -184,7 +184,7 @@ def test_the_balance_cost_reads_each_postures_functional_region(stepped_call):
 def test_the_preferences_in_the_loss(stepped_call):
     from cutamp.optimization.objective.balance import physical_support_centroid
     from cutamp.stepping.stance import UNIT_M, UNIT_RAD
-    from cutamp.optimization.objective.step_costs import forward_lean, joint_effort, plan_rank, plan_score, side_lean
+    from cutamp.optimization.objective.plan_costs import forward_lean, joint_effort, plan_rank, plan_score, side_lean
     plan = make_plan(stepped_call)
     p, world = plan.particles, plan.world
     with torch.no_grad():
@@ -210,7 +210,7 @@ def test_the_preferences_in_the_loss(stepped_call):
 
 @needs_cuda
 def test_joint_effort_has_a_slope(stepped_call):
-    from cutamp.optimization.objective.step_costs import joint_effort
+    from cutamp.optimization.objective.plan_costs import joint_effort
     plan = make_plan(stepped_call)
     name = plan.groups[0][1].arg("q")
     q = plan.particles[name].detach()[:2, None].clone().requires_grad_(True)      # [2, 1, dof]
@@ -227,7 +227,7 @@ def test_joint_effort_has_a_slope(stepped_call):
 @needs_cuda
 def test_result_rows(stepped_call):
     from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
-    from cutamp.optimization.objective.step_costs import plan_rank
+    from cutamp.optimization.objective.plan_costs import plan_rank
     from cutamp.robots.model import hip_height_percent
     plan = make_plan(stepped_call)
     res = final_rows(plan, plan.particles, stepped_call["reducer"], stepped_call["checker"])
@@ -293,7 +293,7 @@ def test_a_deep_fold_does_not_go_first_on_better_centring():
     # last (40 against 2), the case plan_score's docstring records (blocks, 2026-11-25).
     import math
 
-    from cutamp.optimization.objective.step_costs import plan_rank, plan_score
+    from cutamp.optimization.objective.plan_costs import plan_rank, plan_score
 
     def metrics(off_centre, bow):
         lean, off, fold = torch.tensor(0.0), torch.tensor(off_centre), torch.tensor(bow)
@@ -609,7 +609,7 @@ def test_the_loss_weighs_each_requirement_per_particle(stepped_call):
 def test_the_cost_at_start_weights_stays_while_the_weights_double(stepped_call):
     """Two refreshes double every violated row's weight while the values stay: the total the countdown reads stays,
     the loss's total rises."""
-    from cutamp.optimization.objective.step_costs import GROWTH
+    from cutamp.optimization.objective.plan_costs import GROWTH
     plan, reducer = make_plan(stepped_call), stepped_call["reducer"]
     p = plan.particles
     with torch.no_grad():
@@ -653,7 +653,7 @@ def test_the_checks_are_a_straight_line_in_the_commands(stepped_call):
 @needs_cuda
 def test_a_checks_weight_doubles_while_it_fails(stepped_call, monkeypatch):
     from cutamp.optimization.loop import plan_optimization as step_loop
-    from cutamp.optimization.objective.step_costs import GROWTH, WEIGHT_CAP
+    from cutamp.optimization.objective.plan_costs import GROWTH, WEIGHT_CAP
     plan = make_plan(stepped_call)
     weight = plan.checks[0]["weight"]
     assert (weight == 1.0).all()
@@ -1056,7 +1056,7 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
     import math
 
     from cutamp.optimization.ik.projection import GN_LEAN_BACK
-    from cutamp.optimization.objective.step_costs import forward_lean
+    from cutamp.optimization.objective.plan_costs import forward_lean
 
     plan = make_plan(stepped_call)
     p, model = plan.particles, plan.world.model

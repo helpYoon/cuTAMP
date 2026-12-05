@@ -244,7 +244,7 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
     from dataclasses import replace
 
     from cutamp.optimization.objective.balance import (
-        _fk_state,
+        fk_state,
         functional_region_planes,
         margin_from_support_planes,
         physical_support_margin,
@@ -258,7 +258,7 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
     ahead = hold.sole_trace.clone()
     ahead[..., 0] += 0.085
     q = adapter.planner(hold.trajectory)[0][0]
-    com = _fk_state(world, q).robot_com[..., :2].reshape(-1, 2)
+    com = fk_state(world, q).robot_com[..., :2].reshape(-1, 2)
     stance = ahead[0, 0].expand(len(q), 2, 3)
     assert float(physical_support_margin(com, stance, world.model.sole_box).min()) > 0.02
     region = functional_region_planes(stance, world.model.sole_box, hip_height_percent(world.model, q))
