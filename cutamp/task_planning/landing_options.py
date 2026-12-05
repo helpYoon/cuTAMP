@@ -1,6 +1,6 @@
 """What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach
 map reaches a pick or place target, whether a sole stands on a pick object, and how far a pick or place reaches
-(:func:`reach_distance`). A robot that cannot step has no map, and is not asked the first (:class:`StandingOptions`).
+(:func:`reach_distance`).
 
 World geometry uses meters and radians, with left/right sole poses in that order.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -24,8 +23,6 @@ from cutamp.task_planning.reachability import (
 )
 from cutamp.utils.common import file_version
 
-if TYPE_CHECKING:
-    from cutamp.robots.model import RobotModel
 
 
 def _tuples(rows):
@@ -175,9 +172,20 @@ class _HandIndex:
         return cKDTree(self.tree.data * (1, 1, z_scale))
 
 
-class _SoleRule:
-    """The rule for a sole on a pick object, on the footprint ``sole_half`` (``[2]``, half the sole box, metres) and
-    the sole's height band, ``foot_height`` (metres), which a subclass sets."""
+class LandingOptions:
+    """One immutable hand-reach map, with the sole footprint (``sole_half``, half the sole box, and the sole's height
+    band ``foot_height``, metres), shared by all queries in a planning run."""
+
+    def __init__(self, atlas):
+        meta = atlas.metadata
+        if "home_soles" not in meta:
+            raise ValueError("a transported map requires the nominal home_soles in its metadata")
+        self.home = _tuples(meta["home_soles"])
+        self.sole_half = np.asarray(meta["sole_box_m"], dtype=float) / 2
+        self.foot_height = float(meta["foot_height_m"])
+        self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
+        if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
+            raise ValueError("invalid sole footprint")
 
     def _sole_gaps(self, pairs, target):
         """Per [k, 2, 3] sole pair, each sole's largest separating-axis gap ``[k, 2]`` to the solid pick object's
@@ -196,46 +204,12 @@ class _SoleRule:
         extent = np.abs(axes) @ half[:2] + np.abs(axes @ back) @ self.sole_half
         return np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
 
-    def blocked_feet(self, soles, target):
-        """Soles known to overlap a solid pick object within the physical sole height band."""
-        gap = self._sole_gaps(np.asarray(soles, dtype=np.float64)[None], target)
-        return () if gap is None else tuple(side for side, g in zip("LR", gap[0]) if g < -1e-12)
-
     def blocked(self, pairs, target):
-        """Per [k, 2, 3] sole pair (array or tensor), whether :meth:`blocked_feet` names a sole."""
+        """Per [k, 2, 3] sole pair (array or tensor), whether a sole overlaps a solid pick object within the sole's
+        height band."""
         pairs = np.asarray(pairs, dtype=np.float64)
         gap = self._sole_gaps(pairs, target)
         return np.zeros(len(pairs), dtype=bool) if gap is None else (gap < -1e-12).any(axis=-1)
-
-
-class StandingOptions(_SoleRule):
-    """What the plan search asks for a robot that cannot step (``RobotModel.can_step`` False), which has no hand-reach
-    map: only the sole rule, on the model's own sole box and foot height."""
-
-    def __init__(self, model: RobotModel):
-        self.sole_half = np.asarray(model.sole_box, dtype=float) / 2
-        self.foot_height = float(model.foot_box[2])  # the foot box's height, the sole's height band
-
-    def allowed(self, pairs, target, pick: bool):
-        """``(mask [k], False)``: per sole pair, no sole on the pick object (a pick only); with no map, no answer for
-        any target."""
-        pairs = np.asarray(pairs, dtype=np.float64)
-        return (~self.blocked(pairs, target) if pick else np.ones(len(pairs), dtype=bool)), False
-
-
-class LandingOptions(_SoleRule):
-    """One immutable hand-reach map, with the sole footprint, shared by all queries in a planning run."""
-
-    def __init__(self, atlas):
-        meta = atlas.metadata
-        if "home_soles" not in meta:
-            raise ValueError("a transported map requires the nominal home_soles in its metadata")
-        self.home = _tuples(meta["home_soles"])
-        self.sole_half = np.asarray(meta["sole_box_m"], dtype=float) / 2
-        self.foot_height = float(meta["foot_height_m"])
-        self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
-        if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
-            raise ValueError("invalid sole footprint")
 
     def _answers(self, target):
         """Whether the hand map has an answer for ``target``: it has a centre, a size and a non-empty map for its

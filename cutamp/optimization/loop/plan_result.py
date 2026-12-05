@@ -36,7 +36,7 @@ class PlanRow:
     metrics: dict
     motion_plan: object | None = None
     evidence: Callable[[], dict] | None = None
-    # (adapter, the row's saved refresh), for the arm-motion check; the adapter is None on a robot that cannot step.
+    # (adapter, the row's saved refresh), for the arm-motion check.
     motion_inputs: tuple | None = None
 
     @property
@@ -160,10 +160,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
     (:attr:`PlanRow.order`). ``human_costs``: per pick and place posture (those of ``plan.gap_of`` that hold the hand
     on a target), its :func:`~cutamp.optimization.objective.posture_cost.posture_cost` on its own stance
     (``plan.stance_table``); ``human_cost``: their maximum. Each row's ``motion_inputs`` is the adapter and the row's
-    saved refresh, for the motion stage; it stays out of ``diagnostics``. A robot that cannot step has no stepping
-    model, so no adapter: its rows' ``motion_inputs`` are ``(None, {})`` (no steps, so nothing saved), they have no
-    ``evidence``, and their reports leave out the stepping model's ``deployment_sha256``, ``checkpoint_sha256``,
-    ``normalized_dynamics`` and ``step_lag``."""
+    saved refresh, for the motion stage; it stays out of ``diagnostics``."""
     n = len(particles["left_q0"])
     sole_box = plan.world.model.sole_box
     with torch.no_grad():
@@ -190,8 +187,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         stances = plan.stance_table(particles)
         human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
                  for name in plan.gap_of if plan._holds_hand(name)}
-    stepping = plan.world.model.can_step
-    adapter = StepStateAdapter(plan.predictor, plan.world.model) if stepping else None
+    adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []
     # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}
@@ -218,19 +214,16 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             sole_box_m=list(sole_box),
             com_center_weight=plan.config.com_center_weight,
             independent_motion="untested",
+            deployment_sha256=plan.predictor.metadata["deployment_sha256"],
+            checkpoint_sha256=plan.predictor.metadata["checkpoint_sha256"],
+            normalized_dynamics=plan._dynamics[i].tolist(),
+            step_lag=plan.config.step_lag if plan.config.step_lag is not None else plan.world.model.step.lag,
         )
-        if stepping:
-            report.update(
-                deployment_sha256=plan.predictor.metadata["deployment_sha256"],
-                checkpoint_sha256=plan.predictor.metadata["checkpoint_sha256"],
-                normalized_dynamics=plan._dynamics[i].tolist(),
-                step_lag=plan.config.step_lag if plan.config.step_lag is not None else plan.world.model.step.lag,
-            )
         if plan.config.curobo_plan:
             report["motion_validation"] = "unattempted"
         saved = {j: _take(trace, i, "cpu") for j, trace in host.items()}
         rows.append(PlanRow(i, particle, float(soft[i]), report,
-                            evidence=_evidence(adapter, saved) if stepping else None, motion_inputs=(adapter, saved)))
+                            evidence=_evidence(adapter, saved), motion_inputs=(adapter, saved)))
     if rows:
         return PlanResult(rows, ep, "model_feasible")
     best = int((ep.sum(1) * -1e6 + at_start.nan_to_num(1e6)).argmin())

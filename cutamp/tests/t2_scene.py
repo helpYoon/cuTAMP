@@ -11,8 +11,6 @@ It must not build a second world while it holds this one: two planning worlds at
 
 from __future__ import annotations
 
-import copy
-import dataclasses
 import gc
 import os
 import sys
@@ -59,21 +57,6 @@ def make_t2_world() -> TAMPWorld:
         sets = grasp_sets(env.movables, dc.device, max_grasps=128, sweep_volume=load_sweep_volume(path))
         world.grasps.update({world.grasp_key(name, arm): grasps for name, grasps in sets.items()})
     return world
-
-
-def _boom(*args, **kwargs):
-    """Stands in, in a test, for the loader of the stepping model or of the reach map: a robot that cannot step must
-    ask for neither."""
-    raise AssertionError("a robot that cannot step asked for the stepping model or the reach map")
-
-
-def no_step_world(world: TAMPWorld) -> TAMPWorld:
-    """A shallow copy of ``world`` whose model cannot step (``step`` None), sharing its kinematics and everything
-    else. For tests only: nothing in cuTAMP turns stepping off on a robot that can step."""
-    copied = copy.copy(world)
-    copied.robot_container = dataclasses.replace(
-        world.robot_container, model=dataclasses.replace(world.model, step=None))
-    return copied
 
 
 @pytest.fixture(scope="module")

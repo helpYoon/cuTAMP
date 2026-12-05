@@ -31,7 +31,7 @@ from cutamp.sampling.grasps import GRASP_PROPOSALS, grasp_sets, start_sampler_lo
 from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, load_sweep_volume
-from cutamp.domain.t1_domain import all_t1_operators, all_t1_step_operators
+from cutamp.domain.t1_domain import all_t1_operators
 from cutamp.stepping.stance import planar
 from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision, grasp_key
 from cutamp.task_planning import PlanSkeleton
@@ -236,9 +236,6 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
 
     validate_tamp_config(config)
     model = load_model(config.robot)  # the world is built on it; T1's search tests hand the planner a bare world
-    if not model.can_step and getattr(env, "robot_start", "home") == "synthetic_standing":
-        raise ValueError("the scene starts from the stepping model's standing state (robot_start synthetic_standing), "
-                         f"and the {model.robot} cannot step")
     inputs, q_init, predictor = PlanInputs(), None, None
     if getattr(env, "robot_start", "home") == "synthetic_standing":
         from cutamp.stepping.landing_predictor import nominal_landing_dynamics
@@ -257,28 +254,18 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
     timer.start("start_optimization")
 
     def proposals():
+        from cutamp.task_planning.landing_options import load_landing_options
         from cutamp.task_planning.plan_search import plan_search
 
-        if model.can_step:
-            from cutamp.task_planning.landing_options import load_landing_options
-
-            load_start = monotonic()
-            options, cache_info = load_landing_options(model)
-            metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start, seed=seed)
-            step_operators = all_t1_step_operators
-        else:
-            # A robot that cannot step plans standing: no reach map (the record names none) and no step operators, so
-            # the start's stance is kept or dropped by the sole rule alone.
-            from cutamp.task_planning.landing_options import StandingOptions
-
-            options, step_operators = StandingOptions(model), ()
-            metrics["step_search"].update(map=None, seed=seed)
+        load_start = monotonic()
+        options, cache_info = load_landing_options(model)
+        metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start, seed=seed)
         if deadline is not None and monotonic() >= deadline:
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
         admitted = {}
         for proposal in plan_search(options, world, all_t1_operators, incoming, admitted=admitted, seed=seed,
-                                    deadline=deadline, step_operators=step_operators):
+                                    deadline=deadline):
             metrics["num_symbolic_skeletons"] = len(admitted)
             yield proposal
 
@@ -378,9 +365,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
         attempt["search_priority"] = [proposal.arm_approach_m, *proposal.cost]
         attempt["cut_lifted"] = lift_cut
         metrics["step_attempts"].append(attempt)
-        # On a robot that can step, every plan, with or without steps, runs the stepped route, which needs the landing
-        # model. A robot that cannot step has none: its predictor stays None.
-        if model.can_step and predictor is None and unavailable is None:
+        # Every plan, with or without steps, runs the stepped route, which needs the landing model.
+        if predictor is None and unavailable is None:
             try:
                 predictor = _load_predictor(config, model)
             except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
@@ -451,10 +437,8 @@ def _run_step_planner(env, config, reducer, checker, experiment_id, *, seed):
             }
             selected_metrics = dict(row.metrics)
             selected_metrics["max_center_distance_m"] = row.max_center_distance_m
-            # Under curobo_plan an accepted row's motion is the model-predicted one (step_preview), or, on a robot that
-            # cannot step, the standing one.
-            motion_status = "model_predicted_motion" if model.can_step else "standing_motion"
-            status = motion_status if config.curobo_plan else result.status
+            # Under curobo_plan an accepted row's motion is the model-predicted one (step_preview).
+            status = "model_predicted_motion" if config.curobo_plan else result.status
             selected_metrics.update(
                 found_solution=True,
                 status=status,

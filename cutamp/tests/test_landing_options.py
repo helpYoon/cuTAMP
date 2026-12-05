@@ -42,7 +42,7 @@ def test_only_objects_that_intersect_the_sole_height_band_block_a_landing():
     search = LandingOptions(atlas())
     for bottom, expected in ((0.006, ("L",)), (0.05, ()), (-0.08, ())):
         cube = TargetRegion("left", (0.0, 0.1, bottom + 0.025), (0.05,) * 3, solid_pick=True)
-        assert search.blocked_feet(HOME, cube) == expected
+        assert search.blocked(np.array([HOME]), cube).tolist() == [bool(expected)]
 
 
 def test_floor_pick_uses_oriented_sole_and_box_interiors():
@@ -56,7 +56,7 @@ def test_floor_pick_uses_oriented_sole_and_box_interiors():
             feet = tuple((*(np.array(sole[:2]) @ turn + (0.3, 0.4)), sole[2] + angle) for sole in HOME)
             xy = np.array([shift, 0.1]) @ turn + (0.3, 0.4)
             cube = TargetRegion("left", (*xy, 0.025), (0.12, 0.02, 0.05), yaw=angle + np.pi / 2, solid_pick=True)
-            assert search.blocked_feet(feet, cube) == expected
+            assert search.blocked(np.array([feet]), cube).tolist() == [bool(expected)]
 
 
 def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
@@ -196,15 +196,6 @@ def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch)
     pad = TargetRegion("left", (0.55, 0.0, 0.035), (0.45, 0.45, 0.05))
     reached = search.reaches(random_pairs(2000, seed=0), pad)
     assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)
-
-
-def test_blocked_answers_blocked_feet_for_many_pairs():
-    search = LandingOptions(atlas())
-    cube = TargetRegion("left", (0.0, 0.1, 0.02), (0.05, 0.05, 0.04), solid_pick=True)
-    pairs = np.array(HOME)[None] + np.random.default_rng(0).uniform(-0.15, 0.15, (200, 2, 3))
-    expected = [bool(search.blocked_feet(pair, cube)) for pair in pairs]
-    assert search.blocked(pairs, cube).tolist() == expected and 0 < sum(expected) < 200
-    assert not search.blocked(pairs, TargetRegion("left", None, None)).any()
 
 
 def test_allowed_joins_the_sole_rule_and_the_maps_reach():

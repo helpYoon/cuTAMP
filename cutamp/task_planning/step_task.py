@@ -10,8 +10,8 @@ height; a reach with a stretch is long. A step costs 1, and a pick or a place co
 reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): the steps the stretch would take, and
 nothing for a reach inside the region. So the search takes a step where it shortens the stretches ahead by more than
 it costs, and the feet take turns for as many steps as that holds. The steps before a pick or place number at most
-what the longest reach then ahead is worth where they start (:meth:`StepTask.steps_worth`), so the search runs out. A
-robot that cannot step is charged no reach. Every other action costs 0. Plans come out cheapest first; among those,
+what the longest reach then ahead is worth where they start (:meth:`StepTask.steps_worth`), so the search runs out.
+Every other action costs 0. Plans come out cheapest first; among those,
 the ones with a map answer for every target, then the one with fewer long reaches, then the one whose long reaches
 stretch least, then the one whose picking hands rest nearer their objects, then the one with the largest reach
 margin: the stances its picks and places keep, on average.
@@ -136,18 +136,15 @@ def _search_key(state):
 
 
 class StepTask:
-    """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and
-    ``step_operators`` (none for a robot that cannot step: then every set is the start's one stance), with ``options``
-    (:class:`LandingOptions`, or :class:`StandingOptions` for a robot that cannot step) for the hand-reach map and the
-    rule for a sole on a pick object. A step's set is drawn by the run's ``seed``
+    """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and the step
+    operators, with ``options`` (:class:`LandingOptions`) for the hand-reach map and the rule for a sole on a pick
+    object. A step's set is drawn by the run's ``seed``
     (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
     ``foot_half``."""
 
-    def __init__(self, options, world, operators, incoming, *, seed, deadline=None,
-                 step_operators=all_t1_step_operators):
+    def __init__(self, options, world, operators, incoming, *, seed, deadline=None):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
-        self.operators = [*operators, *step_operators]
-        self.steps = bool(step_operators)
+        self.operators = [*operators, *all_t1_step_operators]
         self.goal = world.goal_state
         start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())
@@ -320,8 +317,7 @@ class StepTask:
                 if distance is not None:
                     stretch = max(distance - comfort.allowance(target.arm, target.center[2]), 0.0)
                 long = stretch > 0.0
-                # The stretch in steps. Without step actions there is no step for the charge to buy.
-                reach = stretch / self.step_m if self.steps and long else 0.0
+                reach = stretch / self.step_m  # the stretch in steps
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 # A reach test looks at each stance by itself, so the stances kept keep the answers they have.

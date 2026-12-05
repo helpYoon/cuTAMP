@@ -22,9 +22,7 @@ from cutamp.domain.t1_domain import all_t1_fluents
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
 from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.task_planning import landing_options
 from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
-from cutamp.tests.t2_scene import _boom, t2_blocks_env
 from cutamp.tests.test_real_legs_motion import _actuated
 from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
 
@@ -161,38 +159,6 @@ def _arm_segments(world, plan):
             continue
         at = soles(q)
         yield (k, entry, q, *curobo_pose_error(at, stance.expand_as(at)))
-
-
-@needs_cuda
-@needs_graspgenx
-def test_a_target_out_of_standing_reach_has_no_plan_on_a_t2_that_cannot_step(tmp_path, monkeypatch):
-    # The pick above with block3, in this test's own copy of the scene, moved to 1.5 m ahead of the robot (x 1.5 m, at
-    # its height on the table, which stays as it is), far past the T2's standing reach (its arm is about 0.55 m long),
-    # on the T2 without its stepping facts (``step`` None). The run ends with no plan, no particle's hand on its target,
-    # and never asks for the stepping model or a reach map. The search would offer every standing plan (four), each
-    # optimized before the run ends: its first only (first_schedules) bounds the test.
-    import cutamp.scripts.run_cutamp as rc
-
-    model, load = dataclasses.replace(alg.load_model("t2"), step=None), alg.load_model
-    monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t2" else load(name))
-    env = _left_pick(t2_blocks_env())
-    block = next(obj for obj in env.movables if obj.name == "block3")
-    block.pose[0] = 1.5
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=16, num_opt_steps=20,
-                            enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
-    monkeypatch.setattr(alg, "_load_predictor", _boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", _boom)
-    first_schedules(monkeypatch, 1)
-    runs = []
-    run = rc.run_cutamp
-    monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: runs.append(run(*a, **kw)) or runs[-1])
-    torch.manual_seed(1)
-    rc.cutamp_demo(env, cfg, experiment_id="t2-out-of-reach")
-    (motion, n, metrics), = runs
-    assert motion is None and n == 0 and not metrics["found_solution"]
-    assert metrics["step_search"]["map"] is None
-    (attempt,) = metrics["step_attempts"]
-    assert attempt["diagnostics"]["failure_counts"]["KinematicConstraint.pos_err"] == cfg.num_particles
 
 
 @needs_cuda

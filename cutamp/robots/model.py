@@ -87,7 +87,7 @@ class RobotModel:
     envelope: Envelope                   # what the policy may be sent; its limits are cut to it
     #                                      (Envelope("none", {}): none)
     robot: str                           # "t1" | "t2": the --robot name and the viewer's entity
-    step: Optional[StepFacts]            # None: the robot plans standing
+    step: StepFacts
     tool_frames: Dict[str, str]          # arm -> tool frame
     hand_links: Dict[str, Tuple[str, ...]]  # arm -> the hand's own links; an object it carries is not checked
     #                                      against them
@@ -114,11 +114,6 @@ class RobotModel:
     #                                      where that record is missing, unreadable or of other weights (require_cut)
     comfort: Optional[ComfortReach] = None  # the comfort region of a reach, from the same record (read_comfort); None
     #                                      where the record gives no shoulders
-
-    @property
-    def can_step(self) -> bool:
-        """Whether the robot has stepping facts: a step set, a reach map and a trained stepping model."""
-        return self.step is not None
 
     def require_cut(self) -> float:
         """``posture_cut``, for a use of the cut. Where it is None, the fit's record is read again

@@ -11,7 +11,7 @@ from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 # The GPU tests at the end share one T2 world (t2_scene); the run_cutamp test before them builds its own, so it runs
 # first, before that world is made: two planning worlds at once run a 24 GiB card out of memory.
 _t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
-harness = test_search_loop.harness  # taken by assignment, as test_standing_route takes it
+harness = test_search_loop.harness  # taken by assignment: pytest finds a fixture by its name in the module
 
 
 def test_free_placement_projection_matches_the_final_rotated_footprint_and_support_checks():
@@ -335,83 +335,6 @@ def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, mo
     assert n > 0
     record = metrics["grasp_choice"]["block3:left"]
     assert record["cut_exceeded"] and record["under_cut"] == 0 and record["reached"] >= 1
-
-
-def _left_pick_t1():
-    """blocks_t1 at its own height (real_world's scene) with its goal narrowed to the left hand holding block3."""
-    import os
-
-    from cutamp.domain.t1_domain import all_t1_fluents
-    from cutamp.problem.utils import get_env_dir, load_env
-
-    env = load_env(os.path.join(get_env_dir(), "blocks_t1.yml"))
-    env.goal_state = frozenset([next(f for f in all_t1_fluents if f.name == "LeftHolding").ground("block3")])
-    return env
-
-
-@needs_cuda
-@needs_graspgenx
-@pytest.mark.slow
-def test_the_planner_lifts_the_cut_only_after_its_plans_are_out(tmp_path, monkeypatch):
-    # test_standing_route's T1 pick through the planner: the T1 marked unable to step (as t2_scene.no_step_world marks
-    # it), so its search offers plans without steps only, and of those the first only (first_schedules, as the
-    # pick-only tests bound theirs): the pick of block3 with the left hand alone. (Its later plans move block2 first,
-    # and the fourth plans with the cut.) real_world's scene, its grasps made at 128 as real_world's are, 64
-    # particles, seed 0. The cut is set to 13.0, a test setting (the T1's own is 19.55 since 2026-12-02, under which
-    # this plans at once): only grasp 2 (12.48) is under it, and its approach is given no motion, so the plan fails
-    # with the cut; the search has no other plan, and the same plan with the cut lifted (the reached grasps the cut
-    # left out, 3, 5, 4) plans. Until the IK's lean-back limit (2026-12-04) the setting was 13.75 with grasp 3 (13.53)
-    # alone under it: with the limit grasp 2 settles cheaper (14.89 to 12.48) and grasp 0 (20.42) is not reached.
-    # The missing motion is a test setting since 2026-12-03: until then grasp 3's pre and
-    # post postures were solved with the IK's collision row off and ended in contact, so cuRobo found no motion; with
-    # the row on they are clear and it plans. The approach of the grasp dealt first (the one under the cut) is
-    # made to raise here instead. Three rows' motions a try (a test setting, as test_search_loop's).
-    # With one plan and three motion tries this proves the name for a one-plan search only: that the lifted tries come
-    # after every plan of a search of several is proven by the CPU loop test above
-    # (test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan).
-    import dataclasses
-
-    import cutamp.algorithm as alg
-    from cutamp.config import TAMPConfiguration
-    from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.task_planning import landing_options
-    from cutamp.tests.conftest import first_schedules
-
-    from cutamp.motion.step_preview import PredictedSteppedMotion
-
-    load, make, approach = alg.load_model, alg.grasp_sets, PredictedSteppedMotion.approach
-    under_cut = []  # the grasp of the first approach asked for: the with-cut try's, dealt to every row
-
-    def no_motion_under_the_cut(self, op, particle, ik_tol):
-        grasp = particle[op.arg("grasp")]
-        if not under_cut:
-            under_cut.append(grasp.clone())
-        if torch.equal(grasp, under_cut[0]):
-            raise ValueError("a test setting: the grasp under the cut has no motion")
-        return approach(self, op, particle, ik_tol)
-
-    monkeypatch.setattr(PredictedSteppedMotion, "approach", no_motion_under_the_cut)
-    first_schedules(monkeypatch, 1)
-    monkeypatch.setattr(alg, "load_model",
-                        lambda robot: dataclasses.replace(load(robot), step=None, posture_cut=13.0))
-    monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
-    monkeypatch.setattr(alg, "_load_predictor", t2_scene._boom)
-    monkeypatch.setattr(landing_options, "load_landing_options", t2_scene._boom)
-    cfg = TAMPConfiguration(curobo_plan=True, num_particles=64, motion_plan_max_retries=3, enable_visualizer=False,
-                            experiment_root=str(tmp_path))
-    torch.manual_seed(0)
-    motion, n, metrics = alg.run_cutamp(_left_pick_t1(), cfg, CostReducer(default_constraint_to_mult),
-                                        ConstraintChecker(default_constraint_to_tol), experiment_id="t1-lifted")
-    attempts = metrics["step_attempts"]
-    print([(a["cut_lifted"], a["accepted_rows"], a["diagnostics"]["adam"]["grasp_choice"]) for a in attempts])
-    lifted = [a["cut_lifted"] for a in attempts]
-    assert lifted == sorted(lifted)  # no lifted try before a try with the cut
-    first, last = attempts[0], attempts[-1]
-    assert [a["skeleton"] for a in attempts].count(first["skeleton"]) == 2 and last["skeleton"] == first["skeleton"]
-    assert not first["cut_lifted"] and first["accepted_rows"] == 0
-    assert last["cut_lifted"] and last["accepted_rows"] > 0
-    assert motion is not None and n > 0 and metrics["grasp_choice"]["block3:left"]["cut_lifted"]
 
 
 def _fresh(world):

@@ -7,9 +7,8 @@ set its plan's steps could give, drawn by the run's seed, and keeps every stance
 
 from dataclasses import dataclass
 
-from cutamp.domain.t1_domain import all_t1_step_operators
 from cutamp.task_planning.astar import astar
-from cutamp.task_planning.landing_options import LandingOptions, StandingOptions
+from cutamp.task_planning.landing_options import LandingOptions
 from cutamp.task_planning.step_task import StepTask
 from cutamp.task_planning.tamp_structs import PlanSkeleton
 
@@ -22,8 +21,7 @@ class RankedPlan:
     (``reach``: True where the map reaches the target, False where it had no answer). ``landing_options`` is the
     reach map the search used, with which the sampler rebuilds the search's sets of stances
     (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's own feet
-    (:func:`cutamp.sampling.steps.draw_step_paths`); for a robot that cannot step it is the search's
-    :class:`StandingOptions`, which has no map, and the plan has no steps for the sampler to rebuild.
+    (:func:`cutamp.sampling.steps.draw_step_paths`).
     ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and place, how
     many stances of the search's set it kept, ``reach_m`` the metres to its target from the
     nearest of them (``landing_options.reach_distance``), and ``long_reaches`` how many picks and places keep
@@ -35,7 +33,7 @@ class RankedPlan:
     arm_approach_m: float | None = None
     targets: tuple = ()
     reach: tuple = ()
-    landing_options: LandingOptions | StandingOptions | None = None
+    landing_options: LandingOptions | None = None
     pairs: tuple = ()
     reach_m: tuple = ()
     long_reaches: int = 0
@@ -51,15 +49,12 @@ class RankedPlan:
         return sum(len(order) for order in self.orders if order != "none")
 
 
-def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None,
-                step_operators=all_t1_step_operators):
+def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
     """Ranked plans, best first (:mod:`cutamp.task_planning.step_task` gives the costs and the order of plans of equal
-    cost), from the feet ``incoming``, over
-    ``operators`` and ``step_operators`` (none for a robot that cannot step), with ``options``
-    (:class:`LandingOptions`, or :class:`StandingOptions` for a robot that cannot step) for the hand-reach map, and
-    the steps' sets of stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and
+    cost), from the feet ``incoming``, over ``operators`` and the step operators, with ``options``
+    (:class:`LandingOptions`) for the hand-reach map, and the steps' sets of stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and
     places handed out so far to the foot orders already yielded with it."""
-    task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline, step_operators=step_operators)
+    task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
         skeleton = node.extract_solution()
         orders = node.foot_orders()
