@@ -141,15 +141,15 @@ def _best_fixed_row(quality, passing):
 
 @dataclass
 class _StepBody:
-    """One Adam step's device work, run eagerly or captured as G_step: the put-back, the forward, the per-step
-    scalars stacked into ``packed`` (satisfying count, loss, min cost), the backward
-    with the grad masks and the gradients' hand-on. The min cost is the smallest ``cost_at_start_weights`` where the
+    """One Adam step's device work, run eagerly or captured as G_step: the constraint projection, the forward, the
+    per-step scalars stacked into ``packed`` (satisfying count, loss, min cost), the backward with the grad masks and
+    the gradient transfer. The min cost is the smallest ``cost_at_start_weights`` where the
     cost publishes it, since the weights grow. Returns ``(packed, vis)``; ``vis`` is ``None`` unless ``keep_vis``."""
     particles: dict
-    #: The plan (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`): its postures are put back
-    #: before the forward (``put_back``), the forward runs on its ``rollout_fn`` and its cost (the plan called), and
-    #: after the backward their gradients are handed on to the commands and placements (``hand_on``), all in the one
-    #: recording.
+    #: The plan (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`): its postures are projected
+    #: onto their constraints before the forward (``project_constraints``), the forward runs on its ``rollout_fn`` and
+    #: its cost (the plan called), and after the backward their gradients are transferred to the commands and
+    #: placements (``transfer_gradients``), all in the one recording.
     plan: object
     cost_reducer: CostReducer
     get_mask: Callable[..., torch.Tensor]
@@ -163,7 +163,7 @@ class _StepBody:
     judge: torch.Tensor
 
     def __call__(self) -> Tuple[torch.Tensor, Optional[tuple]]:
-        self.plan.put_back(self.particles)
+        self.plan.project_constraints(self.particles)
         rollout = self.plan.rollout_fn(self.particles)
         cost_dict = self.plan(rollout, self.particles)
         costs = self.cost_reducer(cost_dict)
@@ -183,7 +183,7 @@ class _StepBody:
         for p in self.params:
             if id(p) in self.grad_masks and p.grad is not None:
                 p.grad.mul_(self.grad_masks[id(p)])
-        self.plan.hand_on(self.particles)
+        self.plan.transfer_gradients(self.particles)
         return packed, ((rollout, cost_dict, costs, satisfying_mask) if self.keep_vis else None)
 
     def clear_autograd(self) -> None:
@@ -243,7 +243,7 @@ def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
     body.clear_autograd()
 
     def warmup() -> None:
-        # A put-back moves the postures: each warm-up undoes it.
+        # A constraint projection moves the postures: each warm-up undoes it.
         with torch.no_grad():
             kept = {name: body.particles[name].clone() for name in plan.block_of}
         body()
@@ -326,11 +326,11 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
 
     The plan names the particles Adam moves (``plan.variables``): its postures, placements and commands. It
     refreshes every ``refresh_interval`` steps, its particles are judged only on the step right after a refresh, and it
-    refreshes once more after the loop. Its step body puts the postures back first (``plan.put_back``), then runs on
-    ``plan.rollout_fn`` and the plan's cost and hands the gradients on (``plan.hand_on``); with ``cuda_graphs`` the
-    body is recorded and replayed, guarded by what ``plan.recorded()`` names. The recording holds
-    the whole step but the Adam update and the clamps after it: the put-back, the forward and backward, and the
-    gradients' hand-on."""
+    refreshes once more after the loop. Its step body projects the postures onto their constraints first
+    (``plan.project_constraints``), then runs on ``plan.rollout_fn`` and the plan's cost and transfers the gradients
+    (``plan.transfer_gradients``); with ``cuda_graphs`` the body is recorded and replayed, guarded by what
+    ``plan.recorded()`` names. The recording holds the whole step but the Adam update and the clamps after it: the
+    constraint projection, the forward and backward, and the gradient transfer."""
     particles, world, plan_skeleton = plan.particles, plan.world, plan.arm_skeleton
     get_satisfying_mask = constraint_checker.get_mask
 
@@ -361,7 +361,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     time_exceeded = False
     early_stop = _EarlyStop()
     archive = _FeasibleArchive({k: v for k, v in particles.items() if v.requires_grad}, *_quality(init_cost_dict))
-    # The body puts the postures back, runs on the arm's rollout and hands the gradients on.
+    # The body projects the postures, runs on the arm's rollout and transfers the gradients.
     body = _StepBody(
         particles, plan, cost_reducer, get_satisfying_mask,
         params=[p for g in optimizer.param_groups for p in g["params"]], grad_masks=grad_masks,
@@ -436,8 +436,9 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     # it measures no slope: the particles' own rows only, without their perturbed copies.
     plan.refresh(particles, slopes=False)
     with torch.no_grad():
-        # A put-back on the refreshed values: the postures final_rows judges, which its own put-back moves again.
-        plan.put_back(particles)
+        # A constraint projection on the refreshed values: the postures final_rows judges, which its own projection
+        # moves again.
+        plan.project_constraints(particles)
         if body.keep_vis:
             with timer.time("visualize_rollout"):
                 rollout = plan.rollout_fn(particles)

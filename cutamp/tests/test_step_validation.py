@@ -412,7 +412,7 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
     from cutamp.domain.domain import LeftPick, LeftPlace
     from cutamp.motion.approach import approach_targets, line_directions
     from cutamp.motion.step_preview import APPROACH_ITERS
-    from cutamp.optimization.ik import held
+    from cutamp.optimization.ik import pose_constraints
     from cutamp.optimization.ik.projection import gn_project_balanced
 
     get_pose = rollout_scene[2].get_object_pose
@@ -426,7 +426,7 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
             was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,
                                       preferences=False).to(q)
-            was = held.put_back(world, was, stances, targets, "left")[0]
+            was = pose_constraints.project(world, was, stances, targets, "left")[0]
             torch.testing.assert_close(torch.stack((pre, post)), was, atol=1e-6, rtol=0)
     finally:
         rollout_scene[2].get_object_pose = get_pose

@@ -110,8 +110,8 @@ def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tupl
 
 
 def start_weight(cost_type: str, name: str, reducer) -> float:
-    """The weight a row starts at: 0 for a held row, one per unit for the rows measured in metres, else the configured
-    multiplier (1 where there is none)."""
+    """The weight a row starts at: 0 for a pose-constraint row, one per unit for the rows measured in metres, else the
+    configured multiplier (1 where there is none)."""
     if cost_type == "KinematicConstraint":
         return 0.0
     if (cost_type, name) in (("Motion", "self_collision"), ("Motion", "retract_self_collision")):

@@ -177,13 +177,14 @@ class PredictedSteppedMotion:
         on ``stance``, and the world direction ``[3]`` its straight insert and its straight leave run along (None:
         along the goal hand's own +x).
 
-        The postures come from ``particle[q]``, which the loop's last refresh left on that stance and which is taken
-        as it is: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes
-        the hand to each of the two approach targets (:func:`~cutamp.motion.approach.approach_targets`), balance and
-        feet first, and the put-back closes the hand and the feet (:func:`~cutamp.optimization.ik.held.put_back`).
-        Its collision row is on (the static scene and the robot itself: cuRobo cannot plan to a posture in contact),
-        its preferences off, so only the projection's levels 1 and 2 run here, each on the model's human posture
-        weights; the preference levels, the posture's last among them, never do.
+        The postures come from ``particle[q]``, which the loop's last refresh left on that stance and which is taken as
+        it is: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the
+        hand to each of the two approach targets (:func:`~cutamp.motion.approach.approach_targets`), balance and feet
+        first, and the constraint projection closes the hand and the feet
+        (:func:`~cutamp.optimization.ik.pose_constraints.project`). Its collision row is on (the static scene and the
+        robot itself: cuRobo cannot plan to a posture in contact), its preferences off, so only the projection's levels
+        1 and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
+        them, never do.
 
         A posture left in contact gets its target moved: the hand's spheres are rigid with the target, so no posture
         clears them, and :func:`~cutamp.motion.approach.clear_shift` translates them at that target out of the static
@@ -198,7 +199,7 @@ class PredictedSteppedMotion:
         static scene or the robot itself, or where a moved pose's line fails a check above."""
         from cutamp.motion.approach import (approach_targets, clear_shift, hand_meets_object, line_directions,
                                             near_vertical)
-        from cutamp.optimization.ik import held
+        from cutamp.optimization.ik import pose_constraints
         from cutamp.optimization.ik.projection import GN_COLL_MARGIN, collision_penetration, gn_project_balanced
         from cutamp.utils.common import grasp_7dof_to_mat4x4, transform_spheres
 
@@ -213,9 +214,9 @@ class PredictedSteppedMotion:
             """The two postures on ``targets`` and whether each is in contact."""
             linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
                                          preferences=False).to(q)
-            linked = held.put_back(world, linked, stances, targets, arm)[0]
+            linked = pose_constraints.project(world, linked, stances, targets, arm)[0]
             # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
-            miss = held.held_rows(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
+            miss = pose_constraints.residuals(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
             reached = ((miss[:, 0, 0] <= ik_tol.pos) & (miss[:, 0, 1] <= ik_tol.rot)
                        & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
             if not reached.all():

@@ -21,15 +21,16 @@ def test_a_row_without_a_finite_gradient_keeps_its_values():
 
 
 class _Still:
-    """A plan whose put-back and hand-on move nothing, with no rollout and ``cost`` as its cost."""
+    """A plan whose constraint projection and gradient transfer move nothing, with no rollout and ``cost`` as its
+    cost."""
 
     def __init__(self, cost):
         self.cost = cost
 
-    def put_back(self, particles):
+    def project_constraints(self, particles):
         pass
 
-    def hand_on(self, particles):
+    def transfer_gradients(self, particles):
         pass
 
     def rollout_fn(self, particles):
@@ -85,9 +86,9 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
 
 class FakeSteps:
     """What the loop asks of a stepped plan, around a plan without steps (:func:`zero_step_plan`): its body runs on the
-    plan's ``rollout_fn`` and ``cost`` (the plan's own, unless a test sets another) after ``put_back`` and before
-    ``hand_on``, and a recording of it guards what ``recorded`` names; it adds one command, which no cost reads, and
-    counts the put-backs and refreshes. Everything else it is asked for is the plan's."""
+    plan's ``rollout_fn`` and ``cost`` (the plan's own, unless a test sets another) after ``project_constraints`` and
+    before ``transfer_gradients``, and a recording of it guards what ``recorded`` names; it adds one command, which no
+    cost reads, and counts the constraint projections and refreshes. Everything else it is asked for is the plan's."""
     landing_confs, block_of = frozenset(), {}
 
     def __init__(self, plan):
@@ -106,10 +107,10 @@ class FakeSteps:
     def variables(self, particles):
         return self.plan.variables(particles) + [("step_commands_0", False)]
 
-    def put_back(self, particles):
+    def project_constraints(self, particles):
         self.put_backs += 1
 
-    def hand_on(self, particles):
+    def transfer_gradients(self, particles):
         pass
 
     def recorded(self):

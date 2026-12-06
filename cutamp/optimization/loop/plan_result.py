@@ -168,7 +168,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]
-        # Each pick and place posture's human posture cost on its own stance, after the rollout's put-back.
+        # Each pick and place posture's human posture cost on its own stance, after the rollout's constraint projection.
         stances = plan.stance_table(particles)
         human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
                  for name in plan.block_of if plan._holds_hand(name)}

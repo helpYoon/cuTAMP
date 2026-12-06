@@ -23,7 +23,8 @@ def stance_heading(yaw: torch.Tensor) -> torch.Tensor:
 
 
 def rel_pose(planted: torch.Tensor, sole: torch.Tensor) -> torch.Tensor:
-    """``[N, 3]``: ``sole``'s floor pose (x, y, yaw) in ``planted``'s frame, yaw wrapped to [-pi, pi). Torch, differentiable."""
+    """``[N, 3]``: ``sole``'s floor pose (x, y, yaw) in ``planted``'s frame, yaw wrapped to [-pi, pi). Torch,
+    differentiable."""
     d = sole[:, :2] - planted[:, :2]
     c, s = torch.cos(planted[:, 2]), torch.sin(planted[:, 2])
     yaw = sole[:, 2] - planted[:, 2]
@@ -45,7 +46,7 @@ def abs_pose(planted: torch.Tensor, c: torch.Tensor) -> torch.Tensor:
         -1,
     )
 
-@lru_cache(maxsize=None)  # never evicted: a recorded put-back reads these at their addresses
+@lru_cache(maxsize=None)  # never evicted: a recorded constraint projection reads these at their addresses
 def _base_reach(path, device, dtype):
     """``(center, radius, padding)``: each sole's base reach box, its centre and half sizes in that sole's frame
     ``[2, 2]``, and the base margin, from the reach file ``path``."""

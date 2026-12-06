@@ -27,7 +27,7 @@ from cutamp.optimization.objective.balance import COM_TOL, SOLE_POS_TOL, SOLE_RO
 
 
 default_constraint_to_mult = {
-    # No KinematicConstraint entry: put-back holds the hand and sole rows, so their loss weight is 0
+    # No KinematicConstraint entry: the constraint projection holds the hand and sole rows, so their loss weight is 0
     # (plan_costs.start_weight).
     StablePlacement.type: {"*_support": 2.0},
     TRAJECTORY_LENGTH: {"traj_length": 1e-3},

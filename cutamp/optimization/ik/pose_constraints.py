@@ -1,12 +1,14 @@
-"""Held requirements: the hand on its target and both soles on the stance.
+"""Constraint projection and gradient transfer (paper §III-D b). The pose constraints are the hand on its target and
+both soles on the stance.
 
-A held requirement is not a cost. Before the costs are evaluated, a posture is put back onto it (:func:`put_back`):
-one Newton step on the held rows, ``dq = Jᵀ (J Jᵀ + EPS I)⁻¹ r``, taken twice, scaled so that no joint moves more than
-``MAX_CORRECTION`` and clamped to the joint limits. Joints sitting on a limit are left where they are in both passes.
-The correction prefers nothing: it does not centre, straighten or relax a posture, it only takes away the held rows'
-residual. After the backward, a posture keeps the part of its gradient that moves neither the hand nor the feet, and
-each held row's multiplier is handed on (:func:`split_gradient`): when a goal moves by ``d``, the posture put back on
-it changes the costs by ``mu · d``, the gradient of :func:`stance_share` and :func:`target_share`.
+A pose constraint is not a cost. Before the costs are evaluated, a posture is projected onto its constraints
+(:func:`project`): one Newton step on the constraint rows, ``dq = Jᵀ (J Jᵀ + EPS I)⁻¹ r``, taken twice, scaled so that
+no joint moves more than ``MAX_CORRECTION`` and clamped to the joint limits. Joints sitting on a limit are left where
+they are in both passes. The correction prefers nothing: it does not centre, straighten or relax a posture, it only
+takes away the constraint rows' residual. After the backward, a posture's gradient is decomposed (Eq. 11,
+:func:`decompose_gradient`): the posture keeps the part that moves neither the hand nor the feet, and each constraint
+row's multiplier ``mu`` is transferred (Eq. 12): when a goal moves by ``d``, the posture projected onto it changes the
+costs by ``mu · d``, the gradient of :func:`stance_transfer` and :func:`target_transfer`.
 """
 
 import torch
@@ -20,7 +22,7 @@ MAX_CORRECTION = 0.2  # rad (m for the base's x, y): the most a pass moves a joi
 
 
 @torch.no_grad()
-def held_rows(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
+def residuals(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
               arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """``(r [n, m], J [n, m, dof])`` in float64 for the postures ``q`` ``[n, dof]`` on the sole pairs ``stance``
     ``[n, 2, 3]``: goal minus current, world frame, and how it moves with ``q`` (``r`` changes by ``−J dq``). The 12
@@ -47,9 +49,9 @@ def held_rows(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor
 
 
 @torch.no_grad()
-def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
-             arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(q_new [n, dof], J [n, m, dof])``: ``q`` put back on its :func:`held_rows` by two Newton passes,
+def project(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
+            arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(q_new [n, dof], J [n, m, dof])``: ``q`` projected onto its :func:`residuals` by two Newton passes,
     each clamped to the joint limits (the base to the stance's reach box,
     :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J``
     (float64) is the second pass's, those joints' columns zero. Each pass's correction is scaled down to
@@ -57,7 +59,7 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
     ``J``."""
     lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
     for _ in range(2):
-        r, jac = held_rows(world, q, stance, target, arm)
+        r, jac = residuals(world, q, stance, target, arm)
         ok = r.isfinite().all(1) & jac.isfinite().all((1, 2)) & q.isfinite().all(1) & stance.isfinite().all((1, 2))
         r, jac = r.nan_to_num(0.0) * ok[:, None], jac.nan_to_num(0.0) * ok[:, None, None]
         jac = jac * ~((q <= lower + 1e-7) | (q >= upper - 1e-7))[:, None, :]
@@ -69,11 +71,11 @@ def put_back(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor 
     return q, jac
 
 
-def split_gradient(grad: torch.Tensor, jac: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(kept [n, dof], mu [n, m])`` for the gradients ``grad`` ``[n, dof]`` of postures held by ``jac``
-    ``[n, m, dof]`` (:func:`put_back`'s): one multiplier per held row, ``mu = (J Jᵀ + EPS I)⁻¹ J g`` in float64, and the
-    part of the gradient that moves no held row, ``kept = g − Jᵀ mu`` in ``grad``'s dtype. A row whose gradient is not
-    finite keeps it and gets ``mu`` 0."""
+def decompose_gradient(grad: torch.Tensor, jac: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Eq. 11: ``(kept [n, dof], mu [n, m])`` for the gradients ``grad`` ``[n, dof]`` of postures constrained by ``jac``
+    ``[n, m, dof]`` (:func:`project`'s): one multiplier per constraint row, ``mu = (J Jᵀ + EPS I)⁻¹ J g`` in float64,
+    and the part of the gradient that moves no constraint row, ``kept = g − Jᵀ mu`` in ``grad``'s dtype. A row whose
+    gradient is not finite keeps it and gets ``mu`` 0."""
     fine = grad.isfinite().all(1)
     g = torch.where(fine[:, None], grad, 0).double()
     jac = jac.double()
@@ -83,25 +85,26 @@ def split_gradient(grad: torch.Tensor, jac: torch.Tensor) -> tuple[torch.Tensor,
     return kept, mu
 
 
-def stance_share(mu: torch.Tensor, stance: torch.Tensor) -> torch.Tensor:
-    """A scalar whose gradient is the soles' share for whatever ``stance`` ``[n, 2, 3]`` ((x, y, yaw) per sole)
-    depends on: each sole's x, y and yaw times ``mu`` ``[n, m]`` (:func:`split_gradient`'s, detached) of its position
-    x, position y and rotation about the vertical, the last 12 rows. A row of ``stance`` with anything not finite
-    counts as zero."""
+def stance_transfer(mu: torch.Tensor, stance: torch.Tensor) -> torch.Tensor:
+    """Eq. 12: a scalar whose gradient is the soles' contribution for whatever ``stance`` ``[n, 2, 3]`` ((x, y, yaw) per
+    sole) depends on: each sole's x, y and yaw times ``mu`` ``[n, m]`` (:func:`decompose_gradient`'s, detached) of its
+    position x, position y and rotation about the vertical, the last 12 rows. A row of ``stance`` with anything not
+    finite counts as zero."""
     rows = mu.detach()[:, -12:].reshape(-1, 2, 6)
     soles = torch.cat((rows[..., :2], rows[..., 5:]), -1).to(stance)  # columns 0, 1 and 5, without a host index
     fine = stance.isfinite().all((1, 2))
     return (soles * torch.where(fine[:, None, None], stance, 0)).sum()
 
 
-def target_share(mu: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """A scalar whose gradient is the hand's share for whatever ``target`` ``[n, 4, 4]`` depends on: ``mu`` ``[n, 18]``
-    (:func:`split_gradient`'s, detached) of the hand's position rows times the target's position, plus that of its
-    rotation rows times ``θ = ½ vee(R R₀ᵀ − R₀ Rᵀ)``, ``R₀ = R`` detached: ``θ`` is zero, and its derivative is the
-    target's rotation in the world frame, the hand rows' metric. A row of ``target`` with anything not finite counts as
-    zero. Raises ValueError unless ``mu`` has the 18 rows of a pick or place."""
+def target_transfer(mu: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """The hand's analogue of Eq. 12: a scalar whose gradient is the hand's contribution for whatever ``target``
+    ``[n, 4, 4]`` depends on: ``mu`` ``[n, 18]`` (:func:`decompose_gradient`'s, detached) of the hand's position rows
+    times the target's position, plus that of its rotation rows times ``θ = ½ vee(R R₀ᵀ − R₀ Rᵀ)``, ``R₀ = R``
+    detached: ``θ`` is zero, and its derivative is the target's rotation in the world frame, the hand rows' metric. A
+    row of ``target`` with anything not finite counts as zero. Raises ValueError unless ``mu`` has the 18 rows of a
+    pick or place."""
     if mu.shape[1] != 18:
-        raise ValueError(f"a hand's share needs the 18 held rows of a pick or place; got {mu.shape[1]}")
+        raise ValueError(f"a hand's transfer needs the 18 constraint rows of a pick or place; got {mu.shape[1]}")
     m = mu.detach()[:, :6].to(target)
     target = torch.where(target.isfinite().all((1, 2))[:, None, None], target, 0)
     rot = target[:, :3, :3]

@@ -31,7 +31,7 @@ from time import monotonic
 import pytest
 
 from cutamp import algorithm as alg
-from cutamp.optimization.ik import held
+from cutamp.optimization.ik import pose_constraints
 from cutamp.algorithm import run_cutamp
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.loop.plan_optimization import PlanOptimization, start_optimization
@@ -451,10 +451,13 @@ def test_a_refresh_puts_postures_back_and_runs_no_starting_solve(stepped_call, m
     plan = make_plan(stepped_call)
     p, calls = plan.particles, []
     monkeypatch.setattr(plan, "_start_postures", lambda *a, **k: pytest.fail("a refresh set a starting posture"))
-    run_block, put_back = plan._run_block, plan.put_back
+    run_block, project_constraints = plan._run_block, plan.project_constraints
     monkeypatch.setattr(plan, "_run_block", lambda j, *a: (calls.append(("block", j)), run_block(j, *a))[1])
-    monkeypatch.setattr(plan, "put_back",
-                        lambda q, blocks=None: (calls.append(("back", tuple(blocks))), put_back(q, blocks))[1])
+    def projected(q, blocks=None):
+        calls.append(("back", tuple(blocks)))
+        return project_constraints(q, blocks)
+
+    monkeypatch.setattr(plan, "project_constraints", projected)
     with torch.no_grad():
         p["step_commands_0"][..., 0] += 0.005
     plan.refresh(p)
@@ -472,13 +475,13 @@ def test_the_postures_follow_the_feet(stepped_call):
         for name, j in plan.block_of.items():
             op = plan.groups[j][1]
             hand = (targets[j], op.operator.metadata.arm) if name == op.arg("q") else ()
-            reach &= held.held_rows(plan.world, p[name], table[name], *hand)[0].abs().amax(1) < 5e-3
+            reach &= pose_constraints.residuals(plan.world, p[name], table[name], *hand)[0].abs().amax(1) < 5e-3
         p["step_commands_0"][..., 1] += 0.005                           # every stance moves 5 mm
         moved = plan(plan.rollout(p), p)["KinematicConstraint"]["values"]
     assert reach.sum() >= 8
     for row in ("pos_err", "sole_pos_err", "retract_sole_pos_err"):
         assert moved[row][reach].amax() < 1e-3
-    assert set(plan.held_jac) == set(plan.block_of)
+    assert set(plan.constraint_jac) == set(plan.block_of)
 
 
 @needs_cuda
@@ -494,21 +497,22 @@ def test_every_posture_on_a_stance_hands_on_its_share(stepped_call):
         u.grad = torch.zeros_like(u)
         for name in plan.block_of:
             p[name].grad = torch.ones_like(p[name]) if only in (None, name) else torch.zeros_like(p[name])
-        plan.hand_on(p)
+        plan.transfer_gradients(p)
         shares.append(u.grad.clone())
         if only is None:
             for name in plan.block_of:
-                assert (plan.held_jac[name] @ p[name].grad.double()[..., None]).abs().amax() < 1e-4
+                assert (plan.constraint_jac[name] @ p[name].grad.double()[..., None]).abs().amax() < 1e-4
     torch.testing.assert_close(shares[0], sum(shares[1:]), atol=1e-5, rtol=1e-4)
     assert all(s.isfinite().all() and s.abs().sum() > 0 for s in shares[1:])   # the place has no step of its own
 
 
 @needs_cuda
 def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
-    """The place posture's gradient reaches the placement through hand_on as the slope of the cost along the held
-    surface, measured by putting the posture back on the hand target of a moved placement: its x, y and z move the
-    hand's position rows, its yaw the rotation rows too. Measured only on the rows where neither measuring move clamps
-    a joint onto a limit: there the slope is one-sided, and put_back's J leaves a joint free until it sits on one."""
+    """The place posture's gradient reaches the placement through transfer_gradients as the slope of the cost along the
+    held surface, measured by putting the posture back on the hand target of a moved placement: its x, y and z move the
+    hand's position rows, its yaw the rotation rows too. Measured only on the rows where neither measuring move clamps a
+    joint onto a limit: there the slope is one-sided, and pose_constraints.project's J leaves a joint free until it sits
+    on one."""
     from cutamp.stepping.stance import stance_joint_limits
     plan = make_plan(stepped_call)
     p = plan.particles
@@ -516,11 +520,11 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
     name, key, arm = op.arg("q"), op.arg("placement"), op.operator.metadata.arm
     for k in ("step_commands_0", key, *plan.block_of):
         p[k].requires_grad_()
-    plan.rollout(p)                                                     # every posture put back, its J kept
+    plan.rollout(p)                                                     # every posture projected, its J kept
     w = torch.randn(p[name].shape[1], generator=torch.Generator().manual_seed(3)).cuda()
     for k in ("step_commands_0", key, *plan.block_of):
         p[k].grad = w.expand_as(p[k]).clone() if k == name else torch.zeros_like(p[k])
-    plan.hand_on(p)
+    plan.transfer_gradients(p)
     share = p[key].grad.clone()
     d = 1e-3
     with torch.no_grad():
@@ -529,7 +533,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
         def put_back_at(c, by):
             moved = {**p, key: p[key].detach().clone()}
             moved[key][:, c] += by
-            return held.put_back(plan.world, q0, stance, plan.hand_targets(moved)[1], arm)[0]
+            return pose_constraints.project(plan.world, q0, stance, plan.hand_targets(moved)[1], arm)[0]
 
         lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0), plan.world.model)
 
@@ -874,7 +878,7 @@ def test_the_recordings_guard_covers_what_the_cost_runs_and_reads(stepped_call, 
     p, reducer = plan.particles, stepped_call["reducer"]
     for name in (*plan.block_of, *plan.command_names.values()):
         p[name].requires_grad_()
-    plan.put_back(p)
+    plan.project_constraints(p)
     used, run = [], Kinematics.compute_kinematics
     monkeypatch.setattr(Kinematics, "compute_kinematics",
                         lambda self, *a, **k: (used.append(self), run(self, *a, **k))[1])
@@ -914,14 +918,14 @@ def test_the_loops_step_hands_the_gradients_on_before_the_update(stepped_call, m
     update, worst = PlanOptimization.step, []
 
     def spy(self, optimizer, params, particles):
-        for name, jac in self.held_jac.items():
+        for name, jac in self.constraint_jac.items():
             grad = particles[name].grad
             worst.append((jac @ torch.where(grad.isfinite(), grad, 0).double()[..., None]).abs().amax().item())
         return update(self, optimizer, params, particles)
 
     monkeypatch.setattr(PlanOptimization, "step", spy)
     plan, _ = run_loop(stepped_call, cuda_graphs=cuda_graphs, steps=3)
-    assert len(worst) == 3 * len(plan.held_jac) and max(worst) < 1e-4
+    assert len(worst) == 3 * len(plan.constraint_jac) and max(worst) < 1e-4
 
 
 @needs_cuda
@@ -958,11 +962,11 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
     """A stepped plan's pick and place postures go through the planner's IK projection (balance and feet, the hand, the
     side lean to 0, the CoM to the centre, and last the least human posture cost) at the start, every posture in one
     call, and block by block at each refresh, there with little trunk bow and turn last (``upright_last``; a call of
-    another size would re-size the buffers the recorded Adam step replays on),
-    with the scene's objects; not at the loop's last refresh, after which nothing is judged again, and not in the Adam
-    step's put-back. The starting postures on record are the projected ones, retracts included: the projection's
-    put-back moves those too. The calls are the staging's (``projection.gn_project_staged``), so the spy sits in
-    the IK's module."""
+    another size would re-size the buffers the recorded Adam step replays on), with the scene's objects; not at the
+    loop's last refresh, after which nothing is judged again, and not in the Adam step's constraint projection. The
+    starting postures on record are the projected ones, retracts included: the constraint projection after the IK
+    projection moves those too. The calls are the staging's (``projection.gn_project_staged``), so the spy sits in the
+    IK's module."""
     from cutamp.optimization.ik import projection as SL
     from cutamp.optimization.ik.projection import GN_ITERS
     from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
@@ -986,7 +990,7 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
     assert calls == [(GN_ITERS, True, True, n, True)] * 2         # block by block, at the particles' own row count
     calls.clear()
     plan.refresh(p, slopes=False)
-    plan.put_back(p)
+    plan.project_constraints(p)
     plan(plan.rollout(p), p)
     assert calls == []
 
@@ -998,7 +1002,8 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
     plan = make_plan(stepped_call)
     p, table, targets = plan.particles, plan.stance_table(plan.particles), plan.hand_targets(plan.particles)
     for j, (_, op) in enumerate(plan.groups):
-        r, _ = held.held_rows(plan.world, p[op.arg("q")], table[op.arg("q")], targets[j], op.operator.metadata.arm)
+        r, _ = pose_constraints.residuals(plan.world, p[op.arg("q")], table[op.arg("q")], targets[j],
+                                          op.operator.metadata.arm)
         rows = r.isfinite().all(1)
         assert float(r[rows].abs().amax(1).median()) < 1e-4            # metres and radians: on the hand and the feet
 
@@ -1007,7 +1012,7 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
 def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
     # The cost's NoLeanBack row is each particle's worst backward lean past GN_LEAN_BACK over its postures, and the
     # checker fails a particle on it: a pick posture tipped 20 degrees back fails, the plan's own postures pass. The
-    # posture is tipped after the rollout, whose put-back is the projection and brings it back inside the limit.
+    # posture is tipped after the rollout, whose constraint projection brings it back inside the limit.
     import math
 
     from cutamp.optimization.ik.projection import GN_LEAN_BACK

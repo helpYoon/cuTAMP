@@ -9,7 +9,7 @@ from time import monotonic
 
 import torch
 
-from cutamp.optimization.ik import held
+from cutamp.optimization.ik import pose_constraints
 from cutamp.optimization.objective.balance import physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
 from cutamp.optimization.objective.judging import IKTol
@@ -182,14 +182,15 @@ class PlanOptimization:
     (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which from the standing
     soles reaches the targets the map answered for. A particle's pick, place and retract postures are Adam variables
     that start from the posture the robot stands in on the stance the first refresh gives, projected onto its hand
-    target, and are held on their hand target and stance: each evaluation puts them back first (:meth:`rollout`; in the
-    loop, :meth:`put_back` and then the recorded step on :attr:`rollout_fn`), their slope along that hold reaches the
-    commands and the placements (:meth:`hand_on`), and each Adam step ends with the postures inside their joint limits
-    and the placements on their support (:meth:`step`). A refresh runs the world model and controller on every
+    target, and are held on their hand target and stance: each evaluation projects them onto these constraints first
+    (:meth:`rollout`; in the loop, :meth:`project_constraints` and then the recorded step on :attr:`rollout_fn`), their
+    gradient is decomposed and transferred to the commands and the placements (Eqs. 11 and 12,
+    :meth:`transfer_gradients`), and each Adam step ends with the postures inside their joint limits and the placements
+    on their support (:meth:`step`). A refresh runs the world model and controller on every
     particle's commands, block by block, writes the landing postures (never optimized), sets the local landing model and
     the step's checks' straight lines the costs read until the next refresh, takes each pick and place posture through
-    the planner's IK projection on its new stance (:meth:`project`) and puts the pick, place and retract postures back
-    on the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
+    the planner's IK projection on its new stance (:meth:`project`) and projects the pick, place and retract postures
+    onto the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
     (``GN_START_ITERS``).
     """
 
@@ -213,8 +214,8 @@ class PlanOptimization:
         # Per block with steps, its checks' straight lines in its commands and their weights.
         self.checks = {}
         self.stats = {}
-        # Each held posture's J from its last put-back.
-        self.held_jac = {}
+        # Each constrained posture's J from its last constraint projection.
+        self.constraint_jac = {}
         # Each pick, place and retract posture's block; the posture each block starts from: the plan's start for the
         # first, else the retract after the block before it (without one, the posture the robot stood in at that pick or
         # place).
@@ -279,7 +280,8 @@ class PlanOptimization:
         self.tests_ok = ok
         # The start is projected as every refresh is, with the iterations that take a standing posture's hand to
         # its target (GN_START_ITERS, in GN_START_STAGES stages), every posture together (nothing is recorded yet);
-        # the loop starts from the projected postures, retracts included (the projection's put-back moves them too).
+        # the loop starts from the projected postures, retracts included (the constraint projection after it moves
+        # them too).
         self.project(particles, range(len(self.groups)), GN_START_ITERS, GN_START_STAGES)
         self.start_postures = {name: particles[name].clone() for name in self.block_of}
         self.particles = particles
@@ -289,7 +291,7 @@ class PlanOptimization:
         stands in there (``seed``), inside the joint limits of the pair ``before`` ``[n, 2, 3]`` it stands on, with
         the other arm at home, or where it holds an object in the posture the block starts from (``held_before``). The
         starting projection (:meth:`project`) then takes the pick's or place's hand to its target. The retract's
-        soles are put back on the pair here, as the next block's hold starts from it."""
+        soles are projected onto the pair here, as the next block's hold starts from it."""
         world, op = self.world, self.groups[j][1]
         arm, name, retract = op.operator.metadata.arm, op.arg("q"), self._retract_of.get(j)
         opposite = "right" if arm == "left" else "left"
@@ -303,7 +305,7 @@ class PlanOptimization:
         q = q.clamp(lower, upper)
         _write(particles, name, q)
         if retract is not None:
-            _write(particles, retract, held.put_back(world, q, before)[0])
+            _write(particles, retract, pose_constraints.project(world, q, before)[0])
 
     def _run_block(self, j, particles, head, before, objects, held, slopes=True):
         """Block ``j``'s hold, its rollout and slope at the current commands, the local landing model set, its landing
@@ -399,14 +401,14 @@ class PlanOptimization:
 
     def refresh(self, particles: dict, slopes: bool = True) -> None:
         """One refresh at the particles' current commands, postures, placements and grasps, values only, block by block
-        in order: its hold and rollout if it has steps, then its pick or place and retract postures put back
-        (:meth:`put_back`) on the pair it stands on, so the next block's hold starts from the retract put back.
-        ``q_land``, ``sole_to`` and the postures are written in place; ``local_model``, ``last``, ``checks`` and
-        ``tests_ok`` follow. Each block's pick or place posture goes through the IK projection on its new stance
+        in order: its hold and rollout if it has steps, then its pick or place and retract postures projected
+        (:meth:`project_constraints`) onto the pair it stands on, so the next block's hold starts from the projected
+        retract. ``q_land``, ``sole_to`` and the postures are written in place; ``local_model``, ``last``, ``checks``
+        and ``tests_ok`` follow. Each block's pick or place posture goes through the IK projection on its new stance
         (:meth:`project`). Without ``slopes`` every block is run on the particles' own rows only, the local landing
-        model's and the checks' slopes stay as they were and the postures are put back without the projection: for the
-        loop's last refresh, after which no command moves and nothing is judged again, so no slope is read and each
-        posture stays the one that was judged."""
+        model's and the checks' slopes stay as they were and the postures get the constraint projection without the IK
+        projection: for the loop's last refresh, after which no command moves and nothing is judged again, so no slope
+        is read and each posture stays the one that was judged."""
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
             objects, _, held_before = targets_of_values(self.groups, self.world, self.pools, particles)
@@ -416,13 +418,13 @@ class PlanOptimization:
                     passed, before, head = self._run_block(j, particles, head, before, objects[j], held_before[j],
                                                            slopes)
                     ok &= passed
-                # The block's pick or place on its new stance; it ends in the put-back. Block by block, so each call has
-                # the particles' own row count: a call of another size would re-size the kinematics buffers the recorded
-                # Adam step replays on, and its guard would refuse the next replay.
+                # The block's pick or place on its new stance; it ends in the constraint projection. Block by block, so
+                # each call has the particles' own row count: a call of another size would re-size the kinematics
+                # buffers the recorded Adam step replays on, and its guard would refuse the next replay.
                 if slopes:
                     self.project(particles, (j,))
                 else:
-                    self.put_back(particles, (j,))
+                    self.project_constraints(particles, (j,))
             self.tests_ok.copy_(ok)  # in place, as the local landing model and the checks' lines are
         self.weights.grow()
 
@@ -460,12 +462,12 @@ class PlanOptimization:
         """Whether posture ``name`` is a pick or place (held on its hand target and its soles), not a retract."""
         return name == self.groups[self.block_of[name]][1].arg("q")
 
-    def put_back(self, particles: dict, blocks: Iterable[int] | None = None) -> None:
-        """Without a gradient, every pick, place and retract posture of the blocks ``blocks`` (None: all) put back in
-        place on its local landing model stance by :func:`held.put_back`: a pick or place with its hand target and arm,
-        a retract with its soles only. Each posture's ``J`` is kept in ``held_jac``, written in place once it exists:
-        the loop's recorded step runs this (:meth:`recorded`), and a refresh's own put-back must write where the
-        recording does."""
+    def project_constraints(self, particles: dict, blocks: Iterable[int] | None = None) -> None:
+        """The constraint projection (§III-D b), without a gradient: every pick, place and retract posture of the blocks
+        ``blocks`` (None: all) projected onto its local landing model stance by :func:`pose_constraints.project`, a
+        pick or place with its hand target and arm, a retract with its soles only. Each posture's ``J`` is kept in
+        ``constraint_jac``, written in place once it exists: the loop's recorded step runs this (:meth:`recorded`), and
+        a refresh's own projection must write where the recording does."""
         blocks = set(range(len(self.groups)) if blocks is None else blocks)
         with torch.no_grad():
             table, targets = self.stance_table(particles), self.hand_targets(particles)
@@ -477,9 +479,9 @@ class PlanOptimization:
                     hand = targets[j], self.groups[j][1].operator.metadata.arm
                 else:
                     hand = None, None
-                q_new, jac = held.put_back(self.world, q.detach(), table[name], *hand)
+                q_new, jac = pose_constraints.project(self.world, q.detach(), table[name], *hand)
                 q.copy_(q_new)
-                _write(self.held_jac, name, jac)
+                _write(self.constraint_jac, name, jac)
 
     def project(self, particles: dict, blocks: Iterable[int], iters: int = GN_ITERS, stages: int = 1) -> None:
         """Without a gradient, the pick and place postures of ``blocks`` through the planner's IK projection
@@ -488,11 +490,11 @@ class PlanOptimization:
         where that pick or place has them: balance, feet, contact and the lean-back limit, then the hand, then the side
         lean toward 0, then the CoM toward the centre, then last, at the start, the least human posture cost (every
         joint toward the standing posture, each by its weight) and, at a refresh, little trunk bow and turn; Adam's
-        small moves reach these only over many refreshes. Then :meth:`put_back` on the same blocks: the hand and feet
-        exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no hand
-        target, is only put back. With ``stages`` above 1 (the start's, where the hand begins far away) the ``iters``
-        are shared among that many calls, the target of each a step further along the way from where the hand is
-        (:func:`~cutamp.optimization.ik.projection.gn_project_staged`)."""
+        small moves reach these only over many refreshes. Then :meth:`project_constraints` on the same blocks: the hand
+        and feet exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no
+        hand target, gets only the constraint projection. With ``stages`` above 1 (the start's, where the hand begins
+        far away) the ``iters`` are shared among that many calls, the target of each a step further along the way from
+        where the hand is (:func:`~cutamp.optimization.ik.projection.gn_project_staged`)."""
         blocks = set(blocks)
         with torch.no_grad():
             table, targets = self.stance_table(particles), self.hand_targets(particles)
@@ -512,14 +514,14 @@ class PlanOptimization:
                 new = gn_project_staged(self.world, q, target, arms, stance, iters, stages, movables=objects)
                 for name, fine, q_new in zip(names, fines, new.split(len(fines[0]))):
                     _keep_finite(particles[name], torch.where(fine[:, None], q_new, particles[name]))
-        self.put_back(particles, blocks)
+        self.project_constraints(particles, blocks)
 
     def rollout(self, particles: dict) -> Rollout:
-        """:meth:`put_back` on every posture, then the arm skeleton's rollout (:attr:`rollout_fn`): what an evaluation
-        outside the loop's Adam steps reads, and :func:`~cutamp.optimization.loop.plan_result.final_rows`. The loop's
-        own step body calls the two itself, with the backward and :meth:`hand_on` after them, and is recorded whole as
-        a GPU graph."""
-        self.put_back(particles)
+        """:meth:`project_constraints` on every posture, then the arm skeleton's rollout (:attr:`rollout_fn`): what an
+        evaluation outside the loop's Adam steps reads, and :func:`~cutamp.optimization.loop.plan_result.final_rows`.
+        The loop's own step body calls the two itself, with the backward and :meth:`transfer_gradients` after them, and
+        is recorded whole as a GPU graph."""
+        self.project_constraints(particles)
         return self.rollout_fn(particles)
 
     def recorded(self) -> tuple[list, list]:
@@ -529,8 +531,8 @@ class PlanOptimization:
         flags) and the pair the plan starts on (``incoming``); the kinematics are the FK sites the rollout and the cost
         run, and the joint effort's own."""
         tensors = [self.tests_ok, self.incoming, *self.weights.weight.values(), *self.weights.violated.values()]
-        # What the put-back and the hand-on read and write: each kept J and their constants.
-        tensors += [*self.held_jac.values(), self.world.joint_limits]
+        # What the constraint projection and the gradient transfer read and write: each kept J and their constants.
+        tensors += [*self.constraint_jac.values(), self.world.joint_limits]
         tensors += [pool for pool, _ in self.pools.values()]
         tensors += [pose for pose, _ in self.cost_function._movables.values()]
         for j in self.command_names:
@@ -542,17 +544,18 @@ class PlanOptimization:
         return tensors, [*(self.world.site_kinematics(site) for site in sites), self.world.segment_torques.kin,
                          self.world.kinematics_jac]
 
-    def hand_on(self, particles: dict) -> None:
-        """After the backward: each posture with a gradient and a kept ``J`` keeps the part of
-        its gradient that moves neither its hand nor its feet (:func:`held.split_gradient`), and its multipliers reach
-        the commands through the local landing model's stances (:func:`held.stance_share`) and, for a pick or place, the
-        placements through its hand target (:func:`held.target_share`): one gradient of their sum, added to the
-        commands' and placements' gradients with entries that are not finite as zero."""
+    def transfer_gradients(self, particles: dict) -> None:
+        """The gradient decomposition and transfer (Eqs. 11 and 12), after the backward: each posture with a gradient
+        and a kept ``J`` keeps the part of its gradient that moves neither its hand nor its feet
+        (:func:`pose_constraints.decompose_gradient`), and its multipliers reach the commands through the local landing
+        model's stances (:func:`pose_constraints.stance_transfer`) and, for a pick or place, the placements through its
+        hand target (:func:`pose_constraints.target_transfer`): one gradient of their sum, added to the commands' and
+        placements' gradients with entries that are not finite as zero."""
         mus = {}
-        for name, jac in self.held_jac.items():
+        for name, jac in self.constraint_jac.items():
             grad = particles[name].grad
             if grad is not None:
-                kept, mus[name] = held.split_gradient(grad, jac)
+                kept, mus[name] = pose_constraints.decompose_gradient(grad, jac)
                 grad.copy_(kept)
         places = [op.arg("placement") for _, op in self.groups if op.operator.metadata.action_type == "place"]
         leaves = [particles[key] for key in (*self.command_names.values(), *places)
@@ -561,21 +564,21 @@ class PlanOptimization:
             return
         with torch.enable_grad():
             table, targets = self.stance_table(particles), self.hand_targets(particles)
-            share = sum(held.stance_share(mu, table[name]) for name, mu in mus.items())
-            share = share + sum(held.target_share(mu, targets[self.block_of[name]])
+            transfer = sum(pose_constraints.stance_transfer(mu, table[name]) for name, mu in mus.items())
+            transfer = transfer + sum(pose_constraints.target_transfer(mu, targets[self.block_of[name]])
                                 for name, mu in mus.items() if self._holds_hand(name))
-            if not share.requires_grad:
+            if not transfer.requires_grad:
                 return
-            grads = torch.autograd.grad(share, leaves, allow_unused=True)
+            grads = torch.autograd.grad(transfer, leaves, allow_unused=True)
         for leaf, grad in zip(leaves, grads):
             if grad is not None:
                 leaf.grad.add_(grad.nan_to_num(0.0, posinf=0.0, neginf=0.0))
 
     def step(self, optimizer, params, particles: dict) -> None:
-        """The Adam update, after the step body's :meth:`put_back`, backward and :meth:`hand_on`: :func:`_finite_step`,
-        then without a gradient each posture clamped to its local landing model stance's joint limits
-        (:func:`stance_joint_limits`) and each placement put back on its support (:func:`project_supported_placement`);
-        a row that would not be finite keeps its value."""
+        """The Adam update, after the step body's :meth:`project_constraints`, backward and :meth:`transfer_gradients`:
+        :func:`_finite_step`, then without a gradient each posture clamped to its local landing model stance's joint
+        limits (:func:`stance_joint_limits`) and each placement put back on its support
+        (:func:`project_supported_placement`); a row that would not be finite keeps its value."""
         _finite_step(optimizer, params)
         with torch.no_grad():
             table = self.stance_table(particles)

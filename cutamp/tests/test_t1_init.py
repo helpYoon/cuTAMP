@@ -139,7 +139,7 @@ def test_noisy_starts_stand_on_the_stance(real_world):
 
 @needs_cuda
 def test_t1_locks(real_plan):
-    # On the T1 every pick, place and retract conf locks its idle arm only: the put-back holds a retract on
+    # On the T1 every pick, place and retract conf locks its idle arm only: the constraint projection holds a retract on
     # its stance.
     from cutamp.optimization.loop.adam_loop import idle_arm_masks
     skeleton, _ = real_plan
