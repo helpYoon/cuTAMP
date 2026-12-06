@@ -39,13 +39,6 @@ from cutamp.utils.common import (
 )
 
 
-def trajectory_length(confs: torch.Tensor) -> torch.Tensor:
-    """
-    Compute the length of a trajectory by summing the distances between consecutive configurations.
-    """
-    return (confs[..., 1:, :] - confs[..., :-1, :]).norm(dim=-1).sum(-1)
-
-
 @torch.jit.script
 def dist_from_bounds_jit(vals, lower, upper):
     """Euclidean distance of values from the given lower and upper bounds. If within the bounds, returns 0."""
@@ -63,10 +56,6 @@ def _per_object_sum(x: torch.Tensor, counts: Tuple[int, ...]) -> torch.Tensor:
     ``scatter_add_``'s atomics; over 128 columns its split also depends on each row's address mod 16
     bytes, fixed for a freshly allocated ``x``. ``counts`` are Python ints, so there is no host read."""
     return torch.stack([block.sum(-1) for block in x.split(counts, dim=1)], dim=1)
-
-
-#: The cost type of the trajectory length (CostFunction.trajectory_costs), a key of the cost multipliers.
-TRAJECTORY_LENGTH = "TrajectoryLength"
 
 
 class CostFunction:
@@ -220,10 +209,6 @@ class CostFunction:
 
         return {"type": "constraint", "values": support_vals}
 
-    def trajectory_costs(self, rollout: Rollout) -> dict:
-        """Trajectory costs, just joint space distance between configurations for now."""
-        return {"type": "cost", "values": {"traj_length": trajectory_length(rollout["confs"])}}
-
     @cached_property
     def _foot_half(self) -> torch.Tensor:
         """A foot's half extents ``[3]``, built once: a recorded Adam step cannot copy from the host."""
@@ -334,9 +319,6 @@ class CostFunction:
         def add_cost(k_, v_):
             if v_ is not None:
                 cost_dict[k_] = v_
-
-        traj_cost = self.trajectory_costs(rollout)
-        add_cost(TRAJECTORY_LENGTH, traj_cost)
 
         # Get collision spheres for movable objects
         obj_to_spheres = {}

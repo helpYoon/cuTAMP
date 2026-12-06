@@ -67,8 +67,8 @@ def test_no_multiplier_when_neither_exact_nor_default_exists():
 
 
 def test_get_cost_normal_path_unchanged():
-    reducer = CostReducer({"soft": {"traj_length": 2.0}})
-    cost_dict = {"soft": {"type": "cost", "values": {"traj_length": torch.ones(5)}}}
+    reducer = CostReducer({"soft": {"x": 2.0}})
+    cost_dict = {"soft": {"type": "cost", "values": {"x": torch.ones(5)}}}
     out = reducer.get_cost(cost_dict, consider_types={"cost"})
     assert torch.equal(out, torch.full((5,), 2.0))
 
