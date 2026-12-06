@@ -129,7 +129,7 @@ class StepStateAdapter:
 
     @prediction_precision()
     def initialize(self, q, dynamics, qd=None, *, observed=None, world=None, object_poses=None, held=None):
-        """Issue state for one gap; caller must honor the per-row compatibility mask.
+        """Issue state for one block of steps; caller must honor the per-row compatibility mask.
 
         An observed state contains its ten raw observations, two previous actions
         (newest first) and the controller's live clock and anchors. When unobserved,

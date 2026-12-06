@@ -93,21 +93,21 @@ def skeleton_through(initial, goal, *actions):
 STEP_OF = {"L": "LeftStep", "R": "RightStep"}
 
 
-def with_steps(skeleton, gaps, initial, goal):
-    """``skeleton`` re-grounded with the steps of ``gaps`` (pick or place index -> the feet that step, in order, as ``LRL``) ahead of
-    the approaches to those picks and places: how a test builds a plan with chosen foot orders."""
+def with_steps(skeleton, blocks, initial, goal):
+    """``skeleton`` re-grounded with the steps of ``blocks`` (pick or place index -> the feet that step, in order, as
+    ``LRL``) ahead of the approaches to those picks and places: how a test builds a plan with chosen foot orders."""
     from cutamp.domain.domain import ARM_OPERATORS, STEP_OPERATORS
     from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 
     actions = [i for i, op in enumerate(skeleton) if op.operator.metadata.action_type in ("pick", "place")]
     prefixes = {}
-    for gap, order in gaps.items():
-        if not 0 <= gap < len(actions) or not order or set(order) - set(STEP_OF):
-            raise ValueError(f"Invalid step gap {gap}: {order!r}; expected a manipulation index and feet L, R")
-        approach = actions[gap] - 1
+    for block, order in blocks.items():
+        if not 0 <= block < len(actions) or not order or set(order) - set(STEP_OF):
+            raise ValueError(f"Invalid step block {block}: {order!r}; expected a manipulation index and feet L, R")
+        approach = actions[block] - 1
         meta = skeleton[approach].operator.metadata if approach >= 0 else None
         if meta is None or not meta.is_motion or meta.action_type is not None:
-            raise ValueError(f"Manipulation {gap} must follow an approach")
+            raise ValueError(f"Manipulation {block} must follow an approach")
         prefixes[approach] = tuple(STEP_OF[foot] for foot in order)
 
     operators = {op.name: op for op in (*ARM_OPERATORS, *STEP_OPERATORS)}
@@ -299,8 +299,9 @@ def balanced(world, q) -> torch.Tensor:
 
 def ik_check(world, q, world_from_ee, arms, movables, tol):
     """``(ok, safe, hand_err)``, each ``[N]``, from one FK of ``q`` ``[N, dof]``, with rows in ``arms``' dep-major
-    blocks (``gn_project_balanced``'s layout). ``safe``: the conf stands balanced (:func:`balanced`, both soles on the stance within ``tol``), clear of the scene, of ``movables`` ``[N, M, 4]`` and of
-    itself. ``ok``: safe, with the hand on ``world_from_ee`` within ``tol``. The GN tests' IK oracle."""
+    blocks (``gn_project_balanced``'s layout). ``safe``: the conf stands balanced (:func:`balanced`, both soles on the
+    stance within ``tol``), clear of the scene, of ``movables`` ``[N, M, 4]`` and of itself. ``ok``: safe, with the hand
+    on ``world_from_ee`` within ``tol``. The GN tests' IK oracle."""
     from curobo.types import Pose
 
     from cutamp.optimization.objective.balance import fk_state
@@ -422,7 +423,8 @@ F32_RTOL, F32_ATOL = 1.3e-6, 1e-5
 def bitwise_diffs(a, b, raw: bool = True, path: str = "", close: bool = False) -> list:
     """Every difference between ``a`` and ``b`` through dicts, lists and tuples, as ``(path, detail)`` pairs.
     ``raw`` compares tensor bits and float bytes (NaN equals the same NaN, -0.0 differs); else ``torch.equal``.
-    ``close`` compares floating values at ``F32_RTOL`` and ``F32_ATOL`` instead (NaN equals NaN); the rest stay exact."""
+    ``close`` compares floating values at ``F32_RTOL`` and ``F32_ATOL`` instead (NaN equals NaN); the rest stay
+    exact."""
     if isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor):
         # First: != promotes dtypes and broadcasts shapes, so f32 could pass against f64 and [1] against [N].
         if (a.dtype, a.shape, a.device) != (b.dtype, b.shape, b.device):
@@ -462,9 +464,9 @@ def assert_bitwise(got, want, where: str, raw: bool = False, close: bool = False
 
 
 def install_step_replay_spy(monkeypatch) -> list:
-    """Check every G_step replay against its eager twin, at float32 tolerance (``F32_RTOL``, ``F32_ATOL``) (:func:`twin_body`), run first. Returns one
-    list of compared replay indices per G_step graph, in capture order. Holds graphs weakly, so a release
-    still frees them."""
+    """Check every G_step replay against its eager twin, at float32 tolerance (``F32_RTOL``, ``F32_ATOL``)
+    (:func:`twin_body`), run first. Returns one list of compared replay indices per G_step graph, in capture order.
+    Holds graphs weakly, so a release still frees them."""
     from cutamp.optimization.loop.adam_loop import _StepBody
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 
@@ -504,8 +506,8 @@ def soles_on_stance(world, state, pos_tol: float, rot_tol: float) -> torch.Tenso
 
 
 def as_commanded(orders, incoming, commands):
-    """:meth:`StandIn.stances`'s return shape for landings exactly where commanded: each step's pair is the intended
-    pair of its command on the pair before it, through the steps and the gaps."""
+    """:meth:`LocalLandingModel.stances`'s return shape for landings exactly where commanded: each step's pair is the
+    intended pair of its command on the pair before it, through the steps and the blocks."""
     from cutamp.stepping.landing_predictor import intended_pair
 
     after, final, before = [], [], incoming

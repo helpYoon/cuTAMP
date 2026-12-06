@@ -259,9 +259,9 @@ def test_a_stepped_plans_names_are_those_of_steps_inserted_into_the_plan_without
     world = task.world
     for plan in islice(astar(task), 8):
         actions = [(op.operator.name, op.arg("obj")) for op in plan.extract_solution() if op.operator.metadata.is_actionable]
-        gaps = {i: order for i, order in enumerate(plan.foot_orders()) if order != "none"}
+        blocks = {i: order for i, order in enumerate(plan.foot_orders()) if order != "none"}
         bare = skeleton_through(world.initial_state, world.goal_state, *actions)
-        expected = with_steps(bare, gaps, world.initial_state, world.goal_state)
+        expected = with_steps(bare, blocks, world.initial_state, world.goal_state)
         assert [op.name for op in plan.extract_solution()] == [op.name for op in expected]
 
 
@@ -297,9 +297,9 @@ def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):
     monkeypatch.setattr(steps, "entering", lambda stances, *a: seen.append(len(stances)) or real(stances, *a))
     task = make(block=(0.45, 0.0, 0.55))
     held = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick", "LeftRetractHolding")
-    assert seen == []  # the first gap's steps start from the standing feet
+    assert seen == []  # the first block's steps start from the standing feet
     follow(task, held, "RightStep", "LeftMoveHolding")  # expanding the step builds its set
-    assert seen == [1]  # the one pair coming into the second gap
+    assert seen == [1]  # the one pair coming into the second block
 
 
 def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypatch):

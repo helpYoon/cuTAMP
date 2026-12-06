@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from cutamp.stepping.stance import abs_pose, rel_pose
-from cutamp.optimization.loop.step_refresh import StandIn
+from cutamp.optimization.loop.step_refresh import LocalLandingModel
 
 N = 3
 
@@ -14,9 +14,9 @@ def incoming():
     return torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]]).repeat(N, 1, 1)  # left sole, right sole
 
 
-def standin():
+def local_model():
     torch.manual_seed(0)
-    s = StandIn(("L", "", "RL"), [None] * 3, [None] * 3, [None] * 3)
+    s = LocalLandingModel(("L", "", "RL"), [None] * 3, [None] * 3, [None] * 3)
     s.relative[0] = torch.tensor([[[0.2, 0.2, 0.1], [0.0, 0.0, 0.0]]]).repeat(N, 1, 1, 1)
     s.slope[0] = torch.zeros(N, 1, 2, 3, 3)
     s.slope[0][:, 0, 0] = torch.eye(3)  # the swung sole follows its command exactly
@@ -28,35 +28,35 @@ def standin():
 
 
 def test_equal_to_the_refresh_at_the_refresh_commands():
-    s, inc = standin(), incoming()
+    s, inc = local_model(), incoming()
     after, final = s.stances(inc, [s.at[0], None, s.at[2]])
     for sole in range(2):
         torch.testing.assert_close(after[0][:, 0, sole], abs_pose(inc[:, 1], s.relative[0][:, 0, sole]))
-        for k in range(2):  # gap 2 swings the right foot first: its anchor is the left sole it starts on
+        for k in range(2):  # block 2 swings the right foot first: its anchor is the left sole it starts on
             torch.testing.assert_close(after[2][:, k, sole], abs_pose(final[1][:, 0], s.relative[2][:, k, sole]))
     torch.testing.assert_close(final[0], after[0][:, -1])
     torch.testing.assert_close(final[2], after[2][:, -1])
 
 
 def test_gap_without_steps_stands_on_the_stance_before_it():
-    s, inc = standin(), incoming()
+    s, inc = local_model(), incoming()
     after, final = s.stances(inc, [s.at[0], None, s.at[2]])
     assert after[1] is None
     torch.testing.assert_close(final[1], final[0])
 
 
 def test_later_gap_rides_on_the_earlier_gap():
-    s, inc = standin(), incoming()
+    s, inc = local_model(), incoming()
     _, base = s.stances(inc, [s.at[0], None, s.at[2]])
     moved_command = s.at[0] + torch.tensor([0.03, -0.02, 0.05])
     after, final = s.stances(inc, [moved_command, None, s.at[2]])
     assert not torch.allclose(final[2], base[2])
-    for sole in range(2):  # seen from the moved left sole, the later gap's landing is where the refresh had it
+    for sole in range(2):  # seen from the moved left sole, the later block's landing is where the refresh had it
         torch.testing.assert_close(rel_pose(final[0][:, 0], final[2][:, sole]), s.relative[2][:, -1, sole], atol=1e-6, rtol=0)
 
 
 def test_gradient_reaches_every_gaps_commands():
-    s, inc = standin(), incoming()
+    s, inc = local_model(), incoming()
     first, third = s.at[0].clone().requires_grad_(), s.at[2].clone().requires_grad_()
     _, final = s.stances(inc, [first, None, third])
     g_first, g_third = torch.autograd.grad(final[2].sum(), (first, third))
@@ -74,16 +74,16 @@ def test_rows_rise_outside_the_set_and_have_a_slope():
     u = torch.tensor([[[0.50, 0.25, 0.0]]], requires_grad=True)  # x beyond the trained 0.33 m
     after, _ = as_commanded(("L",), inc, [u])
     rows = command_rows(("L",), inc, [u], after, T1)
-    assert rows["gap0_step1_command_bound"].item() > 0
-    (g,) = torch.autograd.grad(rows["gap0_step1_command_bound"].sum(), u)
+    assert rows["block0_step1_command_bound"].item() > 0
+    (g,) = torch.autograd.grad(rows["block0_step1_command_bound"].sum(), u)
     assert g.abs().sum() > 0
     far = torch.tensor([[[0.50, 0.60, 0.0]]])  # 0.64 m from where the foot stands, against 0.60 m
     after, _ = as_commanded(("L",), inc, [far])
-    assert command_rows(("L",), inc, [far], after, T1)["gap0_step1_max_travel"].item() > 0
+    assert command_rows(("L",), inc, [far], after, T1)["block0_step1_max_travel"].item() > 0
     from cutamp.stepping.stance import UNIT_M, rel_pose
     from cutamp.stepping.step_bound import travel
     t = travel(rel_pose(inc[:, 1], inc[:, 0]), far[:, 0], rho(T1))
-    torch.testing.assert_close(command_rows(("L",), inc, [far], after, T1)["gap0_step1_max_travel"],
+    torch.testing.assert_close(command_rows(("L",), inc, [far], after, T1)["block0_step1_max_travel"],
                                (t - T1.step.travel[1]) / UNIT_M)
 
 
@@ -154,13 +154,13 @@ def legal64(orders, inc, draws):
 
 
 def end_pairs(orders, inc, draws):
-    """Per gap the ``[n, 2, 3]`` float64 pair at its end, as numpy."""
+    """Per block the ``[n, 2, 3]`` float64 pair at its end, as numpy."""
     _, final = as_commanded(orders, inc.double(), [None if u is None else u.double() for u in draws])
     return [f.numpy() for f in final]
 
 
 def landings(orders, inc, draws):
-    """``[n, k, 3]`` float64: every landed sole of every gap, in step order."""
+    """``[n, k, 3]`` float64: every landed sole of every block, in step order."""
     after, _ = as_commanded(orders, inc.double(), [None if u is None else u.double() for u in draws])
     return torch.stack([after[j][:, k, "LR".index(f)] for j, order in enumerate(orders) for k, f in enumerate(order)], 1)
 
@@ -241,10 +241,10 @@ def test_an_empty_pool_raises_and_a_passed_deadline_stops_the_draw():
 
 def test_a_later_gaps_incoming_pair_is_feet_tested_for_each_candidate():
     orders, inc = ("L", "", "R"), incoming()[:1].repeat(32, 1, 1).double()
-    pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where gap 0's left sole often lands; in gap 2's scene only
+    pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where block 0's left sole often lands; in block 2's scene only
     pool = plan_stances(inc[:1], orders, [None] * 3, [None] * 3, FOOT_HALF, 0, T1).paths
     turns = pool[torch.arange(32) % min(len(pool), 32)]  # the path at each candidate's turn
-    landed = torch.from_numpy(end_pairs(orders[:1], inc, [turns[:, :1]])[0][:, :1])  # gap 0's left sole
+    landed = torch.from_numpy(end_pairs(orders[:1], inc, [turns[:, :1]])[0][:, :1])  # block 0's left sole
     assert not feet_clear(landed, *pad, FOOT_HALF).all()  # some candidate's turn lands it on the pad
     draws, info = draw_step_paths(orders, inc, [None] * 3, [None, None, pad], FOOT_HALF, pool, T1)
     assert info["own"] == 32 and feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()

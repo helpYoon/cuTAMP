@@ -23,7 +23,8 @@ NEAR, FAR, STILL = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0), (0.0, 0.20, 0.0)  # STI
 
 
 def fixed(commands, picks=None):
-    """A stand-in for ``step_draws``: these commands, each from the pair its number in ``picks`` chooses (default 0)."""
+    """A local landing model for ``step_draws``: these commands, each from the pair its number in ``picks`` chooses
+    (default 0)."""
     c = torch.tensor(commands, dtype=F64).reshape(-1, 3)
     p = torch.zeros(len(c), dtype=F64) if picks is None else torch.tensor(picks, dtype=F64)
     return lambda seed, index, facts: (c, p)
@@ -127,10 +128,10 @@ def test_the_plans_set_is_built_gap_by_gap(monkeypatch):
 
 def test_pairs_entering_a_later_gap_must_be_clear_of_its_scene(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    under_far = pad((0.30, 0.10))  # under the left sole where FAR put it; in the second gap's scene only
+    under_far = pad((0.30, 0.10))  # under the left sole where FAR put it; in the second block's scene only
     out = plan_stances(HOME, ("L", "R"), [None, None], [None, under_far], FOOT_HALF, 0, T1)
-    assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR)]  # FAR's pair may not enter the second gap
-    # No step in the second gap: no test there.
+    assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR)]  # FAR's pair may not enter the second block
+    # No step in the second block: no test there.
     assert len(plan_stances(HOME, ("L", ""), [None, None], [None, under_far], FOOT_HALF, 0, T1)) == 2
 
 
@@ -192,7 +193,7 @@ def test_a_candidates_own_path_test_asks_the_map_for_reach(monkeypatch):
 
 
 def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets():
-    """End to end through ``plan_search``, with plans whose steps fall in two gaps."""
+    """End to end through ``plan_search``, with plans whose steps fall in two blocks."""
     from itertools import islice
 
     from cutamp.domain import domain

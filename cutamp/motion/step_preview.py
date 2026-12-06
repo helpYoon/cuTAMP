@@ -145,15 +145,15 @@ class PredictedSteppedMotion:
         self.neutral_world = world
         self.by_op = {}
         self.last_state = None
-        gap, offset = 0, 0
+        block, offset = 0, 0
         for idx, op in enumerate(skeleton):
             typ = op.operator.metadata.action_type
             if typ == "step":
-                self.by_op[idx] = (gap, offset)
+                self.by_op[idx] = (block, offset)
                 offset += 1
             elif typ in ("pick", "place"):
                 offset = 0
-                gap += 1
+                block += 1
         self.skeleton = skeleton
         self.bindings = particle
         self.deadline = deadline
@@ -418,13 +418,13 @@ class PredictedSteppedMotion:
 
     def step_segments(self, idx, last, object_poses, held):
         """Step ``idx``'s segments from the hold and rollout of the loop's last refresh; the world model is
-        not run again. A gap's first step starts with its stored hold, when it has one, once the stored start is
+        not run again. A block's first step starts with its stored hold, when it has one, once the stored start is
         checked to join ``last``, the state the arm motion arrives in."""
         check_deadline(self.deadline, "step refinement exceeded the planner deadline")
-        gap, j = self.by_op[idx]
+        block, j = self.by_op[idx]
         segments = []
         if j == 0:
-            start, commands, prediction, prep = self.inputs[gap]
+            start, commands, prediction, prep = self.inputs[block]
             first = tuple(x[:, 0] for x in prep.steps[0].trajectory) if prep is not None else start.tensors[:6]
             q, v = self.adapter.planner(first)
             arriving = last.velocity if last.velocity is not None else torch.zeros_like(last.position)
@@ -445,8 +445,8 @@ class PredictedSteppedMotion:
             )
             if not geometry["valid"].all():
                 raise ValueError("Predicted step trajectory violates collision or support constraints")
-            self.replayed[gap] = self.inputs[gap]
-        start, commands, prediction, _ = self.replayed[gap]
+            self.replayed[block] = self.inputs[block]
+        start, commands, prediction, _ = self.replayed[block]
         state = self.last_state if j else start
         step = prediction.steps[j]
         ticks = int(step.valid_ticks.sum())
@@ -489,19 +489,19 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     places = [idx for idx, op in enumerate(skeleton) if op.operator.metadata.action_type in ("pick", "place")]
     connected = []
     for i, (idx, record) in enumerate(zip(places, row.metrics["gaps"], strict=True)):
-        gap = dict(record, op_idx=idx, center_distance_m=centers[i], margin_m=margins[i], steps=[])
+        block = dict(record, op_idx=idx, center_distance_m=centers[i], margin_m=margins[i], steps=[])
         if i in motion.replayed:
             _, commands, pred, _ = motion.replayed[i]
-            gap.update(
+            block.update(
                 commands=commands[0].tolist(),
                 final_xy_error_m=pred.final_xy_error[0].tolist(),
                 final_yaw_error_deg=pred.final_yaw_error[0].rad2deg().tolist(),
             )
-            gap["steps"] = [
+            block["steps"] = [
                 dict(foot=s.side, xy_error_m=s.xy_error[0].tolist(), yaw_error_deg=s.yaw_error[0].rad2deg().tolist())
                 for s in pred.steps
             ]
-        connected.append(gap)
+        connected.append(block)
     head = world.q_init.new_zeros(2)
     for entry in plan:
         if "step" in entry:
@@ -590,7 +590,7 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
 
     def attempt(row):
         adapter, saved = row.motion_inputs
-        traces = {gap: _take(trace, 0, world.q_init.device) for gap, trace in saved.items()}
+        traces = {block: _take(trace, 0, world.q_init.device) for block, trace in saved.items()}
         return plan_predicted_step_motion(skeleton, row, traces, adapter, world, timer=timer, ik_tol=ik_tol,
                                           deadline=deadline, planners=planners)
 

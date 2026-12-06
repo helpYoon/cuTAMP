@@ -245,7 +245,7 @@ def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
     def warmup() -> None:
         # A put-back moves the postures: each warm-up undoes it.
         with torch.no_grad():
-            kept = {name: body.particles[name].clone() for name in plan.gap_of}
+            kept = {name: body.particles[name].clone() for name in plan.block_of}
         body()
         for p in body.params:
             p.grad = None
@@ -430,10 +430,10 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             step_graph.release()
             body.clear_autograd()
 
-    # The current state was last judged on a stand-in, so every archived state goes back.
+    # The current state was last judged on a local landing model, so every archived state goes back.
     archive.restore(particles)
     # The last refresh: final_rows reads the world model's values. No command moves after it, so
-    # it measures no slope: the particles' own rows only, without their nudged copies.
+    # it measures no slope: the particles' own rows only, without their perturbed copies.
     plan.refresh(particles, slopes=False)
     with torch.no_grad():
         # A put-back on the refreshed values: the postures final_rows judges, which its own put-back moves again.

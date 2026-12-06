@@ -88,7 +88,7 @@ class FakeSteps:
     plan's ``rollout_fn`` and ``cost`` (the plan's own, unless a test sets another) after ``put_back`` and before
     ``hand_on``, and a recording of it guards what ``recorded`` names; it adds one command, which no cost reads, and
     counts the put-backs and refreshes. Everything else it is asked for is the plan's."""
-    landing_confs, gap_of = frozenset(), {}
+    landing_confs, block_of = frozenset(), {}
 
     def __init__(self, plan):
         particles = plan.particles
@@ -142,7 +142,7 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
     assert [k for k, on in enumerate(judged) if on] == [0, 5, 10]   # the record is taken on these replays only
     particles = plan.particles
     assert particles["step_commands_0"].requires_grad
-    assert all(particles[name].requires_grad for name in plan.gap_of)   # every posture stays an Adam variable
+    assert all(particles[name].requires_grad for name in plan.block_of)   # every posture stays an Adam variable
 
 
 @needs_cuda

@@ -87,7 +87,7 @@ def test_starting_values(stepped_call):
     (land,) = plan.landing_confs
     start, commands, prediction, _ = plan.last[0]
     torch.testing.assert_close(p[land], plan.adapter.planner(prediction.steps[-1].terminal.tensors[:6])[0])
-    standin_after, final = plan.standin.stances(plan.incoming, [u, None])
+    standin_after, final = plan.local_model.stances(plan.incoming, [u, None])
     torch.testing.assert_close(standin_after[0][:, -1], prediction.steps[-1].achieved, rtol=0, atol=1e-5)
     torch.testing.assert_close(final[1], final[0])
     assert plan.tests_ok.shape == (16,) and plan.tests_ok.dtype == torch.bool
@@ -104,7 +104,7 @@ def test_a_refresh_follows_the_commands(stepped_call):
         p["step_commands_0"][..., 0] += 0.005
     plan.refresh(p)
     assert p[land] is kept and not torch.equal(p[land], before)
-    assert torch.equal(plan.standin.at[0], p["step_commands_0"])
+    assert torch.equal(plan.local_model.at[0], p["step_commands_0"])
 
 
 @needs_cuda
@@ -122,7 +122,7 @@ def test_a_diverged_row_leaves_its_neighbours_alone(stepped_call):
     b = make_plan(stepped_call)  # the same draws
     assert all(torch.equal(v, b.particles[k]) for k, v in a.particles.items())
     a.refresh(a.particles)
-    state = b._first.state  # the first gap's cached hold, reused by every refresh
+    state = b._first.state  # the first block's cached hold, reused by every refresh
     state.tensors = tuple(t.clone() for t in state.tensors)  # the observed state's rows are expanded views
     state.tensors[0][3] = state.tensors[4][3] = float("nan")  # body position and joints of row 3
     b.refresh(b.particles)
@@ -451,13 +451,14 @@ def test_a_refresh_puts_postures_back_and_runs_no_starting_solve(stepped_call, m
     plan = make_plan(stepped_call)
     p, calls = plan.particles, []
     monkeypatch.setattr(plan, "_start_postures", lambda *a, **k: pytest.fail("a refresh set a starting posture"))
-    run_gap, put_back = plan._run_gap, plan.put_back
-    monkeypatch.setattr(plan, "_run_gap", lambda j, *a: (calls.append(("gap", j)), run_gap(j, *a))[1])
-    monkeypatch.setattr(plan, "put_back", lambda q, gaps=None: (calls.append(("back", tuple(gaps))), put_back(q, gaps))[1])
+    run_block, put_back = plan._run_block, plan.put_back
+    monkeypatch.setattr(plan, "_run_block", lambda j, *a: (calls.append(("block", j)), run_block(j, *a))[1])
+    monkeypatch.setattr(plan, "put_back",
+                        lambda q, blocks=None: (calls.append(("back", tuple(blocks))), put_back(q, blocks))[1])
     with torch.no_grad():
         p["step_commands_0"][..., 0] += 0.005
     plan.refresh(p)
-    assert calls == [("gap", 0), ("back", (0,)), ("back", (1,))]       # each gap's postures before the next gap
+    assert calls == [("block", 0), ("back", (0,)), ("back", (1,))]       # each block's postures before the next block
 
 
 @needs_cuda
@@ -468,7 +469,7 @@ def test_the_postures_follow_the_feet(stepped_call):
         table, targets = plan.stance_table(p), plan.hand_targets(p)
         reach = torch.ones(16, dtype=torch.bool, device="cuda")
         # A posture its limits keep off its hand and feet is the checker's to reject, not this test's to measure.
-        for name, j in plan.gap_of.items():
+        for name, j in plan.block_of.items():
             op = plan.groups[j][1]
             hand = (targets[j], op.operator.metadata.arm) if name == op.arg("q") else ()
             reach &= held.held_rows(plan.world, p[name], table[name], *hand)[0].abs().amax(1) < 5e-3
@@ -477,26 +478,26 @@ def test_the_postures_follow_the_feet(stepped_call):
     assert reach.sum() >= 8
     for row in ("pos_err", "sole_pos_err", "retract_sole_pos_err"):
         assert moved[row][reach].amax() < 1e-3
-    assert set(plan.held_jac) == set(plan.gap_of)
+    assert set(plan.held_jac) == set(plan.block_of)
 
 
 @needs_cuda
 def test_every_posture_on_a_stance_hands_on_its_share(stepped_call):
     plan = make_plan(stepped_call)
     p = plan.particles
-    for name in ("step_commands_0", *plan.gap_of):
+    for name in ("step_commands_0", *plan.block_of):
         p[name].requires_grad_()
     plan.rollout(p)
     u = p["step_commands_0"]
     shares = []
-    for only in (None, *plan.gap_of):                                   # every posture, then one at a time
+    for only in (None, *plan.block_of):                                   # every posture, then one at a time
         u.grad = torch.zeros_like(u)
-        for name in plan.gap_of:
+        for name in plan.block_of:
             p[name].grad = torch.ones_like(p[name]) if only in (None, name) else torch.zeros_like(p[name])
         plan.hand_on(p)
         shares.append(u.grad.clone())
         if only is None:
-            for name in plan.gap_of:
+            for name in plan.block_of:
                 assert (plan.held_jac[name] @ p[name].grad.double()[..., None]).abs().amax() < 1e-4
     torch.testing.assert_close(shares[0], sum(shares[1:]), atol=1e-5, rtol=1e-4)
     assert all(s.isfinite().all() and s.abs().sum() > 0 for s in shares[1:])   # the place has no step of its own
@@ -513,11 +514,11 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
     p = plan.particles
     op = plan.groups[1][1]
     name, key, arm = op.arg("q"), op.arg("placement"), op.operator.metadata.arm
-    for k in ("step_commands_0", key, *plan.gap_of):
+    for k in ("step_commands_0", key, *plan.block_of):
         p[k].requires_grad_()
     plan.rollout(p)                                                     # every posture put back, its J kept
     w = torch.randn(p[name].shape[1], generator=torch.Generator().manual_seed(3)).cuda()
-    for k in ("step_commands_0", key, *plan.gap_of):
+    for k in ("step_commands_0", key, *plan.block_of):
         p[k].grad = w.expand_as(p[k]).clone() if k == name else torch.zeros_like(p[k])
     plan.hand_on(p)
     share = p[key].grad.clone()
@@ -551,13 +552,13 @@ def test_a_placement_stays_on_its_support(stepped_call):
     p, world = plan.particles, plan.world
     op = plan.groups[1][1]
     key = op.arg("placement")
-    for name in (key, "step_commands_0", *plan.gap_of):
+    for name in (key, "step_commands_0", *plan.block_of):
         p[name].requires_grad_()
     plan.rollout(p)
-    for name in (key, "step_commands_0", *plan.gap_of):
+    for name in (key, "step_commands_0", *plan.block_of):
         p[name].grad = torch.zeros_like(p[name])
     p[key].grad[:, 2] = 1.0                                             # pushed down, off its support
-    params = [p[name] for name in (key, "step_commands_0", *plan.gap_of)]
+    params = [p[name] for name in (key, "step_commands_0", *plan.block_of)]
     plan.step(Adam(params, lr=0.05), params, p)
     on = project_supported_placement(p[key].detach(), world.get_collision_spheres(op.arg("obj")),
                                      world.get_aabb(op.arg("surface")))
@@ -625,7 +626,7 @@ def test_the_checks_are_a_straight_line_in_the_commands(stepped_call):
     p = plan.particles
     line = plan.checks[0]
     assert line["value"].shape == line["weight"].shape == (16, len(line["names"]))
-    assert line["slope"].shape == (16, len(line["names"]), 3) and torch.equal(line["at"], plan.standin.at[0])
+    assert line["slope"].shape == (16, len(line["names"]), 3) and torch.equal(line["at"], plan.local_model.at[0])
     assert any(name.startswith("geometry_") for name in line["names"])
     assert not any(name.endswith(("travel", "bound", "precision", "deadline_xy")) for name in line["names"])
     u = p["step_commands_0"].requires_grad_()
@@ -704,10 +705,10 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
     for pose in (*scene.values(), *(pose for _, pose in carried.values())):
         pose[:, 0, 3] += mark
     rollout, calls = {}, []
-    refresh_gap, geometry = step_loop.refresh_gap, step_loop.validate_step_geometry
+    refresh_block, geometry = step_loop.refresh_block, step_loop.validate_step_geometry
 
-    def gap(*args, **kw):
-        out = refresh_gap(*args, **kw)
+    def block(*args, **kw):
+        out = refresh_block(*args, **kw)
         rollout["all"] = out.copies
         return out
 
@@ -720,9 +721,9 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
         calls.append((prediction.steps[-1].achieved, object_poses, held))
         return out
 
-    monkeypatch.setattr(step_loop, "refresh_gap", gap)
+    monkeypatch.setattr(step_loop, "refresh_block", block)
     monkeypatch.setattr(step_loop, "validate_step_geometry", check)
-    plan._run_gap(0, p, None, plan.incoming, scene, carried)
+    plan._run_block(0, p, None, plan.incoming, scene, carried)
     rows = torch.tensor([18, 21, 34, 37, 50, 53], device=mark.device)           # their copies, block by block
     assert [len(intended) for intended, _, _ in calls] == [n, len(rows)]
     for (intended, poses, hand), chosen in zip(calls, (torch.arange(n, device=mark.device), rows)):
@@ -741,7 +742,7 @@ def test_a_particle_the_geometry_check_fails_fails_its_refresh(stepped_call, mon
     plan = make_plan(stepped_call)
     p, n = plan.particles, 16
     objects, _, held = step_loop.targets_of_values(plan.groups, plan.world, plan.pools, p)
-    passed = plan._run_gap(0, p, None, plan.incoming, objects[0], held[0])[0]
+    passed = plan._run_block(0, p, None, plan.incoming, objects[0], held[0])[0]
     assert passed.any()
     row, real = int(passed.nonzero()[0]), step_loop.validate_step_geometry
 
@@ -752,7 +753,7 @@ def test_a_particle_the_geometry_check_fails_fails_its_refresh(stepped_call, mon
         return out
 
     monkeypatch.setattr(step_loop, "validate_step_geometry", failing)
-    again = plan._run_gap(0, p, None, plan.incoming, objects[0], held[0])[0]
+    again = plan._run_block(0, p, None, plan.incoming, objects[0], held[0])[0]
     others = torch.arange(n, device=passed.device) != row
     assert not again[row] and torch.equal(again[others], passed[others])
 
@@ -774,10 +775,10 @@ def test_a_checked_row_reads_what_a_check_of_every_row_reads(stepped_call, monke
         carried[arm][1][:, :3, 3] += 0.15 * axis
     assert carried
     rollout, seen = {}, []
-    refresh_gap, real = step_loop.refresh_gap, step_loop.validate_step_geometry
+    refresh_block, real = step_loop.refresh_block, step_loop.validate_step_geometry
 
-    def gap(*args, **kw):
-        rollout["all"] = refresh_gap(*args, **kw)
+    def block(*args, **kw):
+        rollout["all"] = refresh_block(*args, **kw)
         return rollout["all"]
 
     def recorded(world, adapter, prediction, *, object_poses, held):
@@ -787,9 +788,9 @@ def test_a_checked_row_reads_what_a_check_of_every_row_reads(stepped_call, monke
             next(iter(out["penetration"].values()))[[2, 5]] = 1.0
         return out
 
-    monkeypatch.setattr(step_loop, "refresh_gap", gap)
+    monkeypatch.setattr(step_loop, "refresh_block", block)
     monkeypatch.setattr(step_loop, "validate_step_geometry", recorded)
-    plan._run_gap(0, p, None, plan.incoming, objects[0], carried)
+    plan._run_block(0, p, None, plan.incoming, objects[0], carried)
     copies = rollout["all"].copies
     assert all(part.isfinite().all() for step in copies.steps for part in step.trajectory)   # no row was zeroed
     every = real(plan.world, plan.adapter, copies, object_poses={k: v.repeat(4, 1, 1) for k, v in objects[0].items()},
@@ -805,11 +806,11 @@ def test_a_checked_row_reads_what_a_check_of_every_row_reads(stepped_call, monke
 
 
 def refreshed_state(plan) -> dict:
-    """By name, the tensors a refresh or an evaluation writes and the cost reads: the stand-in, the checks' lines, the
-    tests' verdict, the requirements' weights and their violated flags."""
+    """By name, the tensors a refresh or an evaluation writes and the cost reads: the local landing model, the checks'
+    lines, the tests' verdict, the requirements' weights and their violated flags."""
     tensors = {"tests_ok": plan.tests_ok}
     for j in plan.command_names:
-        tensors.update({f"standin_{k}_{j}": getattr(plan.standin, k)[j] for k in ("relative", "slope", "at")})
+        tensors.update({f"standin_{k}_{j}": getattr(plan.local_model, k)[j] for k in ("relative", "slope", "at")})
         tensors.update({f"check_{k}_{j}": plan.checks[j][k] for k in ("value", "slope", "at", "weight")})
     tensors.update({f"weight_{key}": w for key, w in plan.weights.weight.items()})
     tensors.update({f"violated_{key}": v for key, v in plan.weights.violated.items()})
@@ -818,8 +819,8 @@ def refreshed_state(plan) -> dict:
 
 @needs_cuda
 def test_a_refresh_writes_what_the_cost_reads_in_place(stepped_call):
-    """A recorded Adam step reads the stand-in, the checks' lines, the tests' verdict and the weights at the addresses
-    they had when it was recorded."""
+    """A recorded Adam step reads the local landing model, the checks' lines, the tests' verdict and the weights at the
+    addresses they had when it was recorded."""
     plan = make_plan(stepped_call)
     p = plan.particles
     plan(plan.rollout(p), p)                                     # the weights exist from the first evaluation on
@@ -834,7 +835,7 @@ def test_a_refresh_writes_what_the_cost_reads_in_place(stepped_call):
     moved = [name for name, (tensor, pointer) in kept.items()
              if after[name] is not tensor or tensor.data_ptr() != pointer]
     assert not moved, moved
-    torch.testing.assert_close(plan.standin.at[0], p["step_commands_0"].detach())   # and it holds the new values
+    torch.testing.assert_close(plan.local_model.at[0], p["step_commands_0"].detach())   # and it holds the new values
 
 
 def run_loop(c, cuda_graphs: bool, steps: int = 12, viewer: bool = False):
@@ -871,7 +872,7 @@ def test_the_recordings_guard_covers_what_the_cost_runs_and_reads(stepped_call, 
     from curobo.kinematics import Kinematics
     plan = make_plan(stepped_call)
     p, reducer = plan.particles, stepped_call["reducer"]
-    for name in (*plan.gap_of, *plan.command_names.values()):
+    for name in (*plan.block_of, *plan.command_names.values()):
         p[name].requires_grad_()
     plan.put_back(p)
     used, run = [], Kinematics.compute_kinematics
@@ -933,7 +934,7 @@ def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_row
     for plan in (full, plain):
         with torch.no_grad():
             plan.particles["step_commands_0"][..., 0] += 0.005
-    slopes = plain.standin.slope[0].clone(), plain.checks[0]["slope"].clone()
+    slopes = plain.local_model.slope[0].clone(), plain.checks[0]["slope"].clone()
     sizes, rollout = [], LandingPredictor.rollout
     monkeypatch.setattr(LandingPredictor, "rollout",
                         lambda self, initial, order, commands, **k: (sizes.append(len(commands)),
@@ -942,12 +943,12 @@ def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_row
     n, of_full = len(full.tests_ok), list(sizes)
     sizes.clear()
     plain.refresh(plain.particles, slopes=False)
-    assert of_full == [4 * n] and sizes == [n]                    # one left step: three nudged copies of every row, or none
+    assert of_full == [4 * n] and sizes == [n]                    # one left step: 3 perturbed copies per row, or none
     assert torch.equal(plain.tests_ok, full.tests_ok)
-    torch.testing.assert_close(plain.standin.relative[0], full.standin.relative[0], rtol=0, atol=2e-5)
-    assert torch.equal(plain.standin.at[0], full.standin.at[0])
+    torch.testing.assert_close(plain.local_model.relative[0], full.local_model.relative[0], rtol=0, atol=2e-5)
+    assert torch.equal(plain.local_model.at[0], full.local_model.at[0])
     torch.testing.assert_close(plain.checks[0]["value"], full.checks[0]["value"], rtol=0, atol=1e-2)
-    assert torch.equal(plain.standin.slope[0], slopes[0]) and torch.equal(plain.checks[0]["slope"], slopes[1])
+    assert torch.equal(plain.local_model.slope[0], slopes[0]) and torch.equal(plain.checks[0]["slope"], slopes[1])
     for name in full.landing_confs:
         torch.testing.assert_close(plain.particles[name], full.particles[name], rtol=0, atol=1e-4)
 
@@ -956,7 +957,7 @@ def test_a_refresh_without_slopes_reads_the_same_values_on_the_particles_own_row
 def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_call, monkeypatch):
     """A stepped plan's pick and place postures go through the planner's IK projection (balance and feet, the hand, the
     side lean to 0, the CoM to the centre, and last the least human posture cost) at the start, every posture in one
-    call, and gap by gap at each refresh, there with little trunk bow and turn last (``upright_last``; a call of
+    call, and block by block at each refresh, there with little trunk bow and turn last (``upright_last``; a call of
     another size would re-size the buffers the recorded Adam step replays on),
     with the scene's objects; not at the loop's last refresh, after which nothing is judged again, and not in the Adam
     step's put-back. The starting postures on record are the projected ones, retracts included: the projection's
@@ -978,10 +979,11 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
     p, n = plan.particles, len(plan.tests_ok)
     # The pick's posture and the place's together, the hand led to its target in stages
     assert calls == [(GN_START_ITERS // GN_START_STAGES, True, True, 2 * n, False)] * GN_START_STAGES
-    assert set(plan.start_postures) == set(plan.gap_of) and all(torch.equal(v, p[k]) for k, v in plan.start_postures.items())
+    assert set(plan.start_postures) == set(plan.block_of)
+    assert all(torch.equal(v, p[k]) for k, v in plan.start_postures.items())
     calls.clear()
     plan.refresh(p)
-    assert calls == [(GN_ITERS, True, True, n, True)] * 2         # gap by gap, at the particles' own row count
+    assert calls == [(GN_ITERS, True, True, n, True)] * 2         # block by block, at the particles' own row count
     calls.clear()
     plan.refresh(p, slopes=False)
     plan.put_back(p)

@@ -1,7 +1,7 @@
 """Stance sets and the starting step commands of a plan's candidates. A stance set holds the sole pairs a plan's
 steps could have produced, each with the path of commands that gave it: legal landings drawn uniformly over the
 robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan
-search builds the sets node by node; the sampler rebuilds the chosen plan's sets gap by gap from the same start, in
+search builds the sets node by node; the sampler rebuilds the chosen plan's sets block by block from the same start, in
 the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
 candidate one of its surviving paths that passes the candidate's own test, from the candidate's own feet and in its
 own scene (:func:`draw_step_paths`)."""
@@ -22,11 +22,11 @@ from cutamp.stepping.step_validation import obb_gap, object_box
 
 
 def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -> Tensor:
-    """``[m]`` bool: no foot of ``feet`` ``[m, k, 3]`` (planar sole poses x, y, yaw) overlaps a box of ``boxes``
-    ``[m, b, 4, 4]`` (world from box, half extents ``halves`` ``[b, 3]``) by more than 1e-6 m; boxes whose top is at
-    most 1e-6 m are ignored. The refresh's own rule (:func:`cutamp.stepping.step_validation.validate_step_geometry`): the foot
-    box of half extents ``foot_half`` ``[3]`` lifted to stand on the floor, the same :func:`obb_gap`, skip and
-    tolerance, one box at a time as it takes one object at a time."""
+    """``[m]`` bool: no foot of ``feet`` ``[m, k, 3]`` (planar sole poses x, y, yaw) overlaps a box of ``boxes`` ``[m,
+    b, 4, 4]`` (world from box, half extents ``halves`` ``[b, 3]``) by more than 1e-6 m; boxes whose top is at most 1e-6
+    m are ignored. The refresh's own rule (:func:`cutamp.stepping.step_validation.validate_step_geometry`): the foot box
+    of half extents ``foot_half`` ``[3]`` lifted to stand on the floor, the same :func:`obb_gap`, skip and tolerance,
+    one box at a time as it takes one object at a time."""
     foot = action_4dof_to_mat4x4(torch.cat((feet[..., :2], foot_half[2].to(feet).expand(*feet.shape[:-1], 1),
                                             feet[..., 2:3]), -1))
     clear = torch.ones(feet.shape[0], dtype=torch.bool, device=feet.device)
@@ -147,8 +147,8 @@ def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_ha
 
 
 def entering(stances: StanceSet, scene, foot_half: Tensor) -> StanceSet:
-    """The pairs of ``stances`` with both soles clear of ``scene``, the test a pair passes to enter a gap whose objects
-    stand there; every pair when ``scene`` is ``None``."""
+    """The pairs of ``stances`` with both soles clear of ``scene``, the test a pair passes to enter a block whose
+    objects stand there; every pair when ``scene`` is ``None``."""
     if scene is None or not len(stances):
         return stances
     boxes = scene[0].expand(len(stances), -1, -1, -1)
@@ -157,11 +157,11 @@ def entering(stances: StanceSet, scene, foot_half: Tensor) -> StanceSet:
 
 def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int, model) -> StanceSet:
     """The set a plan's steps of ``model``'s robot end on, from the sole pairs ``start`` (``[2, 3]`` or ``[k, 2, 3]``),
-    built gap by gap as the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`). For
-    each gap ``j``: when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of its
-    scene ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over the
-    whole plan, in ``shared[j]``; then the pairs ``keep[j]`` holds for, the test of the gap's pick or place (a callable
-    on numpy pairs ``[m, 2, 3]`` returning bool ``[m]``, or ``None`` to keep all)."""
+    built block by block as the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`).
+    For each block ``j``: when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of
+    its scene ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over
+    the whole plan, in ``shared[j]``; then the pairs ``keep[j]`` holds for, the test of the block's pick or place (a
+    callable on numpy pairs ``[m, 2, 3]`` returning bool ``[m]``, or ``None`` to keep all)."""
     stances, index = StanceSet.start(start), 0
     for order, test, scene in zip(orders, keep, shared):
         if order and index:
@@ -179,13 +179,13 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
     """Each candidate's starting step commands for ``model``'s robot, a path of ``pool`` ``[k, s, 3]``: the surviving
     left-swing paths of the plan's stance sets (:func:`plan_stances`), of which the first ``n`` are in use for ``n``
     candidates. Candidate ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes its
-    own test from its own feet ``incoming[i]``: every step legal, each gap's end pair reaching by ``reach`` and the feet
-    clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the standing
-    soles, and a candidate's feet are where the controller's hold leaves them, so a path at the edge of legal or of
-    reach can fail there. A candidate that passes none takes the path at its turn.
+    own test from its own feet ``incoming[i]``: every step legal, each block's end pair reaching by ``reach`` and the
+    feet clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the
+    standing soles, and a candidate's feet are where the controller's hold leaves them, so a path at the edge of legal
+    or of reach can fail there. A candidate that passes none takes the path at its turn.
 
-    Returns ``(commands, info)``: per gap, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
-    (``None`` for a gap without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
+    Returns ``(commands, info)``: per block, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
+    (``None`` for a block without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
     An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises ``TimeoutError``."""
     if not len(pool):
         raise NoStartingPath("the plan's stance sets kept no path")
@@ -200,7 +200,7 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
         """``[m]`` bool: the path test of left-swing ``paths`` ``[m, s, 3]`` from the feet of candidates ``rows``."""
         pair, ok, heads, landed, ends, i = start[rows], torch.ones(len(rows), dtype=torch.bool), [], [], [], 0
         for order in orders:
-            heads.append(pair if i else None)  # a gap's incoming pair is tested only after the first gap with steps
+            heads.append(pair if i else None)  # a block's incoming pair is tested only after the first block with steps
             soles = []
             for foot in order:
                 side = "LR".index(foot)

@@ -72,34 +72,34 @@ def _evidence(adapter, predictions):
     from cutamp.stepping.step_validation import model_step_record
 
     def render():
-        gaps = {}
+        blocks = {}
         for j, (start, commands, pred, preparation) in predictions.items():
-            gaps[str(j)] = []
+            blocks[str(j)] = []
             for k, step in enumerate(pred.steps):
-                gaps[str(j)].append(model_step_record(adapter, start, step, commands[:, k], preparation=preparation))
+                blocks[str(j)].append(model_step_record(adapter, start, step, commands[:, k], preparation=preparation))
                 start, preparation = step.terminal, None
-        return gaps
+        return blocks
 
     return render
 
 
 def _endpoints(plan, masks, n):
-    """``[n, gaps]`` bool: each pick or place's requirements met, as the stepped route attributes them, with
-    the balance row, the retract sole rows on their gap, each ``gap{j}_`` command row on gap ``j`` and the refresh
-    tests and the lean-back limit on every gap."""
+    """``[n, blocks]`` bool: each pick or place's requirements met, as the stepped route attributes them, with
+    the balance row, the retract sole rows on their block, each ``block{j}_`` command row on block ``j`` and the refresh
+    tests and the lean-back limit on every block."""
     ep = torch.ones(n, len(plan.groups), dtype=torch.bool, device=plan.incoming.device)
     retracts = plan.cost_function.retract_info
     for key, value in masks[KinematicConstraint.type].items():
         if key.startswith("retract_sole_"):
             value = value.reshape(n, len(retracts), 2).all(-1)
             for r, name in enumerate(retracts):
-                ep[:, plan.gap_of[name]] &= value[:, r]
+                ep[:, plan.block_of[name]] &= value[:, r]
             continue
         if key.startswith("sole_"):
             value = value.reshape(n, len(plan.groups), 2).all(-1)
         ep &= value
     for key, value in masks[StepCommand.type].items():
-        ep[:, int(key[len("gap"):key.index("_")])] &= value.reshape(n, -1).all(1)
+        ep[:, int(key[len("block"):key.index("_")])] &= value.reshape(n, -1).all(1)
     ep &= masks[StepTests.type]["refresh_tests"][:, None]
     ep &= masks[NoLeanBack.type]["lean_back"][:, None]
     m, retract_index, placed_count = -1, 0, {}
@@ -125,9 +125,9 @@ def _endpoints(plan, masks, n):
     return ep
 
 
-def _gap_records(plan, particles, i):
+def _block_records(plan, particles, i):
     """Per pick or place, row ``i``: its order as the proposal wrote it, its commands, and from the last refresh
-    the pair it stands on and its final landing errors (a gap without steps stands on the pair before it)."""
+    the pair it stands on and its final landing errors (a block without steps stands on the pair before it)."""
     records, before = [], plan.incoming[i]
     for j, order in enumerate(plan.orders):
         record = {"order": order or "none", "commands": []}
@@ -146,7 +146,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
     """The rows ``plan`` (a ``PlanOptimization``) hands to the motion stage, after the loop's last refresh: one
     evaluation without a gradient, one :class:`PlanRow` per particle the checker passes, its report with the side
     lean, joint effort and human posture cost of each pick and place and its place among valid rows
-    (:attr:`PlanRow.order`). ``human_costs``: per pick and place posture (those of ``plan.gap_of`` that hold the hand
+    (:attr:`PlanRow.order`). ``human_costs``: per pick and place posture (those of ``plan.block_of`` that hold the hand
     on a target), its :func:`~cutamp.optimization.objective.posture_cost.posture_cost` on its own stance
     (``plan.stance_table``); ``human_cost``: their maximum. Each row's ``motion_inputs`` is the adapter and the row's
     saved refresh, for the motion stage; it stays out of ``diagnostics``."""
@@ -171,7 +171,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         # Each pick and place posture's human posture cost on its own stance, after the rollout's put-back.
         stances = plan.stance_table(particles)
         human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
-                 for name in plan.gap_of if plan._holds_hand(name)}
+                 for name in plan.block_of if plan._holds_hand(name)}
     adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []
     # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
@@ -193,7 +193,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             rank=float(rank[i]),
             score=float(published["score"][i]),
             cost=float(at_start[i]),
-            gaps=_gap_records(plan, particles, i),
+            gaps=_block_records(plan, particles, i),
             model_feasible=True,
             sole_box_m=list(sole_box),
             deployment_sha256=plan.predictor.metadata["deployment_sha256"],

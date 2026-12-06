@@ -273,7 +273,7 @@ def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     reducer, checker = CostReducer(default_constraint_to_mult.copy()), default_checker()
     valid = [row.index for row in final_rows(plan, clone_particles(plan.particles), reducer, checker).rows]
     assert valid, "no row passes: the test needs one to spoil"
-    row, key = valid[0], next(k for k in plan.gap_of if plan._holds_hand(k))
+    row, key = valid[0], next(k for k in plan.block_of if plan._holds_hand(k))
     spoiled = clone_particles(plan.particles)
     with torch.no_grad():
         spoiled[key][row, names.index("left_knee_pitch_joint")] = math.nan

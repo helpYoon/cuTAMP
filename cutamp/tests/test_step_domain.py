@@ -1,4 +1,5 @@
-"""Steps grounded into the gaps of a manipulation plan, and a plan without steps keeping its arm bindings and names."""
+"""Steps grounded into the blocks of a manipulation plan, and a plan without steps keeping its arm bindings and
+names."""
 
 from itertools import product
 
@@ -18,10 +19,10 @@ def scene(objects=("block",)):
     return skeleton, initial, goal
 
 
-def expand(skeleton, gaps, initial, goal):
+def expand(skeleton, blocks, initial, goal):
     from cutamp.tests.conftest import with_steps
 
-    return with_steps(skeleton, gaps, initial, goal)
+    return with_steps(skeleton, blocks, initial, goal)
 
 
 @pytest.mark.parametrize("pick,place", product(("", "L", "R", "LR", "RL", "LRL", "RLRL"), repeat=2))
@@ -64,11 +65,11 @@ def test_every_pick_and_place_order(pick, place):
     assert goal.issubset(state)
 
 
-@pytest.mark.parametrize("gaps", [{0: "LL"}, {0: "RR"}, {0: "LRR"}, {-1: "L"}, {2: "R"}])
-def test_illegal_order_or_gap(gaps):
+@pytest.mark.parametrize("blocks", [{0: "LL"}, {0: "RR"}, {0: "LRR"}, {-1: "L"}, {2: "R"}])
+def test_illegal_order_or_gap(blocks):
     plan, initial, goal = scene()
     with pytest.raises(ValueError):
-        expand(plan, gaps, initial, goal)
+        expand(plan, blocks, initial, goal)
 
 
 def test_steps_obey_domain_preconditions_even_when_requested_directly():

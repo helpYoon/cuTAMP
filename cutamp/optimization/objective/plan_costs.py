@@ -8,7 +8,7 @@ from curobo.types import JointState
 from torch import Tensor
 
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, stance_heading
-from cutamp.optimization.loop.step_refresh import NUDGE
+from cutamp.optimization.loop.step_refresh import PERTURBATION
 
 GROWTH = 2.0  # a violated requirement's weight at each refresh
 WEIGHT_CAP = 1e6  # times the weight a row starts at
@@ -97,15 +97,16 @@ def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
 
 def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tuple[Tensor, Tensor]:
     """Each check's value and slope in the commands, from ``values`` ``[(1 + c) n, K]``: the ``K`` checks on the
-    particles' own rows (block 0), then on each copy with command number ``k`` nudged by ``NUDGE`` (block ``k + 1``).
+    particles' own rows (set 0), then on each copy with command coordinate ``k`` perturbed by ``PERTURBATION`` (set
+    ``k + 1``).
 
-    Returns ``(value [n, K], slope [n, K, c])``: block 0 with entries not finite as zero, and each copy's change from it
-    per ``NUDGE``, zero where that nudge changed a tick count (``ticks_changed`` ``[n, c]``), where the particle's own
-    row or the copy is not ``finite`` (``[(1 + c) n]``), or where the change is not finite."""
-    blocks, trusted = values.reshape(-1, n, values.shape[-1]), finite.reshape(-1, n)
-    slope = ((blocks[1:] - blocks[:1]) / NUDGE).permute(1, 2, 0)
+    Returns ``(value [n, K], slope [n, K, c])``: set 0 with entries not finite as zero, and each copy's change from it
+    per ``PERTURBATION``, zero where that perturbation changed a tick count (``ticks_changed`` ``[n, c]``), where the
+    particle's own row or the copy is not ``finite`` (``[(1 + c) n]``), or where the change is not finite."""
+    sets, trusted = values.reshape(-1, n, values.shape[-1]), finite.reshape(-1, n)
+    slope = ((sets[1:] - sets[:1]) / PERTURBATION).permute(1, 2, 0)
     keep = (~ticks_changed & trusted[1:].T & trusted[:1].T)[:, None] & slope.isfinite()
-    return blocks[0].nan_to_num(0.0, posinf=0.0, neginf=0.0), torch.where(keep, slope, 0.0)
+    return sets[0].nan_to_num(0.0, posinf=0.0, neginf=0.0), torch.where(keep, slope, 0.0)
 
 
 def start_weight(cost_type: str, name: str, reducer) -> float:

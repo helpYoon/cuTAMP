@@ -76,11 +76,11 @@ def test_a_row_configured_to_weigh_nothing_stays_at_zero():
 
 def test_lines_read_the_value_and_the_slope_from_the_copies():
     from cutamp.optimization.objective.plan_costs import lines
-    from cutamp.optimization.loop.step_refresh import NUDGE
+    from cutamp.optimization.loop.step_refresh import PERTURBATION
     n, c = 2, 3
     own = torch.tensor([[0.5, -1.0], [2.0, 0.0]])                                # [n, K]
     true = torch.arange(12.0).reshape(n, 2, c)                                   # [n, K, c]
-    blocks = [own] + [own + NUDGE * true[:, :, k] for k in range(c)]
+    blocks = [own] + [own + PERTURBATION * true[:, :, k] for k in range(c)]
     value, slope = lines(torch.cat(blocks), n, torch.zeros(n, c, dtype=torch.bool), torch.ones(4 * n, dtype=torch.bool))
     torch.testing.assert_close(value, own)
     torch.testing.assert_close(slope, true, rtol=1e-3, atol=1e-3)
@@ -91,7 +91,7 @@ def test_lines_are_flat_where_a_copy_cannot_be_trusted():
     n, c = 2, 3
     values = torch.rand(4 * n, 2)
     ticks = torch.zeros(n, c, dtype=torch.bool)
-    ticks[0, 1] = True                                    # that nudge changed a tick count
+    ticks[0, 1] = True                                    # that perturbation changed a tick count
     finite = torch.ones(4 * n, dtype=torch.bool)
     finite[3 * n + 1] = False                             # particle 1's third copy diverged
     values[3 * n + 1] = float("nan")
