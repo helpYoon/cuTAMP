@@ -25,7 +25,9 @@ SCENES = sorted(os.path.relpath(os.path.join(d, f), get_env_dir())[: -len(".yml"
 
 @pytest.mark.parametrize("scene", SCENES)
 def test_every_shipped_scene_loads_by_its_env_name(scene):
-    """``--env <set>/<name>`` finds each scene, the ones in a set's folder too, and the scene bears its file's name."""
+    """``--env <set>/<name>`` and ``--env <name>`` find each scene, the ones in a set's folder too (so no two sets
+    share a name), and the scene bears its file's name."""
+    assert resolve_env_path(os.path.basename(scene)) == resolve_env_path(scene)
     env = load_env(resolve_env_path(scene))
     assert env.name == os.path.basename(scene)
     assert env.movables and env.goal_state

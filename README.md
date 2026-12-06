@@ -406,8 +406,8 @@ Every other setting is a field of `TAMPConfiguration` in [`cutamp/config.py`](cu
 | `cylinder`, `cup` | A standing cylinder, or a cup mesh ([`meshes/cup.obj`](cutamp/problem/meshes/cup.obj)), and the blocks scene's pad. The scene files suggest `--surface_height 0.5`. |
 | `two_steps_floor_transfer`, `two_steps_right_transfer` | A part on the floor about 0.8 m ahead, to be placed on a pad about 1.1 m ahead. The robot starts from a settled standing state of its step controller (`robot_start: synthetic_standing`); the scene's seed is 641. |
 
-Three sets of scenes for testing stepping plans sit in their own folders; `--env <folder>/<name>` runs one (for
-example `--env reach/reach_90_95`):
+Three sets of scenes for testing stepping plans sit in their own folders; `--env <name>` or `--env <folder>/<name>`
+runs one (for example `--env reach_90_95` or `--env reach/reach_90_95`):
 
 | Folder | What it holds |
 |---|---|

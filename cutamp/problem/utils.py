@@ -9,6 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
+import glob
 import os
 from typing import Dict, List, ClassVar, Set, Tuple
 
@@ -255,5 +256,11 @@ def get_env_dir() -> str:
 
 
 def resolve_env_path(arg: str) -> str:
-    """``--env``: an existing file as given, else the shipped scene ``arg`` names, with or without ``.yml``."""
-    return arg if os.path.isfile(arg) else os.path.join(get_env_dir(), arg.removesuffix(".yml") + ".yml")
+    """``--env``: an existing file as given, else the shipped scene ``arg`` names, with or without ``.yml``: at the top
+    of the scene folder, by its set's folder (``reach/reach_90_95``), or by its name alone when one set holds it."""
+    if os.path.isfile(arg):
+        return arg
+    name = arg.removesuffix(".yml") + ".yml"
+    path = os.path.join(get_env_dir(), name)
+    in_sets = [] if os.path.isfile(path) or os.sep in name else glob.glob(os.path.join(get_env_dir(), "*", name))
+    return in_sets[0] if len(in_sets) == 1 else path
