@@ -242,7 +242,7 @@ class StepTask:
         """``node``, a step without a set, with its set: its parent's, kept clear of the step's scene where this is the
         first step since a pick or place but not the plan's first (:func:`cutamp.sampling.steps.entering`), then
         stepped by its foot (:func:`cutamp.sampling.steps.stepped`). The step's number among the plan's steps seeds its
-        draws, as in the sampler, which rebuilds the sets from the steps alone: a reach's charge does not count."""
+        draws: a reach's charge does not count."""
         scene = self.scene(node.state)
         stances = node.parent.stances
         number = node.steps_taken - 1

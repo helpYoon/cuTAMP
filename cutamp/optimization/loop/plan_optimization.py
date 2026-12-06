@@ -173,8 +173,8 @@ class PlanOptimization:
     """A plan inside the Adam loop; a plan without steps has no commands and stands on its start.
 
     A particle's commands, ``[n, s, 3]`` per block with steps, are Adam variables that start on a surviving path of the
-    plan's candidate stances, the legal landings the plan search found, rebuilt by the sampler from the standing soles
-    (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the path at its turn
+    plan's candidate stances, the legal landings the plan search found (``RankedPlan.stances``). Each particle takes
+    the path at its turn
     (:func:`cutamp.sampling.steps.draw_step_paths`), which from the standing soles reaches the targets the map
     answered for. A particle's pick, place and retract postures are Adam variables
     that start from the posture the robot stands in on the stance the first refresh gives, projected onto its hand

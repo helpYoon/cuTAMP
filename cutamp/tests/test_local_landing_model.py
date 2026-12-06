@@ -123,7 +123,7 @@ import pytest
 
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.stepping.step_bound import planner_step_bound, travel
-from cutamp.sampling.steps import NoStartingPath, draw_step_paths, plan_stances
+from cutamp.sampling.steps import CandidateStances, NoStartingPath, draw_step_paths, entering, stepped
 
 FOOT_HALF = torch.tensor([0.1124, 0.05, 0.0218], dtype=torch.float64)
 STEP = T1.step
@@ -183,7 +183,13 @@ def test_candidates_take_the_surviving_paths_in_turn():
     orders, inc = ("LR", "", "R"), incoming().repeat(22, 1, 1)[:64].double()
     pad = pad_at(64, (0.25, 0.35), (0.06, 0.06))
     reach = [lambda p: p[:, :, 0].mean(1) > 0.05, None, lambda p: p[:, :, 0].mean(1) > 0.10]
-    pool = plan_stances(inc[:1], orders, reach, [shared(pad), None, shared(pad)], FOOT_HALF, 0, T1).paths
+    scene = shared(pad)  # the plan search's set, built as it builds it: two steps, a pick, one more step, a place
+    stances = CandidateStances.start(inc[:1])
+    for number, foot in enumerate("LR"):
+        stances = stepped(stances, foot, 0, number, scene, FOOT_HALF, T1)
+    stances = stances.keep(reach[0](stances.pairs.numpy()))
+    stances = stepped(entering(stances, scene, FOOT_HALF), "R", 0, 2, scene, FOOT_HALF, T1)
+    pool = stances.keep(reach[2](stances.pairs.numpy())).paths
     draws, info = draw_step_paths(orders, pool, 64, torch.device("cpu"))
     assert draws[1] is None and draws[0].shape == (64, 2, 3) and draws[2].shape == (64, 1, 3)
     assert draws[0].dtype == torch.float32 and info == {"paths": len(pool)} and len(pool) >= 64

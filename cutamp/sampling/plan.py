@@ -1,7 +1,7 @@
 """Sampling: a plan skeleton in, starting values out. For each of the plan's candidates: a grasp for every pick (the
 next of that pick's grasps in the order the grasp choice deals them, :mod:`cutamp.sampling.grasp_choice`), a
 placement for every place (drawn on its surface), and the commands of every step (a path of the legal landings the
-plan search found, rebuilt here). The whole-body postures are not sampled: the optimization solves them from these
+plan search found). The whole-body postures are not sampled: the optimization solves them from these
 values."""
 
 from dataclasses import dataclass, field
@@ -12,9 +12,7 @@ import torch
 from cutamp.sampling.grasp_choice import choose_grasps
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
-from cutamp.sampling.steps import CandidateStances, draw_step_paths, foot_scene, plan_stances
-from cutamp.stepping.stance import planar
-from cutamp.stepping.step_validation import foot_half_extents
+from cutamp.sampling.steps import draw_step_paths
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
@@ -50,8 +48,8 @@ def sample_particles(proposal, world, n, *, tol, deadline=None, lift_cut=False):
     posture cost under the robot's cut, once per world; ``lift_cut``: the planner's try with the cut lifted, in which
     such a pick deals the reached grasps the cut left out. Every other pick takes its grasps in score order.
 
-    The step commands come from the plan search's own sets, rebuilt (:func:`reaching_set`): each candidate takes a
-    surviving path in turn (:func:`cutamp.sampling.steps.draw_step_paths`)."""
+    The step commands come from the set of candidate stances the plan search ended on (``proposal.stances``): each
+    candidate takes a surviving path in turn (:func:`cutamp.sampling.steps.draw_step_paths`)."""
     groups = action_groups(proposal.skeleton)
     orders, names = foot_orders(proposal.orders), command_names(groups)
     pools = pick_pools(world, proposal.skeleton)
@@ -59,31 +57,13 @@ def sample_particles(proposal, world, n, *, tol, deadline=None, lift_cut=False):
     values, objects, _, held_before = sample_grasps_and_placements(groups, world, pools, n, grasp_orders)
     draw = None
     if any(orders):
-        foot_half = torch.tensor(foot_half_extents(world.model), dtype=torch.float64)
         drawing = monotonic()
-        pool = reaching_set(proposal, world, foot_half).paths
-        commands, draw = draw_step_paths(orders, pool, n, world.q_init.device, deadline=deadline)
+        commands, draw = draw_step_paths(orders, proposal.stances.paths, n, world.q_init.device, deadline=deadline)
         draw["seconds"] = monotonic() - drawing
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
     return SampledParticles(values, objects, held_before, pools, draw, grasp_choice)
-
-
-def reaching_set(proposal, world, foot_half) -> CandidateStances:
-    """The candidate stances the plan search ended on for ``proposal``, rebuilt
-    (:func:`cutamp.sampling.steps.plan_stances`) as the search built it: from the standing soles, by the plan's
-    ``seed``, each block's steps in the search's scene for that block (the statics and the movables not picked in the
-    groups before it, at the world's poses) with the foot box ``foot_half``, and each pick or place keeping the pairs
-    :meth:`cutamp.task_planning.reachability_tests.ReachabilityTests.allowed` passes for its target."""
-    groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
-    options, keep, shared, picked = proposal.reachability_tests, [], [], []
-    for (_, op), target in zip(groups, proposal.targets):
-        keep.append(lambda pairs, t=target: options.allowed(pairs, t)[0])
-        shared.append(foot_scene(world, {}, {}, 1, skip=tuple(picked)))
-        if op.operator.metadata.action_type == "pick":
-            picked.append(op.arg("obj"))
-    return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed, world.model)
 
 
 def sample_grasps_and_placements(groups, world, pools, n, orders=None):

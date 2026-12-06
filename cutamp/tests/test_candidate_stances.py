@@ -1,4 +1,4 @@
-"""Candidate stances: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the
+"""Candidate stances: the sole pairs a plan's steps could have produced, drawn by the plan search and handed to the
 sampler."""
 
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from cutamp.sampling import steps
-from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, plan_stances, step_draws, stepped
+from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, step_draws, stepped
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import rel_pose
@@ -119,40 +119,7 @@ def test_the_scene_leaves_out_the_objects_named():
     assert boxes.shape == (1, 1, 4, 4) and halves.tolist() == [[0.1, 0.1, 0.01]]
 
 
-def test_the_plans_set_is_built_gap_by_gap(monkeypatch):
-    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    far_only = lambda pairs: pairs[:, 0, 0] > 0.2  # keeps the pairs whose left sole landed by FAR
-    out = plan_stances(HOME, ("L", "R"), [far_only, None], [None, None], FOOT_HALF, 0, T1)
-    assert out.paths.tolist() == [[list(FAR), list(NEAR)], [list(FAR), list(FAR)]]
-
-
-def test_pairs_entering_a_later_gap_must_be_clear_of_its_scene(monkeypatch):
-    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    under_far = pad((0.30, 0.10))  # under the left sole where FAR put it; in the second block's scene only
-    out = plan_stances(HOME, ("L", "R"), [None, None], [None, under_far], FOOT_HALF, 0, T1)
-    assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR)]  # FAR's pair may not enter the second block
-    # No step in the second block: no test there.
-    assert len(plan_stances(HOME, ("L", ""), [None, None], [None, under_far], FOOT_HALF, 0, T1)) == 2
-
-
-def test_the_sampler_rebuilds_the_set_the_search_ended_on():
-    from cutamp.sampling.plan import reaching_set
-    from cutamp.task_planning.astar import astar
-    from cutamp.tests.test_step_task import make
-
-    task = make(block=(0.45, 0.0, 0.55), seed=3)
-    plan = next(astar(task))
-    assert plan.g >= 1 and len(plan.stances) > 1
-    proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=plan.reach_answers(),
-                               reachability_tests=task.options, seed=3)
-    torch.manual_seed(99)  # a reseed between the two stages changes nothing
-    again = reaching_set(proposal, task.world, task.foot_half)
-    assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
-
-
-def test_the_sampler_keeps_every_landing_that_reaches_as_the_search_did():
-    from cutamp.sampling.plan import reaching_set
+def test_the_search_keeps_every_landing_that_reaches_not_only_those_inside_the_comfort_region():
     from cutamp.task_planning.astar import astar
     from cutamp.tests.test_step_task import make
 
@@ -165,18 +132,13 @@ def test_the_sampler_keeps_every_landing_that_reaches_as_the_search_did():
     pairs, one = plan.stances.pairs.numpy(), np.array([True])
     reaches = [reach_distance(pairs[i:i + 1], plan.targets()[-1], one, task.world.model.comfort) for i in range(len(pairs))]
     assert min(reaches) <= 0.30 < max(reaches)
-    proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=plan.reach_answers(), reachability_tests=task.options, seed=2)
-    again = reaching_set(proposal, task.world, task.foot_half)
-    assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
 
 
-def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets():
+def test_the_search_hands_the_sampler_the_set_it_ended_on():
     """End to end through ``plan_search``, with plans whose steps fall in two blocks."""
     from itertools import islice
 
     from cutamp.domain import domain
-    from cutamp.sampling.plan import reaching_set
     from cutamp.task_planning.astar import astar
     from cutamp.task_planning.plan_search import plan_search
     from cutamp.tests.test_step_task import make
@@ -187,12 +149,11 @@ def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets
                                     seed=seed), 3))
     nodes = list(islice(astar(make(**scene, seed=seed)), len(plans)))  # the search's own nodes, in the same order
     assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)
-    torch.manual_seed(99)  # a reseed between the search and the rebuild changes nothing
     for plan, node in zip(plans, nodes):
-        assert plan.seed == seed and [op.name for op in plan.skeleton] == [op.name for op in node.extract_solution()]
-        again = reaching_set(plan, task.world, task.foot_half)
-        assert len(again) == plan.pairs[-1]
-        assert torch.equal(again.pairs, node.stances.pairs) and torch.equal(again.paths, node.stances.paths)
+        assert [op.name for op in plan.skeleton] == [op.name for op in node.extract_solution()]
+        assert len(plan.stances) == plan.pairs[-1]
+        assert torch.equal(plan.stances.pairs, node.stances.pairs)
+        assert torch.equal(plan.stances.paths, node.stances.paths)
 
 
 def test_the_t2s_step_set_holds_its_home_stance_and_its_step_range_partly():

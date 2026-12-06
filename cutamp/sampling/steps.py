@@ -1,9 +1,8 @@
 """Candidate stances and the particles' starting step commands (paper §III-A). A set of candidate stances holds the
 sole pairs a plan's steps could have produced, each with the path of commands that gave it: legal landings drawn
 uniformly over the robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan search
-builds them node by node; the sampler rebuilds the chosen plan's candidate stances block by block from the same start,
-in the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
-particle one of its surviving paths in turn (:func:`draw_step_paths`)."""
+builds them node by node and hands the chosen plan's set to the sampler, which gives each particle one of its surviving
+paths in turn (:func:`draw_step_paths`)."""
 
 from dataclasses import dataclass
 
@@ -154,30 +153,10 @@ def entering(stances: CandidateStances, scene, foot_half: Tensor) -> CandidateSt
     return stances.keep(feet_clear(stances.pairs, boxes, scene[1], foot_half))
 
 
-def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int,
-                 model) -> CandidateStances:
-    """The set a plan's steps of ``model``'s robot end on, from the sole pairs ``start`` (``[2, 3]`` or ``[k, 2, 3]``),
-    built block by block as the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`).
-    For each block ``j``: when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of
-    its scene ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over
-    the whole plan, in ``shared[j]``; then the pairs ``keep[j]`` holds for, the test of the block's pick or place (a
-    callable on numpy pairs ``[m, 2, 3]`` returning bool ``[m]``, or ``None`` to keep all)."""
-    stances, index = CandidateStances.start(start), 0
-    for order, test, scene in zip(orders, keep, shared):
-        if order and index:
-            stances = entering(stances, scene, foot_half)
-        for foot in order:
-            stances = stepped(stances, foot, seed, index, scene, foot_half, model)
-            index += 1
-        if test is not None and len(stances):
-            stances = stances.keep(test(stances.pairs.numpy()))
-    return stances
-
-
 def draw_step_paths(orders, pool: Tensor, n: int, device,
                     deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
     """The starting step commands of ``n`` candidates: candidate ``i`` takes path ``i`` mod ``k`` of ``pool``
-    ``[k, s, 3]``, the surviving left-swing paths of the plan's candidate stances (:func:`plan_stances`).
+    ``[k, s, 3]``, the surviving left-swing paths of the plan's candidate stances (``RankedPlan.stances``).
 
     Returns ``(commands, info)``: per block, the commands ``[n, len(order), 3]`` float32 on ``device`` (``None`` for a
     block without steps), and ``{"paths": k}``. An empty pool raises :class:`NoStartingPath`, and a ``deadline``
