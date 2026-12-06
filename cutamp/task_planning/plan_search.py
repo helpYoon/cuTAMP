@@ -21,8 +21,7 @@ class RankedPlan:
     ...) before each pick and place, the ``targets`` (one ``TargetRegion`` per pick and place), and per pick and place
     whether the hand-reach map answered for it (``reach``: True where the map reaches the target, False where it had no
     answer). ``reachability_tests`` is the reach map the search used, with which the sampler rebuilds the search's
-    candidate stances (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's
-    own feet (:func:`cutamp.sampling.steps.draw_step_paths`). ``arm_approach_m`` is the search's arm tie-break. For the
+    candidate stances (:func:`cutamp.sampling.plan.reaching_set`). ``arm_approach_m`` is the search's arm tie-break. For the
     run's record: ``pairs`` is, per pick and place, how many stances of the search's set it kept, ``reach_m`` the metres
     to its target from the nearest of them (``reachability_tests.reach_distance``), and ``long_reaches`` how many picks
     and places keep no stance inside the comfort region. ``seed`` is the run's seed, which the sets were drawn by, in

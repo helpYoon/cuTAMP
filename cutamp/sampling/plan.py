@@ -28,8 +28,7 @@ class SampledParticles:
     each hand holds before it (arm -> (name, grasp)).
     ``pools``: each pick's grasps and their scores,
     by grasp name (:func:`cutamp.sampling.grasps.pick_pools`). ``draw``: the step-command draw's report
-    (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths, the particles whose path passes their own
-    test) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps. ``grasp_choice``: by
+    (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps. ``grasp_choice``: by
     ``"obj:arm"``, the record of each costed pick's grasp choice
     (:func:`cutamp.sampling.grasp_choice.choose_grasps`)."""
 
@@ -41,7 +40,7 @@ class SampledParticles:
     grasp_choice: dict = field(default_factory=dict)
 
 
-def sample_particles(proposal, world, n, *, settle, tol, deadline=None, lift_cut=False):
+def sample_particles(proposal, world, n, *, tol, deadline=None, lift_cut=False):
     """The :class:`SampledParticles` of ``n`` particles for ``proposal``, the plan search's ``RankedPlan``: its
     skeleton, its foot orders and, per pick and place, its target and whether the reach map answered for it.
 
@@ -51,34 +50,19 @@ def sample_particles(proposal, world, n, *, settle, tol, deadline=None, lift_cut
     posture cost under the robot's cut, once per world; ``lift_cut``: the planner's try with the cut lifted, in which
     such a pick deals the reached grasps the cut left out. Every other pick takes its grasps in score order.
 
-    ``settle(values, objects, held)`` returns the feet ``[n, 2, 3]`` the first step starts from: where the
-    controller's hold leaves them, which is the optimization's to compute.
-
     The step commands come from the plan search's own sets, rebuilt (:func:`reaching_set`): each candidate takes a
-    surviving path that passes its own test, from its own feet. In that test, from the first group with steps on
-    (before it the feet are fixed), a group whose target the reach map answered for tests reach: a stance passes
-    when the map reaches the target from it. Each group with steps keeps its feet clear of its own scene, which
-    holds the objects the candidate has placed."""
+    surviving path in turn (:func:`cutamp.sampling.steps.draw_step_paths`)."""
     groups = action_groups(proposal.skeleton)
     orders, names = foot_orders(proposal.orders), command_names(groups)
     pools = pick_pools(world, proposal.skeleton)
     grasp_orders, grasp_choice = choose_grasps(groups, world, pools, tol, lift_cut=lift_cut)
     values, objects, _, held_before = sample_grasps_and_placements(groups, world, pools, n, grasp_orders)
-    incoming = settle(values, objects[0], held_before[0])
     draw = None
     if any(orders):
-        options = proposal.reachability_tests
-        j0 = next(j for j, order in enumerate(orders) if order)
-        reach, scenes = [], []
-        for j, order in enumerate(orders):
-            reach.append(None if j < j0 or not proposal.reach[j]
-                         else lambda pairs, t=proposal.targets[j]: options.reaches(pairs, t))
-            scenes.append(foot_scene(world, objects[j], held_before[j], n) if order else None)
         foot_half = torch.tensor(foot_half_extents(world.model), dtype=torch.float64)
         drawing = monotonic()
         pool = reaching_set(proposal, world, foot_half).paths
-        commands, draw = draw_step_paths(orders, incoming, reach, scenes, foot_half, pool, world.model,
-                                         deadline=deadline)
+        commands, draw = draw_step_paths(orders, pool, n, world.q_init.device, deadline=deadline)
         draw["seconds"] = monotonic() - drawing
         for j, u in enumerate(commands):
             if u is not None:

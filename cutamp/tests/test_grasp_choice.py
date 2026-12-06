@@ -369,7 +369,7 @@ def _sample(proposal, world, tol, n=16):
     from cutamp.stepping.landing_predictor import prediction_precision
 
     with torch.no_grad(), prediction_precision():
-        return sample_particles(proposal, world, n, settle=lambda *a: None, tol=tol)
+        return sample_particles(proposal, world, n, tol=tol)
 
 
 @needs_cuda

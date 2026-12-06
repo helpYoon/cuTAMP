@@ -1,7 +1,6 @@
 import math
 from time import monotonic
 
-import numpy as np
 import torch
 
 from cutamp.stepping.stance import abs_pose, rel_pose
@@ -180,80 +179,34 @@ def shared(scene):
     return scene[0][:1], scene[1]
 
 
-def test_candidates_take_surviving_paths_that_pass_their_own_tests():
+def test_candidates_take_the_surviving_paths_in_turn():
     orders, inc = ("LR", "", "R"), incoming().repeat(22, 1, 1)[:64].double()
     pad = pad_at(64, (0.25, 0.35), (0.06, 0.06))
     reach = [lambda p: p[:, :, 0].mean(1) > 0.05, None, lambda p: p[:, :, 0].mean(1) > 0.10]
     pool = plan_stances(inc[:1], orders, reach, [shared(pad), None, shared(pad)], FOOT_HALF, 0, T1).paths
-    draws, info = draw_step_paths(orders, inc, reach, [pad, None, pad], FOOT_HALF, pool, T1)
+    draws, info = draw_step_paths(orders, pool, 64, torch.device("cpu"))
     assert draws[1] is None and draws[0].shape == (64, 2, 3) and draws[2].shape == (64, 1, 3)
-    assert draws[0].dtype == torch.float32 and info == {"paths": len(pool), "own": 64} and len(pool) >= 64
+    assert draws[0].dtype == torch.float32 and info == {"paths": len(pool)} and len(pool) >= 64
     assert (draws[0][:, 0, 1] > 0).all() and (draws[0][:, 1, 1] < 0).all()  # a right swing is the mirror image
     assert legal64(orders, inc, draws) and in_trained_range(draws)
     ends = end_pairs(orders, inc, draws)
     assert reach[0](ends[0]).all() and reach[2](ends[2]).all()
     assert feet_clear(landings(orders, inc, draws), pad[0], pad[1], FOOT_HALF).all()
-    again, _ = draw_step_paths(orders, inc, reach, [pad, None, pad], FOOT_HALF, pool, T1,
-                               deadline=monotonic() + 3600.0)
-    assert all(torch.equal(a, b) for a, b in zip(draws, again) if a is not None)
     whole = torch.cat([d.reshape(64, -1) for d in draws if d is not None], 1)
     assert len({tuple(row) for row in whole.tolist()}) == 64  # the pool has a whole path for each candidate
 
 
 def test_a_small_pool_is_shared_by_turns():
-    inc = incoming()[:1].repeat(16, 1, 1).double()
     pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]], [[0.18, 0.28, 0.2618]]], dtype=torch.float64)
-    draws, info = draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, pool, T1)
-    assert info == {"paths": 3, "own": 16}
+    draws, info = draw_step_paths(("L",), pool, 16, torch.device("cpu"))
+    assert info == {"paths": 3}
     assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(16) % 3, 0], atol=1e-6)
 
 
-def test_a_candidate_skips_a_path_that_fails_its_own_scene():
-    inc = incoming()[:1].repeat(16, 1, 1).double()
-    # The far landing, then the near.
-    pool = torch.tensor([[[0.24, 0.20, 0.0]], [[0.12, 0.20, 0.0]]], dtype=torch.float64)
-    scene = pad_at(16, (5.0, 5.0), (0.03, 0.03))
-    # Under the far landing, for candidates 8-15.
-    scene[0][8:, 0, :2, 3] = torch.tensor([0.30, 0.10], dtype=torch.float64)
-    draws, info = draw_step_paths(("L",), inc, [None], [scene], FOOT_HALF, pool, T1)
-    assert info == {"paths": 2, "own": 16}
-    assert torch.allclose(draws[0][8:, 0, 0].double(), torch.full((8,), 0.12, dtype=torch.float64), atol=1e-6)
-    assert sorted({round(float(x), 2) for x in draws[0][:8, 0, 0]}) == [0.12, 0.24]  # the others keep their turn
-    assert feet_clear(landings(("L",), inc, draws), *scene, FOOT_HALF).all()
-
-
-def test_a_candidate_with_no_passing_path_takes_the_one_at_its_turn():
-    inc = incoming()[:1].repeat(4, 1, 1).double()
-    pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]]], dtype=torch.float64)
-    draws, info = draw_step_paths(("L",), inc, [lambda p: np.zeros(len(p), bool)], [None], FOOT_HALF, pool, T1)
-    assert info == {"paths": 2, "own": 0}
-    assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(4) % 2, 0], atol=1e-6)
-
-
 def test_an_empty_pool_raises_and_a_passed_deadline_stops_the_draw():
-    inc = incoming()[:1].repeat(4, 1, 1).double()
+    cpu = torch.device("cpu")
     with pytest.raises(NoStartingPath):
-        draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, torch.zeros(0, 1, 3, dtype=torch.float64), T1)
+        draw_step_paths(("L",), torch.zeros(0, 1, 3, dtype=torch.float64), 4, cpu)
     one = torch.tensor([[[0.12, 0.20, 0.0]]], dtype=torch.float64)
     with pytest.raises(TimeoutError):
-        draw_step_paths(("L",), inc, [None], [None], FOOT_HALF, one, T1, deadline=monotonic() - 1.0)
-
-
-def test_a_later_gaps_incoming_pair_is_feet_tested_for_each_candidate():
-    orders, inc = ("L", "", "R"), incoming()[:1].repeat(32, 1, 1).double()
-    pad = pad_at(32, (0.22, 0.3), (0.08, 0.08))  # where block 0's left sole often lands; in block 2's scene only
-    pool = plan_stances(inc[:1], orders, [None] * 3, [None] * 3, FOOT_HALF, 0, T1).paths
-    turns = pool[torch.arange(32) % min(len(pool), 32)]  # the path at each candidate's turn
-    landed = torch.from_numpy(end_pairs(orders[:1], inc, [turns[:, :1]])[0][:, :1])  # block 0's left sole
-    assert not feet_clear(landed, *pad, FOOT_HALF).all()  # some candidate's turn lands it on the pad
-    draws, info = draw_step_paths(orders, inc, [None] * 3, [None, None, pad], FOOT_HALF, pool, T1)
-    assert info["own"] == 32 and feet_clear(torch.from_numpy(end_pairs(orders, inc, draws)[0]), *pad, FOOT_HALF).all()
-
-
-def test_the_start_pair_is_not_feet_tested():
-    under_start = pad_at(8, (0.0, 0.0), (0.15, 0.16))  # under both starting soles, clear of the far landings
-    inc = incoming()[:1].repeat(8, 1, 1).double()
-    pool = plan_stances(inc[:1], ("L",), [None], [shared(under_start)], FOOT_HALF, 0, T1).paths
-    draws, info = draw_step_paths(("L",), inc, [None], [under_start], FOOT_HALF, pool, T1)
-    assert len(pool) > 0 and info["own"] == 8
-    assert feet_clear(landings(("L",), inc, draws), *under_start, FOOT_HALF).all()
+        draw_step_paths(("L",), one, 4, cpu, deadline=monotonic() - 1.0)

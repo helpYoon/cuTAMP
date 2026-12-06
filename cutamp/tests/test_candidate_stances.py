@@ -171,27 +171,6 @@ def test_the_sampler_keeps_every_landing_that_reaches_as_the_search_did():
     assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
 
 
-def test_a_candidates_own_path_test_asks_the_map_for_reach(monkeypatch):
-    from cutamp.sampling import plan as sampling
-    from cutamp.task_planning.astar import astar
-    from cutamp.tests.test_step_task import make
-
-    task = make(block=(0.45, 0.0, 0.55), seed=3, comfort=0.30)
-    plan = next(astar(task))
-    proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=plan.reach_answers(), reachability_tests=task.options, seed=3)
-    asked = []
-    monkeypatch.setattr(sampling, "pick_pools", lambda *a: {})
-    monkeypatch.setattr(sampling, "choose_grasps", lambda *a, **k: ({}, {}))
-    monkeypatch.setattr(sampling, "sample_grasps_and_placements", lambda *a: ({}, [{}] * 2, None, [{}] * 2))
-    monkeypatch.setattr(sampling, "foot_scene", lambda *a, **k: None)
-    monkeypatch.setattr(sampling, "draw_step_paths", lambda orders, incoming, reach, *a, **k:
-                        (asked.extend(reach), ([None] * len(orders), {}))[1])
-    sampling.sample_particles(proposal, task.world, 1, settle=lambda *a: None, tol=None)
-    assert len(plan.stances) > 1 and asked[0](plan.stances.pairs.numpy()).all()  # every stance the search kept
-    assert not asked[0](task.initial_node.stances.pairs.numpy()).any()  # home does not reach the block
-
-
 def test_the_search_hands_the_sampler_its_seed_and_the_sampler_rebuilds_its_sets():
     """End to end through ``plan_search``, with plans whose steps fall in two blocks."""
     from itertools import islice

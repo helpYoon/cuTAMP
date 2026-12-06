@@ -3,8 +3,7 @@ sole pairs a plan's steps could have produced, each with the path of commands th
 uniformly over the robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan search
 builds them node by node; the sampler rebuilds the chosen plan's candidate stances block by block from the same start,
 in the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
-particle one of its surviving paths that passes the particle's own test, from the particle's own feet and in its own
-scene (:func:`draw_step_paths`)."""
+particle one of its surviving paths in turn (:func:`draw_step_paths`)."""
 
 from dataclasses import dataclass
 
@@ -123,8 +122,7 @@ def _reachable_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, 
 def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
     """``(legal [m], landed [m, 2, 3])``: a step is legal when it is reachable (:func:`_reachable_step`) and its
     command lies inside ``model``'s step region, where the step model accepts a step of that foot from standing
-    (:mod:`cutamp.stepping.step_region`). The one test of a single step, for the sets (:func:`stepped`) and for each
-    candidate's path (:func:`draw_step_paths`)."""
+    (:mod:`cutamp.stepping.step_region`). The one test of a single step, for the sets (:func:`stepped`)."""
     ok, landed = _reachable_step(pair, side, c, model)
     return ok & inside(load_step_region(model), side, c), landed
 
@@ -176,64 +174,18 @@ def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Ten
     return stances
 
 
-def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_half: Tensor, pool: Tensor, model,
+def draw_step_paths(orders, pool: Tensor, n: int, device,
                     deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
-    """Each candidate's starting step commands for ``model``'s robot, a path of ``pool`` ``[k, s, 3]``: the surviving
-    left-swing paths of the plan's candidate stances (:func:`plan_stances`), of which the first ``n`` are in use for
-    ``n`` candidates. Candidate ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes
-    its own test from its own feet ``incoming[i]``: every step legal, each block's end pair reaching by ``reach`` and
-    the feet clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the
-    standing soles, and a candidate's feet are where the controller's hold leaves them, so a path at the edge of legal
-    or of reach can fail there. A candidate that passes none takes the path at its turn.
+    """The starting step commands of ``n`` candidates: candidate ``i`` takes path ``i`` mod ``k`` of ``pool``
+    ``[k, s, 3]``, the surviving left-swing paths of the plan's candidate stances (:func:`plan_stances`).
 
-    Returns ``(commands, info)``: per block, the commands ``[n, len(order), 3]`` float32 on ``incoming``'s device
-    (``None`` for a block without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
-    An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises ``TimeoutError``."""
+    Returns ``(commands, info)``: per block, the commands ``[n, len(order), 3]`` float32 on ``device`` (``None`` for a
+    block without steps), and ``{"paths": k}``. An empty pool raises :class:`NoStartingPath`, and a ``deadline``
+    already passed raises ``TimeoutError``."""
     if not len(pool):
         raise NoStartingPath("the plan's candidate stances kept no path")
     check_deadline(deadline, "the step-command draw reached the planner deadline")
-    cpu, f64 = torch.device("cpu"), torch.float64
-    start = incoming.detach().to(cpu, f64)
-    n = len(start)
-    use = pool[:n].to(cpu, f64)
-    m = len(use)
-
-    def passes(rows: Tensor, paths: Tensor) -> Tensor:
-        """``[m]`` bool: the path test of left-swing ``paths`` ``[m, s, 3]`` from the feet of candidates ``rows``."""
-        pair, ok, heads, landed, ends, i = start[rows], torch.ones(len(rows), dtype=torch.bool), [], [], [], 0
-        for order in orders:
-            heads.append(pair if i else None)  # a block's incoming pair is tested only after the first block with steps
-            soles = []
-            for foot in order:
-                side = "LR".index(foot)
-                legal, pair = _legal_step(pair, side, paths[:, i], model)
-                ok &= legal
-                soles.append(pair[:, side])
-                i += 1
-            landed.append(torch.stack(soles, 1) if soles else None)
-            ends.append(pair)
-        for j, test in enumerate(reach):
-            if test is not None and ok.any():
-                idx = ok.nonzero().squeeze(1)
-                ok[idx] = torch.as_tensor(test(ends[j][idx].numpy()), dtype=torch.bool)
-        for j, scene in enumerate(scenes):
-            if landed[j] is not None and scene is not None and ok.any():
-                idx = ok.nonzero().squeeze(1)
-                feet = landed[j][idx] if heads[j] is None else torch.cat((heads[j][idx], landed[j][idx]), 1)
-                ok[idx] = feet_clear(feet, scene[0][rows[idx]], scene[1], foot_half)
-        return ok
-
-    turn = torch.arange(n) % m
-    path = use[turn]
-    own = passes(torch.arange(n), path)  # each candidate's own turn first
-    lacking = (~own).nonzero().squeeze(1)
-    if len(lacking) and m > 1:  # then the rest of the pool, for those it failed: each from its turn on
-        queue = (turn[lacking, None] + torch.arange(1, m)) % m  # [L, m - 1] paths in use, search order
-        hit = passes(lacking.repeat_interleave(m - 1), use[queue.reshape(-1)]).view(len(lacking), m - 1)
-        found = hit.any(1)
-        path[lacking[found]] = use[queue[found].gather(1, hit[found].int().argmax(1, keepdim=True)).squeeze(1)]
-        own[lacking[found]] = True
-
+    path = pool[torch.arange(n) % len(pool)]
     out, i = [], 0
     for order in orders:
         if not order:
@@ -243,6 +195,6 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
         for k, foot in enumerate(order):
             if foot == "R":
                 u[:, k] *= _MIRROR
-        out.append(u.to(incoming.device, torch.float32))
+        out.append(u.to(device, torch.float32))
         i += len(order)
-    return out, {"paths": len(pool), "own": int(own.sum())}
+    return out, {"paths": len(pool)}

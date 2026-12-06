@@ -4,7 +4,6 @@ the helpers the stepped route shares with the motion stage."""
 
 from collections.abc import Iterable
 from dataclasses import replace
-from functools import partial
 from time import monotonic
 
 import torch
@@ -175,10 +174,9 @@ class PlanOptimization:
 
     A particle's commands, ``[n, s, 3]`` per block with steps, are Adam variables that start on a surviving path of the
     plan's candidate stances, the legal landings the plan search found, rebuilt by the sampler from the standing soles
-    (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the first path from its turn that passes its own
-    test from its own feet: legal, reaching each target and keeping the feet off objects
-    (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which from the standing
-    soles reaches the targets the map answered for. A particle's pick, place and retract postures are Adam variables
+    (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the path at its turn
+    (:func:`cutamp.sampling.steps.draw_step_paths`), which from the standing soles reaches the targets the map
+    answered for. A particle's pick, place and retract postures are Adam variables
     that start from the posture the robot stands in on the stance the first refresh gives, projected onto its hand
     target, and are held on their hand target and stance: each evaluation projects them onto these constraints first
     (:meth:`rollout`; in the loop, :meth:`project_constraints` and then the recorded step on :attr:`rollout_fn`), their
@@ -235,9 +233,9 @@ class PlanOptimization:
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
 
     def settle(self, values, objects, held, *, deadline=None):
-        """``[n, 2, 3]``: the feet the first step starts from, for the sampler's draw of the step commands. The first
-        group's hold starts from the plan's fixed start, so it is run once, here, when the first group has steps;
-        without them the feet are where the robot stands."""
+        """``[n, 2, 3]``: the feet the first step starts from, from the sampled ``values``. The first group's hold
+        starts from the plan's fixed start, so it is run once, here, when the first group has steps; without them the
+        feet are where the robot stands."""
         world, n, like = self.world, self.config.num_particles, self.world.q_init
         observed = None
         d = nominal_landing_dynamics(self.predictor, n, world.model.step.lag)
@@ -655,9 +653,9 @@ def start_optimization(proposal, world, config, predictor, initial_state, checke
     the loop."""
     plan = PlanOptimization(proposal, world, config, predictor, initial_state, checker, reducer=reducer)
     with torch.no_grad(), prediction_precision():
-        sampled = sample_particles(proposal, world, config.num_particles,
-                                   settle=partial(plan.settle, deadline=deadline), tol=IKTol.from_checker(checker),
+        sampled = sample_particles(proposal, world, config.num_particles, tol=IKTol.from_checker(checker),
                                    deadline=deadline, lift_cut=lift_cut)
+        plan.settle(sampled.values, sampled.objects[0], sampled.held_before[0], deadline=deadline)
         plan.stats["grasp_choice"] = sampled.grasp_choice
         plan.start(sampled, deadline=deadline)
     return plan
