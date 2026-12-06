@@ -95,10 +95,9 @@ def reaching_set(proposal, world, foot_half) -> CandidateStances:
     groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
     options, keep, shared, picked = proposal.reachability_tests, [], [], []
     for (_, op), target in zip(groups, proposal.targets):
-        pick = op.operator.metadata.action_type == "pick"
-        keep.append(lambda pairs, t=target, pick=pick: options.allowed(pairs, t, pick)[0])
+        keep.append(lambda pairs, t=target: options.allowed(pairs, t)[0])
         shared.append(foot_scene(world, {}, {}, 1, skip=tuple(picked)))
-        if pick:
+        if op.operator.metadata.action_type == "pick":
             picked.append(op.arg("obj"))
     return plan_stances(planar(world.stance_soles), orders, keep, shared, foot_half, proposal.seed, world.model)
 

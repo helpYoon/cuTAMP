@@ -242,7 +242,7 @@ def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
     from cutamp.task_planning.reachability_tests import TargetRegion, load_reachability_tests
 
     search, _ = load_reachability_tests(T1)
-    target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
+    target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3)
     from types import SimpleNamespace
 
     command = (0.24, 0.21, 0.0)  # a left step that brings the floor pick into reach

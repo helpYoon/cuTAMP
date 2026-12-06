@@ -1,6 +1,5 @@
 """What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach map
-reaches a pick or place target, whether a sole stands on a pick object, and how far a pick or place reaches
-(:func:`reach_distance`). These are the paper's reachability tests that screen candidate stances (§III-A a), on the
+reaches a pick or place target, and how far a pick or place reaches (:func:`reach_distance`). These are the paper's reachability tests that screen candidate stances (§III-A a), on the
 stance-relative hand-reach map.
 
 World geometry uses meters and radians, with left/right sole poses in that order.
@@ -57,7 +56,6 @@ class TargetRegion:
     center: tuple | None
     size: tuple | None
     yaw: float = 0.0
-    solid_pick: bool = False
     coarse: bool = False
     spots: tuple = (0.0, 0.0)
 
@@ -79,7 +77,7 @@ class TargetRegion:
             size = np.abs(rotation) @ size
             yaw = 0.0
         solid = upright and getattr(geometry, "dims", None) is not None
-        return cls(arm, center, size, yaw, solid_pick=solid, coarse=not solid)
+        return cls(arm, center, size, yaw, coarse=not solid)
 
     @classmethod
     def place(cls, arm, geometry, surface):
@@ -175,55 +173,25 @@ class _HandIndex:
 
 
 class ReachabilityTests:
-    """One immutable hand-reach map, with the sole footprint (``sole_half``, half the sole box, and the sole's height
-    band ``foot_height``, metres), shared by all queries in a planning run."""
+    """One immutable hand-reach map, shared by all queries in a planning run."""
 
     def __init__(self, atlas):
         meta = atlas.metadata
         if "home_soles" not in meta:
             raise ValueError("a transported map requires the nominal home_soles in its metadata")
         self.home = _tuples(meta["home_soles"])
-        self.sole_half = np.asarray(meta["sole_box_m"], dtype=float) / 2
-        self.foot_height = float(meta["foot_height_m"])
         self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
-        if self.sole_half.shape != (2,) or not np.isfinite(self.sole_half).all() or (self.sole_half <= 0).any():
-            raise ValueError("invalid sole footprint")
-
-    def _sole_gaps(self, pairs, target):
-        """Per [k, 2, 3] sole pair, each sole's largest separating-axis gap ``[k, 2]`` to the solid pick object's
-        upright box in the plane (negative where they overlap), or ``None`` where no rule applies: the target is not a
-        solid pick, has no centre or size, or lies outside the sole's height band."""
-        half = None if target.size is None else np.asarray(target.size) / 2
-        if (not target.solid_pick or target.center is None or half is None
-                or target.center[2] - half[2] >= self.foot_height or target.center[2] + half[2] <= 0):
-            return None
-        offset = np.matmul(pairs[..., :2] - np.asarray(target.center[:2]), yaw_rotation(-target.yaw))
-        yaw = pairs[..., 2] - target.yaw
-        c, s = np.cos(yaw), np.sin(yaw)
-        eye = np.broadcast_to(np.eye(2), (*yaw.shape, 2, 2))
-        axes = np.concatenate((eye, np.stack((np.stack((c, s), -1), np.stack((-s, c), -1)), -2)), -2)
-        back = np.stack((np.stack((c, -s), -1), np.stack((s, c), -1)), -2)  # yaw_rotation(-yaw) per sole
-        extent = np.abs(axes) @ half[:2] + np.abs(axes @ back) @ self.sole_half
-        return np.max(np.abs(axes @ offset[..., None])[..., 0] - extent, axis=-1)
-
-    def blocked(self, pairs, target):
-        """Per [k, 2, 3] sole pair (array or tensor), whether a sole overlaps a solid pick object within the sole's
-        height band."""
-        pairs = np.asarray(pairs, dtype=np.float64)
-        gap = self._sole_gaps(pairs, target)
-        return np.zeros(len(pairs), dtype=bool) if gap is None else (gap < -1e-12).any(axis=-1)
 
     def _answers(self, target):
         """Whether the hand map has an answer for ``target``: it has a centre, a size and a non-empty map for its
         arm."""
         return target.center is not None and target.size is not None and self.hands[target.arm].tree is not None
 
-    def allowed(self, pairs, target, pick: bool):
-        """``(mask [k], answered)``: per sole pair, no sole on the pick object (a pick only) and, where ``answered``,
-        the hand map reaches the target. ``answered`` is whether the map has an answer for the target
-        (:meth:`_answers`)."""
+    def allowed(self, pairs, target):
+        """``(mask [k], answered)``: per sole pair, where ``answered``, whether the hand map reaches the target, else
+        True. ``answered`` is whether the map has an answer for the target (:meth:`_answers`)."""
         pairs = np.asarray(pairs, dtype=np.float64)
-        mask = ~self.blocked(pairs, target) if pick else np.ones(len(pairs), dtype=bool)
+        mask = np.ones(len(pairs), dtype=bool)
         answered = self._answers(target)
         if answered:
             mask &= self.reaches(pairs, target)

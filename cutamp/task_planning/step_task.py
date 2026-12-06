@@ -137,8 +137,7 @@ def _search_key(state):
 
 class StepTask:
     """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and the step
-    operators, with ``options`` (:class:`ReachabilityTests`) for the hand-reach map and the rule for a sole on a pick
-    object. A step's set is drawn by the run's ``seed``
+    operators, with ``options`` (:class:`ReachabilityTests`) for the hand-reach map. A step's set is drawn by the run's ``seed``
     (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
     ``foot_half``."""
 
@@ -197,23 +196,22 @@ class StepTask:
         return point
 
     def next_targets(self, state):
-        """The picks and places the goal still needs, as ``(target, pick)``: every object still to pick, with either
-        arm, and every held object the goal wants on a surface, with the arm that holds it."""
+        """The pick and place targets the goal still needs: every object still to pick, with either arm, and every held
+        object the goal wants on a surface, with the arm that holds it."""
         held = {a.name[: -len("Holding")].lower(): a.values[0] for a in state
                 if a.name in ("LeftHolding", "RightHolding")}
         unpicked = {a.values[0] for a in state if a.name == "HasNotPickedUp"}
-        targets = [(self.pick_target(arm, name), True)
-                   for name in sorted(self.to_pick & unpicked) for arm in ("left", "right")]
-        targets += [(self.place_target(arm, name, self.goal_surface[name]), False)
+        targets = [self.pick_target(arm, name) for name in sorted(self.to_pick & unpicked) for arm in ("left", "right")]
+        targets += [self.place_target(arm, name, self.goal_surface[name])
                     for arm, name in sorted(held.items()) if name in self.goal_surface]
         return targets
 
-    def _allowed(self, node, target, pick):
+    def _allowed(self, node, target):
         """:meth:`ReachabilityTests.allowed` of ``node``'s set for ``target``, ``(mask, answered)``, computed once per
         set and target."""
-        if (target, pick) not in node.reach_tests:
-            node.reach_tests[target, pick] = self.options.allowed(node.stances.pairs, target, pick)
-        return node.reach_tests[target, pick]
+        if target not in node.reach_tests:
+            node.reach_tests[target] = self.options.allowed(node.stances.pairs, target)
+        return node.reach_tests[target]
 
     def steps_worth(self, node):
         """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
@@ -223,7 +221,7 @@ class StepTask:
         Nothing left to pick or place: 0."""
         pairs = node.origin.pairs.numpy()
         everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
-        distances = [reach_distance(pairs, target, everywhere, comfort) for target, _ in self.next_targets(node.state)]
+        distances = [reach_distance(pairs, target, everywhere, comfort) for target in self.next_targets(node.state)]
         return max((len(_FOOT) if d is None else ceil(d / self.step_m) for d in distances), default=0)
 
     def _approach(self, origin, arm, point):
@@ -262,7 +260,7 @@ class StepTask:
         its set is kept for some next target, when no target is left, or when its set is not built yet (a step's, so
         ``h`` never overestimates); else 1, since a step must come before any of them."""
         targets = self.next_targets(node.state)
-        kept = node.stances is None or not targets or any(self._allowed(node, t, pick)[0].any() for t, pick in targets)
+        kept = node.stances is None or not targets or any(self._allowed(node, t)[0].any() for t in targets)
         return _replace(node, h=0.0 if kept else 1.0, key=(_search_key(node.state), node.history),
                         margin=fmean(node.reach_counts() or (1,)) if self.goal_reached(node) else inf)
 
@@ -303,9 +301,9 @@ class StepTask:
                 else:
                     target = self.place_target(meta.arm, name, op.arg("surface"))
                 comfort = self.world.model.comfort
-                mask, answered = self._allowed(node, target, pick)
+                mask, answered = self._allowed(node, target)
                 count = int(mask.sum())
-                if not count:  # no stance of the set reaches the target, or every one has a sole on the object
+                if not count:  # no stance of the set reaches the target
                     continue
                 distance = reach_distance(node.stances.pairs.numpy(), target, mask, comfort)
                 stances = node.stances.keep(mask)

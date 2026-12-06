@@ -22,7 +22,7 @@ The method's terms are the paper's; its section or equation is given where the c
 - **Candidate stances**: the sole pairs a skeleton's steps could produce, each with the step commands that give it.
   The plan search keeps them for each skeleton, and the particles' step commands start from them.
 - **Reachability tests** (§III-A a): the tests that screen candidate stances: from which stances the hand reaches a
-  pick or place target, which put a sole on the object to pick, and how far the reach is.
+  pick or place target, and how far the reach is.
 - **Particle** (§III-A): one set of a skeleton's continuous values. The planner optimizes 128 of them at once by
   default.
 - **Step model**: a robot's frozen step controller (a step-and-hold command encoder on a whole-body policy) and its
@@ -172,11 +172,10 @@ support's centre, then fewer steps, then the lower preference cost.
      uniformly over the robot's step range, from the run's seed, and keeps the legal landings: inside the legs' step
      bound and travel range, inside the step region, and with the landed sole clear of the scene
      ([`cutamp/sampling/steps.py`](cutamp/sampling/steps.py)).
-   - A pick or place keeps the stances from which the hand reach map reaches its target and, for a pick, with no sole on
-     the object: the reachability tests answer this
-     ([`cutamp/task_planning/reachability_tests.py`](cutamp/task_planning/reachability_tests.py), `ReachabilityTests`).
-     A pick or place that keeps no stance is not offered. The candidate stances that survive to the end of a skeleton,
-     with their step paths, are kept for its particles.
+   - A pick or place keeps the stances from which the hand reach map reaches its target: the reachability tests answer
+     this ([`cutamp/task_planning/reachability_tests.py`](cutamp/task_planning/reachability_tests.py),
+     `ReachabilityTests`). A pick or place that keeps no stance is not offered. The candidate stances that survive to
+     the end of a skeleton, with their step paths, are kept for its particles.
    - Among plans of equal cost, the search prefers: a reach-map answer for every target, then fewer long reaches,
      then less stretch, then hands resting nearer their objects, then more surviving stances.
 

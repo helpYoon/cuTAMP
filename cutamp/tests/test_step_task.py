@@ -121,14 +121,6 @@ def test_a_place_is_offered_only_from_a_set_in_reach():
     assert place.g == 1 and task.goal_reached(place) and place.reach_counts() == (1, 1)
 
 
-def test_a_pick_with_a_sole_on_the_object_is_not_offered():
-    task = make(block=(0.0, 0.1, 0.025), dims=(0.05, 0.05, 0.05), arms=())  # under the left sole; no hand is mapped
-    for arm in ("Left", "Right"):
-        assert f"{arm}Pick" not in offered(task, follow(task, task.initial_node, f"{arm}MoveFree"))
-    clear = make(block=(0.3, 0.3, 0.025), dims=(0.05, 0.05, 0.05), arms=())
-    assert "LeftPick" in offered(clear, follow(clear, clear.initial_node, "LeftMoveFree"))
-
-
 def test_no_map_answer_counts_as_in_reach_and_sets_the_flag():
     task = make(block=(0.9, 0.0, 0.55), arms=("left",))  # far beyond the left hand; the right hand has no map
     pick = follow(task, task.initial_node, "RightMoveFree", "RightPick")
@@ -239,7 +231,7 @@ def test_a_plan_may_handle_an_object_the_goal_does_not_need(monkeypatch):
     assert plans[0].g == 1 and not any("junk" in name for name in plans[0].history)  # the direct plan comes first
     # A set's reach test runs once per target: the nodes that carry the set share it. ``asked`` holds every set's
     # pairs, so no two sets share an id.
-    tests = [(id(pairs), target, pick) for pairs, target, pick in asked]
+    tests = [(id(pairs), target) for pairs, target in asked]
     assert tests and len(set(tests)) == len(tests)
 
 
@@ -340,13 +332,13 @@ def test_a_pick_or_place_keeps_its_parents_reach_answers_for_the_stances_it_keep
     task = make(block=(0.435, 0.0, 0.55))  # in reach after FAR, not after NEAR
     stepped = follow(task, task.initial_node, "LeftStep")
     moved = follow(task, stepped, "LeftMoveFree")
-    task._allowed(moved, task.pick_target("right", "block"), True)
+    task._allowed(moved, task.pick_target("right", "block"))
     picked = follow(task, moved, "LeftPick")
     assert len(moved.stances) == 2 and len(picked.stances) == 1 and len(moved.reach_tests) >= 2
     before = len(asked)
-    for (target, pick), (mask, answered) in moved.reach_tests.items():
-        got = task._allowed(picked, target, pick)
-        fresh = real(task.options, picked.stances.pairs, target, pick)
+    for target, (mask, answered) in moved.reach_tests.items():
+        got = task._allowed(picked, target)
+        fresh = real(task.options, picked.stances.pairs, target)
         assert got[0].tolist() == fresh[0].tolist() and got[1] == fresh[1]
     assert len(asked) == before
 
@@ -433,8 +425,8 @@ def test_a_pick_keeps_every_landing_that_reaches_and_the_maps_answers_for_them()
         # The step, and the stretch from the nearest stance kept.
         assert pick.g == pytest.approx(1 + max(0.28 - comfort, 0.0) / RATE)
         assert pick.reach_tests
-        for (target, is_pick), (mask, known) in pick.reach_tests.items():
-            fresh = task.options.allowed(pick.stances.pairs, target, is_pick)
+        for target, (mask, known) in pick.reach_tests.items():
+            fresh = task.options.allowed(pick.stances.pairs, target)
             assert (mask.tolist(), known) == (fresh[0].tolist(), fresh[1])
 
 
@@ -444,7 +436,7 @@ def test_the_answers_a_pick_hands_on_for_a_later_place_are_the_maps_own():
     task = make(block=(0.40, 0.0, 0.55), table=(0.405, 0.0, 0.55), comfort=0.342)
     pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
     assert pick.stances.paths.tolist() == [[list(NEAR)], [list(FAR)]]
-    mask, known = pick.reach_tests[task.place_target("left", "block", "table"), False]
+    mask, known = pick.reach_tests[task.place_target("left", "block", "table")]
     assert known and mask.tolist() == [True, True]
     place = follow(task, pick, "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
     assert place.stances.paths.tolist() == [[list(NEAR)], [list(FAR)]] and place.long_reaches == 0

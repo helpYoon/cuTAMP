@@ -1,4 +1,4 @@
-"""What the plan search asks about a stance: whether the hand-reach map reaches a target, a sole on a pick object."""
+"""What the plan search asks about a stance: whether the hand-reach map reaches a target, and how far."""
 
 import numpy as np
 import pytest
@@ -39,27 +39,6 @@ def test_reach_moves_with_the_stance():
     assert search.reaches(np.array([HOME, stepped]), target(0.065)).tolist() == [False, True]
 
 
-def test_only_objects_that_intersect_the_sole_height_band_block_a_landing():
-    search = ReachabilityTests(atlas())
-    for bottom, expected in ((0.006, ("L",)), (0.05, ()), (-0.08, ())):
-        cube = TargetRegion("left", (0.0, 0.1, bottom + 0.025), (0.05,) * 3, solid_pick=True)
-        assert search.blocked(np.array([HOME]), cube).tolist() == [bool(expected)]
-
-
-def test_floor_pick_uses_oriented_sole_and_box_interiors():
-    search = ReachabilityTests(atlas())
-    # A thin box crosses the thin left sole at right angles without containing any
-    # of its vertices. Translating by .11 m leaves only an edge in contact.
-    for shift, expected in ((0, ("L",)), (0.11, ())):
-        for angle in (0, 0.73):
-            c, s = np.cos(angle), np.sin(angle)
-            turn = np.array([[c, s], [-s, c]])
-            feet = tuple((*(np.array(sole[:2]) @ turn + (0.3, 0.4)), sole[2] + angle) for sole in HOME)
-            xy = np.array([shift, 0.1]) @ turn + (0.3, 0.4)
-            cube = TargetRegion("left", (*xy, 0.025), (0.12, 0.02, 0.05), yaw=angle + np.pi / 2, solid_pick=True)
-            assert search.blocked(np.array([feet]), cube).tolist() == [bool(expected)]
-
-
 def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
     search = ReachabilityTests(atlas(points=((0.005, 0.005, 0.505), (0.155, 0.005, 0.505))))
     a = 0.731
@@ -87,13 +66,13 @@ def test_scene_pick_and_place_geometry_use_each_pose_once():
     p = TargetRegion.pick("left", obj)
     np.testing.assert_allclose(p.center, [0.8, 2.2, 0.4])
     assert p.yaw == pytest.approx(np.pi / 2) and p.size == pytest.approx([0.2, 0.2, 0.4])
-    assert p.coarse and not p.solid_pick
+    assert p.coarse
     p = TargetRegion.place("right", obj, surface)
     assert p.center == pytest.approx([0.2, -0.4, 0.95]) and p.size == pytest.approx([0.8, 0.6, 0.4])
     assert p.yaw == pytest.approx(np.pi / 2)
     assert TargetRegion.place("left", obj, None).center is None
     cube = SimpleNamespace(dims=(0.1, 0.1, 0.1), pose=(0.0, 0.1, 0.05, 1, 0, 0, 0))
-    assert TargetRegion.pick("left", cube).solid_pick
+    assert not TargetRegion.pick("left", cube).coarse
     tilt = Rotation.from_euler("x", 20, degrees=True).as_quat()[[3, 0, 1, 2]].tolist()
     assert TargetRegion.place("left", obj, SimpleNamespace(dims=(1, 1, 0.02), pose=[0, 0, 0.5, *tilt])).center is None
 
@@ -127,7 +106,7 @@ def nearest(index, center, half, yaw):
 
 
 @pytest.mark.parametrize("target", [
-    TargetRegion("left", (0.48, 0.18, 0.025), (0.05, 0.05, 0.05), solid_pick=True),   # a pick box
+    TargetRegion("left", (0.48, 0.18, 0.025), (0.05, 0.05, 0.05)),                   # a pick box
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
 ])
 def test_reaches_matches_the_hand_index(target):
@@ -157,20 +136,16 @@ def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch)
     assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)
 
 
-def test_allowed_joins_the_sole_rule_and_the_maps_reach():
+def test_allowed_is_the_maps_reach_where_it_answers():
     search = ReachabilityTests(atlas(points=[(0.3, 0.005, 0.555)]))
-    box = TargetRegion("left", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1), solid_pick=True)
+    box = TargetRegion("left", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1))
     pairs = np.array([HOME, [[0.5, 0.1, 0.0], [0.5, -0.1, 0.0]]])  # the second stands 0.5 m ahead: out of reach
-    mask, answered = search.allowed(pairs, box, pick=True)
+    mask, answered = search.allowed(pairs, box)
     assert answered and mask.tolist() == [True, False] == search.reaches(pairs, box).tolist()
-    mask, answered = search.allowed(pairs, TargetRegion("right", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1)), pick=False)
+    mask, answered = search.allowed(pairs, TargetRegion("right", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1)))
     assert not answered and mask.all()  # no map for the right hand: no answer, every pair passes
-    mask, answered = search.allowed(pairs, TargetRegion("left", None, None), pick=True)
-    assert not answered and mask.all()  # unknown bounds: no answer and no sole rule
-    low = TargetRegion("right", (0.0, 0.1, 0.02), (0.05, 0.05, 0.04), solid_pick=True)  # under the left sole at home
-    mask, answered = search.allowed(pairs, low, pick=True)
-    assert not answered and mask.tolist() == [False, True]  # the sole rule holds without a map answer
-    assert search.allowed(pairs, low, pick=False)[0].all()  # a place has no sole rule
+    mask, answered = search.allowed(pairs, TargetRegion("left", None, None))
+    assert not answered and mask.all()  # unknown bounds: no answer
 
 
 # ---- How far a pick or place reaches --------------------------------------------------------------------------------
