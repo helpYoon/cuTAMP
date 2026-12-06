@@ -37,7 +37,7 @@ default_constraint_to_mult = {
     FunctionalStability.type: {"default": 10.0},
     # A stepped plan's commands: the travel range and step bound rows (step_refresh.command_rows).
     StepCommand.type: {"default": 1.0},
-    # The pass-or-fail tests read from the world model's rollout at each refresh: read by the checker,
+    # The pass-or-fail tests read from the learned dynamics model's rollout at each refresh: read by the checker,
     # nothing added to the loss.
     StepTests.type: {"refresh_tests": 0.0},
     # The trunk's lean back past its limit: held by the IK projection, read by the checker, nothing added to the loss.

@@ -13,23 +13,39 @@ code, which reads every robot fact from the robot's model; they differ in their 
 
 ## Terms
 
-- **Particle**: one candidate set of a plan's continuous values: grasps, placements, step commands and postures. The
-  planner optimizes 128 of them at once by default.
+The method's terms are the paper's; its section or equation is given where the code implements it.
+
+- **Plan skeleton**: a sequence of actions (picks, places, steps, and cuTAMP's moves and retracts) with their discrete
+  parameters: which arm, which foot. Its continuous values (grasps, placements, step commands and postures) are not
+  part of it.
+- **Plan search** (§III-A): the A* search over actions that proposes plan skeletons, cheapest first.
+- **Candidate stances**: the sole pairs a skeleton's steps could produce, each with the step commands that give it.
+  The plan search keeps them for each skeleton, and the particles' step commands start from them.
+- **Landing options**: the reachability tests on candidate stances: from which stances the hand reaches a pick or
+  place target, which put a sole on the object to pick, and how far the reach is.
+- **Particle** (§III-A): one set of a skeleton's continuous values. The planner optimizes 128 of them at once by
+  default.
+- **Step model**: a robot's frozen step controller (a step-and-hold command encoder on a whole-body policy) and its
+  learned dynamics model. Given step commands (where the swung sole should land: x, y and yaw in the planted sole's
+  frame), it predicts the motion and where both soles land (§III-B).
+- **Block of steps**: the consecutive steps before a pick or place. Its landings are predicted together, in the frame
+  of the sole planted before its first step (the anchor frame).
+- **Landing Jacobian** (Eq. 6) and **local landing model** (Eq. 7): how a block's landings change with its step
+  commands, measured by finite differences at each refresh, and the straight-line model of the landings built from it
+  that the costs read between refreshes. The code calls the Jacobian the slope.
 - **CoM**: the robot's centre of mass. **ZMP** (zero moment point): the point on the floor through which the floor's
   push acts; cuTAMP takes it from cuRobo's inverse dynamics (RNEA) with the floor's push on the soles.
-- **Functional stability region**: the hull of the two soles with each side pulled in toward its centre, by an amount
-  set from human data for the posture's hip height. It is the only balance region: every posture's CoM, and every
-  motion frame's CoM and ZMP, must stay inside it.
-- **Step model**: a robot's frozen step controller and its learned world model. Given step commands (where the swung
-  sole should land: x, y and yaw in the planted sole's frame), it predicts the motion and where the sole lands.
-- **Plan search**: the search over actions (picks, places and steps) that hands out plans, cheapest first.
-- **Landing options**: what the plan search asks of a set of candidate stances (sole pairs): from which of them the
-  hand reaches a pick or place target, which put a sole on the object to pick, and how far the reach is.
-- **Chosen landings**: the legal step paths the plan search kept for one plan, which the particles' step commands
-  start from.
-- **IK projection**: the step that puts each pick and place posture back on its hand target, balance first.
-- **Landing optimizer**: the Adam loop over the particles that moves the postures, the placements and the step
-  commands, running the step model and the IK projection along the way.
+- **Functional stability region** (§III-C, Eq. 8): the hull of the two soles with each side pulled in toward its
+  centre, by an amount set from human data for the posture's hip height. It is the only balance region: every
+  posture's CoM, and every motion frame's CoM and ZMP, must stay inside it.
+- **IK projection**: the hierarchical Gauss–Newton projection (§III-C, Eq. 9), the planner's only IK. It takes a
+  posture to its hand target with balance, the feet and collision first.
+- **Constraint projection** and **gradient transfer** (§III-D, Eqs. 11 and 12): before each evaluation, every pick
+  and place posture is projected back onto its hand target and both soles onto its stance. After the backward pass,
+  the part of its gradient that would move the hand or the feet is passed on to the step commands and placements
+  that set those targets.
+- **Joint refinement** (§III-D): the Adam loop over the particles that moves the postures, the placements and the
+  step commands together, refreshing the step model's predictions every K = 5 steps.
 
 ## Installation
 
@@ -126,23 +142,25 @@ turns it off and checks every torque itself.
 
 ```mermaid
 graph LR
-    A["Plan search<br/>(picks, places, steps)"] --> B["Sampling<br/>(grasps, placements, step commands)"]
-    B --> C["Landing optimizer<br/>(Adam, step model, IK projection)"]
-    C --> D["Motion planning<br/>(direct path or cuRobo, balance gate)"]
+    A["Plan search<br/>(skeletons: picks, places, steps)"] --> B
+    B["Particle sampling<br/>(grasps, placements, step commands)"]
+    B --> C["Joint refinement<br/>(Adam, step model, IK projection)"]
+    C --> D["Motion generation<br/>(direct path or cuRobo, balance gate)"]
     D --> E["Viewer, saved plan, run records"]
 ```
 
-[`cutamp/algorithm.py`](cutamp/algorithm.py) runs these stages. `setup_cutamp` builds the planning world
-(`TAMPWorld`) on the robot's model, and `run_cutamp` asks the plan search for one plan at a time and takes it through
-the other stages. With motion planning on (the default), the first plan whose motion passes every check is returned.
-With `--no-motion_plan`, the planner keeps going until the plan search runs out or `--max_duration` passes, and
-records the best plan's values (keyframes, `selected_particle` in `overall_metrics.json`): the smallest worst CoM
-distance from the support's centre, then fewer steps, then the lower preference cost.
+[`cutamp/algorithm.py`](cutamp/algorithm.py) runs these stages. `setup_cutamp` builds the planning world (`TAMPWorld`)
+on the robot's model, and `run_cutamp` asks the plan search for one skeleton at a time and takes it through the other
+stages. With motion planning on (the default), the first plan whose motion passes every check is returned. With
+`--no-motion_plan`, the planner keeps going until the plan search runs out or `--max_duration` passes, and records the
+best plan's values (keyframes, `selected_particle` in `overall_metrics.json`): the smallest worst CoM distance from the
+support's centre, then fewer steps, then the lower preference cost.
 
-1. **Plan search** ([`cutamp/task_planning/plan_search.py`](cutamp/task_planning/plan_search.py), `plan_search`). An
-   A* search over the actions of the domain both robots share ([`cutamp/domain/domain.py`](cutamp/domain/domain.py)):
-   each arm's move, pick, place and retract, and a step of either foot. The arms take turns: an arm's retract after
-   its pick or place frees the other. Plans come out cheapest first.
+1. **Plan search** (§III-A; [`cutamp/task_planning/plan_search.py`](cutamp/task_planning/plan_search.py),
+   `plan_search`). An A* search over the actions of the domain both robots share
+   ([`cutamp/domain/domain.py`](cutamp/domain/domain.py)): each arm's move, pick, place and retract, and a step of
+   either foot. The arms take turns: an arm's retract after its pick or place frees the other. Skeletons come out
+   cheapest first.
    - A step costs 1. A pick or place costs its *stretch*: how far its reach goes beyond the robot's comfort region,
      over the metres of reach one step is worth (`stepping/step_region.reach_per_step`). The comfort region is a
      sphere of 0.9 arm lengths about the standing shoulder, where people stop reaching with the arm alone
@@ -150,21 +168,21 @@ distance from the support's centre, then fewer steps, then the lower preference 
      allowed less distance along the floor, and one on the floor none. So the robot stands where it reaches in
      comfort, and steps where a step takes off more stretch than it costs. The steps before a pick or place are
      capped at what the longest reach ahead is worth, so the search ends.
-   - Each search node carries a set of stances the steps so far could have produced. A step draws 8,192 commands
+   - Each search node carries the candidate stances the steps so far could have produced. A step draws 8,192 commands
      uniformly over the robot's step range, from the run's seed, and keeps the legal landings: inside the legs' step
      bound and travel range, inside the step region, and with the landed sole clear of the scene
      ([`cutamp/sampling/steps.py`](cutamp/sampling/steps.py)).
    - A pick or place keeps the stances from which the hand reach map reaches its target and, for a pick, with no sole
      on the object: the landing options answer this
      ([`cutamp/task_planning/landing_options.py`](cutamp/task_planning/landing_options.py), `LandingOptions`). A pick
-     or place that keeps no stance is not offered. The step paths that survive to the end of a plan are its chosen
-     landings.
+     or place that keeps no stance is not offered. The candidate stances that survive to the end of a skeleton, with
+     their step paths, are kept for its particles.
    - Among plans of equal cost, the search prefers: a reach-map answer for every target, then fewer long reaches,
      then less stretch, then hands resting nearer their objects, then more surviving stances.
 
-2. **Sampling** ([`cutamp/sampling/plan.py`](cutamp/sampling/plan.py), `sample_plan`). For each particle: a grasp for
-   each pick, a placement for each place, and starting step commands.
-   - The sampler rebuilds the plan's chosen landings from the standing soles and the same seed, and gives each
+2. **Particle sampling** (§III-A; [`cutamp/sampling/plan.py`](cutamp/sampling/plan.py), `sample_particles`). For each
+   particle: a grasp for each pick, a placement for each place, and starting step commands.
+   - The sampler rebuilds the skeleton's candidate stances from the standing soles and the same seed, and gives each
      particle a path that passes its own test from its own feet, where one does (`steps.draw_step_paths`).
    - GraspGenX is asked for 2048 grasps per object shape and hand description (`grasps.GRASP_PROPOSALS`). A grasp is
      usable when it scores at least 0.7, the hand's spheres are neither below the object's bottom face nor touching
@@ -179,17 +197,22 @@ distance from the support's centre, then fewer steps, then the lower preference 
    - Postures are not sampled. Each pick, place and retract posture starts from the robot's standing posture on its
      stance, and the IK projection takes the hand to its target. Grasps are never optimized.
 
-3. **Landing optimizer**
-   ([`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py),
+3. **Joint refinement** (§III-D;
+   [`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py),
    `PlanOptimization`, run by `optimize_plan` and `adam_loop.run_adam_loop`). Adam moves each particle's pick, place
    and retract postures, its placements and, when the plan steps, its step commands. A plan without steps runs the
    same loop with the feet where the robot stands.
-   - The hand and the feet are held, not costed. Before every evaluation, a put-back
-     ([`cutamp/optimization/ik/held.py`](cutamp/optimization/ik/held.py)) sets each pick and place posture's hand on
-     its target and both soles on its stance (a retract's soles only).
-   - A refresh (`PlanOptimization.refresh`) runs every `refresh_interval` (5) Adam steps. It runs the step model on
-     every particle's step commands; the predicted landings, and their slopes with respect to the commands, enter the
-     costs until the next refresh. Then each pick and place posture goes through the IK projection on its new stance.
+   - The hand and the feet are constraints, not costs. Before every evaluation, the constraint projection
+     ([`cutamp/optimization/ik/pose_constraints.py`](cutamp/optimization/ik/pose_constraints.py)) sets each pick and
+     place posture's hand on its target and both soles on its stance (a retract's soles only). After the backward
+     pass, the gradient transfer (Eqs. 11 and 12, `PlanOptimization.transfer_gradients`) passes the part of each
+     posture's gradient that would move its hand or feet on to the placements and step commands.
+   - A refresh (`PlanOptimization.refresh`) runs every `refresh_interval` (K = 5) Adam steps. It runs the step model on
+     every particle's step commands, one block of steps at a time
+     ([`cutamp/optimization/loop/step_refresh.py`](cutamp/optimization/loop/step_refresh.py), `refresh_block`). The
+     predicted landings and their landing Jacobian, by finite differences, form the local landing model
+     (`LocalLandingModel`) that the costs read until the next refresh. Then each pick and place posture goes through the
+     IK projection on its new stance.
    - The requirements: the hand and soles on their targets; no collision; moves and retracts inside the joint limits
      and clear of the robot itself; each placed object inside its surface; every posture's CoM inside the functional
      stability region; the trunk leaning back at most 10 degrees; the step commands legal; and the step model's
@@ -203,15 +226,17 @@ distance from the support's centre, then fewer steps, then the lower preference 
    - The loop stops after `early_stop_patience` steps (50) without progress: before any particle is valid, the loss
      not dropping by 0.05; after, no valid plan of a lower score. It stops at once when the best valid plan has under
      one unit of side lean and of off-centre distance (`adam_loop._EarlyStop`).
-   - Each Adam step (the put-back, the rollout, the costs and the backward pass) replays as one recorded CUDA graph,
+   - Each Adam step (the constraint projection, the rollout, the costs, the backward pass and the gradient transfer)
+     replays as one recorded CUDA graph,
      and the step model runs on its own graph. The refresh and the Adam update run eagerly. `--no_cuda_graphs` runs
      everything eagerly.
    - The idle arm keeps its joints: the IK projection leaves them out and Adam's gradient is masked
      (`adam_loop.idle_arm_masks`), so the idle hand rides with the trunk.
 
    The **IK projection** ([`cutamp/optimization/ik/projection.py`](cutamp/optimization/ik/projection.py),
-   `gn_project_balanced`, called by `PlanOptimization.project`) is the planner's only IK: a batched Gauss-Newton solve
-   in priority levels, each level solved in the freedom the levels above leave.
+   `gn_project_balanced`, called by `PlanOptimization.project`) is the hierarchical Gauss–Newton projection of
+   Eq. 9 and the planner's only IK: a batched damped Gauss–Newton solve in priority levels, each level solved in the
+   freedom the levels above leave. Eq. 9 writes levels 1 and 2.
    - Level 1: the CoM inside the stance's functional stability region, both soles on the stance, no collision with
      the scene, the objects or the robot itself, and the trunk leaning back at most 10 degrees.
    - Level 2: the hand's pose.
@@ -220,7 +245,7 @@ distance from the support's centre, then fewer steps, then the lower preference 
    - Every level weighs the joints by the robot's human posture weights, and every step stays inside the joint
      limits. At a plan's start it runs 40 iterations in 8 stages, leading the hand to its target; at each refresh, 3.
 
-4. **Motion planning** ([`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
+4. **Motion generation** (§III-E; [`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
    - Valid particles are tried in order (`PlanRow.order`): the score, then the human posture cost of the worst pick
      or place posture, then whole units of side lean and then of off-centre distance, then the worst joint effort.
@@ -234,10 +259,11 @@ distance from the support's centre, then fewer steps, then the lower preference 
      place comes in from 5 cm above ([`cutamp/motion/approach.py`](cutamp/motion/approach.py)). A pre or post pose
      that puts the hand in the scene is shifted clear (`clear_shift`).
    - Each segment first tries a direct path, else cuRobo's `plan_cspace` on a MotionPlanner over all of the robot's
-     joints ([`cutamp/robots/curobo.py`](cutamp/robots/curobo.py), `get_motion_planner`). Trajopt there runs RNEA
-     with the floor's push on the soles, keeps the soles on the stance, and has costs and success tests that hold
-     the CoM and ZMP inside the functional stability region. Its seeds come from cuRobo's GPU bidirectional RRT,
-     whose samples are drawn near the straight line between the two postures, the arms first
+     joints ([`cutamp/robots/curobo.py`](cutamp/robots/curobo.py), `get_motion_planner`). Trajopt there runs the
+     double-support inverse dynamics (RNEA with the floor's push split between the soles,
+     [`cutamp/motion/floor_wrench.py`](cutamp/motion/floor_wrench.py)), keeps the soles on the stance, and has costs and
+     success tests that hold the CoM and ZMP inside the functional stability region. Its seeds come from cuRobo's GPU
+     bidirectional RRT, whose samples are drawn near the straight line between the two postures, the arms first
      ([`cutamp/motion/near_line.py`](cutamp/motion/near_line.py)).
    - Every segment then passes the balance gate (`_supported_segment_gate`): at every frame both soles stay on the
      stance, the CoM and ZMP stay inside the functional stability region, and every joint's torque and speed stay
@@ -418,7 +444,7 @@ use it. It takes about 4 minutes for the T2 and 3 for the T1.
 ## Layout
 
 - [`cutamp/algorithm.py`](cutamp/algorithm.py): `setup_cutamp` and `run_cutamp`, the planner's outer loop: the plan
-  search's plans through grasps, the landing optimizer and the motion stage; the run's metrics.
+  search's skeletons through particle sampling, the joint refinement and motion generation; the run's metrics.
 - [`cutamp/config.py`](cutamp/config.py): `TAMPConfiguration` and its checks; `ROBOTS`.
 - [`cutamp/_curobo_internals.py`](cutamp/_curobo_internals.py): everything cuTAMP changes in cuRobo.
 - [`cutamp/robots/`](cutamp/robots/): the robots.
@@ -448,16 +474,18 @@ use it. It takes about 4 minutes for the T2 and 3 for the T1.
   costs and order; `astar.py`, an A* that keeps yielding goals; `grounding.py`), the landing options
   (`landing_options.py`), the hand reach map (`reachability.py`, `ReachMap`), and the symbolic structures
   (`tamp_structs.py`, `base_structs.py`).
-- [`cutamp/sampling/`](cutamp/sampling/): `plan.py` (a plan's starting values), `steps.py` (stance sets and starting
-  step commands), `grasps.py` (GraspGenX), `grasp_choice.py` (the grasp choice) and `placements.py`.
+- [`cutamp/sampling/`](cutamp/sampling/): `plan.py` (a plan's starting values), `steps.py` (candidate stances and
+  starting step commands), `grasps.py` (GraspGenX), `grasp_choice.py` (the grasp choice) and `placements.py`.
 - [`cutamp/stepping/`](cutamp/stepping/): the step model and its checks: `landing_predictor.py` (`LandingPredictor`,
   which loads a step model), `step_set.py`, `step_bound.py` (the legs' step bound), `step_region.py`, `stance.py`
   (sole conventions) and `step_validation.py` (the planner's state against the controller's).
 - [`cutamp/optimization/`](cutamp/optimization/):
-  - `loop/`: `plan_optimization.py` (the landing optimizer's plan), `adam_loop.py` (the Adam loop, its early stop and
-    its CUDA graph), `step_refresh.py` (one refresh of the step model), `plan_result.py` (valid particles into rows),
-    `rollout.py` (forward kinematics over a plan's postures) and `cuda_graphs.py` (`CapturedGraph`).
-  - `ik/`: `projection.py` (the IK projection) and `held.py` (the put-back).
+  - `loop/`: `plan_optimization.py` (the joint refinement of one skeleton), `adam_loop.py` (the Adam loop, its early
+    stop and its CUDA graph), `step_refresh.py` (one refresh of a block of steps, and the local landing model),
+    `plan_result.py` (valid particles into rows), `rollout.py` (forward kinematics over a plan's postures) and
+    `cuda_graphs.py` (`CapturedGraph`).
+  - `ik/`: `projection.py` (the IK projection) and `pose_constraints.py` (the constraint projection and gradient
+    transfer).
   - `objective/`: `cost_function.py` (the requirements' costs), `balance.py` (the support regions and every balance
     check), `plan_costs.py` (the preferences, the score and the requirement weights), `posture_cost.py` (the human
     posture cost) and `judging.py` (`CostReducer`, `ConstraintChecker`).

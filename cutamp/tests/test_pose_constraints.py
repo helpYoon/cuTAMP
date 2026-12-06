@@ -18,7 +18,7 @@ def pick(plan):
 
 
 @needs_cuda
-def test_put_back_returns_the_hand_and_the_soles(stepped_call):
+def test_the_projection_returns_the_hand_and_the_soles(stepped_call):
     plan = make_plan(stepped_call)
     name, arm, stance, target = pick(plan)
     q0 = plan.particles[name].detach().clone()

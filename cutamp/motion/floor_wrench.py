@@ -1,4 +1,4 @@
-"""The floor's push on the planted soles, for cuRobo's RNEA.
+"""The double-support inverse dynamics (paper §III-E a): the floor's push on the planted soles, for cuRobo's RNEA.
 
 The robot hangs from six virtual base joints. RNEA's first pass, with nothing touching the robot,
 puts the whole support on them. The floor supplies exactly that wrench instead, split between the

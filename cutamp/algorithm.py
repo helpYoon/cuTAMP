@@ -9,7 +9,8 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Core cuTAMP algorithm implementation."""
+"""The planner's outer loop (paper §III): the plan search proposes skeletons, the sampler draws their particles, the
+joint refinement optimizes them and motion generation connects them."""
 
 import atexit
 import gc

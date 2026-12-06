@@ -1,6 +1,6 @@
-"""A plan inside the Adam loop: its starting values, its refresh on the world model
-and controller, the route that runs it through the loop, and the helpers the stepped route shares with the motion
-stage."""
+"""Controller-aware joint refinement of stepping and manipulation (paper §III-D): a plan inside the Adam loop, its
+starting values, its refresh on the learned dynamics model and controller, the route that runs it through the loop, and
+the helpers the stepped route shares with the motion stage."""
 
 from collections.abc import Iterable
 from dataclasses import replace
@@ -186,11 +186,11 @@ class PlanOptimization:
     (:meth:`rollout`; in the loop, :meth:`project_constraints` and then the recorded step on :attr:`rollout_fn`), their
     gradient is decomposed and transferred to the commands and the placements (Eqs. 11 and 12,
     :meth:`transfer_gradients`), and each Adam step ends with the postures inside their joint limits and the placements
-    on their support (:meth:`step`). A refresh runs the world model and controller on every
-    particle's commands, block by block, writes the landing postures (never optimized), sets the local landing model and
-    the step's checks' straight lines the costs read until the next refresh, takes each pick and place posture through
-    the planner's IK projection on its new stance (:meth:`project`) and projects the pick, place and retract postures
-    onto the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
+    on their support (:meth:`step`). A refresh runs the learned dynamics model and controller on every particle's
+    commands, block by block, writes the landing postures (never optimized), sets the local landing model and the step's
+    checks' straight lines the costs read until the next refresh, takes each pick and place posture through the
+    planner's IK projection on its new stance (:meth:`project`) and projects the pick, place and retract postures onto
+    the pairs they stand on. The starting pass is the first refresh and the same projection, with more iterations
     (``GN_START_ITERS``).
     """
 
@@ -431,7 +431,7 @@ class PlanOptimization:
     def variables(self, particles: dict) -> list[tuple[str, bool]]:
         """``(name, is a posture)`` per particle Adam moves, in the particles' order and then the commands: every
         pick, place and retract posture, every placement, and the step commands. The grasps, the starting postures
-        and the postures a step lands in (the world model's) are not optimized."""
+        and the postures a step lands in (the learned dynamics model's) are not optimized."""
         places = {op.arg("placement") for _, op in self.groups if op.operator.metadata.action_type == "place"}
         moved = [(name, name in self.block_of) for name in particles if name in self.block_of or name in places]
         return moved + [(name, False) for name in self.command_names.values()]

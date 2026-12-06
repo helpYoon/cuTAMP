@@ -9,7 +9,8 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Motion-plan solver for cuTAMP under cuRobo's single MotionPlanner.
+"""Motion-plan solver for cuTAMP under cuRobo's single MotionPlanner: the stability-aware trajectory optimization of
+the paper's §III-E b.
 
 Supported motions, on either robot, connect full-body endpoint configurations. The balance gate checks each segment:
   - Each arm segment first tries a direct, planted motion between the approved configurations. Where that fails a

@@ -530,7 +530,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
     with torch.no_grad():
         stance, q0 = plan.stance_table(p)[name], p[name].detach().clone()
 
-        def put_back_at(c, by):
+        def projected_at(c, by):
             moved = {**p, key: p[key].detach().clone()}
             moved[key][:, c] += by
             return pose_constraints.project(plan.world, q0, stance, plan.hand_targets(moved)[1], arm)[0]
@@ -541,7 +541,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
             return (x <= lower + 1e-7) | (x >= upper - 1e-7)
 
         for c in range(4):
-            up, down = put_back_at(c, d), put_back_at(c, -d)
+            up, down = projected_at(c, d), projected_at(c, -d)
             measured = ((up - down) @ w) / (2 * d)
             error = (measured - share[:, c]).abs() / (share[:, c].abs() + 1e-3 * w.norm())
             smooth = ~((on_limit(up) | on_limit(down)) & ~on_limit(q0)).any(1)

@@ -41,8 +41,8 @@ class StepCommand(Constraint):
 
 
 class StepTests(Constraint):
-    """The step the world model predicts passes its tests: it lands, the landing posture is supported on the pair of
-    soles it reaches, and the soles clear each other and the scene on the way
+    """The step the learned dynamics model predicts passes its tests: it lands, the landing posture is supported on the
+    pair of soles it reaches, and the soles clear each other and the scene on the way
     (``cutamp.stepping.step_validation``; read at each refresh, pass or fail per particle)."""
 
 

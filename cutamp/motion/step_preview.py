@@ -1,4 +1,5 @@
-"""Connect the searched foot commands to supported pick/place trajectories in the learned model."""
+"""Motion generation (paper §III-E): connect the searched foot commands to supported pick/place trajectories in the
+learned model."""
 
 import gc
 from copy import copy, deepcopy
@@ -418,7 +419,7 @@ class PredictedSteppedMotion:
         )
 
     def step_segments(self, idx, last, object_poses, held):
-        """Step ``idx``'s segments from the hold and rollout of the loop's last refresh; the world model is
+        """Step ``idx``'s segments from the hold and rollout of the loop's last refresh; the learned dynamics model is
         not run again. A block's first step starts with its stored hold, when it has one, once the stored start is
         checked to join ``last``, the state the arm motion arrives in."""
         check_deadline(self.deadline, "step refinement exceeded the planner deadline")

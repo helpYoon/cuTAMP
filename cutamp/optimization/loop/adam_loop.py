@@ -320,9 +320,10 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
 
 def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, constraint_checker: ConstraintChecker,
                   timer: TorchTimer, visualizer: Visualizer, *, deadline=None) -> Tuple[dict, bool]:
-    """Optimize the particles of ``plan`` (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`),
-    with or without steps. Returns ``(opt_metrics, time_exceeded)``: ``opt_metrics`` holds each step's satisfying
-    count, loss and time, the capture's time and step under ``cuda_graphs``, and the step the loop stopped early at.
+    """The particle update and rollout refresh (paper §III-D c): optimize the particles of ``plan``
+    (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`), with or without steps. Returns
+    ``(opt_metrics, time_exceeded)``: ``opt_metrics`` holds each step's satisfying count, loss and time, the capture's
+    time and step under ``cuda_graphs``, and the step the loop stopped early at.
 
     The plan names the particles Adam moves (``plan.variables``): its postures, placements and commands. It
     refreshes every ``refresh_interval`` steps, its particles are judged only on the step right after a refresh, and it
@@ -418,7 +419,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             # Counts from 1 so the first refresh lands at step K-1 (after
             # the first batch of updates), not step 0.
             if (step + 1) % config.refresh_interval == 0:
-                plan.refresh(particles)  # the world model at the current commands
+                plan.refresh(particles)  # the learned dynamics model at the current commands
             timer.stop("optimization_step")
             pbar.set_description(
                 f"Loss: {loss_val:.3f}, Min: {min_cost:.3f}, "
@@ -432,7 +433,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
 
     # The current state was last judged on a local landing model, so every archived state goes back.
     archive.restore(particles)
-    # The last refresh: final_rows reads the world model's values. No command moves after it, so
+    # The last refresh: final_rows reads the learned dynamics model's values. No command moves after it, so
     # it measures no slope: the particles' own rows only, without their perturbed copies.
     plan.refresh(particles, slopes=False)
     with torch.no_grad():

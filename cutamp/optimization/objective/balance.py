@@ -3,12 +3,12 @@
 Two regions of the two soles where they stand (``soles``: left then right, (x, y, yaw) in the world):
 
 * the physical support region (:func:`physical_support_planes`): the soles' hull;
-* the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
-  centre to the human limit for the posture's hip height. It is the only region balance is held to: the planner's
-  balance constraint (:func:`functional_stability_penalties`), its IK projection, the reach map, trajopt's costs on the
-  CoM and the ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`) and cuRobo's success test,
-  the arm-motion check (the balance gate, :func:`functional_margins`), step validation's hold check and the reported
-  margins read it, each posture or frame at its own hip height.
+* the functional stability region (paper §III-C a, Eq. 8; :func:`functional_region_planes`): the hull with each side
+  pulled toward its centre to the human limit for the posture's hip height. It is the only region balance is held to:
+  the planner's balance constraint (:func:`functional_stability_penalties`), its IK projection, the reach map, trajopt's
+  costs on the CoM and the ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`) and cuRobo's
+  success test, the arm-motion check (the balance gate, :func:`functional_margins`), step validation's hold check and
+  the reported margins read it, each posture or frame at its own hip height.
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
 inside the region, so an optimizer steers away from the edge instead of bouncing off it.

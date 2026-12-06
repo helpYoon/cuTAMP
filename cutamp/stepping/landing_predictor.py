@@ -1,4 +1,5 @@
-"""Differentiable landing prediction in the deployed model's world and joint frames.
+"""Differentiable landing prediction in the deployed model's world and joint frames (paper §III-B a): the step-and-hold
+commands rolled out through the controller in the learned dynamics model, both feet predicted (Eqs. 4 and 5).
 
 Load a robot's bundle (``model.step.bundle``) produced by builders/step_model/export.py. TorchScript holds
 one closed-loop tick. Native autodiff differentiates a rollout on its nominal
@@ -68,8 +69,8 @@ def controller_facts(metadata):
 
 def nominal_landing_dynamics(predictor, batch_size, lag):
     """``[batch_size, context_dim]`` float32 on the predictor's device: its controller's evaluation context
-    (``nominal_raw``) with every actuator delay set to ``lag`` physics steps, normalized as its world model reads it.
-    Computed in float64 and rounded once."""
+    (``nominal_raw``) with every actuator delay set to ``lag`` physics steps, normalized as its learned dynamics model
+    reads it. Computed in float64 and rounded once."""
     raw = torch.tensor(predictor.nominal_raw, dtype=torch.float64)
     raw[predictor.context_slices["delay"]] = lag
     center = torch.tensor(predictor.context_center, dtype=torch.float64)

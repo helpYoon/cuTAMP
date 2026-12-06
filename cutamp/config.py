@@ -43,11 +43,11 @@ class TAMPConfiguration:
     # The whole search's budget in seconds, timed from planner entry (_run_planner's deadline). None: no cap.
     max_loop_dur: Optional[float] = None
 
-    # Every refresh_interval Adam steps (the paper's K) the plan refreshes (PlanOptimization.refresh): the world model
-    # runs at the current commands, and each pick and place posture goes through the balance-first IK projection
-    # (gn_project_balanced) on the stance it then stands on: the CoM in the functional stability region, both soles on
-    # the stance, the robot clear of collision and the trunk leaning back no further than its limit first, the pose
-    # least squares inside it. A plan's particles are judged only on the Adam step right after a refresh.
+    # Every refresh_interval Adam steps (the paper's K) the plan refreshes (PlanOptimization.refresh): the learned
+    # dynamics model runs at the current commands, and each pick and place posture goes through the balance-first IK
+    # projection (gn_project_balanced) on the stance it then stands on: the CoM in the functional stability region, both
+    # soles on the stance, the robot clear of collision and the trunk leaning back no further than its limit first, the
+    # pose least squares inside it. A plan's particles are judged only on the Adam step right after a refresh.
     refresh_interval: int = 5
     # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), constraint projection included,
     # and run the landing model on its own graph. A failed capture ends the run: no switch to eager. The refresh and the

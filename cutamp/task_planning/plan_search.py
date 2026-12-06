@@ -1,9 +1,10 @@
-"""The plan search: an A* search (``cutamp.task_planning.astar``) over the actions of the domain
-(``cutamp.domain.domain``), steps included (``cutamp.task_planning.step_task``), which hands out ranked plans one at a
-time: cheapest first (a step costs 1, a pick or a place its stretch beyond the comfort region in steps), then plans
-with a map answer for every target, then fewer long reaches, then the smaller stretch, then the nearer arm, then the
-largest reach margin. A pick or a place is proposed only when the hand-reach map reaches its target from some stance
-of the set its plan's steps could give, drawn by the run's seed, and keeps every stance that reaches."""
+"""The plan search (paper §III-A a), which proposes the plan skeletons: an A* search (``cutamp.task_planning.astar``)
+over the actions of the domain (``cutamp.domain.domain``), steps included (``cutamp.task_planning.step_task``), which
+hands out ranked plans one at a time: cheapest first (a step costs 1, a pick or a place its stretch beyond the comfort
+region in steps), then plans with a map answer for every target, then fewer long reaches, then the smaller stretch, then
+the nearer arm, then the largest reach margin. A pick or a place is proposed only when the hand-reach map reaches its
+target from some stance of the set its plan's steps could give, drawn by the run's seed, and keeps every stance that
+reaches."""
 
 from dataclasses import dataclass
 
@@ -15,18 +16,17 @@ from cutamp.task_planning.tamp_structs import PlanSkeleton
 
 @dataclass
 class RankedPlan:
-    """What the plan search hands to sampling: the ``skeleton`` (its step actions say that a foot steps, not where),
-    the foot order (``none``, or the feet in turns: ``L``, ``RL``, ``LRL`` ...) before each pick and place, the ``targets`` (one
-    ``TargetRegion`` per pick and place), and per pick and place whether the hand-reach map answered for it
-    (``reach``: True where the map reaches the target, False where it had no answer). ``landing_options`` is the
-    reach map the search used, with which the sampler rebuilds the search's sets of stances
-    (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's own feet
-    (:func:`cutamp.sampling.steps.draw_step_paths`).
-    ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and place, how
-    many stances of the search's set it kept, ``reach_m`` the metres to its target from the
-    nearest of them (``landing_options.reach_distance``), and ``long_reaches`` how many picks and places keep
-    no stance inside the comfort region. ``seed`` is the run's seed, which the sets were drawn by, in the search and
-    again in the sampler."""
+    """A proposed plan skeleton σ (paper §III-A a), as the plan search hands it to sampling: the ``skeleton`` (its step
+    actions say that a foot steps, not where), the foot order (``none``, or the feet in turns: ``L``, ``RL``, ``LRL``
+    ...) before each pick and place, the ``targets`` (one ``TargetRegion`` per pick and place), and per pick and place
+    whether the hand-reach map answered for it (``reach``: True where the map reaches the target, False where it had no
+    answer). ``landing_options`` is the reach map the search used, with which the sampler rebuilds the search's
+    candidate stances (:func:`cutamp.sampling.plan.reaching_set`) and tests each candidate's path from that candidate's
+    own feet (:func:`cutamp.sampling.steps.draw_step_paths`). ``arm_approach_m`` is the search's arm tie-break. For the
+    run's record: ``pairs`` is, per pick and place, how many stances of the search's set it kept, ``reach_m`` the metres
+    to its target from the nearest of them (``landing_options.reach_distance``), and ``long_reaches`` how many picks and
+    places keep no stance inside the comfort region. ``seed`` is the run's seed, which the sets were drawn by, in the
+    search and again in the sampler."""
 
     skeleton: PlanSkeleton
     orders: tuple[str, ...]

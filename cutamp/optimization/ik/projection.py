@@ -1,4 +1,5 @@
-"""Batched Gauss-Newton IK, balance first: the planner's only IK.
+"""The hierarchical Gauss–Newton projection (paper §III-C b, Eq. 9): batched IK, balance first, the planner's only IK.
+Eq. 9 writes its first two levels; the levels below them are the plan's preferences.
 
 Each covered Conf (a pick's or a place's) is the IK of a pose target that Adam moves. Damped Gauss-Newton
 projects q onto that target's constraint manifold; on the 6-DOF pose residual alone, its step is

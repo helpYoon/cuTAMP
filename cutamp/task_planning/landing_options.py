@@ -1,6 +1,7 @@
-"""What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach
-map reaches a pick or place target, whether a sole stands on a pick object, and how far a pick or place reaches
-(:func:`reach_distance`).
+"""What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach map
+reaches a pick or place target, whether a sole stands on a pick object, and how far a pick or place reaches
+(:func:`reach_distance`). These are the paper's reachability tests that screen candidate stances (§III-A a), on the
+stance-relative hand-reach map.
 
 World geometry uses meters and radians, with left/right sole poses in that order.
 """

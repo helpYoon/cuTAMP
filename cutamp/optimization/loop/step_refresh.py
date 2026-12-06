@@ -1,6 +1,6 @@
-"""One refresh of a block of steps (paper §III-B b): the world model and controller run on every particle's commands,
-and the slope of the landings with respect to the commands, the landing Jacobian D (Eq. 6), is measured by finite
-differences on perturbed rows of the same call. :class:`LocalLandingModel` is Eq. 7."""
+"""One refresh of a block of steps (paper §III-B b): the learned dynamics model and controller run on every particle's
+commands, and the slope of the landings with respect to the commands, the landing Jacobian D (Eq. 6), is measured by
+finite differences on perturbed rows of the same call. :class:`LocalLandingModel` is Eq. 7."""
 
 from dataclasses import dataclass, fields, is_dataclass
 

@@ -96,7 +96,7 @@ class FakeSteps:
         self.command_names = {0: "step_commands_0"}
         particles["step_commands_0"] = torch.zeros(len(particles["left_q0"]), 1, 3, device="cuda")
         self.plan, self.rollout_fn, self.cost = plan, plan.rollout_fn, plan
-        self.refreshes, self.put_backs, self.stats = 0, 0, {}
+        self.refreshes, self.projections, self.stats = 0, 0, {}
 
     def __getattr__(self, name):  # its particles, world, skeleton and rollout
         return getattr(self.plan, name)
@@ -108,7 +108,7 @@ class FakeSteps:
         return self.plan.variables(particles) + [("step_commands_0", False)]
 
     def project_constraints(self, particles):
-        self.put_backs += 1
+        self.projections += 1
 
     def transfer_gradients(self, particles):
         pass
@@ -139,7 +139,7 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
     monkeypatch.setattr(CapturedGraph, "replay", spy)
     metrics, _ = run_optimizer(steps, plan.config)
     assert steps.refreshes == 3            # after steps 4 and 9, then the last one after the restore
-    assert steps.put_backs == 5            # in Python: three warm-ups, the recording, which runs nothing, and the last
+    assert steps.projections == 5            # in Python: three warm-ups, the recording, which runs nothing, and the last
     assert [k for k, on in enumerate(judged) if on] == [0, 5, 10]   # the record is taken on these replays only
     particles = plan.particles
     assert particles["step_commands_0"].requires_grad

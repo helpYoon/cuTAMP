@@ -37,13 +37,13 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 "acceleration": [T, n],
                 "head": [T, 2],                      # the two head angles: a step's as predicted, else held
                 "motion_source": str,                # an arm motion's only: what made it ("curobo", ...)
-                # Step entries carry their source, the frozen policy and world model.
+                # Step entries carry their source, the frozen policy and learned dynamics model.
                 # A swing record also carries its foot, command, landing errors and hold ticks.
             }],
             # Each hand's shapes, for whoever executes the plan: its driven finger joints (the planner locks them, so
             # they are not among joint_names), and their values open (as planned) and closed (a "close" event's).
             "hand_shapes": {"joint_names": {"left": [...], "right": [...]}, "open": [...], "closed": [...]},
-            # Only with a step from the frozen policy and world model:
+            # Only with a step from the frozen policy and learned dynamics model:
             "motion_validation": "model_predicted",
             "head_joint_names": list(model.head_joints),
         }

@@ -1,5 +1,5 @@
-"""The weights of the requirements a stepped plan keeps as costs, the straight lines that
-carry a step's checks between refreshes, and the plan's preferences."""
+"""The weights of the requirements a stepped plan keeps as costs (Eq. 10's w_r, grown for violated requirements), the
+straight lines that carry a step's checks between refreshes, and the plan's preferences."""
 
 import math
 
