@@ -259,20 +259,6 @@ def margin_from_support_planes(com_xy: torch.Tensor, normals: torch.Tensor, boun
     return (bounds - (normals * com_xy.unsqueeze(-2)).sum(-1)).amin(dim=-1)
 
 
-def physical_support_margin(com_xy: torch.Tensor, soles_xyyaw: torch.Tensor,
-                            sole_box: Tuple[float, float]) -> torch.Tensor:
-    """Minimum signed clearance from the physical two-sole hull, in metres.
-
-    `com_xy` and `soles_xyyaw` share world coordinates and batch dimensions,
-    with trailing shapes [2] and [2, 3]. `sole_box` is the full sole length
-    and width. The active edge and the CoM both carry derivatives. Facet
-    choices are discrete at changes of hull topology or closest-edge ties.
-    """
-    if com_xy.shape[-1:] != (2,) or soles_xyyaw.shape != (*com_xy.shape[:-1], 2, 3):
-        raise ValueError("Expected matching batches of CoM [..., 2] and sole poses [..., 2, 3]")
-    return margin_from_support_planes(com_xy, *physical_support_planes(soles_xyyaw, sole_box))
-
-
 def com_zmp_in_support(world, plan_js):
     """``(com_xy [T, 2], zmp_xy [T, 2])`` of a plan's frames (position, velocity and acceleration, by joint name) in
     the support frame, about its origin (the home mid-sole) and on the sole plane (test_t1_support.py).

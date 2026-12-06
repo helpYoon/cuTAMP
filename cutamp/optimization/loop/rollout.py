@@ -26,7 +26,6 @@ from cutamp.domain.domain import Conf
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import (
-    Particles,
     action_4dof_to_mat4x4,
     grasp_7dof_to_mat4x4,
     sole_matrices,
@@ -78,7 +77,7 @@ def movable_spheres_fn(world: TAMPWorld, plan_skeleton: PlanSkeleton, op_idx: in
     fixed = {name: transform_spheres(world.get_collision_spheres(name), world.get_object_pose(name))
              for name, placement in source.items() if placement is None}
 
-    def fn(particles: Particles) -> torch.Tensor:
+    def fn(particles: dict[str, torch.Tensor]) -> torch.Tensor:
         batch = particles["left_q0"].shape[0]
         parts = [
             fixed[name].expand(batch, -1, -1) if placement is None
@@ -121,7 +120,7 @@ class RolloutFunction:
             obj.name: self.world.get_object_pose(obj) for obj in self.world.movables
         }
 
-    def __call__(self, particles: Particles) -> Rollout:
+    def __call__(self, particles: dict[str, torch.Tensor]) -> Rollout:
         num_particles = particles["left_q0"].shape[0]
 
         # Stack and FK in one shot. confs shape: (num_particles, num_timesteps, dof). Every plan picks and places,

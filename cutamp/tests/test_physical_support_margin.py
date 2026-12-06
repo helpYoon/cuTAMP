@@ -5,8 +5,15 @@ import math
 import pytest
 import torch
 
-from cutamp.optimization.objective.balance import physical_support_margin
+from cutamp.optimization.objective.balance import margin_from_support_planes, physical_support_planes
 from cutamp.tests.conftest import needs_cuda
+
+
+def physical_support_margin(com_xy, soles_xyyaw, sole_box):
+    """Minimum signed clearance in metres of ``com_xy`` ``[..., 2]`` from the hull of the two soles ``soles_xyyaw``
+    ``[..., 2, 3]`` (``sole_box``: the full sole length and width). The active edge and the CoM both carry
+    derivatives; facet choices are discrete at changes of hull topology or closest-edge ties."""
+    return margin_from_support_planes(com_xy, *physical_support_planes(soles_xyyaw, sole_box))
 
 
 def tensor(values):

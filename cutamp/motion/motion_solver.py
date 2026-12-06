@@ -53,7 +53,6 @@ from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
-    Particles,
     action_4dof_to_mat4x4,
     get_world_cfg,
     grasp_7dof_to_mat4x4,
@@ -64,14 +63,6 @@ from cutamp.utils.timer import TorchTimer
 from cutamp.utils.visualizer import Visualizer
 
 _log = logging.getLogger(__name__)
-
-
-def _cspace_plan_succeeded(result) -> bool:
-    """True iff ``plan_cspace`` returned a plan cuRobo calls converged and feasible over the optimized and the
-    interpolated trajectory (timeopt off, as get_motion_planner sets it). Feasible leaves torque out: the balance
-    gate checks every effort. Trust it: ``cspace_error`` is never set, and the last waypoint is
-    pinned to the goal, so neither shows a mid-path violation."""
-    return result is not None and bool(result.success.any())
 
 
 def _plan_arm_to_conf(
@@ -100,9 +91,11 @@ def _plan_arm_to_conf(
     # turns grad on itself; the stepped preview calls this under no_grad (step_preview.plan_predicted_step_motion).
     with _disabled_world_obstacle(planner, disable_obstacle), torch.enable_grad():
         result = planner.plan_cspace(target_js, last_js, max_attempts=20)
-    if not _cspace_plan_succeeded(result):
-        error = RuntimeError(f"cspace-anchored plan failed for {ground_op}")
-        raise error
+    # cuRobo's success: converged and feasible over the optimized and the interpolated trajectory (timeopt off, as
+    # get_motion_planner sets it); torque is left to the balance gate. Trust it alone: ``cspace_error`` is never set,
+    # and the last waypoint is pinned to the goal, so neither shows a mid-path violation.
+    if result is None or not result.success.any():
+        raise RuntimeError(f"cspace-anchored plan failed for {ground_op}")
     return result
 
 
@@ -548,7 +541,7 @@ def _check_path_rates(planner, plan):
 
 def solve_curobo(
     plan_skeleton,
-    best_particle: Particles,
+    best_particle: dict[str, torch.Tensor],
     world: TAMPWorld,
     timer: TorchTimer,
     *,

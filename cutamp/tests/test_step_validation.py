@@ -187,8 +187,8 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
         fk_state,
         functional_region_planes,
         margin_from_support_planes,
-        physical_support_margin,
     )
+    from cutamp.tests.test_physical_support_margin import physical_support_margin
     from cutamp.robots.model import hip_height_percent
     from cutamp.stepping.step_validation import validate_step_geometry
 

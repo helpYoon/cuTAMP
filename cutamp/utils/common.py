@@ -10,15 +10,12 @@
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
 from contextlib import contextmanager
-from typing import Dict
 
 import torch
 from curobo.scene import Cuboid, Cylinder, Mesh, Obstacle, Scene
 from roma import quat_wxyz_to_xyzw, quat_xyzw_to_wxyz, rotmat_to_unitquat, unitquat_to_rotmat
 
 from cutamp.problem import TAMPEnvironment
-
-Particles = Dict[str, torch.Tensor]  # each [num_particles, *h, d]
 
 
 def file_version(path) -> tuple:

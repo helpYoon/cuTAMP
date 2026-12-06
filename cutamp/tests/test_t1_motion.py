@@ -362,8 +362,9 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
     # leaves the functional region (by 1.59 cm, measured). The gate rejects it on the ZMP.
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import (
-        fk_state, com_zmp_in_support, functional_margins, physical_support_margin,
+        fk_state, com_zmp_in_support, functional_margins,
     )
+    from cutamp.tests.test_physical_support_margin import physical_support_margin
     from cutamp.stepping.stance import planar
     world, stance = real_world, planar(real_world.stance_soles)
     path = _there_and_back(world, {"Left_Hip_Pitch": -0.25, "Right_Hip_Pitch": -0.25}, 1.5)
