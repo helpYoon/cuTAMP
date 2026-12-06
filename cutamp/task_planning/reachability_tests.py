@@ -215,15 +215,18 @@ class ReachabilityTests:
 
 def load_reachability_tests(model):
     """The run's :class:`ReachabilityTests` from ``model``'s hand reach map (``model.step.reach_map``), and a note on
-    what was loaded. Kept in memory until the file changes."""
-    return _step_tables(file_version(model.step.reach_map))
+    what was loaded. Kept in memory until the file changes. A missing map is not built here (about 4 minutes on the
+    GPU): the error names the command that builds it."""
+    version = file_version(model.step.reach_map)
+    if version[1] is None:
+        raise FileNotFoundError(f"Reach map is unavailable at {version[0]}; build it with "
+                                f"python -B -m builders.reach_map.reach_map build --robot {model.robot}")
+    return _step_tables(version)
 
 
 @lru_cache(maxsize=4)
 def _step_tables(map_version):
     path = Path(map_version[0])
-    if map_version[1] is None:
-        raise FileNotFoundError(f"Reach map is unavailable at {path}")
     try:
         atlas = ReachMap.load(path)
     except (ValueError, KeyError, OSError) as e:

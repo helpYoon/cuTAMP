@@ -203,3 +203,12 @@ def test_without_a_region_a_box_or_a_stance_a_reach_has_no_distance():
     every, none = np.array([True, True]), np.array([False, False])
     for args in ((goal, every, None), (TargetRegion("left", None, None), every, REGION), (goal, none, REGION)):
         assert reach_distance(pairs, *args) is None
+
+
+def test_a_missing_map_is_not_built_and_the_error_names_the_command(tmp_path):
+    from types import SimpleNamespace
+
+    model = SimpleNamespace(robot="t2", step=SimpleNamespace(reach_map=tmp_path / "t2-nominal-hand-map.npz"))
+    with pytest.raises(FileNotFoundError, match="builders.reach_map.reach_map build --robot t2"):
+        load_reachability_tests(model)
+    assert not model.step.reach_map.exists()
