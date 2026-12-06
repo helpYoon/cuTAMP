@@ -372,10 +372,7 @@ def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypa
 
 
 @pytest.mark.parametrize("steps", [0, 1])  # the winning plan takes no step (the first plan), or one (the second)
-@pytest.mark.parametrize("weight,winning_id", [(1.0, 2), (0.1, 2)])
-def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
-    harness, monkeypatch, weight, winning_id, steps
-):
+def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(harness, monkeypatch, steps):
     run, _, _ = harness
     viewer, displayed = object(), []
     setup = alg.setup_cutamp
@@ -404,8 +401,8 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(
         return PlanResult(rows, None, "model_feasible")
 
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
-    motion, _, metrics = run(curobo_plan=True, com_center_weight=weight)
-    assert metrics["row_index"] == winning_id
+    motion, _, metrics = run(curobo_plan=True)
+    assert metrics["row_index"] == 2
     assert len(metrics["step_attempts"]) == steps + 1 and metrics["total_steps"] == steps
     assert motion == ["selected"]
     assert displayed == [(motion, viewer)]
@@ -443,18 +440,6 @@ def test_logs_only_the_final_accepted_rows_model_evidence(harness, monkeypatch, 
     assert result["model_evidence_path"] == str(tmp_path / "model_evidence.json")
 
 
-def test_default_centroid_preference_and_its_weight_must_be_positive():
-    from dataclasses import replace
-
-    from cutamp.config import validate_tamp_config
-
-    cfg = TAMPConfiguration()
-    assert cfg.com_center_weight == 1
-    for invalid in (0.0, -1.0, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="com_center_weight"):
-            validate_tamp_config(replace(cfg, com_center_weight=invalid))
-
-
 def test_particle_and_motion_defaults():
     assert TAMPConfiguration().num_particles == 128
     assert TAMPConfiguration().curobo_plan
@@ -479,8 +464,7 @@ def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limi
             return ["validated path"], {"motion_validation": "accepted"}
         return None, {"motion_validation": "rejected", "reason": "connection failed"}
 
-    cfg = TAMPConfiguration(motion_plan_max_retries=limit)
-    report = step_loop._validate_motion_rows(rows, cfg, attempt, deadline=0.5)
+    report = step_loop._validate_motion_rows(rows, attempt, deadline=0.5, tries=limit)
     assert calls == expected
     assert report["motion_plan_attempts"] == len(calls)
     assert report["motion_plan_failures"] == ["connection failed"]

@@ -41,21 +41,13 @@ class RankedPlan:
         return sum(len(order) for order in self.orders if order != "none")
 
 
-def plan_search(options, world, operators, incoming, *, admitted, seed, deadline=None):
+def plan_search(options, world, operators, incoming, *, seed, deadline=None):
     """Ranked plans, best first (:mod:`cutamp.task_planning.step_task` gives the costs and the order of plans of equal
     cost), from the feet ``incoming``, over ``operators`` and the step operators, with ``options``
     (:class:`cutamp.task_planning.reachability_tests.ReachabilityTests`) for the hand-reach map, and the steps' sets of
-    stances drawn by the run's ``seed``. ``admitted`` maps each distinct order of picks and places handed out so far to
-    the foot orders already yielded with it."""
+    stances drawn by the run's ``seed``. A* hands out each state once, at its least cost."""
     task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
-        skeleton = node.extract_solution()
-        orders = node.foot_orders()
-        identity = tuple(name for name in node.history if name not in ("L", "R"))  # the picks and places
-        seen = admitted.setdefault(identity, set())
-        if orders in seen:
-            continue
-        seen.add(orders)
-        yield RankedPlan(skeleton, orders, node.approach, targets=node.targets(), reach=node.reach_answers(),
-                         stances=node.stances, pairs=node.reach_counts(), reach_m=node.reach_distances(),
-                         long_reaches=node.long_reaches)
+        yield RankedPlan(node.extract_solution(), node.foot_orders(), node.approach, targets=node.targets(),
+                         reach=node.reach_answers(), stances=node.stances, pairs=node.reach_counts(),
+                         reach_m=node.reach_distances(), long_reaches=node.long_reaches)

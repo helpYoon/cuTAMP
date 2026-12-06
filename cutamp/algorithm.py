@@ -211,7 +211,7 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_
                            timer=timer, visualizer=visualizer, deadline=deadline, lift_cut=lift_cut)
     if config.curobo_plan and result.rows:
         result.diagnostics.update(
-            check_arm_motion(result.rows, proposal.skeleton, world, config, checker, timer=timer, deadline=deadline))
+            check_arm_motion(result.rows, proposal.skeleton, world, checker, timer=timer, deadline=deadline))
     return result
 
 
@@ -246,7 +246,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         if deadline is not None and monotonic() >= deadline:
             return
         incoming = planar(world.stance_soles).detach().cpu().tolist()
-        yield from plan_search(options, world, ARM_OPERATORS, incoming, admitted={}, seed=seed, deadline=deadline)
+        yield from plan_search(options, world, ARM_OPERATORS, incoming, seed=seed, deadline=deadline)
 
     metrics = {
         "found_solution": False,

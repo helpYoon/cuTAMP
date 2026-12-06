@@ -621,14 +621,13 @@ class PlanOptimization:
         lean = side_lean(q, stances, self.world.model)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, self.world.model.sole_box)).norm(dim=-1)
         effort = joint_effort(self.world, q)
-        weight = self.config.com_center_weight
         worst = distance.detach().amax(1)
         # Detached per posture, for final_rows' report: the stances, the CoM's distance to the centroid, the side
         # lean's sine, the forward lean and the joint effort.
         soft = cost["soft"] = {"type": "cost", "stances": stances.detach(), "distance": distance.detach(),
                                "lean": lean.detach(), "effort_per_posture": effort.detach()}
         soft["values"] = {"side_lean": (lean / UNIT_RAD).square().sum(1),
-                          "off_centre": weight * (distance / UNIT_M).sum(1),
+                          "off_centre": (distance / UNIT_M).sum(1),
                           "joint_effort": effort.sum(1)}
         tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
         soft["rank"] = plan_rank(tilt, worst)

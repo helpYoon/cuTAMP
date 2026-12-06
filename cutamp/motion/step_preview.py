@@ -532,8 +532,16 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     }
 
 
-def _validate_motion_rows(rows, config, attempt, *, deadline):
-    """The arm-motion check on ``rows`` in ``row.order``, up to ``config.motion_plan_max_retries`` tries, until one
+#: The most rows the arm-motion check tries per plan (1 = no retry), in ``PlanRow.order``: the score (whole units of
+#: the worst side lean, off centre and forward lean, added), then the human posture cost of the row's worst pick or
+#: place posture, then the rank (whole units of side lean, then of centring), then the worst joint effort. It covers
+#: trajopt failures on rows that look feasible but never converge; 10, as a gate run on the T1 first planned on its
+#: 6th candidate.
+MOTION_PLAN_TRIES = 10
+
+
+def _validate_motion_rows(rows, attempt, *, deadline, tries=MOTION_PLAN_TRIES):
+    """The arm-motion check on ``rows`` in ``row.order``, up to ``tries`` tries, until one
     passes or the deadline; one retry budget for the plan. A row is built into its motion from its posture values
     (``row.particle``) and its ``row.motion_inputs`` (the adapter and its saved refresh) alone.
     ``motion_plan_rank`` is the winner's place in the order."""
@@ -541,7 +549,7 @@ def _validate_motion_rows(rows, config, attempt, *, deadline):
     if not rows or (deadline is not None and monotonic() >= deadline):
         return diagnostics
     for rank, row in enumerate(sorted(rows, key=lambda row: row.order)):
-        if diagnostics["motion_plan_attempts"] >= config.motion_plan_max_retries:
+        if diagnostics["motion_plan_attempts"] >= tries:
             break
         if deadline is not None and monotonic() >= deadline:
             break
@@ -555,7 +563,7 @@ def _validate_motion_rows(rows, config, attempt, *, deadline):
     return diagnostics
 
 
-def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline) -> dict:
+def check_arm_motion(rows, skeleton, world, checker, *, timer, deadline) -> dict:
     """The arm-motion check on a plan's valid ``rows`` (:func:`_validate_motion_rows`): each row tried plans its
     motion from its own postures and the steps the controller is predicted to take
     (:func:`plan_predicted_step_motion`, on the row's ``motion_inputs``) and keeps it as ``row.motion_plan``. Returns
@@ -571,4 +579,4 @@ def check_arm_motion(rows, skeleton, world, config, checker, *, timer, deadline)
                                           deadline=deadline, planners=planners)
 
     with prediction_precision():  # the step model's FP32 matmuls, as in the loop's refreshes
-        return _validate_motion_rows(rows, config, attempt, deadline=deadline)
+        return _validate_motion_rows(rows, attempt, deadline=deadline)

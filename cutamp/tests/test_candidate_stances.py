@@ -145,8 +145,7 @@ def test_the_search_hands_the_sampler_the_set_it_ended_on():
 
     seed, scene = 5, dict(block=(0.45, 0.0, 0.55), table=(0.25, 0.40, 0.55))
     task = make(**scene, seed=seed)
-    plans = list(islice(plan_search(task.options, task.world, domain.ARM_OPERATORS, HOME[0], admitted={},
-                                    seed=seed), 3))
+    plans = list(islice(plan_search(task.options, task.world, domain.ARM_OPERATORS, HOME[0], seed=seed), 3))
     nodes = list(islice(astar(make(**scene, seed=seed)), len(plans)))  # the search's own nodes, in the same order
     assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)
     for plan, node in zip(plans, nodes):

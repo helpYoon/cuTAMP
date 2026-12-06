@@ -259,8 +259,7 @@ def _tried_in_order(metrics):
     def attempt(row):
         tried.append(row.index)
         return None, {"motion_validation": "failed"}
-    config = SimpleNamespace(com_center_weight=1.0, motion_plan_max_retries=len(rows))
-    _validate_motion_rows(rows, config, attempt, deadline=None)
+    _validate_motion_rows(rows, attempt, deadline=None, tries=len(rows))
     return tried, rows
 
 
@@ -322,7 +321,7 @@ def _try_motion(rows, limit, plans=()):
         if row.index in plans:
             return ["a path"], {"motion_validation": "planned"}
         return None, {"motion_validation": "rejected", "reason": "connection failed"}
-    report = _validate_motion_rows(rows, SimpleNamespace(motion_plan_max_retries=limit), attempt, deadline=None)
+    report = _validate_motion_rows(rows, attempt, deadline=None, tries=limit)
     return tried, report
 
 

@@ -248,7 +248,7 @@ support's centre, then fewer steps, then the lower preference cost.
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
    - Valid particles are tried in order (`PlanRow.order`): the score, then the human posture cost of the worst pick
      or place posture, then whole units of side lean and then of off-centre distance, then the worst joint effort.
-     Up to `motion_plan_max_retries` (10) are tried.
+     Up to 10 are tried (`step_preview.MOTION_PLAN_TRIES`).
    - The steps are the step model's predicted motion. Each pick and place is three segments: an approach to a pre
      posture, a straight insert to the optimized posture, and a straight lift (pick) or back-out (place) to a post
      posture. A retract follows.
@@ -391,8 +391,7 @@ installed by `uv sync`. `uv run python -m cutamp.scripts.run_cutamp -h` lists ev
 | `--save_plan [PATH]` | Pickles the plan: with no value, `motion_plan.pkl` beside the run's records. |
 
 Every other setting is a field of `TAMPConfiguration` in [`cutamp/config.py`](cutamp/config.py), among them
-`refresh_interval`, `early_stop_patience`, `motion_plan_max_retries` and `com_center_weight` (the weight of the
-centring preference).
+`refresh_interval` and `early_stop_patience`.
 
 **Scenes** ([`cutamp/problem/`](cutamp/problem/)). Each has a `floor`, a static box whose top is at z = 0.
 

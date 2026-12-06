@@ -9,7 +9,6 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -57,13 +56,6 @@ class TAMPConfiguration:
     ## Trajectories and cuRobo
     # Motion plan with cuRobo after optimization
     curobo_plan: bool = True
-    # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the
-    # score (whole units of the worst side lean, off centre and forward lean, added), then the
-    # human posture cost of the row's worst pick or place posture, then the rank (whole units of side lean, then of
-    # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry).
-    # Mitigates per-particle trajopt failures that look feasible but never converge.
-    # 10: a gate run on the T1 first planned on its 6th candidate.
-    motion_plan_max_retries: int = 10
 
     ## Visualizer Args
     # Whether to use the Rerun visualizer; if False, the no-op Visualizer is used
@@ -72,10 +64,6 @@ class TAMPConfiguration:
     ## Logging Args
     # Root directory for logging experiments
     experiment_root: str = "/tmp/cutamp-experiments"
-
-    # The weight of the centring preference (the off-centre soft cost) in the Adam objective; positive. The IK
-    # projection centres pick and place postures by its own priority level (level 4), which this weight does not set.
-    com_center_weight: float = 1.0
 
 
 def validate_tamp_config(config: TAMPConfiguration):
@@ -99,7 +87,3 @@ def validate_tamp_config(config: TAMPConfiguration):
     # Time budget
     if config.max_loop_dur is not None and config.max_loop_dur <= 0:
         raise ValueError(f"max_loop_dur must be positive or None, not {config.max_loop_dur}")
-
-    weight = config.com_center_weight
-    if weight is None or not math.isfinite(weight) or weight <= 0:
-        raise ValueError(f"com_center_weight must be finite and positive, got {config.com_center_weight}")
