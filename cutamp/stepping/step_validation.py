@@ -429,6 +429,38 @@ def spheres_excluding(kp, names):
     return mask.nonzero().flatten()
 
 
+def standing_body(model, kinematics, pair: Tensor) -> Tensor:
+    """``[S, 4]`` float64 on the CPU: the collision spheres (x, y, z, r) of ``model``'s robot standing on the sole
+    pair ``pair`` ``[2, 3]`` in its standing posture
+    (:func:`cutamp.optimization.objective.posture_cost.standing_posture`), in the pair's stance frame
+    (:func:`cutamp.task_planning.reachability.stance_frame`; z stays the height over the floor). What a landing of the
+    plan search is kept clear of the scene with. Left out: the arms' and hands' spheres (the ones that move with the
+    arm joints: the arms move out of the way), and those of each leg's ankle and foot links (the last two of
+    :func:`foot_links`: the foot box covers them, and they touch the floor)."""
+    from curobo.types import JointState
+
+    from cutamp.optimization.objective.posture_cost import standing_posture
+    from cutamp.task_planning.reachability import stance_frame, yaw_rotation
+
+    pair = pair.detach().to("cpu", torch.float64)
+    q = standing_posture(model, pair[None]).to(kinematics.device_cfg.device, kinematics.device_cfg.dtype)
+    moved = q.clone()
+    for arm in (model.left_arm, model.right_arm):
+        moved[:, arm] += 0.3
+
+    def spheres(x):  # a copy: cuRobo hands out the same buffer on every call
+        return kinematics.compute_kinematics(JointState.from_position(x)).robot_spheres.reshape(-1, 4).clone()
+
+    still, shifted = spheres(q), spheres(moved)
+    keep = ((still[:, :3] - shifted[:, :3]).norm(dim=1) < 1e-5) & (still[:, 3] > 0)
+    off_feet = torch.zeros_like(keep)
+    off_feet[spheres_excluding(kinematics.kinematics_config, [n for leg in foot_links(model) for n in leg[-2:]])] = True
+    body = still[keep & off_feet].to("cpu", torch.float64)
+    frame = stance_frame(pair.numpy()[None])[0]
+    body[:, :2] = (body[:, :2] - torch.from_numpy(frame[:2])) @ torch.from_numpy(yaw_rotation(-frame[2]))
+    return body
+
+
 def payload_body_ids(world, kp, arm):
     """The robot spheres outside ``arm``'s hand (``world.model.hand_links[arm]``): what an object that arm carries is
     checked against (:func:`spheres_excluding`)."""

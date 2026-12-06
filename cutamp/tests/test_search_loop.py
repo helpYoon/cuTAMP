@@ -14,6 +14,7 @@ from cutamp.robots.t1 import T1
 from cutamp.sampling import steps
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning import reachability_tests
+from cutamp.task_planning.step_task import StepTask
 from cutamp.tests.conftest import first_schedules
 
 
@@ -87,6 +88,7 @@ def harness(monkeypatch, tmp_path):
         model=model,
     )
     world.stance_soles[:, 1, 3] = torch.tensor([0.1, -0.1])
+    monkeypatch.setattr(StepTask, "body", None)  # the stand-in world has no kinematics: no body test
     seen = []
     timer = SimpleNamespace(
         time=lambda *a, **kw: nullcontext(), start=lambda key: None, stop=lambda key: 0.0, get_summaries=dict

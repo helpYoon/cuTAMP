@@ -15,12 +15,19 @@ from cutamp.stepping.stance import rel_pose
 from cutamp.task_planning.reachability_tests import reach_distance
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
+from cutamp.task_planning.step_task import StepTask
 
 F64 = torch.float64
 STEP = T1.step
 HOME = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
 FOOT_HALF = torch.tensor([0.112434, 0.05, 0.02183], dtype=F64)
 NEAR, FAR, STILL = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0), (0.0, 0.20, 0.0)  # STILL moves the sole 0 m: not a legal step
+
+
+@pytest.fixture(autouse=True)
+def no_body(monkeypatch):
+    """The searches here run on a stand-in world without kinematics: no body test unless a test hands one in."""
+    monkeypatch.setattr(StepTask, "body", None)
 
 
 def fixed(commands, picks=None):
@@ -160,6 +167,65 @@ def test_cheapest_first_sorts_by_charge_and_keeps_the_draw_order_of_ties():
     assert out.pairs[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0] and out.paths[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0]
     assert out.charge.tolist() == pytest.approx([0.0, 0.0, 0.2, 0.2])
     assert torch.equal(CandidateStances(pairs, paths).cheapest_first().pairs, pairs)  # equal charges: the draw order
+
+
+BODY = torch.tensor([[0.0, 0.0, 0.60, 0.15]], dtype=F64)  # one trunk sphere over the stance's middle
+
+
+def slab(center, half):
+    """A scene of one box."""
+    box = torch.eye(4, dtype=F64)
+    box[:3, 3] = torch.tensor(center, dtype=F64)
+    return box[None, None], torch.tensor([half], dtype=F64)
+
+
+def test_a_pair_is_body_clear_only_where_no_sphere_touches_a_box():
+    from cutamp.sampling.steps import body_clear
+
+    home = HOME[0]
+    near, far, turned = home.clone(), home.clone(), home.clone()
+    near[:, 0] += 0.20
+    far[:, 0] -= 0.10
+    turned[:, 0] += 0.20
+    turned[:, 2] = 3.14159  # the body is a sphere on the axis: a turn changes nothing
+    table = slab((0.40, 0.0, 0.60), (0.10, 0.30, 0.02))  # its edge at x = 0.30: 0.15 m clear of home, 0.10 of near
+    assert body_clear(torch.stack((home, near, far, turned)), BODY, *table).tolist() == [True, False, True, False]
+    floor = slab((0.0, 0.0, -0.05), (2.0, 2.0, 0.05))  # top at 0: ignored
+    low = torch.tensor([[0.0, 0.0, 0.05, 0.10]], dtype=F64)  # a sphere through the floor's top
+    assert body_clear(home[None], low, *floor).tolist() == [True]
+
+
+def test_a_landing_with_its_body_in_a_box_is_dropped_and_no_scene_keeps_all(monkeypatch):
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))  # the stance frame lands 0.06 and 0.12 m ahead
+    start = CandidateStances.start(HOME)
+    table = slab((0.36, 0.0, 0.60), (0.10, 0.30, 0.02))  # edge at 0.26: the body (r 0.15) fits at 0.06, not at 0.12
+    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1)) == 2  # the feet are clear of a slab at 0.60 m
+    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY)) == 1
+    assert len(stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=BODY)) == 2
+    wall = slab((0.0, 0.0, 0.60), (2.0, 2.0, 0.02))  # every landing's body is in it
+    none = stepped(start, "L", 0, 0, wall, FOOT_HALF, T1, body=BODY)
+    assert len(none) == 0 and none.paths.shape[1:] == (1, 3)
+
+
+def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet():
+    from curobo.config_io import load_yaml
+
+    from cutamp.robots.curobo import get_kinematics
+    from cutamp.robots.t2 import load_t2
+    from cutamp.stepping.step_validation import standing_body
+
+    model = load_t2()
+    y = float(load_yaml(str(model.cfg_path))["cutamp"]["sole_y"])
+    home = torch.tensor([[0.0, y, 0.0], [0.0, -y, 0.0]], dtype=F64)
+    kinematics = get_kinematics(model)
+    body = standing_body(model, kinematics, home)
+    assert body.shape == (47, 4) and body.dtype == F64 and body.device.type == "cpu"
+    assert (body[:, 3] > 0).all() and (body[:, 2] - body[:, 3] > 0).all()  # nothing at or under the floor
+    assert body[:, 2].max() > 1.0  # the trunk is in it
+    turned = home.clone()  # the same stance turned 1 rad about the origin
+    turned[:, 2] += 1.0
+    turned[:, :2] = home[:, :2] @ torch.tensor([[0.5403, 0.8415], [-0.8415, 0.5403]], dtype=F64)
+    assert torch.allclose(standing_body(model, kinematics, turned), body, atol=1e-3)  # it is in the stance's frame
 
 
 def test_the_search_hands_the_sampler_the_set_it_ended_on():

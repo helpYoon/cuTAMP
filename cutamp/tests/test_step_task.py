@@ -30,6 +30,7 @@ def two_landings(monkeypatch):
     """Every step draws two landings, NEAR and FAR, each from the first pair of the set it steps from."""
     c = torch.tensor([NEAR, FAR], dtype=torch.float64)
     monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (c, torch.zeros(2, dtype=torch.float64)))
+    monkeypatch.setattr(StepTask, "body", None)  # the stand-in world has no kinematics: no body test unless a test sets one
 
 
 class Level(ComfortReach):
@@ -282,6 +283,17 @@ def test_a_landing_on_an_object_is_not_in_the_set():
     left = follow(task, task.initial_node, "LeftStep", "LeftMoveFree")
     assert left.stances.paths.tolist() == [[list(NEAR)]] and "LeftPick" not in offered(task, left)
     assert next(astar(task)).foot_orders() == ("R", "none")
+
+
+def test_the_search_drops_landings_whose_body_is_in_the_scene():
+    """The block and its table are 0.1 m across at 0.45 m, their near face at 0.40 m. A body sphere of 0.30 m over the
+    stance's middle reaches it from FAR (frame 0.12 m ahead: 0.28 m away) and not from NEAR (0.06 m ahead: 0.34 m)."""
+    task = make(block=(0.45, 0.0, 0.55))
+    free = task._built(follow(task, task.initial_node, "LeftStep"))
+    task = make(block=(0.45, 0.0, 0.55))
+    task.__dict__["body"] = torch.tensor([[0.0, 0.0, 0.55, 0.30]], dtype=torch.float64)
+    kept = task._built(follow(task, task.initial_node, "LeftStep"))
+    assert len(free.stances) == 2 and kept.stances.paths.tolist() == [[list(NEAR)]]
 
 
 def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):

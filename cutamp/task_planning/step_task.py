@@ -33,7 +33,7 @@ from cutamp.domain.domain import STEP_OPERATORS
 from cutamp.sampling import steps
 from cutamp.sampling.steps import CandidateStances
 from cutamp.stepping.step_region import reach_per_step
-from cutamp.stepping.step_validation import foot_half_extents
+from cutamp.stepping.step_validation import foot_half_extents, standing_body
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.reachability_tests import TargetRegion, carried, reach_distance, reach_distances
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
@@ -176,6 +176,13 @@ class StepTask:
         return torch.tensor(foot_half_extents(self.world.model), dtype=torch.float64)
 
     @cached_property
+    def body(self):
+        """The standing robot's leg and trunk spheres in the stance frame
+        (:func:`cutamp.stepping.step_validation.standing_body`), which the sets' landings keep clear of the scene as
+        well. Read when the first step's set is built."""
+        return standing_body(self.world.model, self.world.kinematics, self.initial_node.stances.pairs[0])
+
+    @cached_property
     def step_m(self):
         """The metres of reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): a pick or
         place is charged its stretch over this. People too step rather than lean (a metre leaned costs them
@@ -245,7 +252,8 @@ class StepTask:
     def _built(self, node):
         """``node``, a step without a set, with its set: its parent's, kept clear of the step's scene where this is the
         first step since a pick or place but not the plan's first (:func:`cutamp.sampling.steps.entering`), then
-        stepped by its foot (:func:`cutamp.sampling.steps.stepped`). The step's number among the plan's steps seeds its
+        stepped by its foot (:func:`cutamp.sampling.steps.stepped`), where a landing is kept only with the foot and the
+        standing :attr:`body` clear of the scene. The step's number among the plan's steps seeds its
         draws: a reach's charge does not count."""
         scene = self.scene(node.state)
         stances = node.parent.stances
@@ -253,7 +261,7 @@ class StepTask:
         if number and node.history[-2] not in _FOOT.values():
             stances = steps.entering(stances, scene, self.foot_half)
         stances = steps.stepped(stances, node.history[-1], self.seed, number, scene, self.foot_half,
-                                self.world.model)
+                                self.world.model, self.body)
         return _replace(node, stances=stances)
 
     def _scored(self, node):
