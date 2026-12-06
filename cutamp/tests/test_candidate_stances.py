@@ -1,6 +1,7 @@
 """Candidate stances: the sole pairs a plan's steps could have produced, drawn by the plan search and handed to the
 sampler."""
 
+from math import cos, pi, sin
 from types import SimpleNamespace
 
 import numpy as np
@@ -172,10 +173,11 @@ def test_cheapest_first_sorts_by_charge_and_keeps_the_draw_order_of_ties():
 BODY = torch.tensor([[0.0, 0.0, 0.60, 0.15]], dtype=F64)  # one trunk sphere over the stance's middle
 
 
-def slab(center, half):
-    """A scene of one box."""
+def slab(center, half, yaw=0.0):
+    """A scene of one box, turned ``yaw`` about the vertical."""
     box = torch.eye(4, dtype=F64)
     box[:3, 3] = torch.tensor(center, dtype=F64)
+    box[:2, :2] = torch.tensor([[cos(yaw), -sin(yaw)], [sin(yaw), cos(yaw)]], dtype=F64)
     return box[None, None], torch.tensor([half], dtype=F64)
 
 
@@ -193,6 +195,20 @@ def test_a_pair_is_body_clear_only_where_no_sphere_touches_a_box():
     floor = slab((0.0, 0.0, -0.05), (2.0, 2.0, 0.05))  # top at 0: ignored
     low = torch.tensor([[0.0, 0.0, 0.05, 0.10]], dtype=F64)  # a sphere through the floor's top
     assert body_clear(home[None], low, *floor).tolist() == [True]
+
+
+def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
+    from cutamp.sampling.steps import body_clear
+
+    ahead = torch.tensor([[0.20, 0.0, 0.60, 0.05]], dtype=F64)  # a sphere 0.20 m ahead of the stance's middle
+    turned = torch.tensor([[[-0.10, 0.0, pi / 2], [0.10, 0.0, pi / 2]]], dtype=F64)  # HOME a quarter turn to the left
+    small = (0.03, 0.03, 0.02)
+    assert body_clear(turned, ahead, *slab((0.0, 0.20, 0.60), small)).tolist() == [False]  # the sphere is at (0, 0.20)
+    assert body_clear(turned, ahead, *slab((0.20, 0.0, 0.60), small)).tolist() == [True]  # where it was before the turn
+    assert body_clear(turned, ahead, *slab((0.0, -0.20, 0.60), small)).tolist() == [True]  # a turn the other way
+    bar = (0.30, 0.02, 0.02)  # centred at (0.15, 0.35): turned 45 degrees it lies along y = x + 0.20, through the sphere
+    assert body_clear(turned, ahead, *slab((0.15, 0.35, 0.60), bar, yaw=pi / 4)).tolist() == [False]
+    assert body_clear(turned, ahead, *slab((0.15, 0.35, 0.60), bar, yaw=-pi / 4)).tolist() == [True]
 
 
 def test_a_landing_with_its_body_in_a_box_is_dropped_and_no_scene_keeps_all(monkeypatch):

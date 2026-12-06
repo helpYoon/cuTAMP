@@ -47,7 +47,7 @@ class SearchNode(_Node):
 
     - ``g``: the cost so far, the steps taken plus the charge of the cheapest stance of its set
       (``stances.charge``: the stretches of the picks and places on that stance's own path) in steps
-      (:attr:`StepTask.step_m`);
+      (:attr:`StepTask.step_m`); on a step, its parent's plus 1, which is at most that (a landing takes over a charge);
     - ``long_reaches``: the picks and places on the path that no stance reaches from inside the comfort region;
     - ``stretch``: the metres beyond the region of those long reaches, summed;
     - ``stances``: the set of stances the steps so far could have produced, ``None`` on a step until it leaves the
@@ -141,9 +141,9 @@ def _search_key(state):
 
 class StepTask:
     """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and the step
-    operators, with ``options`` (:class:`ReachabilityTests`) for the hand-reach map. A step's set is drawn by the run's ``seed``
-    (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
-    ``foot_half``."""
+    operators, with ``options`` (:class:`ReachabilityTests`) for the hand-reach map. A step's set is drawn by the
+    run's ``seed`` (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
+    ``foot_half``, and by the standing robot's legs and trunk, ``body``."""
 
     def __init__(self, options, world, operators, incoming, *, seed, deadline=None):
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
