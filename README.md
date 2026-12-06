@@ -433,10 +433,9 @@ planner never imports it. Run each from the repository root. Every command defau
 
 The MuJoCo fixtures and the step models are made with bfm_wm's Python; every other builder runs in cuTAMP's
 environment, and the T1's robot model, the posture fit, the step set and region and the reach map need the GPU. The
-robot models, the sweep volumes, the posture files and the step set and region are written over the shipped files
-(`--out` writes elsewhere, where offered). The reach map is written to
-`data/<robot>-reachability/<robot>-nominal-hand-map.npz` (`--map` writes elsewhere); copy it over the shipped map to
-use it. It takes about 4 minutes for the T2 and 3 for the T1.
+robot models, the sweep volumes, the posture files, the step set and region and the reach map are written over the
+shipped files (`--out`, or `--map` for the reach map, writes elsewhere). The reach map takes about 4 minutes for the T2
+and 3 for the T1.
 
 ## Layout
 

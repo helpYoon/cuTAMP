@@ -5,9 +5,9 @@ as each robot's ``step.reach_map``: ``cutamp/robots/assets/t1_29dof/t1-nominal-h
 From the repository root, with the cuTAMP environment active:
     python -m builders.reach_map.reach_map build [--robot {t1,t2}]
 
-It draws random postures, grows them with the planner's IK (T1 about 3 minutes, T2 about 4, in all) and writes
-``data/<robot>-reachability/<robot>-nominal-hand-map.npz`` unless ``--map`` names another file. Build it again when the
-robot's collision spheres, the balance region or the projection IK change.
+It draws random postures, grows them with the planner's IK (T1 about 3 minutes, T2 about 4, in all) and writes over the
+shipped map, the one the planner reads, unless ``--map`` names another file. Build it again when the robot's collision
+spheres, the balance region or the projection IK change.
 """
 
 import argparse
@@ -19,10 +19,6 @@ import numpy as np
 from cutamp.config import ROBOTS
 from cutamp.robots import load_model
 from cutamp.task_planning.reachability import ReachMap, canonical_stance
-
-
-def default_map(robot):
-    return Path(f"data/{robot}-reachability/{robot}-nominal-hand-map.npz")
 
 
 def build_map(path, model, samples, seed, voxel_size, device):
@@ -69,10 +65,10 @@ def main():
     build.add_argument("--voxel-size", type=float, default=0.03,
                        help="Edge of the saved cells in meters, a multiple of 0.015")
     build.add_argument("--device", default="cuda", help="CUDA device for offline FK sampling")
-    build.add_argument("--map", type=Path, default=None, help="Output NPZ (default: data/<robot>-reachability/)")
+    build.add_argument("--map", type=Path, default=None, help="Output NPZ (default: the shipped map the planner reads)")
     args = parser.parse_args()
-    build_map(args.map or default_map(args.robot), load_model(args.robot), args.samples, args.seed, args.voxel_size,
-              args.device)
+    model = load_model(args.robot)
+    build_map(args.map or model.step.reach_map, model, args.samples, args.seed, args.voxel_size, args.device)
 
 
 if __name__ == "__main__":
