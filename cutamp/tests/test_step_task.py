@@ -371,6 +371,36 @@ def test_a_reach_inside_the_comfort_region_costs_nothing():
     assert (plan.foot_orders(), plan.g, plan.long_reaches) == (("none", "none"), 0, 0)
 
 
+def test_a_pick_and_its_place_are_charged_from_one_stance_of_the_set(monkeypatch):
+    """Two stances 0.40 m apart, the pick at the first and the place at the second: each reach is free from its own
+    nearest stance, but no one stance has both free."""
+    import numpy as np
+    from cutamp.task_planning.reachability_tests import reach_distance
+
+    task = make(block=(0.05, 0.0, 0.55), table=(0.45, 0.0, 0.55), comfort=0.10)
+    monkeypatch.setattr(task.options, "allowed", lambda pairs, target: (np.ones(len(pairs), dtype=bool), True))
+    home = torch.tensor(HOME, dtype=torch.float64)
+    ahead = home.clone()
+    ahead[:, 0] += 0.40
+    two = steps.CandidateStances.start(torch.stack((home, ahead)))
+    start = step_task._replace(task.initial_node, stances=two, origin=two)
+    pick = follow(task, start, "LeftMoveFree", "LeftPick")
+    place = follow(task, pick, "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
+    comfort, pairs, one = task.world.model.comfort, two.pairs.numpy(), np.array([True])
+    stretch = [[max(reach_distance(pairs[i:i + 1], t, one, comfort) - comfort.allowance(t.arm, t.center[2]), 0.0)
+                for t in place.targets()] for i in range(2)]
+    assert min(s[0] for s in stretch) == 0.0 and min(s[1] for s in stretch) == 0.0  # each free from its own stance
+    assert place.stances.charge.tolist() == pytest.approx([sum(s) for s in stretch])
+    assert min(sum(s) for s in stretch) > 0.1
+    assert place.g == pytest.approx(min(sum(s) for s in stretch) / RATE)
+    assert pick.g == 0.0 and pick.stances.charge.tolist() == pytest.approx([s[0] for s in stretch])
+
+
+def test_without_a_comfort_region_every_charge_stays_zero():
+    plan = next(astar(make()))
+    assert plan.g == plan.steps_taken == 0 and plan.stances.charge.tolist() == [0.0]
+
+
 def test_the_region_allows_a_reach_by_its_targets_height():
     # Shoulders level with the block: the pick, 0.34 m away, is inside a sphere of 0.345 m. The place is on top of
     # the block's own spot, higher, where the sphere's slice is smaller than 0.34 m.

@@ -120,17 +120,23 @@ def carried(pairs, local):
     return frame[:, :2] + local @ np.moveaxis(yaw_rotation(frame[:, 2]), -1, 0)
 
 
-def reach_distance(pairs, target, mask, comfort):
-    """The metres a pick or place of ``target`` reaches from the nearest of the sole pairs ``[k, 2, 3]`` in ``mask``
-    (the ones it can be done from). A pair's distance is horizontal, from the acting arm's shoulder, where the standing
-    robot has it on that pair (``comfort``, :class:`~cutamp.robots.model.ComfortReach`), to the nearest of the target's
-    ``spots``. Without a comfort region, a target's box or a pair in ``mask``: ``None``."""
-    if comfort is None or target.center is None or not mask.any():
+def reach_distances(pairs, target, comfort):
+    """The metres a pick or place of ``target`` reaches from each of the sole pairs ``[k, 2, 3]``: ``[k]``. A pair's
+    distance is horizontal, from the acting arm's shoulder, where the standing robot has it on that pair (``comfort``,
+    :class:`~cutamp.robots.model.ComfortReach`), to the nearest of the target's ``spots``. Without a comfort region or
+    a target's box: ``None``."""
+    if comfort is None or target.center is None:
         return None
     shoulder = carried(pairs, np.asarray(comfort.shoulders[target.arm][:2]))
     offset = (shoulder - target.center[:2]) @ yaw_rotation(-target.yaw)
-    distance = np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
-    return float(distance[mask].min())
+    return np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
+
+
+def reach_distance(pairs, target, mask, comfort):
+    """:func:`reach_distances` from the nearest of the pairs in ``mask`` (the ones the pick or place can be done
+    from). Without a comfort region, a target's box or a pair in ``mask``: ``None``."""
+    distances = reach_distances(pairs, target, comfort)
+    return None if distances is None or not mask.any() else float(distances[mask].min())
 
 
 class _HandIndex:
