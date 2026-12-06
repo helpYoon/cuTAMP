@@ -1,0 +1,31 @@
+# A pick-and-place layout for the T2: one block on its own table top and one pad on its own table top, both
+# tops 0.75 m up, the robot at the origin facing +x.
+# Family B: the pick is inside the comfort region from the standing stance, the place is out of reach
+# from it with either arm, and some other stance has both inside the comfort region of one arm.
+# Drawn by a seeded rule and kept where the hand-reach map and the comfort region agree; seed 1.
+
+name: B02
+robot_start: synthetic_standing
+demo_seed: 1
+geometries:
+  cuboid:
+    block:
+      dims: [0.05, 0.05, 0.05]
+      pose: [0.3479209132886638, 0.28732727514785433, 0.781, 0.9597619711115754, 0.0, 0.0, 0.28081481230167266]
+    floor:
+      dims: [8.0, 8.0, 0.1]
+      pose: [0, 0, -0.05, 1, 0, 0, 0]
+    pad:
+      dims: [0.15, 0.15, 0.01]
+      pose: [0.7855521284352243, 0.887983131233328, 0.755, 1, 0, 0, 0]
+    table_pick:
+      dims: [0.06906584189639568, 0.06906584189639568, 0.03]
+      pose: [0.3479209132886638, 0.28732727514785433, 0.735, 1, 0, 0, 0]
+    table_place:
+      dims: [0.15, 0.15, 0.03]
+      pose: [0.7855521284352243, 0.887983131233328, 0.735, 1, 0, 0, 0]
+types:
+  Movable: [block]
+  Surface: [pad]
+goal:
+- 'On': [block, pad]

@@ -19,6 +19,16 @@ from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_
 from cutamp.domain.constraints import StablePlacement
 
 BLOCKS = os.path.join(get_env_dir(), "blocks.yml")
+SCENES = sorted(os.path.relpath(os.path.join(d, f), get_env_dir())[: -len(".yml")]
+                for d, _, files in os.walk(get_env_dir()) for f in files if f.endswith(".yml"))
+
+
+@pytest.mark.parametrize("scene", SCENES)
+def test_every_shipped_scene_loads_by_its_env_name(scene):
+    """``--env <set>/<name>`` finds each scene, the ones in a set's folder too, and the scene bears its file's name."""
+    env = load_env(resolve_env_path(scene))
+    assert env.name == os.path.basename(scene)
+    assert env.movables and env.goal_state
 
 
 @pytest.mark.parametrize("flags, expected", [([], 641), (["--seed", "0"], 0)])

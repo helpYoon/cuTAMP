@@ -2,8 +2,9 @@
 # +x. A cylinder stands on a table in front of it; the goal pad lies on a second table at its left side (+y), so the
 # place is a quarter turn away from the pick. Both table tops are at z = 0.50 (the height the cylinder and cup scenes
 # are run at). Run at height 0 (no --surface_height): the tables are part of the scene.
+# The side table's centre is 1.15 m to the left.
 
-name: quarter_turn_transfer
+name: quarter_turn_115
 geometries:
   cylinder:
     # 5 cm across, 12 cm tall (the cylinder scene's), on the front table: centre z = 0.50 + 0.06 + 0.006.

@@ -1,0 +1,23 @@
+# A part on the floor 1.05 m from the robot at a bearing of 45 degrees (0 straight ahead, 90 to its
+# left), turned to face it, and its pad 0.33 m further out on the same bearing. The robot starts from a settled
+# standing state of its step controller (robot_start: synthetic_standing); the scene's seed is 641.
+
+name: reach_45_105
+robot_start: synthetic_standing
+demo_seed: 641
+geometries:
+  cuboid:
+    part:
+      dims: [0.075, 0.015, 0.061]
+      pose: [0.742462120245875, 0.7424621202458749, 0.0364999994635582, 0.9238795325112867, 0, 0, 0.3826834323650898]
+    floor:
+      dims: [4.0, 4.0, 0.2]
+      pose: [0, 0, -0.101, 1, 0, 0, 0]
+    pad:
+      dims: [0.15, 0.15, 0.01]
+      pose: [0.9758073580374357, 0.9758073580374356, -0.005, 1, 0, 0, 0]
+types:
+  Movable: [part]
+  Surface: [pad]
+goal:
+- 'On': [part, pad]

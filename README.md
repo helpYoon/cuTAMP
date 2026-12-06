@@ -360,7 +360,7 @@ uv run python -m cutamp.scripts.run_cutamp --env two_steps_floor_transfer
 uv run python -m cutamp.scripts.run_cutamp --env two_steps_right_transfer
 
 # A cylinder on a table in front, to be placed on a table a quarter turn to the left
-uv run python -m cutamp.scripts.run_cutamp --env quarter_turn_transfer
+uv run python -m cutamp.scripts.run_cutamp --env turn/quarter_turn_115
 
 # The shelf (at height 0), and the cylinder or the cup on a 0.5 m table top
 uv run python -m cutamp.scripts.run_cutamp --env shelf
@@ -375,7 +375,7 @@ uv run python -m cutamp.scripts.run_cutamp --env blocks --surface_height 0.75 --
 
 On the T2 every scene above plans with the default settings at `--seed 0` (the two `two_steps_*` scenes at their
 own seed, 641): blocks at 0 and 0.75 m, the cup and the cylinder at 0.5 m, the shelf, both `two_steps_*` scenes and
-the quarter turn.
+`turn/quarter_turn_115`.
 The test suite plans the first command end to end. `cutamp-demo` is the same entry point,
 installed by `uv sync`. `uv run python -m cutamp.scripts.run_cutamp -h` lists every option:
 
@@ -405,7 +405,15 @@ Every other setting is a field of `TAMPConfiguration` in [`cutamp/config.py`](cu
 | `shelf` | A box on the lower of two boards, to be placed on a pad on the same board, under the upper board. Run at height 0. |
 | `cylinder`, `cup` | A standing cylinder, or a cup mesh ([`meshes/cup.obj`](cutamp/problem/meshes/cup.obj)), and the blocks scene's pad. The scene files suggest `--surface_height 0.5`. |
 | `two_steps_floor_transfer`, `two_steps_right_transfer` | A part on the floor about 0.8 m ahead, to be placed on a pad about 1.1 m ahead. The robot starts from a settled standing state of its step controller (`robot_start: synthetic_standing`); the scene's seed is 641. |
-| `quarter_turn_transfer` | A cylinder on a table top in front, to be placed on a pad on a second table top at the robot's left, 90 degrees away (both tops at 0.5 m). Run at height 0. |
+
+Three sets of scenes for testing stepping plans sit in their own folders; `--env <folder>/<name>` runs one (for
+example `--env reach/reach_90_95`):
+
+| Folder | What it holds |
+|---|---|
+| `turn/` | `quarter_turn_055` to `quarter_turn_115`: a cylinder on a table top in front, to be placed on a pad on a second table top at the robot's left, 90 degrees away, its centre 0.55, 0.70, 0.85, 1.00 or 1.15 m out (both tops at 0.5 m). Run at height 0. |
+| `reach/` | `reach_<bearing>_<cm>`: a part on the floor at a bearing of 0, 45 or 90 degrees and 0.85 to 1.15 m away, its pad 0.33 m further out; a standing start, seed 641. |
+| `families/` | `A00` to `C02`: a block and a pad, each on its own 0.75 m table top. A: both inside the comfort region from the start; B: the place out of reach from the start, both comfortable from some other stance; C: the targets further apart than one stance serves comfortably. Seed 1. |
 
 ### The viewer
 

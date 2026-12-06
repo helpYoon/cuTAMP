@@ -1,0 +1,52 @@
+# Quarter-turn environment: two table tops 90 degrees apart about the robot. The robot stands at the origin facing
+# +x. A cylinder stands on a table in front of it; the goal pad lies on a second table at its left side (+y), so the
+# place is a quarter turn away from the pick. Both table tops are at z = 0.50 (the height the cylinder and cup scenes
+# are run at). Run at height 0 (no --surface_height): the tables are part of the scene.
+# The side table's centre is 0.85 m to the left.
+
+name: quarter_turn_085
+geometries:
+  cylinder:
+    # 5 cm across, 12 cm tall (the cylinder scene's), on the front table: centre z = 0.50 + 0.06 + 0.006.
+    cylinder:
+      color: [66, 165, 245]
+      radius: 0.025
+      height: 0.12
+      pose: [0.40, -0.10, 0.566, 1.0, 0.0, 0.0, 0.0]
+
+  cuboid:
+    # The floor: its top is at z = 0.
+    floor:
+      color: [200, 200, 200]
+      dims: [4.0, 4.0, 0.1]
+      pose: [0, 0, -0.05, 1, 0, 0, 0]
+
+    # Front table top: 0.30 deep (x) x 0.50 wide (y) x 0.03 thick, top at 0.50, front edge at x = 0.30.
+    front_table:
+      color: [160, 160, 160]
+      dims: [0.30, 0.50, 0.03]
+      pose: [0.45, 0.0, 0.485, 1.0, 0.0, 0.0, 0.0]
+
+    # Side table top, the front table turned 90 degrees about the robot: 0.50 (x) x 0.30 (y), near edge at y = 0.70.
+    side_table:
+      color: [160, 160, 160]
+      dims: [0.50, 0.30, 0.03]
+      pose: [0.0, 0.85, 0.485, 1.0, 0.0, 0.0, 0.0]
+
+    # Goal pad on the side table: 1 cm thick (top at 0.51).
+    goal:
+      color: [186, 255, 201]
+      dims: [0.30, 0.20, 0.01]
+      pose: [0.0, 0.85, 0.505, 1.0, 0.0, 0.0, 0.0]
+
+types:
+  Movable: [cylinder]
+  Surface: [goal]
+
+goal:
+  # "On" needs to be in quotes because it's a YAML keyword
+  - "On": [cylinder, goal]
+  - LeftHandEmpty: []
+  - RightHandEmpty: []
+  - LeftCanMove: []
+  - RightCanMove: []
