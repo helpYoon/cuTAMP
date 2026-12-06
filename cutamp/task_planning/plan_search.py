@@ -1,8 +1,8 @@
 """The plan search (paper §III-A a), which proposes the plan skeletons: an A* search (``cutamp.task_planning.astar``)
 over the actions of the domain (``cutamp.domain.domain``), steps included (``cutamp.task_planning.step_task``), which
 hands out ranked plans one at a time: cheapest first (a step costs 1, a pick or a place its stretch beyond the comfort
-region in steps, charged along one path of stances), then plans with a map answer for every target, then fewer long reaches, then the smaller stretch, then
-the nearer arm, then the largest reach margin. A pick or a place is proposed only when the hand-reach map reaches its
+region in steps, charged along one path of stances), then plans with a map answer for every target, then fewer long
+reaches, then the smaller stretch, then the nearer arm, then the largest reach margin. A pick or a place is proposed only when the hand-reach map reaches its
 target from some stance of the set its plan's steps could give, drawn by the run's seed, and keeps every stance that
 reaches."""
 
@@ -21,7 +21,9 @@ class RankedPlan:
     ...) before each pick and place, the ``targets`` (one ``TargetRegion`` per pick and place), and per pick and place
     whether the hand-reach map answered for it (``reach``: True where the map reaches the target, False where it had no
     answer). ``stances`` is the set of candidate stances the search ended on, whose surviving paths the sampler hands
-    the particles. ``arm_approach_m`` is the search's arm tie-break. For the run's record: ``pairs`` is, per pick and
+    the particles, cheapest first (``CandidateStances.charge``): the sampler's candidates take the paths in turn from
+    the first, so they start on the stances the plan's cost came from. ``arm_approach_m`` is the search's arm
+    tie-break. For the run's record: ``pairs`` is, per pick and
     place, how many stances of the search's set it kept, ``reach_m`` the metres to its target from the nearest of them
     (``reachability_tests.reach_distance``), and ``long_reaches`` how many picks and places keep no stance inside the
     comfort region."""
@@ -49,5 +51,5 @@ def plan_search(options, world, operators, incoming, *, seed, deadline=None):
     task = StepTask(options, world, operators, incoming, seed=seed, deadline=deadline)
     for node in astar(task, deadline=deadline):
         yield RankedPlan(node.extract_solution(), node.foot_orders(), node.approach, targets=node.targets(),
-                         reach=node.reach_answers(), stances=node.stances, pairs=node.reach_counts(),
+                         reach=node.reach_answers(), stances=node.stances.cheapest_first(), pairs=node.reach_counts(),
                          reach_m=node.reach_distances(), long_reaches=node.long_reaches)

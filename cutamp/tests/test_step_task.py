@@ -27,10 +27,11 @@ RATE = reach_per_step(T1)  # the metres of reach one of the T1's steps is worth
 
 @pytest.fixture(autouse=True)
 def two_landings(monkeypatch):
-    """Every step draws two landings, NEAR and FAR, each from the first pair of the set it steps from."""
+    """Every step draws two landings, NEAR and FAR, each from the first pair of the set it steps from. The stand-in
+    world has no kinematics, so there is no body test unless a test sets a body."""
     c = torch.tensor([NEAR, FAR], dtype=torch.float64)
     monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (c, torch.zeros(2, dtype=torch.float64)))
-    monkeypatch.setattr(StepTask, "body", None)  # the stand-in world has no kinematics: no body test unless a test sets one
+    monkeypatch.setattr(StepTask, "body", None)
 
 
 class Level(ComfortReach):

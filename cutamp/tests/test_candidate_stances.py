@@ -238,15 +238,17 @@ def test_the_search_hands_the_sampler_the_set_it_ended_on():
     from cutamp.tests.test_step_task import make
 
     seed, scene = 5, dict(block=(0.45, 0.0, 0.55), table=(0.25, 0.40, 0.55))
-    task = make(**scene, seed=seed)
+    task = make(**scene, seed=seed, comfort=0.10)  # a comfort region, so the stances carry different charges
     plans = list(islice(plan_search(task.options, task.world, domain.ARM_OPERATORS, HOME[0], seed=seed), 3))
-    nodes = list(islice(astar(make(**scene, seed=seed)), len(plans)))  # the search's own nodes, in the same order
+    nodes = list(islice(astar(make(**scene, seed=seed, comfort=0.10)), len(plans)))  # the search's own nodes, in order
     assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)
     for plan, node in zip(plans, nodes):
         assert [op.name for op in plan.skeleton] == [op.name for op in node.extract_solution()]
         assert len(plan.stances) == plan.pairs[-1]
-        assert torch.equal(plan.stances.pairs, node.stances.pairs)
-        assert torch.equal(plan.stances.paths, node.stances.paths)
+        first = node.stances.cheapest_first()  # the sampler's candidates start on the first paths
+        assert torch.equal(plan.stances.pairs, first.pairs) and torch.equal(plan.stances.paths, first.paths)
+        assert plan.stances.charge.unique().numel() > 1
+        assert (plan.stances.charge[1:] >= plan.stances.charge[:-1]).all()
 
 
 def test_the_t2s_step_set_holds_its_home_stance_and_its_step_range_partly():
