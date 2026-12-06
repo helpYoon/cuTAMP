@@ -105,8 +105,6 @@ def landing_constraint_rows(predictor, incoming, order, u, pred, model):
             ("hold_yaw", UNIT_RAD),
         ):
             rows[prefix + key] = (getattr(ph, key) - getattr(profile, key)) / unit
-        rows[prefix + "terminal_sole_height"] = (step.sole_height[:, -1].abs() - 0.02) / UNIT_M
-        rows[prefix + "terminal_sole_tilt"] = (step.sole_tilt[:, -1] - 0.10) / UNIT_RAD
         hard = hard & ph.deadline_ok & ph.hold_ok & ph.support_ok
         actual = rel_pose(pair[:, 1 - s], pair[:, s])
         rows[prefix + "achieved_bound"] = bounds.g(actual, foot) / UNIT_M
