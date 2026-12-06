@@ -237,11 +237,11 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     timer.start("start_optimization")
 
     def proposals():
-        from cutamp.task_planning.landing_options import load_landing_options
+        from cutamp.task_planning.reachability_tests import load_reachability_tests
         from cutamp.task_planning.plan_search import plan_search
 
         load_start = monotonic()
-        options, cache_info = load_landing_options(model)
+        options, cache_info = load_reachability_tests(model)
         metrics["step_search"].update(cache_info, load_seconds=monotonic() - load_start, seed=seed)
         if deadline is not None and monotonic() >= deadline:
             return

@@ -80,7 +80,7 @@ def test_starting_values(stepped_call):
     assert u.shape == (16, 1, 3)
     proposal = stepped_call["proposal"]
     assert len(proposal.targets) == len(proposal.reach) == len(proposal.orders)
-    assert proposal.landing_options is not None
+    assert proposal.reachability_tests is not None
     after, _ = as_commanded(plan.orders, plan.incoming, [u, None])
     assert all((v == 0).all() for v in command_rows(plan.orders, plan.incoming, [u, None], after,
                                                     plan.world.model).values())

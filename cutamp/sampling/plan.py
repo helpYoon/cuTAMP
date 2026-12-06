@@ -67,7 +67,7 @@ def sample_particles(proposal, world, n, *, settle, tol, deadline=None, lift_cut
     incoming = settle(values, objects[0], held_before[0])
     draw = None
     if any(orders):
-        options = proposal.landing_options
+        options = proposal.reachability_tests
         j0 = next(j for j, order in enumerate(orders) if order)
         reach, scenes = [], []
         for j, order in enumerate(orders):
@@ -91,9 +91,9 @@ def reaching_set(proposal, world, foot_half) -> CandidateStances:
     (:func:`cutamp.sampling.steps.plan_stances`) as the search built it: from the standing soles, by the plan's
     ``seed``, each block's steps in the search's scene for that block (the statics and the movables not picked in the
     groups before it, at the world's poses) with the foot box ``foot_half``, and each pick or place keeping the pairs
-    :meth:`cutamp.task_planning.landing_options.LandingOptions.allowed` passes for its target."""
+    :meth:`cutamp.task_planning.reachability_tests.ReachabilityTests.allowed` passes for its target."""
     groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
-    options, keep, shared, picked = proposal.landing_options, [], [], []
+    options, keep, shared, picked = proposal.reachability_tests, [], [], []
     for (_, op), target in zip(groups, proposal.targets):
         pick = op.operator.metadata.action_type == "pick"
         keep.append(lambda pairs, t=target, pick=pick: options.allowed(pairs, t, pick)[0])

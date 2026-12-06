@@ -5,9 +5,10 @@ import pytest
 
 from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import T1
-from cutamp.task_planning import landing_options
+from cutamp.task_planning import reachability_tests
 from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, yaw_rotation, canonical_stance
-from cutamp.task_planning.landing_options import LandingOptions, TargetRegion, load_landing_options, reach_distance
+from cutamp.task_planning.reachability_tests import (ReachabilityTests, TargetRegion, load_reachability_tests,
+                                                     reach_distance)
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 
@@ -32,21 +33,21 @@ def target(x, **kwargs):
 
 
 def test_reach_moves_with_the_stance():
-    search = LandingOptions(atlas())  # the left hand reaches one cell at (0.005, 0.005, 0.505)
+    search = ReachabilityTests(atlas())  # the left hand reaches one cell at (0.005, 0.005, 0.505)
     stepped = ((0.12, 0.10, 0.0), (0.0, -0.10, 0.0))  # the stance frame is 0.06 m further forward
     assert search.reaches(np.array([HOME, stepped]), target(0.005)).tolist() == [True, False]
     assert search.reaches(np.array([HOME, stepped]), target(0.065)).tolist() == [False, True]
 
 
 def test_only_objects_that_intersect_the_sole_height_band_block_a_landing():
-    search = LandingOptions(atlas())
+    search = ReachabilityTests(atlas())
     for bottom, expected in ((0.006, ("L",)), (0.05, ()), (-0.08, ())):
         cube = TargetRegion("left", (0.0, 0.1, bottom + 0.025), (0.05,) * 3, solid_pick=True)
         assert search.blocked(np.array([HOME]), cube).tolist() == [bool(expected)]
 
 
 def test_floor_pick_uses_oriented_sole_and_box_interiors():
-    search = LandingOptions(atlas())
+    search = ReachabilityTests(atlas())
     # A thin box crosses the thin left sole at right angles without containing any
     # of its vertices. Translating by .11 m leaves only an edge in contact.
     for shift, expected in ((0, ("L",)), (0.11, ())):
@@ -60,7 +61,7 @@ def test_floor_pick_uses_oriented_sole_and_box_interiors():
 
 
 def test_yawed_voxels_keep_pose_and_do_not_fill_sampling_gaps():
-    search = LandingOptions(atlas(points=((0.005, 0.005, 0.505), (0.155, 0.005, 0.505))))
+    search = ReachabilityTests(atlas(points=((0.005, 0.005, 0.505), (0.155, 0.005, 0.505))))
     a = 0.731
     R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
     feet = tuple((*((R @ np.array(s[:2])) + [0.43, 0.2]), a) for s in HOME)
@@ -130,11 +131,11 @@ def nearest(index, center, half, yaw):
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
 ])
 def test_reaches_matches_the_hand_index(target):
-    search, _ = load_landing_options(T1)
+    search, _ = load_reachability_tests(T1)
     soles = random_pairs(2000, seed=0)  # [2000, 2, 3]: right sole 0.15-0.45 m to the right of the left, turns within 0.6 rad
     center, half = np.asarray(target.center), tuple(np.asarray(target.size) / 2)
     expected = []
-    for feet in soles:  # the task planner's own per-stance test, LandingOptions.reaches
+    for feet in soles:  # the task planner's own per-stance test, ReachabilityTests.reaches
         _, frame = canonical_stance(feet)
         local = (*((center[:2] - frame[:2]) @ yaw_rotation(-frame[2])), center[2])
         gap = nearest(search.hands[target.arm], local, half, target.yaw - frame[2])
@@ -148,16 +149,16 @@ def test_reaches_matches_the_hand_index(target):
 def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch):
     # The first cell tried is the one deepest in the box's own proportions. The one nearest the box's middle is often
     # above a flat pad, and each such stance then tests every cell around the pad: hundreds of them.
-    tested, real = [], landing_options._box_gaps_rows
-    monkeypatch.setattr(landing_options, "_box_gaps_rows", lambda *a: tested.append(len(a[0])) or real(*a))
-    search, _ = load_landing_options(T1)
+    tested, real = [], reachability_tests._box_gaps_rows
+    monkeypatch.setattr(reachability_tests, "_box_gaps_rows", lambda *a: tested.append(len(a[0])) or real(*a))
+    search, _ = load_reachability_tests(T1)
     pad = TargetRegion("left", (0.55, 0.0, 0.035), (0.45, 0.45, 0.05))
     reached = search.reaches(random_pairs(2000, seed=0), pad)
     assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)
 
 
 def test_allowed_joins_the_sole_rule_and_the_maps_reach():
-    search = LandingOptions(atlas(points=[(0.3, 0.005, 0.555)]))
+    search = ReachabilityTests(atlas(points=[(0.3, 0.005, 0.555)]))
     box = TargetRegion("left", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1), solid_pick=True)
     pairs = np.array([HOME, [[0.5, 0.1, 0.0], [0.5, -0.1, 0.0]]])  # the second stands 0.5 m ahead: out of reach
     mask, answered = search.allowed(pairs, box, pick=True)

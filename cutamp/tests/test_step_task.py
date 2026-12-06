@@ -13,7 +13,7 @@ from cutamp.robots.model import ComfortReach
 from cutamp.robots.t1 import T1
 from cutamp.sampling import steps
 from cutamp.task_planning.astar import astar
-from cutamp.task_planning.landing_options import LandingOptions
+from cutamp.task_planning.reachability_tests import ReachabilityTests
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.task_planning import step_task
 from cutamp.task_planning.reachability import ReachMap
@@ -69,7 +69,7 @@ def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.
     )
     atlas = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
     atlas.add_stance(HOME, [dict(arm=arm, posture="stand", points=cells) for arm in arms])
-    return StepTask(LandingOptions(atlas), world, domain.ARM_OPERATORS, HOME, seed=seed)
+    return StepTask(ReachabilityTests(atlas), world, domain.ARM_OPERATORS, HOME, seed=seed)
 
 
 def follow(task, node, *names):
@@ -230,8 +230,8 @@ def test_foot_orders_group_the_steps_before_each_pick_or_place():
 
 
 def test_a_plan_may_handle_an_object_the_goal_does_not_need(monkeypatch):
-    asked, real = [], LandingOptions.allowed
-    monkeypatch.setattr(LandingOptions, "allowed", lambda self, *a: asked.append(a) or real(self, *a))
+    asked, real = [], ReachabilityTests.allowed
+    monkeypatch.setattr(ReachabilityTests, "allowed", lambda self, *a: asked.append(a) or real(self, *a))
     # The block is out of reach at home; the other movable is in reach. Picking it up first is a legal plan.
     plans = list(astar(make(block=(0.45, 0.0, 0.55), junk=(0.3, 0.0, 0.55))))
     through_junk = [p for p in plans if any(name.endswith(":junk") or ":junk:" in name for name in p.history)]
@@ -335,8 +335,8 @@ def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch)
 
 
 def test_a_pick_or_place_keeps_its_parents_reach_answers_for_the_stances_it_keeps(monkeypatch):
-    asked, real = [], LandingOptions.allowed
-    monkeypatch.setattr(LandingOptions, "allowed", lambda self, *a: asked.append(a[1:]) or real(self, *a))
+    asked, real = [], ReachabilityTests.allowed
+    monkeypatch.setattr(ReachabilityTests, "allowed", lambda self, *a: asked.append(a[1:]) or real(self, *a))
     task = make(block=(0.435, 0.0, 0.55))  # in reach after FAR, not after NEAR
     stepped = follow(task, task.initial_node, "LeftStep")
     moved = follow(task, stepped, "LeftMoveFree")

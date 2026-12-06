@@ -4,7 +4,7 @@ produced, as drawn legal landings (:class:`cutamp.sampling.steps.CandidateStance
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
 is offered when the hand-reach map reaches its target from some stance of the set, and keeps every stance that
 reaches. Its reach distance is the metres to its target from the nearest of them
-(:func:`cutamp.task_planning.landing_options.reach_distance`), and its stretch what of that is beyond the robot's
+(:func:`cutamp.task_planning.reachability_tests.reach_distance`), and its stretch what of that is beyond the robot's
 comfort region (:class:`cutamp.robots.model.ComfortReach`, where people stop using the arm alone) at the target's
 height; a reach with a stretch is long. A step costs 1, and a pick or a place costs its stretch over the metres of
 reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): the steps the stretch would take, and
@@ -32,7 +32,7 @@ from cutamp.sampling.steps import CandidateStances
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
-from cutamp.task_planning.landing_options import TargetRegion, carried, reach_distance
+from cutamp.task_planning.reachability_tests import TargetRegion, carried, reach_distance
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
@@ -55,7 +55,7 @@ class SearchNode(_Node):
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
     - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
       the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from
-      the nearest of them (:func:`cutamp.task_planning.landing_options.reach_distance`), else ``None``;
+      the nearest of them (:func:`cutamp.task_planning.reachability_tests.reach_distance`), else ``None``;
     - ``h``: the heuristic, as ``StepTask`` sets it;
     - ``margin``: on a node that completes the plan, the mean number of stances its picks and places kept (the
       plan's reach margin); ``inf`` on every other node;
@@ -137,7 +137,7 @@ def _search_key(state):
 
 class StepTask:
     """The task from ``world``'s initial facts and the feet ``incoming`` to its goal, over ``operators`` and the step
-    operators, with ``options`` (:class:`LandingOptions`) for the hand-reach map and the rule for a sole on a pick
+    operators, with ``options`` (:class:`ReachabilityTests`) for the hand-reach map and the rule for a sole on a pick
     object. A step's set is drawn by the run's ``seed``
     (:func:`cutamp.sampling.steps.stepped`) and kept clear of the step's scene by the model's foot box,
     ``foot_half``."""
@@ -209,8 +209,8 @@ class StepTask:
         return targets
 
     def _allowed(self, node, target, pick):
-        """:meth:`LandingOptions.allowed` of ``node``'s set for ``target``, ``(mask, answered)``, computed once per set
-        and target."""
+        """:meth:`ReachabilityTests.allowed` of ``node``'s set for ``target``, ``(mask, answered)``, computed once per
+        set and target."""
         if (target, pick) not in node.reach_tests:
             node.reach_tests[target, pick] = self.options.allowed(node.stances.pairs, target, pick)
         return node.reach_tests[target, pick]

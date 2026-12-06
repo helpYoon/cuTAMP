@@ -1,5 +1,5 @@
-"""Build a robot's offline hand reach map: the home stance's, which the landing options carry to each stance (shipped as
-each robot's ``step.reach_map``: ``cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`` and
+"""Build a robot's offline hand reach map: the home stance's, which the reachability tests carry to each stance (shipped
+as each robot's ``step.reach_map``: ``cutamp/robots/assets/t1_29dof/t1-nominal-hand-map.npz`` and
 ``cutamp/robots/assets/t2_31dof/t2-nominal-hand-map.npz``).
 
 From the repository root, with the cuTAMP environment active:

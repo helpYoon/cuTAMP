@@ -13,7 +13,7 @@ from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_e
 from cutamp.robots.t1 import T1
 from cutamp.sampling import steps
 from cutamp.stepping.step_validation import foot_half_extents
-from cutamp.task_planning import landing_options
+from cutamp.task_planning import reachability_tests
 from cutamp.tests.conftest import first_schedules
 
 
@@ -65,8 +65,8 @@ def test_endpoint_prefix_belongs_to_one_row():
 def harness(monkeypatch, tmp_path):
     from dataclasses import replace
 
-    from cutamp.task_planning.landing_options import LandingOptions
-    from cutamp.tests.test_landing_options import atlas
+    from cutamp.task_planning.reachability_tests import ReachabilityTests
+    from cutamp.tests.test_reachability_tests import atlas
 
     # The T1 with no step model file: a test that refines a plan stands in for the loader. Other robots are their own.
     model = replace(T1, step=replace(T1.step, bundle=tmp_path / "no-checkpoint"))
@@ -98,7 +98,7 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(alg, "start_sampler_load", lambda: seen.append("load"))
     monkeypatch.setattr(alg, "wait_for_sampler_load", lambda: seen.append("wait"))
 
-    class Search(LandingOptions):
+    class Search(ReachabilityTests):
         def allowed(self, *args, **kwargs):
             seen.append("rank")
             return super().allowed(*args, **kwargs)
@@ -112,7 +112,7 @@ def harness(monkeypatch, tmp_path):
     def options(*a, **kw):
         return Search(reach), {}
 
-    monkeypatch.setattr(landing_options, "load_landing_options", options)
+    monkeypatch.setattr(reachability_tests, "load_reachability_tests", options)
     # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
     monkeypatch.setattr(alg, "ARM_OPERATORS", [op for op in domain.ARM_OPERATORS if op.metadata.arm == "left"])
     cfg = {
@@ -209,7 +209,7 @@ def test_full_motion_returns_on_success_with_time_remaining(harness, monkeypatch
 @pytest.mark.parametrize("side,near_arm", [(-.15, "right"), (.15, "left")])
 @pytest.mark.parametrize("near_can_reach", [True, False])
 def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, side, near_arm, near_can_reach):
-    from cutamp.task_planning.landing_options import LandingOptions
+    from cutamp.task_planning.reachability_tests import ReachabilityTests
     from cutamp.task_planning.reachability import ReachMap
 
     run, seen, world = harness
@@ -231,8 +231,8 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
             "points": [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)],
         })
     atlas.add_stance(soles, layers)
-    search = LandingOptions(atlas)
-    monkeypatch.setattr(landing_options, "load_landing_options", lambda *args, **kwargs: (search, {}))
+    search = ReachabilityTests(atlas)
+    monkeypatch.setattr(reachability_tests, "load_reachability_tests", lambda *args, **kwargs: (search, {}))
     # Always declare the expected winner last, so declaration order alone cannot pass.
     winner = near_arm if near_can_reach else far_arm
     ops = sorted(domain.ARM_OPERATORS, key=lambda op: op.metadata.arm == winner)
@@ -250,8 +250,8 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
 
 
 def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harness, monkeypatch):
-    from cutamp.task_planning.landing_options import LandingOptions
-    from cutamp.tests.test_landing_options import atlas
+    from cutamp.task_planning.reachability_tests import ReachabilityTests
+    from cutamp.tests.test_reachability_tests import atlas
 
     run, _, world = harness
     pick = (.5, -.15, .5)
@@ -260,8 +260,8 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
     world.arm_home_ee_world = homes
     monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (  # no landing
         torch.zeros(0, 3, dtype=torch.float64), torch.zeros(0, dtype=torch.float64)))
-    search = LandingOptions(atlas())
-    monkeypatch.setattr(landing_options, "load_landing_options", lambda *a, **kw: (search, {}))
+    search = ReachabilityTests(atlas())
+    monkeypatch.setattr(reachability_tests, "load_reachability_tests", lambda *a, **kw: (search, {}))
     monkeypatch.setattr(alg, "ARM_OPERATORS", domain.ARM_OPERATORS)
     _no_refinement(monkeypatch)
     first_schedules(monkeypatch, 2)
@@ -500,20 +500,20 @@ def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path):
     path = tmp_path / "nominal.npz"
     model = dataclasses.replace(T1, step=dataclasses.replace(T1.step, reach_map=path))
     with pytest.raises(FileNotFoundError, match="Reach map"):
-        landing_options.load_landing_options(model)
+        reachability_tests.load_reachability_tests(model)
     path.write_bytes(b"not an archive")
     with pytest.raises(ValueError, match="Reach map"):
-        landing_options.load_landing_options(model)
+        reachability_tests.load_reachability_tests(model)
     home = [[0, 0.1, 0], [0, -0.1, 0]]
     ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(path)
-    first, info = landing_options.load_landing_options(model)
+    first, info = reachability_tests.load_reachability_tests(model)
     assert info == {"map": str(path)}
-    assert landing_options.load_landing_options(model)[0] is first
+    assert reachability_tests.load_reachability_tests(model)[0] is first
     ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(tmp_path / "regenerated.npz")
     os.replace(tmp_path / "regenerated.npz", path)
-    second, _ = landing_options.load_landing_options(model)
+    second, _ = reachability_tests.load_reachability_tests(model)
     assert second is not first
-    assert landing_options.load_landing_options(model)[0] is second
+    assert reachability_tests.load_reachability_tests(model)[0] is second
 
 
 def test_zero_step_schedule_comes_first(harness, monkeypatch):

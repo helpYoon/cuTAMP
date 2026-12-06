@@ -239,9 +239,9 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(predictor):
 @needs_cuda
 def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
     from cutamp.robots.t1 import T1
-    from cutamp.task_planning.landing_options import TargetRegion, load_landing_options
+    from cutamp.task_planning.reachability_tests import TargetRegion, load_reachability_tests
 
-    search, _ = load_landing_options(T1)
+    search, _ = load_reachability_tests(T1)
     target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3, solid_pick=True)
     from types import SimpleNamespace
 

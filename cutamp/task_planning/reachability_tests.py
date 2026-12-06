@@ -174,7 +174,7 @@ class _HandIndex:
         return cKDTree(self.tree.data * (1, 1, z_scale))
 
 
-class LandingOptions:
+class ReachabilityTests:
     """One immutable hand-reach map, with the sole footprint (``sole_half``, half the sole box, and the sole's height
     band ``foot_height``, metres), shared by all queries in a planning run."""
 
@@ -245,8 +245,8 @@ class LandingOptions:
         return self.hands[target.arm].within(local, np.asarray(target.size) / 2, target.yaw - yaw)
 
 
-def load_landing_options(model):
-    """The run's :class:`LandingOptions` from ``model``'s hand reach map (``model.step.reach_map``), and a note on
+def load_reachability_tests(model):
+    """The run's :class:`ReachabilityTests` from ``model``'s hand reach map (``model.step.reach_map``), and a note on
     what was loaded. Kept in memory until the file changes."""
     return _step_tables(file_version(model.step.reach_map))
 
@@ -260,4 +260,4 @@ def _step_tables(map_version):
         atlas = ReachMap.load(path)
     except (ValueError, KeyError, OSError) as e:
         raise ValueError(f"Reach map at {path} failed to load: {e}") from e
-    return LandingOptions(atlas), {"map": str(path)}
+    return ReachabilityTests(atlas), {"map": str(path)}

@@ -11,7 +11,7 @@ from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, plan
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import rel_pose
-from cutamp.task_planning.landing_options import reach_distance
+from cutamp.task_planning.reachability_tests import reach_distance
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
 
@@ -145,7 +145,7 @@ def test_the_sampler_rebuilds_the_set_the_search_ended_on():
     assert plan.g >= 1 and len(plan.stances) > 1
     proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
                                reach=plan.reach_answers(),
-                               landing_options=task.options, seed=3)
+                               reachability_tests=task.options, seed=3)
     torch.manual_seed(99)  # a reseed between the two stages changes nothing
     again = reaching_set(proposal, task.world, task.foot_half)
     assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
@@ -166,7 +166,7 @@ def test_the_sampler_keeps_every_landing_that_reaches_as_the_search_did():
     reaches = [reach_distance(pairs[i:i + 1], plan.targets()[-1], one, task.world.model.comfort) for i in range(len(pairs))]
     assert min(reaches) <= 0.30 < max(reaches)
     proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=plan.reach_answers(), landing_options=task.options, seed=2)
+                               reach=plan.reach_answers(), reachability_tests=task.options, seed=2)
     again = reaching_set(proposal, task.world, task.foot_half)
     assert torch.equal(again.pairs, plan.stances.pairs) and torch.equal(again.paths, plan.stances.paths)
 
@@ -179,7 +179,7 @@ def test_a_candidates_own_path_test_asks_the_map_for_reach(monkeypatch):
     task = make(block=(0.45, 0.0, 0.55), seed=3, comfort=0.30)
     plan = next(astar(task))
     proposal = SimpleNamespace(skeleton=plan.extract_solution(), orders=plan.foot_orders(), targets=plan.targets(),
-                               reach=plan.reach_answers(), landing_options=task.options, seed=3)
+                               reach=plan.reach_answers(), reachability_tests=task.options, seed=3)
     asked = []
     monkeypatch.setattr(sampling, "pick_pools", lambda *a: {})
     monkeypatch.setattr(sampling, "choose_grasps", lambda *a, **k: ({}, {}))

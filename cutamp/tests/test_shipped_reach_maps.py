@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from cutamp.robots import load_model
-from cutamp.task_planning.landing_options import TargetRegion, load_landing_options
+from cutamp.task_planning.reachability_tests import TargetRegion, load_reachability_tests
 
 SIDE = {"left": 1.0, "right": -1.0}
 
@@ -13,7 +13,7 @@ SIDE = {"left": 1.0, "right": -1.0}
 @pytest.fixture(params=["t1", "t2"])
 def reaches(request):
     """Whether ``arm`` reaches a 5 cm box centred ``x`` ahead of the home feet, ``out`` to its own side, ``z`` high."""
-    options = load_landing_options(load_model(request.param))[0]
+    options = load_reachability_tests(load_model(request.param))[0]
     home = np.asarray(options.home)
     middle = home[:, :2].mean(0)
     return lambda arm, x, out, z: bool(options.reaches(home[None], TargetRegion(
