@@ -4,6 +4,7 @@ sampler."""
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from cutamp.sampling import steps
@@ -132,6 +133,33 @@ def test_the_search_keeps_every_landing_that_reaches_not_only_those_inside_the_c
     pairs, one = plan.stances.pairs.numpy(), np.array([True])
     reaches = [reach_distance(pairs[i:i + 1], plan.targets()[-1], one, task.world.model.comfort) for i in range(len(pairs))]
     assert min(reaches) <= 0.30 < max(reaches)
+
+
+def test_a_new_set_carries_no_charge_and_keep_keeps_each_stances_charge():
+    stances = CandidateStances.start(torch.zeros(3, 2, 3, dtype=F64))
+    assert torch.equal(stances.charge, torch.zeros(3, dtype=F64))
+    charged = stances.charged(torch.tensor([0.3, 0.1, 0.2]))
+    assert charged.charge.dtype == F64 and charged.charge.tolist() == pytest.approx([0.3, 0.1, 0.2])
+    assert charged.keep(torch.tensor([True, False, True])).charge.tolist() == pytest.approx([0.3, 0.2])
+    assert charged.charged(np.array([0.1, 0.1, 0.1])).charge.tolist() == pytest.approx([0.4, 0.2, 0.3])
+
+
+def test_a_landing_carries_the_charge_of_the_stance_it_stepped_from(monkeypatch):
+    """Two pairs 1 m apart with charges 0.5 and 0.2; the draws pick the second pair, then the first."""
+    monkeypatch.setattr(steps, "step_draws", fixed([NEAR, NEAR], picks=[0.9, 0.1]))
+    ahead = HOME + torch.tensor([1.0, 0.0, 0.0], dtype=F64)
+    stances = CandidateStances.start(torch.cat((HOME, ahead))).charged(torch.tensor([0.5, 0.2]))
+    out = stepped(stances, "L", 0, 0, None, FOOT_HALF, T1)
+    assert len(out) == 2 and out.charge.tolist() == pytest.approx([0.2, 0.5])
+
+
+def test_cheapest_first_sorts_by_charge_and_keeps_the_draw_order_of_ties():
+    pairs = torch.arange(4, dtype=F64).reshape(4, 1, 1).expand(4, 2, 3).clone()
+    paths = torch.arange(4, dtype=F64).reshape(4, 1, 1).expand(4, 1, 3).clone()
+    out = CandidateStances(pairs, paths).charged(torch.tensor([0.2, 0.0, 0.2, 0.0])).cheapest_first()
+    assert out.pairs[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0] and out.paths[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0]
+    assert out.charge.tolist() == pytest.approx([0.0, 0.0, 0.2, 0.2])
+    assert torch.equal(CandidateStances(pairs, paths).cheapest_first().pairs, pairs)  # equal charges: the draw order
 
 
 def test_the_search_hands_the_sampler_the_set_it_ended_on():

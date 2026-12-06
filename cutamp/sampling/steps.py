@@ -69,11 +69,17 @@ STANCE_DRAWS = 8192
 @dataclass(frozen=True)
 class CandidateStances:
     """The sole pairs a plan's steps so far could have produced: ``pairs`` ``[k, 2, 3]`` (left, right sole poses x, y,
-    yaw) and, for each, the ``paths`` ``[k, s, 3]`` of step commands that gave it, in the left-swing convention. Both
-    are float64 on the CPU."""
+    yaw) and, for each, the ``paths`` ``[k, s, 3]`` of step commands that gave it, in the left-swing convention, and
+    the ``charge`` ``[k]``: the metres of stretch the plan search has charged the picks and places along that pair's
+    own path (zero when not given). All are float64 on the CPU."""
 
     pairs: Tensor
     paths: Tensor
+    charge: Tensor = None
+
+    def __post_init__(self):
+        if self.charge is None:
+            object.__setattr__(self, "charge", torch.zeros(len(self.pairs), dtype=torch.float64))
 
     @classmethod
     def start(cls, pairs: Tensor) -> "CandidateStances":
@@ -85,9 +91,18 @@ class CandidateStances:
         return len(self.pairs)
 
     def keep(self, mask) -> "CandidateStances":
-        """The pairs where the bool ``[k]`` ``mask`` (tensor or numpy array) holds, with their paths."""
+        """The pairs where the bool ``[k]`` ``mask`` (tensor or numpy array) holds, with their paths and charges."""
         mask = torch.as_tensor(mask, dtype=torch.bool)
-        return CandidateStances(self.pairs[mask], self.paths[mask])
+        return CandidateStances(self.pairs[mask], self.paths[mask], self.charge[mask])
+
+    def charged(self, metres) -> "CandidateStances":
+        """The same pairs, each charged ``metres`` ``[k]`` (tensor or numpy array) more."""
+        return CandidateStances(self.pairs, self.paths, self.charge + torch.as_tensor(metres, dtype=torch.float64))
+
+    def cheapest_first(self) -> "CandidateStances":
+        """The same pairs by rising charge; pairs of equal charge keep their order."""
+        order = torch.argsort(self.charge, stable=True)
+        return CandidateStances(self.pairs[order], self.paths[order], self.charge[order])
 
 
 def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
@@ -131,7 +146,8 @@ def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, 
     """The set after step number ``index`` swings ``foot`` (``"L"`` or ``"R"``) of ``model``'s robot: each draw of
     :func:`step_draws` takes the pair its number picks and is kept where the step is legal (:func:`_legal_step`) and
     the landed sole is clear of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``). A kept draw's pair is
-    the picked pair with the swung sole landed, its path the picked path plus the command."""
+    the picked pair with the swung sole landed, its path the picked path plus the command, its charge the picked
+    pair's."""
     if not len(stances):
         return CandidateStances(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
     c, picks = step_draws(seed, index, model.step)
@@ -141,7 +157,8 @@ def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, 
     if scene is not None and ok.any():
         idx = ok.nonzero().squeeze(1)
         ok[idx] = feet_clear(landed[idx, side:side + 1], scene[0].expand(len(idx), -1, -1, -1), scene[1], foot_half)
-    return CandidateStances(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1))
+    return CandidateStances(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1),
+                            stances.charge[pick[ok]])
 
 
 def entering(stances: CandidateStances, scene, foot_half: Tensor) -> CandidateStances:
