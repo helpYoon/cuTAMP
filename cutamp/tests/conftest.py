@@ -293,8 +293,8 @@ def world_stances(world, n: int) -> torch.Tensor:
 def balanced(world, q) -> torch.Tensor:
     """``[N]`` bool: each posture of ``q`` ``[N, dof]`` has its CoM inside the functional stability region of the
     world's stance, by the planner's own balance constraint and its tolerance."""
-    from cutamp.optimization.objective.balance import COM_TOL, compute_com_polygon_penalties
-    return compute_com_polygon_penalties(world, {"q": q}, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
+    from cutamp.optimization.objective.balance import COM_TOL, functional_stability_penalties
+    return functional_stability_penalties(world, {"q": q}, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
 
 
 def ik_check(world, q, world_from_ee, arms, movables, tol):

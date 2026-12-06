@@ -212,14 +212,14 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     from cutamp.optimization.objective.balance import (
         COM_TOL,
         fk_state,
-        compute_com_polygon_penalties,
+        functional_stability_penalties,
         hand_poses,
         physical_support_centroid,
     )
     w, m = t2_world, t2_world.model
     q = w.q_init[None].clone()
     stances = world_stances(w, 1)
-    penalty = compute_com_polygon_penalties(w, {"q": q}, {"q": stances})["q"]
+    penalty = functional_stability_penalties(w, {"q": q}, {"q": stances})["q"]
     offset = fk_state(w, q).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")

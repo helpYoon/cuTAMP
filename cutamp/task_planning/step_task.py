@@ -1,6 +1,6 @@
 """The plan search's task, in the shape pyperplan's searches expect: an initial node, a goal test, successors and a
 heuristic. A state is the symbolic facts and a set of stances: every sole pair the steps taken so far could have
-produced, as drawn legal landings (:class:`cutamp.sampling.steps.StanceSet`). A step is an action like any other,
+produced, as drawn legal landings (:class:`cutamp.sampling.steps.CandidateStances`). A step is an action like any other,
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
 is offered when the hand-reach map reaches its target from some stance of the set, and keeps every stance that
 reaches. Its reach distance is the metres to its target from the nearest of them
@@ -28,7 +28,7 @@ import torch
 
 from cutamp.domain.domain import STEP_OPERATORS
 from cutamp.sampling import steps
-from cutamp.sampling.steps import StanceSet
+from cutamp.sampling.steps import CandidateStances
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
@@ -48,10 +48,10 @@ class SearchNode(_Node):
     - ``stretch``: the metres beyond the region of those long reaches, summed;
     - ``stances``: the set of stances the steps so far could have produced, ``None`` on a step until it leaves the
       queue (:meth:`StepTask.successors` builds it then);
-    - ``anchor``: the set at the last pick or place, or at the start;
+    - ``origin``: the candidate stances at the last pick or place, or at the start: where the next steps start;
     - ``history``: the picks, places and steps so far, by name;
-    - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the anchor of
-      that pick, to its object, averaged over the anchor, summed over the picks;
+    - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the origin of
+      that pick, to its object, averaged over the origin, summed over the picks;
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
     - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
       the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from
@@ -67,8 +67,8 @@ class SearchNode(_Node):
     g: float = 0
     long_reaches: int = 0
     stretch: float = 0.0
-    stances: StanceSet | None = None
-    anchor: StanceSet | None = None
+    stances: CandidateStances | None = None
+    origin: CandidateStances | None = None
     history: tuple = ()
     approach: float = 0.0
     missing_reach: bool = False
@@ -146,7 +146,7 @@ class StepTask:
         self.options, self.world, self.seed, self.deadline = options, world, seed, deadline
         self.operators = [*operators, *STEP_OPERATORS]
         self.goal = world.goal_state
-        start = StanceSet.start(torch.as_tensor(incoming, dtype=torch.float64))
+        start = CandidateStances.start(torch.as_tensor(incoming, dtype=torch.float64))
         frame = stance_frame(start.pairs[0].numpy())
         # Each palm's resting position in the frame of the starting stance: it is carried with the feet.
         self.palms = {}
@@ -163,7 +163,7 @@ class StepTask:
         self.place_target = cache(self._place_target)
         self.pick_point = cache(self._pick_point)
         self._foot_scene = cache(lambda skip: steps.foot_scene(world, {}, {}, 1, skip=skip))
-        root = SearchNode(initial, None, None, stances=start, anchor=start)
+        root = SearchNode(initial, None, None, stances=start, origin=start)
         self.initial_node = self._scored(root)
 
     @cached_property
@@ -217,20 +217,20 @@ class StepTask:
 
     def steps_worth(self, node):
         """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
-        distance from the nearest stance of ``node``'s anchor (the set those steps start from) over the metres a step
+        distance from the nearest stance of ``node``'s origin (the set those steps start from) over the metres a step
         is worth, rounded up; the largest of those. More steps than that cost more than the whole reach they could
         save, stretch or not. A target whose reach has no length (no comfort region, or no box) counts each foot once.
         Nothing left to pick or place: 0."""
-        pairs = node.anchor.pairs.numpy()
+        pairs = node.origin.pairs.numpy()
         everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
         distances = [reach_distance(pairs, target, everywhere, comfort) for target, _ in self.next_targets(node.state)]
         return max((len(_FOOT) if d is None else ceil(d / self.step_m) for d in distances), default=0)
 
-    def _approach(self, anchor, arm, point):
-        """The metres from ``arm``'s resting palm, carried to each stance of the set ``anchor``, to ``point``, averaged
+    def _approach(self, origin, arm, point):
+        """The metres from ``arm``'s resting palm, carried to each stance of the set ``origin``, to ``point``, averaged
         over the set."""
         local, z = self.palms[arm]
-        xy = carried(anchor.pairs.numpy(), local)
+        xy = carried(origin.pairs.numpy(), local)
         return float(np.linalg.norm(np.c_[xy, np.full(len(xy), z)] - point, axis=1).mean())
 
     def scene(self, state):
@@ -312,7 +312,7 @@ class StepTask:
                 approach = node.approach
                 point = self.pick_point(name) if pick else None
                 if point is not None:
-                    approach += self._approach(node.anchor, meta.arm, point)
+                    approach += self._approach(node.origin, meta.arm, point)
                 stretch = 0.0
                 if distance is not None:
                     stretch = max(distance - comfort.allowance(target.arm, target.center[2]), 0.0)
@@ -324,7 +324,7 @@ class StepTask:
                 tests = {key: (other[mask], known) for key, (other, known) in node.reach_tests.items()}
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + reach, stances=stances,
-                    anchor=stances, long_reaches=node.long_reaches + long, stretch=node.stretch + stretch,
+                    origin=stances, long_reaches=node.long_reaches + long, stretch=node.stretch + stretch,
                     approach=approach, history=(*node.history, label),
                     missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,
                     reach_distance=distance, reach_tests=tests))

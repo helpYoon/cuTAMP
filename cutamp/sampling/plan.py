@@ -12,15 +12,15 @@ import torch
 from cutamp.sampling.grasp_choice import choose_grasps
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
-from cutamp.sampling.steps import StanceSet, draw_step_paths, foot_scene, plan_stances
+from cutamp.sampling.steps import CandidateStances, draw_step_paths, foot_scene, plan_stances
 from cutamp.stepping.stance import planar
 from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
 @dataclass
-class SampledPlan:
-    """A skeleton's starting values, one row per candidate.
+class SampledParticles:
+    """A skeleton's particles (paper §III-A b) at their starting values, one row per particle.
 
     ``values``: by parameter name, each pick's grasp (and its index in the pool, ``<grasp>_idx``), each place's
     placement, the commands of each group of steps (``step_commands_<j>``), and the two arms' starting postures.
@@ -28,7 +28,7 @@ class SampledPlan:
     each hand holds before it (arm -> (name, grasp)).
     ``pools``: each pick's grasps and their scores,
     by grasp name (:func:`cutamp.sampling.grasps.pick_pools`). ``draw``: the step-command draw's report
-    (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths, the candidates whose path passes their own
+    (:func:`cutamp.sampling.steps.draw_step_paths`: the surviving paths, the particles whose path passes their own
     test) and its ``seconds``, the plan's sets included; ``None`` for a plan without steps. ``grasp_choice``: by
     ``"obj:arm"``, the record of each costed pick's grasp choice
     (:func:`cutamp.sampling.grasp_choice.choose_grasps`)."""
@@ -41,9 +41,9 @@ class SampledPlan:
     grasp_choice: dict = field(default_factory=dict)
 
 
-def sample_plan(proposal, world, n, *, settle, tol, deadline=None, lift_cut=False):
-    """The :class:`SampledPlan` of ``n`` candidates for ``proposal``, the plan search's ``RankedPlan``: its skeleton,
-    its foot orders and, per pick and place, its target and whether the reach map answered for it.
+def sample_particles(proposal, world, n, *, settle, tol, deadline=None, lift_cut=False):
+    """The :class:`SampledParticles` of ``n`` particles for ``proposal``, the plan search's ``RankedPlan``: its
+    skeleton, its foot orders and, per pick and place, its target and whether the reach map answered for it.
 
     A pick made from the standing stance, its object at its world pose, takes its grasps in the order the grasp choice
     deals them (:func:`cutamp.sampling.grasp_choice.choose_grasps`): each grasp's pick posture solved from
@@ -83,14 +83,14 @@ def sample_plan(proposal, world, n, *, settle, tol, deadline=None, lift_cut=Fals
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
-    return SampledPlan(values, objects, held_before, pools, draw, grasp_choice)
+    return SampledParticles(values, objects, held_before, pools, draw, grasp_choice)
 
 
-def reaching_set(proposal, world, foot_half) -> StanceSet:
-    """The stance set the plan search ended on for ``proposal``, rebuilt (:func:`cutamp.sampling.steps.plan_stances`)
-    as the search built it: from the standing soles, by the plan's ``seed``, each block's steps in the search's scene
-    for that block (the statics and the movables not picked in the groups before it, at the world's poses) with the
-    foot box ``foot_half``, and each pick or place keeping the pairs
+def reaching_set(proposal, world, foot_half) -> CandidateStances:
+    """The candidate stances the plan search ended on for ``proposal``, rebuilt
+    (:func:`cutamp.sampling.steps.plan_stances`) as the search built it: from the standing soles, by the plan's
+    ``seed``, each block's steps in the search's scene for that block (the statics and the movables not picked in the
+    groups before it, at the world's poses) with the foot box ``foot_half``, and each pick or place keeping the pairs
     :meth:`cutamp.task_planning.landing_options.LandingOptions.allowed` passes for its target."""
     groups, orders = action_groups(proposal.skeleton), foot_orders(proposal.orders)
     options, keep, shared, picked = proposal.landing_options, [], [], []

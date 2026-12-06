@@ -5,7 +5,7 @@ Two regions of the two soles where they stand (``soles``: left then right, (x, y
 * the physical support region (:func:`physical_support_planes`): the soles' hull;
 * the functional stability region (:func:`functional_region_planes`): the hull with each side pulled toward its
   centre to the human limit for the posture's hip height. It is the only region balance is held to: the planner's
-  balance constraint (:func:`compute_com_polygon_penalties`), its IK projection, the reach map, trajopt's costs on the
+  balance constraint (:func:`functional_stability_penalties`), its IK projection, the reach map, trajopt's costs on the
   CoM and the ZMP (:class:`ComOverAchievedStanceCost`, :class:`ZmpOverAchievedStanceCost`) and cuRobo's success test,
   the arm-motion check (the balance gate, :func:`functional_margins`), step validation's hold check and the reported
   margins read it, each posture or frame at its own hip height.
@@ -65,7 +65,7 @@ def com_barrier(outside: torch.Tensor) -> torch.Tensor:
 class ComOverAchievedStanceCost(BaseCost):
     """cuRobo trajopt cost on the CoM over the functional stability region (:func:`functional_region_planes`) of the
     stance the robot stands on, each frame at its own hip height, by :func:`com_barrier`: the rule
-    :func:`compute_com_polygon_penalties` holds the planner's postures to, so a motion between two postures keeps its
+    :func:`functional_stability_penalties` holds the planner's postures to, so a motion between two postures keeps its
     CoM pushed inside the region they are held to. ``sides`` is the stance's part of that region
     (:func:`functional_region_sides` of ``initial_soles``, ``[2, 3]`` on the rollout's device), in buffers that can
     follow each validated landing; ``forward`` adds only the hip height's part. ``model`` gives the sole box and the hip
@@ -349,7 +349,7 @@ def least_balanced_time_scale(world, frames, stance) -> float:
     return float(1.0 / u.min().sqrt())
 
 
-def compute_com_polygon_penalties(
+def functional_stability_penalties(
     world,
     particles: "dict[str, torch.Tensor]",
     achieved_stances: "dict[str, torch.Tensor]",
@@ -362,7 +362,7 @@ def compute_com_polygon_penalties(
     ``site_kinematics("com")``. Returns ``{name: [B]}`` in m², differentiable through cuRobo's FK chain; other
     particles (poses, grasps) are skipped, and no posture gives an empty dict.
 
-    Used by the ``FunctionalStability`` constraint (via :meth:`CostFunction.com_polygon_constraint`), once per
+    Used by the ``FunctionalStability`` constraint (via :meth:`CostFunction.functional_stability_constraint`), once per
     evaluation.
     """
     from cutamp.robots.model import hip_height_percent

@@ -1,4 +1,4 @@
-"""Stance sets: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the
+"""Candidate stances: the sole pairs a plan's steps could have produced, drawn by one routine for the search and the
 sampler."""
 
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from cutamp.sampling import steps
-from cutamp.sampling.steps import STANCE_DRAWS, StanceSet, entering, plan_stances, step_draws, stepped
+from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, plan_stances, step_draws, stepped
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import rel_pose
@@ -57,7 +57,7 @@ def test_a_steps_draws_follow_the_seed_and_the_steps_number_alone():
 
 def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, STILL, FAR]))
-    out = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
+    out = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
     assert len(out) == 2 and out.paths.tolist() == [[list(NEAR)], [list(FAR)]]
     assert torch.allclose(out.pairs[:, 0], torch.tensor([[0.12, 0.10, 0.0], [0.24, 0.10, 0.0]], dtype=F64))
     assert torch.equal(out.pairs[:, 1], HOME[:, 1].expand(2, -1))  # the planted sole stays
@@ -65,7 +65,7 @@ def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
 
 def test_a_right_step_is_the_mirror_image_and_extends_the_path(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR]))
-    one = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
+    one = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
     both = stepped(one, "R", 0, 1, None, FOOT_HALF, T1)
     assert both.paths.tolist() == [[list(NEAR), list(NEAR)]]  # both in the left-swing convention
     assert torch.allclose(both.pairs[0, 1], torch.tensor([0.24, -0.10, 0.0], dtype=F64))
@@ -73,7 +73,7 @@ def test_a_right_step_is_the_mirror_image_and_extends_the_path(monkeypatch):
 
 def test_each_draw_takes_the_pair_its_number_picks(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    two = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)  # pair 0 came by NEAR, pair 1 by FAR
+    two = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)  # pair 0 came by NEAR, pair 1 by FAR
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, NEAR, NEAR], picks=[0.0, 0.49, 0.5]))
     out = stepped(two, "R", 0, 1, None, FOOT_HALF, T1)
     assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR), list(FAR)]  # floor(pick x 2): 0, 0, 1
@@ -81,27 +81,27 @@ def test_each_draw_takes_the_pair_its_number_picks(monkeypatch):
 
 def test_a_landing_on_an_object_is_dropped(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    out = stepped(StanceSet.start(HOME), "L", 0, 0, pad((0.30, 0.10)), FOOT_HALF, T1)  # under FAR's sole only
+    out = stepped(CandidateStances.start(HOME), "L", 0, 0, pad((0.30, 0.10)), FOOT_HALF, T1)  # under FAR's sole only
     assert out.paths.tolist() == [[list(NEAR)]]
 
 
 def test_pairs_entering_a_gap_must_be_clear_of_its_scene():
     ahead = HOME + torch.tensor([0.5, 0.0, 0.0], dtype=F64)
-    stances = StanceSet.start(torch.cat((HOME, ahead)))
+    stances = CandidateStances.start(torch.cat((HOME, ahead)))
     out = entering(stances, pad((0.5, 0.10)), FOOT_HALF)  # under the second pair's left sole
     assert len(out) == 1 and torch.equal(out.pairs, HOME) and len(entering(stances, None, FOOT_HALF)) == 2
 
 
 def test_an_empty_set_stays_empty(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([STILL]))
-    none = stepped(StanceSet.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
+    none = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
     assert len(none) == 0 and none.paths.shape == (0, 1, 3)
     assert len(stepped(none, "R", 0, 1, None, FOOT_HALF, T1)) == 0
     assert len(entering(none, pad((0, 0)), FOOT_HALF)) == 0
 
 
 def test_the_real_draw_gives_only_legal_landings():
-    out = stepped(StanceSet.start(HOME), "L", 5, 0, None, FOOT_HALF, T1)
+    out = stepped(CandidateStances.start(HOME), "L", 5, 0, None, FOOT_HALF, T1)
     bound, c = planner_step_bound(T1, torch.device("cpu"), F64), out.paths[:, 0]
     moved = travel(rel_pose(HOME[:, 1], HOME[:, 0]).expand(len(c), -1), c, rho(T1))
     assert 0 < len(out) < STANCE_DRAWS
@@ -187,7 +187,7 @@ def test_a_candidates_own_path_test_asks_the_map_for_reach(monkeypatch):
     monkeypatch.setattr(sampling, "foot_scene", lambda *a, **k: None)
     monkeypatch.setattr(sampling, "draw_step_paths", lambda orders, incoming, reach, *a, **k:
                         (asked.extend(reach), ([None] * len(orders), {}))[1])
-    sampling.sample_plan(proposal, task.world, 1, settle=lambda *a: None, tol=None)
+    sampling.sample_particles(proposal, task.world, 1, settle=lambda *a: None, tol=None)
     assert len(plan.stances) > 1 and asked[0](plan.stances.pairs.numpy()).all()  # every stance the search kept
     assert not asked[0](task.initial_node.stances.pairs.numpy()).any()  # home does not reach the block
 

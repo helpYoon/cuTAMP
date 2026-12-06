@@ -117,7 +117,7 @@ def test_compute_com_polygon_penalties_is_differentiable(real_world):
     connection back to the input joint positions. This is the property
     that makes the hard FunctionalStability constraint actually usable as an
     Adam gradient source."""
-    from cutamp.optimization.objective.balance import COM_TOL, compute_com_polygon_penalties
+    from cutamp.optimization.objective.balance import COM_TOL, functional_stability_penalties
 
     world = real_world
 
@@ -129,7 +129,7 @@ def test_compute_com_polygon_penalties_is_differentiable(real_world):
     q = leaning.unsqueeze(0).expand(B, -1).contiguous().clone().requires_grad_(True)
     particles = {"left_q1": q}
 
-    pens = compute_com_polygon_penalties(world, particles, {"left_q1": world_stances(world, B)})
+    pens = functional_stability_penalties(world, particles, {"left_q1": world_stances(world, B)})
     assert "left_q1" in pens, f"Expected 'left_q1' key in result; got {list(pens.keys())}"
     p = pens["left_q1"]
     assert p.shape == (B,), f"Expected shape ({B},), got {p.shape}"
@@ -154,7 +154,7 @@ def test_compute_com_polygon_penalties_grads_match_per_conf(real_world):
     buffers shared by same-shape calls, so one FK call per conf would leave every
     backward but the last reading the last call's link transforms."""
     import torch
-    from cutamp.optimization.objective.balance import compute_com_polygon_penalties
+    from cutamp.optimization.objective.balance import functional_stability_penalties
 
     from curobo.types import JointState
 
@@ -167,13 +167,13 @@ def test_compute_com_polygon_penalties_grads_match_per_conf(real_world):
     earlier = world.kinematics.compute_kinematics(JointState.from_position(home.expand(48, -1).contiguous())).robot_spheres
     snapshot = earlier.clone()
     stances = {name: world_stances(world, 16) for name in qs}
-    pens = compute_com_polygon_penalties(world, qs, stances)
+    pens = functional_stability_penalties(world, qs, stances)
     assert torch.equal(earlier, snapshot), "the batched FK overwrote an earlier same-shape FK's outputs"
     assert all((p > 0).any() for p in pens.values())  # non-trivial gradients
     sum(p.sum() for p in pens.values()).backward()
     for name, q in qs.items():
         together, q.grad = q.grad.clone(), None  # clone: FK may return grads in its buffers
-        compute_com_polygon_penalties(world, {name: q}, stances)[name].sum().backward()
+        functional_stability_penalties(world, {name: q}, stances)[name].sum().backward()
         torch.testing.assert_close(together, q.grad)
 
 

@@ -1,10 +1,10 @@
-"""Stance sets and the starting step commands of a plan's candidates. A stance set holds the sole pairs a plan's
-steps could have produced, each with the path of commands that gave it: legal landings drawn uniformly over the
-robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan
-search builds the sets node by node; the sampler rebuilds the chosen plan's sets block by block from the same start, in
-the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
-candidate one of its surviving paths that passes the candidate's own test, from the candidate's own feet and in its
-own scene (:func:`draw_step_paths`)."""
+"""Candidate stances and the particles' starting step commands (paper §III-A). A set of candidate stances holds the
+sole pairs a plan's steps could have produced, each with the path of commands that gave it: legal landings drawn
+uniformly over the robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan search
+builds them node by node; the sampler rebuilds the chosen plan's candidate stances block by block from the same start,
+in the same scenes and with the same tests (:func:`plan_stances`), so it ends on the search's own set, and gives each
+particle one of its surviving paths that passes the particle's own test, from the particle's own feet and in its own
+scene (:func:`draw_step_paths`)."""
 
 from dataclasses import dataclass
 
@@ -40,12 +40,12 @@ def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -
 
 def foot_scene(world, poses: dict, held: dict, n: int, skip=()) -> tuple[torch.Tensor, torch.Tensor]:
     """The refresh's foot scene (:func:`cutamp.stepping.step_validation.validate_step_geometry`) without its carried
-    objects, the scene the stance sets' landings keep clear of, in the plan search and in the sampler, and the one each
-    candidate's starting path is tested in: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
+    objects, the scene the candidate stances' landings keep clear of, in the plan search and in the sampler, and the one
+    each particle's starting path is tested in: boxes ``[n, b, 4, 4]`` and half extents ``[b, 3]``, float64 on the CPU,
     of ``world.movables + world.statics`` except the objects ``held`` (arm -> (name, grasp)) carries, each posed by
     ``poses`` (name -> ``[n, 4, 4]``) or else ``world.get_object_pose`` and boxed by :func:`object_box`. The refresh
-    also tests the object in the hand; the search and the draw cannot, as the hand's pose is not known there.
-    Objects named in ``skip`` are left out too."""
+    also tests the object in the hand; the search and the draw cannot, as the hand's pose is not known there. Objects
+    named in ``skip`` are left out too."""
     carried = {name for name, _ in held.values()} | set(skip)
     boxes, halves = [], []
     for obj in world.movables + world.statics:
@@ -61,7 +61,7 @@ def foot_scene(world, poses: dict, held: dict, n: int, skip=()) -> tuple[torch.T
 
 
 class NoStartingPath(ValueError):
-    """The plan's stance sets kept no path to start the candidates on."""
+    """The plan's candidate stances kept no path to start the particles on."""
 
 
 # The draws a step makes, of which its set keeps the legal ones: 128 candidates times 64 paths.
@@ -69,7 +69,7 @@ STANCE_DRAWS = 8192
 
 
 @dataclass(frozen=True)
-class StanceSet:
+class CandidateStances:
     """The sole pairs a plan's steps so far could have produced: ``pairs`` ``[k, 2, 3]`` (left, right sole poses x, y,
     yaw) and, for each, the ``paths`` ``[k, s, 3]`` of step commands that gave it, in the left-swing convention. Both
     are float64 on the CPU."""
@@ -78,7 +78,7 @@ class StanceSet:
     paths: Tensor
 
     @classmethod
-    def start(cls, pairs: Tensor) -> "StanceSet":
+    def start(cls, pairs: Tensor) -> "CandidateStances":
         """The set of the given pairs (``[2, 3]`` or ``[k, 2, 3]``, any dtype or device) before any step."""
         pairs = pairs.detach().to("cpu", torch.float64).reshape(-1, 2, 3)
         return cls(pairs, torch.empty(len(pairs), 0, 3, dtype=torch.float64))
@@ -86,10 +86,10 @@ class StanceSet:
     def __len__(self) -> int:
         return len(self.pairs)
 
-    def keep(self, mask) -> "StanceSet":
+    def keep(self, mask) -> "CandidateStances":
         """The pairs where the bool ``[k]`` ``mask`` (tensor or numpy array) holds, with their paths."""
         mask = torch.as_tensor(mask, dtype=torch.bool)
-        return StanceSet(self.pairs[mask], self.paths[mask])
+        return CandidateStances(self.pairs[mask], self.paths[mask])
 
 
 def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
@@ -129,13 +129,14 @@ def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tens
     return ok & inside(load_step_region(model), side, c), landed
 
 
-def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_half: Tensor, model) -> StanceSet:
+def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, foot_half: Tensor,
+            model) -> CandidateStances:
     """The set after step number ``index`` swings ``foot`` (``"L"`` or ``"R"``) of ``model``'s robot: each draw of
     :func:`step_draws` takes the pair its number picks and is kept where the step is legal (:func:`_legal_step`) and
     the landed sole is clear of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``). A kept draw's pair is
     the picked pair with the swung sole landed, its path the picked path plus the command."""
     if not len(stances):
-        return StanceSet(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
+        return CandidateStances(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
     c, picks = step_draws(seed, index, model.step)
     side = "LR".index(foot)
     pick = (picks * len(stances)).long()
@@ -143,10 +144,10 @@ def stepped(stances: StanceSet, foot: str, seed: int, index: int, scene, foot_ha
     if scene is not None and ok.any():
         idx = ok.nonzero().squeeze(1)
         ok[idx] = feet_clear(landed[idx, side:side + 1], scene[0].expand(len(idx), -1, -1, -1), scene[1], foot_half)
-    return StanceSet(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1))
+    return CandidateStances(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1))
 
 
-def entering(stances: StanceSet, scene, foot_half: Tensor) -> StanceSet:
+def entering(stances: CandidateStances, scene, foot_half: Tensor) -> CandidateStances:
     """The pairs of ``stances`` with both soles clear of ``scene``, the test a pair passes to enter a block whose
     objects stand there; every pair when ``scene`` is ``None``."""
     if scene is None or not len(stances):
@@ -155,14 +156,15 @@ def entering(stances: StanceSet, scene, foot_half: Tensor) -> StanceSet:
     return stances.keep(feet_clear(stances.pairs, boxes, scene[1], foot_half))
 
 
-def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int, model) -> StanceSet:
+def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Tensor, seed: int,
+                 model) -> CandidateStances:
     """The set a plan's steps of ``model``'s robot end on, from the sole pairs ``start`` (``[2, 3]`` or ``[k, 2, 3]``),
     built block by block as the plan search builds it node by node (:class:`cutamp.task_planning.step_task.StepTask`).
     For each block ``j``: when it has steps and a step came earlier in the plan, the pairs entering it are kept clear of
     its scene ``shared[j]`` (:func:`entering`); then one :func:`stepped` per foot of ``orders[j]``, numbered from 0 over
     the whole plan, in ``shared[j]``; then the pairs ``keep[j]`` holds for, the test of the block's pick or place (a
     callable on numpy pairs ``[m, 2, 3]`` returning bool ``[m]``, or ``None`` to keep all)."""
-    stances, index = StanceSet.start(start), 0
+    stances, index = CandidateStances.start(start), 0
     for order, test, scene in zip(orders, keep, shared):
         if order and index:
             stances = entering(stances, scene, foot_half)
@@ -177,10 +179,10 @@ def plan_stances(start: Tensor, orders, keep: list, shared: list, foot_half: Ten
 def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_half: Tensor, pool: Tensor, model,
                     deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
     """Each candidate's starting step commands for ``model``'s robot, a path of ``pool`` ``[k, s, 3]``: the surviving
-    left-swing paths of the plan's stance sets (:func:`plan_stances`), of which the first ``n`` are in use for ``n``
-    candidates. Candidate ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes its
-    own test from its own feet ``incoming[i]``: every step legal, each block's end pair reaching by ``reach`` and the
-    feet clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the
+    left-swing paths of the plan's candidate stances (:func:`plan_stances`), of which the first ``n`` are in use for
+    ``n`` candidates. Candidate ``i`` takes the first of them, counted from its turn ``i`` mod their number, that passes
+    its own test from its own feet ``incoming[i]``: every step legal, each block's end pair reaching by ``reach`` and
+    the feet clear of the candidate's ``scenes`` (which hold the objects it has placed). The sets were built from the
     standing soles, and a candidate's feet are where the controller's hold leaves them, so a path at the edge of legal
     or of reach can fail there. A candidate that passes none takes the path at its turn.
 
@@ -188,7 +190,7 @@ def draw_step_paths(orders, incoming: Tensor, reach: list, scenes: list, foot_ha
     (``None`` for a block without steps), and ``{"paths": k, "own": the candidates whose path passes their own test}``.
     An empty pool raises :class:`NoStartingPath`, and a ``deadline`` already passed raises ``TimeoutError``."""
     if not len(pool):
-        raise NoStartingPath("the plan's stance sets kept no path")
+        raise NoStartingPath("the plan's candidate stances kept no path")
     check_deadline(deadline, "the step-command draw reached the planner deadline")
     cpu, f64 = torch.device("cpu"), torch.float64
     start = incoming.detach().to(cpu, f64)

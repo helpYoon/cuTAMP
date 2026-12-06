@@ -20,7 +20,7 @@ from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
 from curobo.types import JointState
 
 from cutamp.optimization.ik.projection import stance_sole_goals
-from cutamp.optimization.objective.balance import compute_com_polygon_penalties
+from cutamp.optimization.objective.balance import functional_stability_penalties
 from cutamp.utils.placement import PLACEMENT_SUPPORT_GAP_M
 from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.stepping.stance import stance_joint_limits
@@ -309,10 +309,10 @@ class CostFunction:
             values[f"{t}_movables"] = torch.stack(peaks, dim=1).amax(1, keepdim=True)
         return {"type": "constraint", "values": values}
 
-    def com_polygon_constraint(self, stances) -> Union[dict, None]:
+    def functional_stability_constraint(self, stances) -> Union[dict, None]:
         """The balance requirement, per conf: the CoM inside the functional stability region of the stance it stands
         on, as the barrier :func:`~cutamp.optimization.objective.balance.com_barrier` (m²,
-        :func:`~cutamp.optimization.objective.balance.compute_com_polygon_penalties`).
+        :func:`~cutamp.optimization.objective.balance.functional_stability_penalties`).
 
         As Collision's are, its values are ANDed into the satisfying mask by ``ConstraintChecker.get_mask`` (tolerance
         ``COM_TOL``) and enter Adam's loss as requirement rows, starting at weight 10
@@ -320,7 +320,7 @@ class CostFunction:
         (``RequirementWeights``). The barrier rises
         before the region's side as well as past it, so Adam gets a gradient toward balance, not a 0/1 test.
         """
-        pens = compute_com_polygon_penalties(self.world, self._particles, stances)
+        pens = functional_stability_penalties(self.world, self._particles, stances)
         if not pens:
             return None
         return {"type": "constraint", "values": pens}
@@ -366,6 +366,6 @@ class CostFunction:
             kinematic_cost["values"].update(kinematic)
 
         # The CoM inside each posture's functional stability region (mirrors Collision)
-        add_cost(FunctionalStability.type, self.com_polygon_constraint(achieved_stances))
+        add_cost(FunctionalStability.type, self.functional_stability_constraint(achieved_stances))
 
         return cost_dict

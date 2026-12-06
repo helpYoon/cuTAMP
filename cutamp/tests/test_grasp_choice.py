@@ -310,13 +310,13 @@ def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, mo
     monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), posture_cut=0.0))
     only_schedule(monkeypatch, ("none",), "left")  # the standing pick: the search's first plan steps up to the table
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
-    sampled, sample = [], plan_optimization.sample_plan
+    sampled, sample = [], plan_optimization.sample_particles
 
     def spy(proposal, world, n, **kw):
         sampled.append((proposal, world, sample(proposal, world, n, **kw)))
         return sampled[-1][-1]
 
-    monkeypatch.setattr(plan_optimization, "sample_plan", spy)
+    monkeypatch.setattr(plan_optimization, "sample_particles", spy)
     first_schedules(monkeypatch, 1)
     env = _left_pick(t2_scene.t2_blocks_env())
     cfg = TAMPConfiguration(robot="t2", curobo_plan=False, num_particles=16, num_opt_steps=20,
@@ -363,13 +363,13 @@ def _tol():
 
 
 def _sample(proposal, world, tol, n=16):
-    """``sample_plan`` on ``proposal`` for ``n`` candidates, as ``start_optimization`` calls it (no steps, so nothing
-    settles)."""
-    from cutamp.sampling.plan import sample_plan
+    """``sample_particles`` on ``proposal`` for ``n`` particles, as ``start_optimization`` calls it (no steps, so
+    nothing settles)."""
+    from cutamp.sampling.plan import sample_particles
     from cutamp.stepping.landing_predictor import prediction_precision
 
     with torch.no_grad(), prediction_precision():
-        return sample_plan(proposal, world, n, settle=lambda *a: None, tol=tol)
+        return sample_particles(proposal, world, n, settle=lambda *a: None, tol=tol)
 
 
 @needs_cuda
@@ -388,7 +388,8 @@ def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
     for op in picks:
         obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
         with torch.no_grad(), prediction_precision():
-            costs, = standing_costs(world, [(obj, arm, sampled.pools[grasp].grasps)], tol)  # sample_plan's: no new solve
+            # sample_particles's own: no new solve
+            costs, = standing_costs(world, [(obj, arm, sampled.pools[grasp].grasps)], tol)
         dealt, record = sampled.values[grasp + "_idx"], sampled.grasp_choice[f"{obj}:{arm}"]
         print(f"{obj}:{arm} {record}: cost {[round(c, 2) for c in costs.cost.tolist()]}, "
               f"reached {costs.reached.int().tolist()}, dealt {dealt.tolist()}")

@@ -152,7 +152,7 @@ def test_the_approach_is_measured_from_the_set_before_the_picks_own_steps():
     task = make(block=(0.45, 0.0, 0.55))
     pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
     assert pick.approach == pytest.approx(dist((0.0, 0.2, 0.5), (0.45, 0.0, 0.55)))  # the palm at the home stance
-    assert pick.anchor is pick.stances and len(pick.anchor) == 1
+    assert pick.origin is pick.stances and len(pick.origin) == 1
 
 
 def test_the_approach_carries_the_palm_to_each_yawed_stance_of_the_anchor():
@@ -165,8 +165,8 @@ def test_the_approach_carries_the_palm_to_each_yawed_stance_of_the_anchor():
         x, y, yaw = (lx + rx) / 2, (ly + ry) / 2, (lyaw + ryaw) / 2  # the stance frame
         # The left palm rests 0.2 m to the left of the home stance frame and 0.5 m up; carried to this frame:
         expected.append(dist((x - 0.2 * sin(yaw), y + 0.2 * cos(yaw), 0.5), point))
-    anchor = steps.StanceSet.start(torch.tensor(pairs, dtype=torch.float64))
-    assert task._approach(anchor, "left", point) == pytest.approx(sum(expected) / len(expected))
+    origin = steps.CandidateStances.start(torch.tensor(pairs, dtype=torch.float64))
+    assert task._approach(origin, "left", point) == pytest.approx(sum(expected) / len(expected))
 
 
 def test_two_arms_to_the_same_goal_are_two_plans():

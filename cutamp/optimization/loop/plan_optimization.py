@@ -17,7 +17,7 @@ from cutamp.optimization.ik.projection import GN_ITERS, gn_project_staged
 from cutamp.stepping.landing_predictor import LandingState, nominal_landing_dynamics, prediction_precision
 from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
 from cutamp.optimization.ik.projection import GN_START_ITERS, GN_START_STAGES
-from cutamp.sampling.plan import sample_plan
+from cutamp.sampling.plan import sample_particles
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
@@ -176,7 +176,7 @@ class PlanOptimization:
     """A plan inside the Adam loop; a plan without steps has no commands and stands on its start.
 
     A particle's commands, ``[n, s, 3]`` per block with steps, are Adam variables that start on a surviving path of the
-    plan's stance sets, the legal landings the plan search found, rebuilt by the sampler from the standing soles
+    plan's candidate stances, the legal landings the plan search found, rebuilt by the sampler from the standing soles
     (:func:`cutamp.sampling.plan.reaching_set`). Each particle takes the first path from its turn that passes its own
     test from its own feet: legal, reaching each target and keeping the feet off objects
     (:func:`cutamp.sampling.steps.draw_step_paths`); when none passes, the path at its turn, which from the standing
@@ -262,7 +262,7 @@ class PlanOptimization:
         return self.incoming
 
     def start(self, sampled, *, deadline=None):
-        """Take the sampled values (:class:`cutamp.sampling.plan.SampledPlan`) as the plan's particles and run the
+        """Take the sampled values (:class:`cutamp.sampling.plan.SampledParticles`) as the plan's particles and run the
         starting pass: the first refresh, each pick, place and retract posture set to the posture the robot stands
         in on the stance it gives, and the projection that takes each hand to its target."""
         particles, objects, held_before = sampled.values, sampled.objects, sampled.held_before
@@ -651,14 +651,15 @@ class PlanOptimization:
 def start_optimization(proposal, world, config, predictor, initial_state, checker, *, reducer, deadline=None,
                        lift_cut=False):
     """A skeleton through its three stages up to the Adam loop: the plan's structure (:class:`PlanOptimization`), its
-    sampled starting values (:func:`cutamp.sampling.plan.sample_plan`: grasps, placements, step commands), and the
+    sampled starting values (:func:`cutamp.sampling.plan.sample_particles`: grasps, placements, step commands), and the
     starting pass on them (:meth:`PlanOptimization.start`). The grasp choice's records go to
     ``plan.stats["grasp_choice"]``; ``lift_cut``: the planner's try with the cut lifted. Returns the plan, ready for
     the loop."""
     plan = PlanOptimization(proposal, world, config, predictor, initial_state, checker, reducer=reducer)
     with torch.no_grad(), prediction_precision():
-        sampled = sample_plan(proposal, world, config.num_particles, settle=partial(plan.settle, deadline=deadline),
-                              tol=IKTol.from_checker(checker), deadline=deadline, lift_cut=lift_cut)
+        sampled = sample_particles(proposal, world, config.num_particles,
+                                   settle=partial(plan.settle, deadline=deadline), tol=IKTol.from_checker(checker),
+                                   deadline=deadline, lift_cut=lift_cut)
         plan.stats["grasp_choice"] = sampled.grasp_choice
         plan.start(sampled, deadline=deadline)
     return plan

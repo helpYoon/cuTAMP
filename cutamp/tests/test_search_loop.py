@@ -313,7 +313,7 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
                 if len(two):
                     yield first + second, two
 
-    home = steps.StanceSet.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
+    home = steps.CandidateStances.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
     # Every one is in reach (harness). The block and its place are worth two of the robot's steps each, and the place
     # only one from where two steps before the pick leave it (0.15 m).
     legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances) if not {a, b} <= {"LR", "RL"}}
