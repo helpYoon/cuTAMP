@@ -60,8 +60,7 @@ class TAMPConfiguration:
     # When a row's motion fails, try the next satisfying row in _validate_motion_rows' order (PlanRow.order): the
     # score (whole units of the worst side lean, off centre and forward lean, added), then the
     # human posture cost of the row's worst pick or place posture, then the rank (whole units of side lean, then of
-    # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry); a row identical to one
-    # whose motion failed is skipped and not counted.
+    # centring), then the worst joint effort. Up to this many rows tried in all (1 = no retry).
     # Mitigates per-particle trajopt failures that look feasible but never converge.
     # 10: a gate run on the T1 first planned on its 6th candidate.
     motion_plan_max_retries: int = 10

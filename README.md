@@ -248,8 +248,7 @@ support's centre, then fewer steps, then the lower preference cost.
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
    - Valid particles are tried in order (`PlanRow.order`): the score, then the human posture cost of the worst pick
      or place posture, then whole units of side lean and then of off-centre distance, then the worst joint effort.
-     Up to `motion_plan_max_retries` (10) are tried. A particle whose motion inputs equal those of one that just
-     failed is skipped and not counted.
+     Up to `motion_plan_max_retries` (10) are tried.
    - The steps are the step model's predicted motion. Each pick and place is three segments: an approach to a pre
      posture, a straight insert to the optimized posture, and a straight lift (pick) or back-out (place) to a post
      posture. A retract follows.

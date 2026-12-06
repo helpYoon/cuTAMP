@@ -262,8 +262,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         "time_to_first_accepted_s": None,
     }
     if config.curobo_plan:
-        metrics.update(motion_plan_success=False, motion_plan_failures=[], motion_plan_attempts=0,
-                       motion_plan_skipped_identical=0)
+        metrics.update(motion_plan_success=False, motion_plan_failures=[], motion_plan_attempts=0)
     incumbent = None
 
     def plan_key(row, step_count):
@@ -378,7 +377,6 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         if config.curobo_plan:
             metrics["motion_plan_attempts"] += result.diagnostics.get("motion_plan_attempts", 0)
             metrics["motion_plan_failures"] += result.diagnostics.get("motion_plan_failures", [])
-            metrics["motion_plan_skipped_identical"] += result.diagnostics.get("motion_plan_skipped_identical", 0)
         accepted = [
             row
             for row in result.rows

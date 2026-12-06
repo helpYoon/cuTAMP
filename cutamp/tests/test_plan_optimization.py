@@ -326,23 +326,11 @@ def _try_motion(rows, limit, plans=()):
     return tried, report
 
 
-def test_a_row_identical_to_a_failed_one_is_not_tried_again():
-    # Rows 0 to 2 are identical; row 3 differs only in its saved refresh, row 4 only in its posture.
-    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 3 + [(0.0, 1.0), (1.0, 0.0)]), 3)
-    assert tried == [0, 3, 4]
-    assert report["motion_plan_skipped_identical"] == 2 and report["motion_plan_attempts"] == 3
-
-
-def test_distinct_rows_are_all_tried():
-    tried, report = _try_motion(_motion_rows([(float(i), 0.0) for i in range(5)]), 3)
-    assert tried == [0, 1, 2]
-    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 3
-
-
-def test_a_row_identical_to_an_untried_row_is_tried():
+def test_rows_are_tried_in_order_up_to_the_limit():
+    tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 2 + [(float(i), 0.0) for i in range(3)]), 3)
+    assert tried == [0, 1, 2] and report["motion_plan_attempts"] == 3
     tried, report = _try_motion(_motion_rows([(0.0, 0.0)] * 2), 3, plans={0})
-    assert tried == [0]
-    assert report["motion_plan_skipped_identical"] == 0 and report["motion_plan_attempts"] == 1
+    assert tried == [0] and report["motion_plan_attempts"] == 1
 
 
 from cutamp.optimization.loop.plan_optimization import optimize_plan
