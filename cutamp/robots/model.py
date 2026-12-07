@@ -126,6 +126,10 @@ class RobotModel:
     #                                      where that record is missing, unreadable or of other weights (require_cut)
     comfort: Optional[ComfortReach] = None  # the comfort region of a reach, from the same record (read_comfort); None
     #                                      where the record gives no shoulders
+    deepest_bow: Optional[float] = None  # people's deepest bow on this body, rad (the largest median forward lean
+    #                                      over their reaches' hand-height bands), from the same record
+    #                                      (read_deepest_bow): the IK's refreshes pull the trunk upright only past
+    #                                      it; None where the record has none (no people's postures: the T1)
 
     def require_cut(self) -> float:
         """``posture_cut``, for a use of the cut. Where it is None, the fit's record is read again
@@ -252,6 +256,16 @@ def read_comfort(path: Path) -> Optional[ComfortReach]:
                                    for z, ahead, side, radius in LOW_SPOTS))
         return ComfortReach(shoulders, ARM_ALONE * arm, turn=math.radians(WAIST_TURN_DEG), **low)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def read_deepest_bow(path: Path) -> Optional[float]:
+    """People's deepest bow of the robot whose human posture file is ``path``: its fit record's ``deepest_bow_rad``
+    (:func:`posture_fit_path`; ``builders/posture_weights/fit.py`` measures it). None where the record is missing,
+    unreadable or has none."""
+    try:
+        return float(json.loads(posture_fit_path(path).read_text())["deepest_bow_rad"])
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 

@@ -260,6 +260,26 @@ def test_a_robots_comfort_carries_the_low_part_in_its_own_units(robot):
         assert outside(m.comfort, "right", np.array([[0.0, -0.10]]), 0.57)[0] > 0.2
 
 
+def test_the_t2s_deepest_bow_is_peoples_largest_band_median():
+    from builders.posture_weights.fit import deepest_bow, reach_postures
+
+    m = load_model("t2")
+    record = json.loads(record_file(m).read_text())
+    measured = deepest_bow(m, reach_postures(m))
+    assert np.degrees(measured) == pytest.approx(86.7, abs=0.1)  # bands: 85.8, 86.7, 8.6, 10.7, 8.9, 6.4 degrees
+    assert m.deepest_bow == record["deepest_bow_rad"] == pytest.approx(measured, abs=1e-6)
+
+
+def test_a_robot_without_peoples_postures_has_no_deepest_bow(tmp_path, monkeypatch):
+    assert load_model("t1").deepest_bow is None  # the T1: bfm_wm has no T1 reaches
+    folder = asset_copy(tmp_path, "t2")
+    record = folder / "human_posture_fit.json"
+    data = json.loads(record.read_text())
+    del data["deepest_bow_rad"]
+    record.write_text(json.dumps(data))
+    assert model_from(monkeypatch, "t2", folder).deepest_bow is None
+
+
 def test_a_record_without_the_ankles_gives_a_region_without_a_low_part(tmp_path, monkeypatch):
     folder = asset_copy(tmp_path, "t2")
     record = folder / "human_posture_fit.json"

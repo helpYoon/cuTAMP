@@ -51,7 +51,7 @@ def _step(args, region=None, heading=None, **kwargs):
     region = args[10] if region is None else region
     heading = torch.zeros(len(args[0]), dtype=args[0].dtype) if heading is None else heading
     return _balanced_step(*args[:10], region, *args[11:], upright=UPRIGHT, heading=heading,
-                          standing=standing_posture(T1, _stance(heading)), model=T1, **kwargs)
+                          standing=standing_posture(T1, _stance(heading)), **{"model": T1, **kwargs})
 
 
 def _violation(region, com):
@@ -430,6 +430,33 @@ def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
     after12, after = (com + (jac_com @ s.unsqueeze(-1)).squeeze(-1) for s in (step12, step))
     inside = _violation(region, after12) <= 0
     assert bool((_violation(region, after)[inside] <= 1e-6).all())
+
+
+def test_upright_last_acts_only_past_peoples_deepest_bow():
+    # A robot with people's deepest bow (RobotModel.deepest_bow): a row bowing deeper where levels 1-4 leave it takes
+    # the upright form, any other row the least human posture cost, each bit for bit. Without the number, as the T1:
+    # the upright form on every row.
+    from dataclasses import replace
+
+    stack, _ = _synthetic(0, coll=True)
+    q = stack[0]
+    heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
+    on = dict(heading=heading, scale=posture_scale(T1, "cpu"))
+    upright = _step(stack, upright_last=True, **on)[0]
+    posture = _step(stack, **on)[0]
+    assert bool((upright != posture).any(-1).sum() >= 40)
+    none_past = _step(stack, upright_last=True, model=replace(T1, deepest_bow=10.0), **on)[0]
+    assert torch.equal(none_past, posture)
+    all_past = _step(stack, upright_last=True, model=replace(T1, deepest_bow=-10.0), **on)[0]
+    assert torch.equal(all_past, upright)
+    cap = float(forward_lean(q.to(F64), _stance(heading), T1).median())
+    some = _step(stack, upright_last=True, model=replace(T1, deepest_bow=cap), **on)[0]
+    as_upright, as_posture = (some == upright).all(-1), (some == posture).all(-1)
+    assert bool((as_upright & ~as_posture).any()) and bool((as_posture & ~as_upright).any())
+    off = (forward_lean(q.to(F64), _stance(heading), T1) - cap).abs() > 0.5  # far from the number at the start
+    assert bool(off.any()) and bool((as_upright | as_posture)[off].all())
+    # with the upright form off (the start's lead), the number is not read
+    assert torch.equal(posture, _step(stack, model=replace(T1, deepest_bow=-10.0), **on)[0])
 
 
 def test_upright_last_is_off_by_default(monkeypatch):

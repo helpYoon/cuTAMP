@@ -31,6 +31,7 @@ from cutamp.robots.model import (
     joint_span,
     checked_posture_cut,
     read_comfort,
+    read_deepest_bow,
     read_human_posture,
 )
 
@@ -160,6 +161,7 @@ def _load_t1() -> RobotModel:
         posture_weights=read_human_posture(cfg_path.parent / "human_posture.json", names, (left_arm, right_arm)),
         posture_cut=checked_posture_cut(cfg_path.parent / "human_posture.json", "t1"),
         comfort=read_comfort(cfg_path.parent / "human_posture.json"),
+        deepest_bow=read_deepest_bow(cfg_path.parent / "human_posture.json"),
     )
 
 

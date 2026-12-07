@@ -386,6 +386,18 @@ def joint_misfits(q, pos, people: dict, model: RobotModel) -> np.ndarray:
     return torch.where(finite, values, torch.inf).cpu().numpy()
 
 
+def deepest_bow(model: RobotModel, people: dict) -> float:
+    """People's deepest bow on ``model``'s body, rad: the median forward lean
+    (:func:`cutamp.optimization.objective.plan_costs.forward_lean`) of ``people``'s reaches in each hand-height band,
+    the largest of those. The IK's refreshes pull the trunk upright only past it (``RobotModel.deepest_bow``)."""
+    from cutamp.optimization.objective.plan_costs import forward_lean
+
+    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64)
+    lean = forward_lean(q, torch.zeros(len(q), 2, 3, dtype=torch.float64), model).numpy()
+    band = np.array([r["band"] for r in people["reaches"]])
+    return float(max(np.median(lean[band == k]) for k in np.unique(band)))
+
+
 def band_table(model: RobotModel, people: dict, q, pos, rot) -> list:
     """Per hand-height band of ``people``: the people's and the robot's (``q`` ``[M, dof]``, one weight set) medians of
     the base's drop below home (m), the trunk's pitch, the knees', the waist's pitch and the hips' pitch (deg; the knees
@@ -555,7 +567,8 @@ def main():
     if people is not None:
         q, pos, rot = settle_reaches(ground, model, [weights], people)
         extra = {"posture_misfit": float(joint_misfits(q, pos, people, model)[0]),
-                 "bands": band_table(model, people, q, pos, rot)}
+                 "bands": band_table(model, people, q, pos, rot),
+                 "deepest_bow_rad": deepest_bow(model, people)}
         print(f"misfit to people's postures at their {len(q)} reaches: {extra['posture_misfit']:.3f}; per band, median"
               f" people -> robot: base drop m | trunk pitch | knee | waist pitch | hip pitch | reached")
         for b in extra["bands"]:

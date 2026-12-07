@@ -538,8 +538,9 @@ class PlanOptimization:
         over one block at a time), each on its local landing model stance and hand target, with the scene's objects
         where that pick or place has them: balance, feet, contact and the lean-back limit, then the hand, then the side
         lean toward 0, then the CoM toward the centre, then last, at the start, the least human posture cost (every
-        joint toward the standing posture, each by its weight) and, at a refresh, little trunk bow and turn; Adam's
-        small moves reach these only over many refreshes. Then :meth:`project_constraints` on the same blocks: the hand
+        joint toward the standing posture, each by its weight) and, at a refresh, little trunk bow and turn on a posture
+        bowing deeper than people do (the same posture cost on any other); Adam's small moves reach these only over
+        many refreshes. Then :meth:`project_constraints` on the same blocks: the hand
         and feet exact, each ``J`` kept. A row with anything not finite keeps its posture, and a retract, which has no
         hand target, gets only the constraint projection. With ``stages`` above 1 (the start's, where the hand begins
         far away) the ``iters`` are shared among that many calls, the target of each a step further along the way from

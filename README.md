@@ -240,7 +240,8 @@ support's centre, then fewer steps, then the lower preference cost.
      the scene, the objects or the robot itself, and the trunk leaning back at most 10 degrees.
    - Level 2: the hand's pose.
    - Levels 3 to 5, preferences: the side lean toward 0; the CoM toward the support's centre; and last, at a plan's
-     start, the least human posture cost, and at each refresh, less trunk bow and turn.
+     start, the least human posture cost, and at each refresh, less trunk bow and turn for a posture that bows
+     deeper than people do (the posture cost again for any other).
    - Every level weighs the joints by the robot's human posture weights, and every step stays inside the joint
      limits. At a plan's start it runs 40 iterations in 8 stages, leading the hand to its target; at each refresh, 3.
 

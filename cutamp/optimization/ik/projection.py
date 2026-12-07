@@ -11,7 +11,8 @@ functional stability region, both soles on the stance (12 rows: the base columns
 collision with the scene, the objects and itself (one row) and the trunk's lean back within ``GN_LEAN_BACK`` (one
 row); below it, beside the collision row, come a plan's preferences in the order of its rank: the side lean toward 0,
 the CoM toward the support's centre, and last the least human posture cost, or, in the plan's refreshes, little trunk
-bow and turn (``upright_last``). Every level weighs the joints by the model's human posture weights.
+bow and turn (``upright_last``) on a posture that bows deeper than people do (``RobotModel.deepest_bow``; without that
+number, on every posture). Every level weighs the joints by the model's human posture weights.
 
 Its main caller: the plan's IK projection (``plan_optimization.PlanOptimization.project``, with stances), the collision
 row on in every iteration, through :func:`gn_project_staged`: at the plan's start ``GN_START_ITERS`` iterations shared
@@ -580,7 +581,10 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     measured as :func:`~cutamp.optimization.objective.posture_cost.posture_offset` does on ``model``. With
     ``upright_last`` level 5 is the trunk's bow and turn toward 0 instead (:func:`_upright_rows`), its damping held at
     ``GN_DAMPING``: a damping that grows with the residual divides the step by about 1 plus the squared angles, and left
-    the T2's saved floor postures at a median bow of 117 degrees, against 91 with it held."""
+    the T2's saved floor postures at a median bow of 117 degrees, against 91 with it held. On a model with people's
+    deepest bow (``model.deepest_bow``) that form acts only on a row bowing deeper than it where levels 1-4 leave the
+    row, and any other row takes the least human posture cost: the upright form counts the chest alone, and at a table
+    pick it wound the T2's waist 100 degrees to straighten a 20 degree bow."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
     # Two active sets, re-solved three times: the region's planes the CoM is past
@@ -718,11 +722,15 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
                 if upright_last:
                     rows5, aim5 = _upright_rows(q4, free5, heading, standing, model)
                     dq5 = _null_space_step(*above5, cols(rows5), aim5, extra=cols(above), damping=GN_DAMPING)
-                else:
-                    aim5 = -posture_offset(q4, standing, model) * (free5 * col_mask)
+                if not upright_last or model.deepest_bow is not None:
+                    aim = -posture_offset(q4, standing, model) * (free5 * col_mask)
                     if scale is not None:
-                        aim5 = aim5 / scale
-                    dq5 = _posture_step(*above5, aim5, extra=cols(above))
+                        aim = aim / scale
+                    posture = _posture_step(*above5, aim, extra=cols(above))
+                    # Upright only past people's deepest bow (``aim5``'s first entry is minus the row's bow): the
+                    # upright form counts the chest's bow and turn alone, and on a shallower row it straightens the
+                    # chest by winding the waist and the hips.
+                    dq5 = torch.where(-aim5[:, :1] > model.deepest_bow, dq5, posture) if upright_last else posture
                 dq5 = cols(dq5).to(jac.dtype)
         blocked = ((q >= upper - 1e-5) & (dq > 0)) | ((q <= lower + 1e-5) & (dq < 0))
         blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
@@ -978,7 +986,8 @@ def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=N
     """:func:`gn_project_balanced` from ``q`` toward ``target`` in ``stages`` calls of ``iters // stages`` iterations,
     the target of each a step further along the way from where the hand is (:func:`between`), the last on ``target``
     itself; one call of ``iters`` with ``stages`` 1, a refresh, the only one whose last preference is little trunk bow
-    and turn (``upright_last``): in the lead too, it folded T2 standing floor picks backward. A hand far from its
+    and turn (``upright_last``; past people's deepest bow only, on a model that has it): in the lead too, it folded T2
+    standing floor picks backward. A hand far from its
     target is led there in stages: aimed straight at a target half a metre away, the projection stalled with the hand
     12 to 45 cm short on a third of a stepped plan's starting postures. Returns ``[N, dof]`` in ``q``'s dtype."""
     from cutamp.optimization.objective.balance import hand_poses
