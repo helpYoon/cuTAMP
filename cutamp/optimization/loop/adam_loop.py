@@ -122,20 +122,18 @@ class _FeasibleArchive:
         return True
 
 
-def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the score
-    (:func:`cutamp.optimization.objective.plan_costs.plan_score`: balance), the comfort units (the whole units its
-    hand targets are outside the comfort region), the rank
+    (:func:`cutamp.optimization.objective.plan_costs.plan_score`), the rank
     (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort the plan's cost
     publishes."""
     soft = cost_dict["soft"]
-    return soft["score"], soft["comfort"], soft["rank"], soft["effort"]
+    return soft["score"], soft["rank"], soft["effort"]
 
 
 def _best_fixed_row(quality, passing):
-    """The passing row of the lowest score, then of the fewest comfort units, then of the lowest rank, then of the
-    lowest joint effort."""
-    for key in ("score", "comfort", "rank"):
+    """The passing row of the lowest score, then of the lowest rank, then of the lowest joint effort."""
+    for key in ("score", "rank"):
         value = quality[key].masked_fill(~passing, float("inf"))
         passing = passing & (value == value.min())
     return int(quality["joint_effort"].masked_fill(~passing, float("inf")).argmin())
@@ -199,14 +197,12 @@ class _EarlyStop:
     """The Adam loop's early-stop bookkeeping.
 
     Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
-    ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score, or of the same score
-    and fewer comfort units, resets the clock: the motion stage tries a plan's valid rows in that order
-    (``PlanRow.order``: score, comfort, then human cost, rank and joint effort), so neither the count of valid
-    particles nor the loss changes which it tries first. Once that plan has rank 0, no unit of side lean or off centre
-    left, and no comfort unit left, the loop ends at once: it does not wait for the forward lean, the last preference,
-    to fall further. With comfort units left the loop goes on while they fall and ends by its patience when they have
-    stopped: comfort is a preference, and a plan that can never be comfortable is returned like any other. A plan of
-    rank 0 that is not the best one, such as a centred fold, ends nothing.
+    ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock: the
+    motion stage tries a plan's valid rows lowest score first (``PlanRow.order``: score, then human cost, rank and
+    joint effort), so neither the count of valid particles nor the loss changes which it tries first. Once that plan
+    has rank 0, no unit of side lean or off centre left, the loop ends at once: it does not wait for the forward lean,
+    the last preference, to fall further. A plan of rank 0 that is not the best one, such as a centred fold, ends
+    nothing.
     """
 
     # ponytail: calibrated on one blocks trace; revisit if varying-heights traces disagree.
@@ -215,9 +211,9 @@ class _EarlyStop:
     def __init__(self):
         self.last_improve_step = 0
         self._best_min_loss = float("inf")
-        self._best_score = self._best_comfort = float("inf")
-        self._score_step = None  # the step of the last valid plan of a lower (score, comfort); None until one exists
-        self.centred = False  # the best plan on record has rank 0 and no comfort unit left
+        self._best_score = float("inf")
+        self._score_step = None  # the step of the last valid plan of a lower score; None until one exists
+        self.centred = False  # the best plan on record has rank 0
 
     def update(self, step: int, min_loss: float):
         if min_loss < self._best_min_loss - self.MIN_LOSS_DELTA:
@@ -227,10 +223,10 @@ class _EarlyStop:
     def should_stop(self, step: int, patience: int, archive: _FeasibleArchive) -> bool:
         if patience <= 0:
             return False
-        score, comfort, rank = archive.best()[:3]  # inf while no particle has been valid
-        if (score, comfort) < (self._best_score, self._best_comfort):
-            self._best_score, self._best_comfort, self._score_step = score, comfort, step
-        self.centred = rank == 0 and comfort == 0
+        score, rank = archive.best()[:2]  # inf while no particle has been valid
+        if score < self._best_score:
+            self._best_score, self._score_step = score, step
+        self.centred = rank == 0
         if self.centred:
             return True
         if self._score_step is not None:
@@ -271,7 +267,8 @@ def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfyin
     # Otherwise, just show the best particle so far.
     if num_satisfying > 0:
         soft = cost_dict["soft"]
-        best_idx = _best_fixed_row({**soft, "joint_effort": soft["effort"]}, satisfying_mask)
+        best_idx = _best_fixed_row({"score": soft["score"], "rank": soft["rank"],
+                                    "joint_effort": soft["effort"]}, satisfying_mask)
     else:
         best_idx = costs.argmin()
 
@@ -405,7 +402,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                     ranked = f"; best score {early_stop._best_score:.0f} at step {early_stop._score_step}"
                 why = f"no meaningful progress for {config.early_stop_patience} steps"
                 if early_stop.centred:
-                    why = "the best plan has no unit of side lean, off centre or comfort left"
+                    why = "the best plan has no unit of side lean or off centre left"
                 _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step
                 # Close it: the next skeleton reuses this timer.
@@ -449,7 +446,8 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                 cost_dict = plan(rollout, particles)
                 satisfying_mask = get_satisfying_mask(cost_dict)
                 soft = cost_dict["soft"]
-                best_idx = (_best_fixed_row({**soft, "joint_effort": soft["effort"]}, satisfying_mask)
+                best_idx = (_best_fixed_row({"score": soft["score"], "rank": soft["rank"],
+                                             "joint_effort": soft["effort"]}, satisfying_mask)
                             if satisfying_mask.any() else int(cost_reducer(cost_dict).argmin()))
                 _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx)
     return opt_metrics, time_exceeded
