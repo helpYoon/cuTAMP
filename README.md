@@ -162,7 +162,8 @@ support's centre, then fewer steps, then the lower preference cost.
    either foot. The arms take turns: an arm's retract after its pick or place frees the other. Skeletons come out
    cheapest first.
    - A step costs 1. A pick or place costs its *stretch*: how far its reach goes beyond the robot's comfort region,
-     over the metres of reach one step is worth (`stepping/step_region.reach_per_step`). The comfort region is a
+     priced as people price a lean (a metre leaned as 11 metres walked: Rosenbaum 2012), over the metres of reach one
+     step is worth (`stepping/step_region.reach_per_step`). The comfort region is a
      sphere of 0.9 arm lengths about the standing shoulder, where people stop reaching with the arm alone
      (`ComfortReach` in [`cutamp/robots/model.py`](cutamp/robots/model.py)). A target well below the shoulder is
      allowed less distance along the floor, and one on the floor none. So the robot stands where it reaches in

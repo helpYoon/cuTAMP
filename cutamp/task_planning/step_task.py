@@ -8,9 +8,9 @@ reaches. Its reach distance is the metres to its target from the nearest of them
 robot's comfort region (:class:`cutamp.robots.model.ComfortReach`: where people reach with the arm alone, ahead of
 them, a waist turn included, and low down the spot they pick over) from the stance that has it nearest
 (:func:`cutamp.task_planning.reachability_tests.outside_distances`); a reach with a stretch is long. Comfort is a
-preference: a long reach is offered like any other. A step costs 1, and a pick or a place costs its stretch over the metres of
-reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): the steps the stretch would take, and
-nothing for a reach inside the region. The stretches are charged along one path: each stance of a set carries the
+preference: a long reach is offered like any other. A step costs 1, and a pick or a place costs its stretch priced as
+people price a lean (:data:`WALKED_PER_LEANED` metres walked a metre), over the metres of reach one step is worth
+(:func:`cutamp.stepping.step_region.reach_per_step`), and nothing for a reach inside the region. The stretches are charged along one path: each stance of a set carries the
 stretches of the picks and places on its own path of steps (a landing takes over the charge of the stance it stepped
 from), and a plan costs its steps plus the charge of its cheapest stance, so a pick and the place after it are never
 priced from two stances no one path joins. So the search takes a step where it shortens the stretches ahead by more
@@ -42,6 +42,10 @@ from cutamp.task_planning.reachability_tests import (TargetRegion, carried, outs
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
+#: The metres people walk rather than lean one metre to reach an object: their choices between walking and reaching
+#: paths are predicted with a lean costing 11 times a walk of the same length (Rosenbaum 2012, Psychological Science,
+#: as given in Rosenbaum, Gong & Potts 2014). A step pays once it takes more than ``step_m / 11`` of stretch off.
+WALKED_PER_LEANED = 11.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -188,10 +192,8 @@ class StepTask:
     @cached_property
     def step_m(self):
         """The metres of reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): a pick or
-        place is charged its stretch over this. People too step rather than lean (a metre leaned costs them
-        about 11 walked: Rosenbaum 2012, as given in Rosenbaum, Gong & Potts 2014), but the rate here is what one of
-        the robot's own steps covers. Read at the first charged reach, so a search that never charges one needs no
-        step facts."""
+        place is charged :data:`WALKED_PER_LEANED` times its stretch over this. Read at the first charged reach, so a
+        search that never charges one needs no step facts."""
         return reach_per_step(self.world.model)
 
     # ---------------------------------------------------------------- targets and reach
@@ -230,8 +232,8 @@ class StepTask:
     def steps_worth(self, node):
         """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
         distance from the nearest stance of ``node``'s origin (the set those steps start from) over the metres a step
-        is worth, rounded up; the largest of those. More steps than that cost more than the whole reach they could
-        save, stretch or not. A target whose reach has no length (no comfort region, or no box) counts each foot once,
+        is worth, rounded up; the largest of those: the steps that carry the comfort region's nearest centre onto the
+        target. More cannot bring it nearer. A target whose reach has no length (no comfort region, or no box) counts each foot once,
         and so at least does one the hand reaches from no stance of ``node``'s set: only steps bring it in reach.
         Nothing left to pick or place: 0."""
         pairs = node.origin.pairs.numpy()
@@ -347,7 +349,7 @@ class StepTask:
                     stretch = float(charges[mask].min())
                     stances = stances.charged(charges[mask])
                 long = stretch > 0.0
-                g = node.steps_taken + float(stances.charge.min()) / self.step_m  # the cheapest path, in steps
+                g = node.steps_taken + WALKED_PER_LEANED * float(stances.charge.min()) / self.step_m  # cheapest path
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
                 # A reach test looks at each stance by itself, so the stances kept keep the answers they have.

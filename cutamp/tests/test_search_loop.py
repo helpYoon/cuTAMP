@@ -245,9 +245,11 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
 
     attempt, = metrics["step_attempts"]
     assert any(op.startswith(f"{winner.capitalize()}Pick(block,") for op in attempt["skeleton"])
-    assert attempt["orders"] == ["none", "none"]
+    # No step before the pick, where the arm is chosen. The pad, 0.85 m ahead, is far outside the T1's comfort region:
+    # a step before the place pays (a metre leaned costs 11 walked).
+    assert attempt["orders"][0] == "none" and len(attempt["orders"][1]) == 1
     approach = (torch.tensor(pick) - homes[winner]).norm().item()
-    assert attempt["arm_approach_m"] == pytest.approx(approach) and attempt["step_count"] == 0
+    assert attempt["arm_approach_m"] == pytest.approx(approach) and attempt["step_count"] == 1
     assert seen.count("generate") == 1  # only for the one attempted skeleton
 
 

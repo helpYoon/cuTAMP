@@ -26,6 +26,7 @@ HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 NEAR, FAR = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0)  # left-foot commands: the stance frame moves 0.06 and 0.12 m forward
 CELLS = ((0.3, 0.005, 0.555), (0.3, 0.005, 0.655))  # where a mapped hand reaches, in the stance frame
 RATE = reach_per_step(T1)  # the metres of reach one of the T1's steps is worth
+LEAN = step_task.WALKED_PER_LEANED / RATE  # the steps a metre of stretch costs
 
 
 @pytest.fixture(autouse=True)
@@ -383,8 +384,8 @@ def test_a_pick_or_place_keeps_its_parents_reach_answers_for_the_stances_it_keep
 # ---- A pick or place is charged its stretch beyond the comfort region, in steps -------------------------------------
 # A block 0.34 m away is in the mapped reach from home (its box starts at 0.29, the cells are at 0.30) and, 0.28 m
 # away, from NEAR; from FAR (0.22 m) it is not. A reach of d metres to a target the region allows a metres costs
-# max(d - a, 0) / the metres one step is worth (RATE, read from the robot's step region), so one step, which here
-# shortens the pick and the place by 0.06 m each, pays when it takes more than a step's worth of stretch off them.
+# 11 max(d - a, 0) / the metres one step is worth (RATE, read from the robot's step region), so one step, which here
+# shortens the pick and the place by 0.06 m each, pays when it takes more than an eleventh of a step's worth off them.
 
 def test_a_step_is_taken_where_it_shortens_the_stretches_by_more_than_it_costs(monkeypatch):
     monkeypatch.setattr(step_task, "reach_per_step", lambda model: 0.05)
@@ -394,13 +395,17 @@ def test_a_step_is_taken_where_it_shortens_the_stretches_by_more_than_it_costs(m
     assert plan.reach_distances() == pytest.approx((0.28, 0.28)) and (plan.long_reaches, plan.stretch) == (0, 0.0)
 
 
-def test_a_step_that_shortens_the_stretches_by_less_than_it_costs_is_not_taken():
-    assert RATE > 0.12
-    for comfort, long in ((0.36, 0), (0.30, 2), (0.10, 2)):
-        plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=comfort)))
-        assert (plan.foot_orders(), plan.long_reaches) == (("none", "none"), long)
-        assert plan.stretch == pytest.approx(2 * max(0.34 - comfort, 0.0))
-        assert plan.g == pytest.approx(plan.stretch / RATE) and plan.reach_distances() == pytest.approx((0.34, 0.34))
+def test_a_step_is_taken_where_it_saves_more_stretch_than_a_step_is_worth_over_eleven():
+    # 0.04 m of stretch at the pick and at the place, half a step's worth of reach (RATE, 0.16 m): people pay 11 m walked
+    # for a metre leaned, so the step to NEAR, which brings both inside, pays.
+    plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.30)))
+    assert plan.steps_taken == 1 and (plan.long_reaches, plan.stretch) == (0, 0.0) and plan.g == pytest.approx(1)
+
+
+def test_a_stretch_under_a_steps_worth_over_eleven_takes_no_step():
+    plan = next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.335)))  # 0.005 m at each: 11 * 0.01 / 0.16 < 1
+    assert (plan.foot_orders(), plan.long_reaches) == (("none", "none"), 2)
+    assert plan.g == pytest.approx(0.01 * LEAN) and plan.reach_distances() == pytest.approx((0.34, 0.34))
 
 
 def test_a_reach_inside_the_comfort_region_costs_nothing():
@@ -429,7 +434,7 @@ def test_a_pick_and_its_place_are_charged_from_one_stance_of_the_set(monkeypatch
     assert min(s[0] for s in stretch) == 0.0 and min(s[1] for s in stretch) == 0.0  # each free from its own stance
     assert place.stances.charge.tolist() == pytest.approx([sum(s) for s in stretch])
     assert min(sum(s) for s in stretch) > 0.1
-    assert place.g == pytest.approx(min(sum(s) for s in stretch) / RATE)
+    assert place.g == pytest.approx(min(sum(s) for s in stretch) * LEAN)
     assert pick.g == 0.0 and pick.stances.charge.tolist() == pytest.approx([s[0] for s in stretch])
 
 
@@ -468,7 +473,7 @@ def test_a_block_behind_the_robot_is_charged_and_the_stance_that_faces_it_is_not
     assert pick.stances.charge.tolist() == pytest.approx([0.3, 0.0], abs=1e-5)  # behind the shoulders' line: 0.3 m
     assert (pick.stretch, pick.long_reaches, pick.g) == (0.0, 0, 0.0)  # the plan is priced from the stance facing it
     alone = follow(task, reaching(task, monkeypatch)[1], "LeftMoveFree", "LeftPick")
-    assert alone.stretch == pytest.approx(0.3, abs=1e-5) and alone.g == pytest.approx(0.3 / RATE, abs=1e-4)
+    assert alone.stretch == pytest.approx(0.3, abs=1e-5) and alone.g == pytest.approx(0.3 * LEAN, abs=1e-3)
 
 
 def test_the_step_cap_reads_the_nearest_centre(monkeypatch):
@@ -521,7 +526,7 @@ def test_the_region_allows_a_reach_by_its_targets_height():
     height = task.place_target("left", "block", "table").center[2]
     assert height > 0.55 and place.long_reaches == 1
     assert place.stretch == pytest.approx(0.34 - region.allowance("left", height))
-    assert place.g == pytest.approx(place.stretch / RATE)
+    assert place.g == pytest.approx(place.stretch * LEAN)
 
 
 def test_the_metres_a_step_is_worth_are_half_the_farthest_landing_ahead_the_step_region_accepts():
@@ -544,7 +549,7 @@ def test_two_steps_are_taken_before_a_place_they_bring_near(monkeypatch):
     assert first.foot_orders() in (("none", "LR"), ("none", "RL")) and (first.long_reaches, first.stretch) == (0, 0.0)
     assert first.g == pytest.approx(2)
     standing = [p for p in plans if p.foot_orders() == ("none", "none")]
-    assert standing and standing[0].long_reaches == 1 and standing[0].g == pytest.approx((0.34 - 0.20) / 0.05)
+    assert standing and standing[0].long_reaches == 1 and standing[0].g == pytest.approx(11 * (0.34 - 0.20) / 0.05)
     assert first.g < standing[0].g
 
 
@@ -562,7 +567,7 @@ def test_a_pick_keeps_every_landing_that_reaches_and_the_maps_answers_for_them()
         assert pick.stances.paths.tolist() == [[list(NEAR)], [list(FAR)]]
         assert pick.count == 2 and pick.reach_distance == pytest.approx(0.28)
         # The step, and the stretch from the nearest stance kept.
-        assert pick.g == pytest.approx(1 + max(0.28 - comfort, 0.0) / RATE)
+        assert pick.g == pytest.approx(1 + max(0.28 - comfort, 0.0) * LEAN)
         assert pick.reach_tests
         for target, (mask, known) in pick.reach_tests.items():
             fresh = task.options.allowed(pick.stances.pairs, target)
@@ -586,7 +591,7 @@ def test_a_long_reach_does_not_shift_the_draws_of_a_later_step(monkeypatch):
     monkeypatch.setattr(steps, "stepped", lambda *a, **kw: drawn.append(a[3]) or real(*a, **kw))  # a[3]: its number
     task = make(block=(0.34, 0.0, 0.55), comfort=0.10)
     held = follow(task, task.initial_node, "LeftMoveFree", "LeftPick", "LeftRetractHolding")
-    assert (held.steps_taken, held.long_reaches) == (0, 1) and held.g == pytest.approx(0.24 / RATE)
+    assert (held.steps_taken, held.long_reaches) == (0, 1) and held.g == pytest.approx(0.24 * LEAN)
     follow(task, held, "LeftStep", "LeftMoveHolding")
     assert drawn == [0]  # the plan's first step, as the sampler counts it
 
