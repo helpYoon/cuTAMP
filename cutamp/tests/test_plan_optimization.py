@@ -273,7 +273,7 @@ def test_valid_rows_go_to_arm_motion_by_score_then_human_cost_then_rank_then_eff
     tried, built = _tried_in_order([{"human_cost": cost, "score": score, "rank": rank, "joint_effort": effort}
                                     for cost, score, rank, effort in rows])
     assert tried == [0, 3, 2, 1]  # A, D, C, B
-    assert built[0].order == (0.1, 5.0, 0.0, 1.0)
+    assert built[0].order == (0.1, 0.0, 5.0, 0.0, 1.0)  # no comfort unit: its own test is in test_early_stop
 
 
 def test_a_deep_fold_does_not_go_first_on_better_centring():

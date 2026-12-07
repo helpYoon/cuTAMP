@@ -533,7 +533,8 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
 
 
 #: The most rows the arm-motion check tries per plan (1 = no retry), in ``PlanRow.order``: the score (whole units of
-#: the worst side lean, off centre and forward lean, added), then the human posture cost of the row's worst pick or
+#: the worst side lean, off centre and forward lean, added), then the comfort units (the whole units the row's hand
+#: targets are outside the comfort region), then the human posture cost of the row's worst pick or
 #: place posture, then the rank (whole units of side lean, then of centring), then the worst joint effort. It covers
 #: trajopt failures on rows that look feasible but never converge; 10, as a gate run on the T1 first planned on its
 #: 6th candidate.

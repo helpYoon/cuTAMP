@@ -34,10 +34,13 @@ class PlanRow:
         return max(self.metrics["com_center_distances_m"])
 
     @property
-    def order(self) -> tuple[float, float, float, float]:
-        """The arm-motion check's order of valid rows, smaller first: score, human_cost, rank, joint_effort. The
-        summed score (``plan_score``) comes first: it keeps a deep fold from winning on centring."""
-        return self.metrics["score"], self.metrics["human_cost"], self.metrics["rank"], self.metrics["joint_effort"]
+    def order(self) -> tuple[float, float, float, float, float]:
+        """The arm-motion check's order of valid rows, smaller first: score, comfort, human_cost, rank, joint_effort:
+        balance, then comfort, then posture. The summed score (``plan_score``) comes first: it keeps a deep fold from
+        winning on centring. ``comfort`` is the whole units the row's hand targets are outside the comfort region
+        (0 for a row made without the measure)."""
+        m = self.metrics
+        return m["score"], m.get("comfort", 0.0), m["human_cost"], m["rank"], m["joint_effort"]
 
 
 @dataclass
