@@ -656,7 +656,8 @@ def test_the_cost_at_start_weights_stays_while_the_weights_double(stepped_call):
                 line["weight"] = torch.where(line["value"] > 0, line["weight"] * GROWTH, line["weight"])
         again = plan(rollout, p)
         grown = reducer(again)
-    torch.testing.assert_close(at_start, total, equal_nan=True)     # every weight is at its start at the first call
+    # every weight is at its start at the first call; the countdown's total leaves the comfort term out
+    torch.testing.assert_close(at_start + cost["soft"]["values"]["comfort"], total, equal_nan=True)
     assert not at_start.requires_grad and at_start.shape == (16,)
     torch.testing.assert_close(again["soft"]["cost_at_start_weights"], at_start, rtol=0, atol=0, equal_nan=True)
     finite = total.isfinite()
@@ -1160,3 +1161,19 @@ def test_a_robot_without_a_region_has_a_zero_comfort_term(stepped_call, monkeypa
         soft = plan(plan.rollout(p), p)["soft"]
     assert soft["outside"].shape == (16, 2) and not soft["outside"].any()
     assert not soft["values"]["comfort"].any() and not soft["comfort"].any()
+
+
+@needs_cuda
+def test_the_cost_at_start_weights_leaves_comfort_out(stepped_call, monkeypatch):
+    # The loop's clock before any valid plan reads this total: feet creeping toward comfort are no progress to a plan.
+    from dataclasses import replace
+
+    plan = make_plan(stepped_call)
+    p = plan.particles
+    with torch.no_grad():
+        soft = plan(plan.rollout(p), p)["soft"]
+        assert soft["values"]["comfort"].max() > 1
+        bare = replace(plan.world.model, comfort=None)
+        monkeypatch.setattr(type(plan.world), "model", property(lambda self: bare))
+        want = plan(plan.rollout(p), p)["soft"]["cost_at_start_weights"]
+    torch.testing.assert_close(soft["cost_at_start_weights"], want, rtol=1e-6, atol=1e-4)

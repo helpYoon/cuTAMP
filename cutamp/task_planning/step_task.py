@@ -231,12 +231,19 @@ class StepTask:
         """The most steps the picks and places next after ``node`` may have before them: per next target, its reach
         distance from the nearest stance of ``node``'s origin (the set those steps start from) over the metres a step
         is worth, rounded up; the largest of those. More steps than that cost more than the whole reach they could
-        save, stretch or not. A target whose reach has no length (no comfort region, or no box) counts each foot once.
+        save, stretch or not. A target whose reach has no length (no comfort region, or no box) counts each foot once,
+        and so at least does one the hand reaches from no stance of ``node``'s set: only steps bring it in reach.
         Nothing left to pick or place: 0."""
         pairs = node.origin.pairs.numpy()
         everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
-        distances = [reach_distance(pairs, target, everywhere, comfort) for target in self.next_targets(node.state)]
-        return max((len(_FOOT) if d is None else ceil(d / self.step_m) for d in distances), default=0)
+        worth = 0
+        for target in self.next_targets(node.state):
+            d = reach_distance(pairs, target, everywhere, comfort)
+            steps = len(_FOOT) if d is None else ceil(d / self.step_m - 1e-9)  # a centre on the target: 0, to rounding
+            if not self._allowed(node, target)[0].any():
+                steps = max(steps, len(_FOOT))
+            worth = max(worth, steps)
+        return worth
 
     def _approach(self, origin, arm, point):
         """The metres from ``arm``'s resting palm, carried to each stance of the set ``origin``, to ``point``, averaged

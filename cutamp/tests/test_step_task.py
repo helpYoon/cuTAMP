@@ -209,8 +209,9 @@ def test_the_search_runs_out(monkeypatch):
     monkeypatch.setattr(step_task, "reach_per_step", lambda model: 0.5)
     # Worth three steps of 0.5 m, but these landings move the robot 0.12 m a step.
     assert list(astar(make(block=(1.5, 0.0, 0.55), comfort=1.0))) == []
-    plans = list(astar(make(block=(0.45, 0.0, 0.55), comfort=1.0)))  # each reach is worth one step
-    assert plans and {len(order) for plan in plans for order in plan.foot_orders() if order != "none"} == {1}
+    # Each reach is worth one step; where the hand reaches from no stance of a set, a step of each foot.
+    plans = list(astar(make(block=(0.45, 0.0, 0.55), comfort=1.0)))
+    assert plans and {len(order) for plan in plans for order in plan.foot_orders() if order != "none"} == {1, 2}
 
 
 def test_foot_orders_group_the_steps_before_each_pick_or_place():
@@ -478,8 +479,30 @@ def test_the_step_cap_reads_the_nearest_centre(monkeypatch):
                        spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)))
     task = make(block=(0.0, 0.0, 0.10), comfort=low)
     assert task.steps_worth(task.initial_node) == ceil(hypot(0.36, 0.12) / RATE) == 3
-    bare = make(block=(0.0, 0.0, 0.10), comfort=ComfortReach(low.shoulders, 0.5))  # no low part: the shoulder's alone
-    assert bare.steps_worth(bare.initial_node) == 1
+    # no low part: the shoulder's alone
+    bare, node = reaching(make(block=(0.0, 0.0, 0.10), comfort=ComfortReach(low.shoulders, 0.5)), monkeypatch)
+    assert bare.steps_worth(node) == 1
+
+
+def test_a_target_the_hand_reaches_from_no_stance_is_allowed_a_step_of_each_foot(monkeypatch):
+    import numpy as np
+
+    # The block is on the centre of both arms' low part: no step is worth its reach. Where the hand map reaches it
+    # from no stance, only steps can bring it in reach, so each foot may step once (the search would end otherwise).
+    low = ComfortReach(SHOULDERS, 0.4, ankle_x=-0.04, low_top=0.62,
+                       spots=((0.10, 0.40, 0.0, 0.10), (0.60, 0.46, 0.0, 0.08)))
+    task, node = reaching(make(block=(0.36, 0.0, 0.10), comfort=low), monkeypatch)
+    assert task.steps_worth(node) == 0
+    monkeypatch.setattr(task.options, "allowed", lambda pairs, target: (np.zeros(len(pairs), dtype=bool), True))
+    unreached = step_task._replace(node, stances=node.stances)  # its reach tests asked anew
+    assert task.steps_worth(unreached) == 2
+    assert {n.operator.operator.name for n in task.successors(unreached)} >= {"LeftStep", "RightStep"}
+
+
+def test_rounding_noise_in_a_reach_is_worth_no_step(monkeypatch):
+    task, node = reaching(make(comfort=0.5), monkeypatch)
+    monkeypatch.setattr(step_task, "reach_distance", lambda *a: 1e-17)  # a centre inside a place's patch, by rounding
+    assert task.steps_worth(node) == 0
 
 
 def test_without_a_comfort_region_every_charge_stays_zero():

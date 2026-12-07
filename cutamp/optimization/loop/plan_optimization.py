@@ -710,8 +710,11 @@ class PlanOptimization:
         soft["values"]["comfort"] = (reach / UNIT_M).sum(1)
         soft["comfort"] = soft["values"]["comfort"].detach().floor()
         self.weights.apply(cost)
+        # Without the comfort term: the loop's clock before any valid plan reads this total, and feet creeping toward
+        # comfort are no progress to a plan.
+        fixed = {name: value for name, value in soft["values"].items() if name != "comfort"}
         soft["cost_at_start_weights"] = self.weights.total_at_start(
-            {**cost, "StepChecks": {"type": "cost", "values": {"lines": at_one}}})
+            {**cost, "soft": {**soft, "values": fixed}, "StepChecks": {"type": "cost", "values": {"lines": at_one}}})
         return cost
 
 
