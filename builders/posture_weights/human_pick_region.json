@@ -1,0 +1,89 @@
+{
+ "what": "Where people's hand is at a one-handed pick with planted feet, and how far to the side they reach with the arm alone: the comfort region's low part and its front (cutamp.robots.model LOW_SPOTS, LOW_TOP, FRONT_OUTER_DEG, WAIST_TURN_DEG; cutamp.task_planning.comfort).",
+ "source": "BONES-SEED reach rows (reach_addition/reach_events.tsv, members.tsv), right-handed families and their mirrors, feet planted; measured 2026-12-07 by docs/superpowers/specs/assets/2026-12-07-comfort-preference/measure.py and front.py.",
+ "skeleton": {
+  "standing_shoulder_m": [
+   0.033,
+   0.16,
+   1.377
+  ],
+  "arm_m": 0.5583
+ },
+ "sphere_bottom_shoulder_heights": 0.635,
+ "tasks": [
+  {
+   "task": "take_from_floor_R",
+   "reaches": 48,
+   "actors": 8,
+   "z_shoulder_heights": 0.1,
+   "ahead_arm": 0.661,
+   "side_arm": 0.209,
+   "radius_arm": 0.167
+  },
+  {
+   "task": "take_from_table_R",
+   "reaches": 42,
+   "actors": 7,
+   "z_shoulder_heights": 0.599,
+   "ahead_arm": 0.774,
+   "side_arm": 0.156,
+   "radius_arm": 0.14
+  }
+ ],
+ "tasks_note": "z: the hand's height in standing shoulder heights; ahead: of the ankles' midpoint; side: toward the reaching hand; radius: the median distance of the hands from their centre; all three in arm lengths.",
+ "front_outer_deg": 45.0,
+ "front_note": "Reaches within 0.9 arm lengths, feet planted, by direction about the standing shoulder (0 ahead, + to the reaching side): the median chest turn stays at or below the arm-alone level (10.7 deg, the upper quartile ahead) up to 45 deg and passes it beyond.",
+ "front_chest_turn_deg_by_direction": [
+  {
+   "from_deg": -30,
+   "to_deg": -15,
+   "reaches": 35,
+   "median_chest_turn_deg": 2.7
+  },
+  {
+   "from_deg": -15,
+   "to_deg": 0,
+   "reaches": 88,
+   "median_chest_turn_deg": 7.3
+  },
+  {
+   "from_deg": 0,
+   "to_deg": 15,
+   "reaches": 47,
+   "median_chest_turn_deg": 7.6
+  },
+  {
+   "from_deg": 15,
+   "to_deg": 30,
+   "reaches": 18,
+   "median_chest_turn_deg": 5.8
+  },
+  {
+   "from_deg": 30,
+   "to_deg": 45,
+   "reaches": 14,
+   "median_chest_turn_deg": 3.5
+  },
+  {
+   "from_deg": 45,
+   "to_deg": 60,
+   "reaches": 28,
+   "median_chest_turn_deg": 11.6
+  },
+  {
+   "from_deg": 60,
+   "to_deg": 75,
+   "reaches": 81,
+   "median_chest_turn_deg": 18.6
+  },
+  {
+   "from_deg": 75,
+   "to_deg": 90,
+   "reaches": 217,
+   "median_chest_turn_deg": 22.4
+  }
+ ],
+ "waist_turn_deg": 20.0,
+ "waist_turn_note": "The trunk turn a standing person makes without stepping: the guideline band's end (back torsion acceptable to 10 deg, conditionally to 20 deg: IFA/DGUV 2015 after EN 1005-4) and the median chest turn of the side reaches above (18.6 to 22.4 deg at 60 to 90 deg).",
+ "date": "2026-12-07"
+}

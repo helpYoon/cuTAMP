@@ -127,26 +127,40 @@ def arm_length(urdf, model: RobotModel, samples: int = 4000, seed: int = 0) -> f
     return best
 
 
-def standing_shoulders(model: RobotModel) -> dict:
-    """Per arm, its shoulder's ``[x, y, z]`` at home, metres: ``x, y`` in the frame of the home stance and ``z`` above
-    the soles. What the plan search carries with the feet to measure a reach from
-    (:class:`~cutamp.robots.model.ComfortReach`)."""
+def _standing(model: RobotModel):
+    """The robot at home: the measured links' world positions, the home stance's frame, the soles' height and the two
+    ankles' ``[2, 2]`` world x, y (the origins of the links the soles hang from: the last ankle joints')."""
     urdf = planner_urdf(model)
     at = links(urdf, model, model.home)  # leaves the URDF at home
     trunk = trunk_pose_from_q(model, torch.tensor(model.home, dtype=torch.float64)[None])[0].numpy()
     extra = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]["extra_links"]
-    soles, heights = [], []
+    soles, heights, ankles = [], [], []
     for frame in model.sole_frames:
         x, y, z, qw, qx, qy, qz = extra[frame]["fixed_transform"]
         fixed = np.eye(4)
         fixed[:3, :3], fixed[:3, 3] = Rotation.from_quat([qx, qy, qz, qw]).as_matrix(), (x, y, z)
-        sole = trunk @ urdf.get_transform(extra[frame]["parent_link_name"], LINKS[model.robot]["trunk"]) @ fixed
+        ankle = trunk @ urdf.get_transform(extra[frame]["parent_link_name"], LINKS[model.robot]["trunk"])
+        sole = ankle @ fixed
         soles.append([sole[0, 3], sole[1, 3], math.atan2(sole[1, 0], sole[0, 0])])
         heights.append(sole[2, 3])
-    frame = stance_frame(np.array(soles))
-    return {arm: [*((at[name][:2] - frame[:2]) @ yaw_rotation(-frame[2])).tolist(),
-                  float(at[name][2] - np.mean(heights))]
+        ankles.append(ankle[:2, 3])
+    return at, stance_frame(np.array(soles)), float(np.mean(heights)), np.array(ankles)
+
+
+def standing_shoulders(model: RobotModel) -> dict:
+    """Per arm, its shoulder's ``[x, y, z]`` at home, metres: ``x, y`` in the frame of the home stance and ``z`` above
+    the soles. What the plan search carries with the feet to measure a reach from
+    (:class:`~cutamp.robots.model.ComfortReach`)."""
+    at, frame, height, _ = _standing(model)
+    return {arm: [*((at[name][:2] - frame[:2]) @ yaw_rotation(-frame[2])).tolist(), float(at[name][2] - height)]
             for arm, name in (("left", "ls"), ("right", "rs"))}
+
+
+def standing_ankle_x(model: RobotModel) -> float:
+    """The x of the ankles' midpoint at home in the frame of the home stance, metres: where people's low pick spot is
+    measured from (:class:`~cutamp.robots.model.ComfortReach`)."""
+    _, frame, _, ankles = _standing(model)
+    return float(((ankles.mean(0) - frame[:2]) @ yaw_rotation(-frame[2]))[0])
 
 
 def _yaw_deg(left_minus_right) -> float:
@@ -571,6 +585,7 @@ def main():
         "misfit": misfit,
         "arm_length_m": _geometry(model)[0],
         "shoulders_m": standing_shoulders(model),  # the comfort region's (RobotModel.comfort)
+        "ankle_x_m": standing_ankle_x(model),  # the comfort region's low part is measured from the ankles
         "table": [{k: v for k, v in r.items() if k != "q"} for r in rows],
         "curve_sha1": hashlib.sha1(CURVE_PATH.read_bytes()).hexdigest(),
         "posture_sha1": posture_sha1(json.loads(raw)),  # the weights it was measured on (read_posture_cut)

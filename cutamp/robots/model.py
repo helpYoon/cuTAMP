@@ -44,16 +44,33 @@ class StepFacts:
 #: Arm lengths, in a straight line from the shoulder, to where people stop reaching with the arm alone (the human reach
 #: curve, ``builders/posture_weights/human_reach_curve.json``: beyond it the trunk joins in).
 ARM_ALONE = 0.9
+#: The comfort region's other measured numbers (``builders/posture_weights/human_pick_region.json``). The arm-alone
+#: sphere counts only ahead of the shoulders' line, on the acting arm's side of the midline and to ``FRONT_OUTER_DEG``
+#: to the reaching side about the standing shoulder; a trunk turn of up to ``WAIST_TURN_DEG`` either way carries it,
+#: as a standing person turns the waist rather than step.
+FRONT_OUTER_DEG, WAIST_TURN_DEG = 45.0, 20.0
+#: Low down people bend over one spot: at and below ``LOW_TOP`` standing shoulder heights the region has a disc, per
+#: task (a pick from the floor, a pick from a table) ``(height in shoulder heights; ahead of the ankles' midpoint, to
+#: the reaching side, radius: arm lengths)``, interpolated in height between the two.
+LOW_TOP = 0.635
+LOW_SPOTS = ((0.100, 0.661, 0.209, 0.167), (0.599, 0.774, 0.156, 0.140))
 
 
 @dataclass(frozen=True)
 class ComfortReach:
-    """Where this robot reaches in comfort: with the arm alone, as people do. A sphere of ``radius`` about the acting
-    arm's shoulder, where the standing robot has it on a stance."""
+    """Where this robot reaches in comfort, as people do, on a stance: with the arm alone (the front of a sphere of
+    ``radius`` about the acting arm's standing shoulder, carried by a trunk turn of up to ``turn``) and, low down,
+    over people's pick spot. The measure against it is :func:`cutamp.task_planning.comfort.outside`."""
     shoulders: Dict[str, Tuple[float, float, float]]  # arm -> its standing shoulder's x, y in the standing stance's
     #                                      frame (cutamp.task_planning.reachability.stance_frame) and its height above
     #                                      the soles, metres
     radius: float                        # ARM_ALONE arm lengths, metres
+    ankle_x: float = 0.0                 # the ankles' midpoint's x in the stance frame, metres (behind the middle: < 0)
+    low_top: float = 0.0                 # the height above the soles at and below which the low part exists, metres
+    spots: Tuple[Tuple[float, float, float, float], ...] = ()  # the low part, lowest first: (height above the soles,
+    #                                      ahead of the ankles' midpoint, toward the acting arm, radius), metres; ()
+    #                                      for a region without a low part
+    turn: float = 0.0                    # the trunk turn the arm-alone part is carried through, either way, rad
 
     def allowance(self, arm: str, z: float) -> float:
         """The horizontal metres from ``arm``'s standing shoulder a target at height ``z`` above the floor the soles
@@ -221,12 +238,19 @@ def checked_posture_cut(path: Path, robot: str) -> Optional[float]:
 
 def read_comfort(path: Path) -> Optional[ComfortReach]:
     """The comfort region of the robot whose human posture file is ``path``: the standing shoulders of its fit record
-    (:func:`posture_fit_path`) and ``ARM_ALONE`` times the record's arm length. None where the record is missing,
+    (:func:`posture_fit_path`), ``ARM_ALONE`` times the record's arm length, and people's low pick spots in the
+    robot's own units (``LOW_SPOTS`` by its arm length and standing shoulder height). None where the record is missing,
     unreadable or has no shoulders with a height: the robot then plans without the region."""
     try:
         record = json.loads(posture_fit_path(path).read_text())
         shoulders = {arm: (float(x), float(y), float(z)) for arm, (x, y, z) in record["shoulders_m"].items()}
-        return ComfortReach(shoulders, ARM_ALONE * float(record["arm_length_m"]))
+        arm, height = float(record["arm_length_m"]), shoulders["left"][2]
+        low = {}
+        if "ankle_x_m" in record:  # a record from before the low part: the region has none
+            low = dict(ankle_x=float(record["ankle_x_m"]), low_top=LOW_TOP * height,
+                       spots=tuple((z * height, ahead * arm, side * arm, radius * arm)
+                                   for z, ahead, side, radius in LOW_SPOTS))
+        return ComfortReach(shoulders, ARM_ALONE * arm, turn=math.radians(WAIST_TURN_DEG), **low)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
