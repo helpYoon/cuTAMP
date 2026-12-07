@@ -4,9 +4,11 @@ produced, as drawn legal landings (:class:`cutamp.sampling.steps.CandidateStance
 with one successor per foot, whose set is built from its parent's when the step leaves the queue. A pick or a place
 is offered when the hand-reach map reaches its target from some stance of the set, and keeps every stance that
 reaches. Its reach distance is the metres to its target from the nearest of them
-(:func:`cutamp.task_planning.reachability_tests.reach_distance`), and its stretch what of that is beyond the robot's
-comfort region (:class:`cutamp.robots.model.ComfortReach`, where people stop using the arm alone) at the target's
-height; a reach with a stretch is long. A step costs 1, and a pick or a place costs its stretch over the metres of
+(:func:`cutamp.task_planning.reachability_tests.reach_distance`), and its stretch the metres its target is outside the
+robot's comfort region (:class:`cutamp.robots.model.ComfortReach`: where people reach with the arm alone, ahead of
+them, a waist turn included, and low down the spot they pick over) from the stance that has it nearest
+(:func:`cutamp.task_planning.reachability_tests.outside_distances`); a reach with a stretch is long. Comfort is a
+preference: a long reach is offered like any other. A step costs 1, and a pick or a place costs its stretch over the metres of
 reach one step is worth (:func:`cutamp.stepping.step_region.reach_per_step`): the steps the stretch would take, and
 nothing for a reach inside the region. The stretches are charged along one path: each stance of a set carries the
 stretches of the picks and places on its own path of steps (a landing takes over the charge of the stance it stepped
@@ -35,7 +37,8 @@ from cutamp.sampling.steps import CandidateStances
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import foot_half_extents, standing_body
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
-from cutamp.task_planning.reachability_tests import TargetRegion, carried, reach_distance, reach_distances
+from cutamp.task_planning.reachability_tests import (TargetRegion, carried, outside_distances, reach_distance,
+                                                     reach_distances)
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}
@@ -324,7 +327,8 @@ class StepTask:
                 count = int(mask.sum())
                 if not count:  # no stance of the set reaches the target
                     continue
-                distances = reach_distances(node.stances.pairs.numpy(), target, comfort)
+                pairs = node.stances.pairs.numpy()
+                distances, charges = reach_distances(pairs, target, comfort), outside_distances(pairs, target, comfort)
                 distance = None if distances is None else float(distances[mask].min())
                 stances = node.stances.keep(mask)
                 approach = node.approach
@@ -332,10 +336,9 @@ class StepTask:
                 if point is not None:
                     approach += self._approach(node.origin, meta.arm, point)
                 stretch = 0.0
-                if distance is not None:
-                    allowance = comfort.allowance(target.arm, target.center[2])
-                    stretch = max(distance - allowance, 0.0)
-                    stances = stances.charged(np.maximum(distances[mask] - allowance, 0.0))
+                if charges is not None:
+                    stretch = float(charges[mask].min())
+                    stances = stances.charged(charges[mask])
                 long = stretch > 0.0
                 g = node.steps_taken + float(stances.charge.min()) / self.step_m  # the cheapest path, in steps
                 surface = [op.arg("surface")] if meta.action_type == "place" else []

@@ -37,22 +37,19 @@ def two_landings(monkeypatch):
     monkeypatch.setattr(StepTask, "body", None)
 
 
-class Level(ComfortReach):
-    """A comfort region as wide at every height as its radius."""
-
-    def allowance(self, arm, z):
-        return self.radius
+def level(radius):
+    """A comfort region ``radius`` wide at the heights of these tests' picks (0.55 m) and places (0.65 m), from
+    shoulders over the stance's middle: a sphere about 0.60 m. Only what is ahead of the shoulders counts."""
+    return ComfortReach({"left": (0.0, 0.0, 0.60), "right": (0.0, 0.0, 0.60)}, (radius ** 2 + 0.05 ** 2) ** 0.5)
 
 
 def make(*, block=(0.3, 0.0, 0.55), table=None, arms=("left", "right"), dims=(0.1, 0.1, 0.1), junk=None, seed=0,
          comfort=None, cells=CELLS):
     """A task to put ``block`` on ``table`` (by default at the block's own pose), with the hands of ``arms`` reaching
     ``cells`` from any stance and the other hand unmapped. ``junk`` is the pose of a second movable the goal does not
-    mention. ``comfort`` is the metres the robot reaches in comfort at every height, from shoulders over the stance's
-    middle, or a :class:`ComfortReach`; by default it has no comfort region."""
-    line = comfort
-    if isinstance(comfort, float):
-        line = Level({"left": (0.0, 0.0, 1.0), "right": (0.0, 0.0, 1.0)}, comfort)
+    mention. ``comfort`` is the metres the robot reaches in comfort ahead of it (:func:`level`), or a
+    :class:`ComfortReach`; by default it has no comfort region."""
+    line = level(comfort) if isinstance(comfort, float) else comfort
     poses = {"block": block, "table": block if table is None else table, "junk": junk}
     things = {name: SimpleNamespace(name=name, pose=(*pose, 1, 0, 0, 0), dims=dims)
               for name, pose in poses.items() if pose}
@@ -414,7 +411,7 @@ def test_a_pick_and_its_place_are_charged_from_one_stance_of_the_set(monkeypatch
     """Two stances 0.40 m apart, the pick at the first and the place at the second: each reach is free from its own
     nearest stance, but no one stance has both free."""
     import numpy as np
-    from cutamp.task_planning.reachability_tests import reach_distance
+    from cutamp.task_planning.reachability_tests import outside_distances
 
     task = make(block=(0.05, 0.0, 0.55), table=(0.45, 0.0, 0.55), comfort=0.10)
     monkeypatch.setattr(task.options, "allowed", lambda pairs, target: (np.ones(len(pairs), dtype=bool), True))
@@ -425,14 +422,64 @@ def test_a_pick_and_its_place_are_charged_from_one_stance_of_the_set(monkeypatch
     start = step_task._replace(task.initial_node, stances=two, origin=two)
     pick = follow(task, start, "LeftMoveFree", "LeftPick")
     place = follow(task, pick, "LeftRetractHolding", "LeftMoveHolding", "LeftPlace")
-    comfort, pairs, one = task.world.model.comfort, two.pairs.numpy(), np.array([True])
-    stretch = [[max(reach_distance(pairs[i:i + 1], t, one, comfort) - comfort.allowance(t.arm, t.center[2]), 0.0)
-                for t in place.targets()] for i in range(2)]
+    comfort, pairs = task.world.model.comfort, two.pairs.numpy()
+    stretch = [[float(outside_distances(pairs[i:i + 1], t, comfort)[0]) for t in place.targets()] for i in range(2)]
+    assert stretch[1][0] == pytest.approx(0.35)  # the pick is behind the second stance: by its distance, 0.35 m
     assert min(s[0] for s in stretch) == 0.0 and min(s[1] for s in stretch) == 0.0  # each free from its own stance
     assert place.stances.charge.tolist() == pytest.approx([sum(s) for s in stretch])
     assert min(sum(s) for s in stretch) > 0.1
     assert place.g == pytest.approx(min(sum(s) for s in stretch) / RATE)
     assert pick.g == 0.0 and pick.stances.charge.tolist() == pytest.approx([s[0] for s in stretch])
+
+
+SHOULDERS = {"left": (0.0, 0.1, 0.6), "right": (0.0, -0.1, 0.6)}  # level with the blocks: the slice is the radius
+
+
+def reaching(task, monkeypatch, *more):
+    """``task`` with a hand map that reaches every target from every stance, and its first node, standing at home
+    and on the sole pairs ``more``."""
+    import numpy as np
+
+    monkeypatch.setattr(task.options, "allowed", lambda pairs, target: (np.ones(len(pairs), dtype=bool), True))
+    stances = steps.CandidateStances.start(torch.tensor((HOME, *more), dtype=torch.float64))
+    return task, step_task._replace(task.initial_node, stances=stances, origin=stances)  # its reach tests asked anew
+
+
+def test_a_block_a_waist_turn_reaches_adds_no_step(monkeypatch):
+    from math import radians
+
+    side = (0.3 * cos(radians(60)), 0.1 + 0.3 * sin(radians(60)), 0.6)  # 60 degrees to the left of the left shoulder
+    for turn, charged in ((0.0, True), (radians(20), False)):
+        task, start = reaching(make(block=side, comfort=ComfortReach(SHOULDERS, 0.5, turn=turn)), monkeypatch)
+        pick = follow(task, start, "LeftMoveFree", "LeftPick")
+        # In comfort with the waist turned: no charge for a step to save.
+        assert (pick.stretch > 0.05, pick.long_reaches, pick.g > 0) == (charged, int(charged), charged)
+
+
+def test_a_block_behind_the_robot_is_charged_and_the_stance_that_faces_it_is_not(monkeypatch):
+    import numpy as np
+
+    region = ComfortReach(SHOULDERS, 0.5)
+    about = ((0.0, 0.1, np.pi), (0.0, 0.3, np.pi))  # turned round to face it
+    task, two = reaching(make(block=(-0.3, 0.1, 0.6), comfort=region), monkeypatch, about)
+    pick = follow(task, two, "LeftMoveFree", "LeftPick")
+    assert pick.reach_distance == pytest.approx(0.3) and region.allowance("left", 0.6) == 0.5  # in the sphere from both
+    assert pick.stances.charge.tolist() == pytest.approx([0.3, 0.0], abs=1e-5)  # behind the shoulders' line: 0.3 m
+    assert (pick.stretch, pick.long_reaches, pick.g) == (0.0, 0, 0.0)  # the plan is priced from the stance facing it
+    alone = follow(task, reaching(task, monkeypatch)[1], "LeftMoveFree", "LeftPick")
+    assert alone.stretch == pytest.approx(0.3, abs=1e-5) and alone.g == pytest.approx(0.3 / RATE, abs=1e-4)
+
+
+def test_the_step_cap_reads_the_nearest_centre(monkeypatch):
+    from math import ceil, hypot
+
+    # A block on the floor between the feet: 0.1 m from each shoulder, but 0.38 m from where people bend to pick.
+    low = ComfortReach({"left": (0.0, 0.1, 1.0), "right": (0.0, -0.1, 1.0)}, 0.5, ankle_x=-0.04, low_top=0.62,
+                       spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)))
+    task = make(block=(0.0, 0.0, 0.10), comfort=low)
+    assert task.steps_worth(task.initial_node) == ceil(hypot(0.36, 0.12) / RATE) == 3
+    bare = make(block=(0.0, 0.0, 0.10), comfort=ComfortReach(low.shoulders, 0.5))  # no low part: the shoulder's alone
+    assert bare.steps_worth(bare.initial_node) == 1
 
 
 def test_without_a_comfort_region_every_charge_stays_zero():

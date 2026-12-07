@@ -316,10 +316,11 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
                     yield first + second, two
 
     home = steps.CandidateStances.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
-    # Every one is in reach (harness). The block and its place are worth two of the robot's steps each, and the place
-    # only one from where two steps before the pick leave it (0.15 m).
-    legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances) if not {a, b} <= {"LR", "RL"}}
-    assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) == 15
+    # Every one is in reach (harness). The block, at 0.55 m, is low for the T1: its reach is measured to the spot
+    # people pick over, 0.15 m from it, worth one of the robot's steps. Its place, 0.1 m higher, is measured from the
+    # shoulder (0.31 m): worth two steps, also after one step toward it.
+    legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances) if a in ("none", "L", "R")}
+    assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) == 11
     assert {tuple(a["orders"]) for a in attempts} == legal
     assert attempts[0]["reach_pairs"] == [1, 1]
 

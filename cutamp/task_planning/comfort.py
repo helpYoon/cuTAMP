@@ -25,7 +25,12 @@ _OUTER = (math.cos(math.radians(FRONT_OUTER_DEG)), math.sin(math.radians(FRONT_O
 #: The grid of trunk turns the swept distance is the least over. ponytail: a grid, not the closed form; half a step is
 #: 4 mm of error a metre from the stance's middle. Refine it or solve the turn if the measure must be finer.
 _TURN_STEP = math.radians(0.5)
-_EPS = 1e-12  # under the square roots: a finite gradient at a zero distance
+_EPS = 1e-18  # under torch's square roots and a segment's length: no division by zero, no infinite gradient
+
+
+def _length(xp, squared):
+    """The square root of a squared length. Under torch its gradient is finite at 0 (and the length 0 there)."""
+    return np.sqrt(squared) if xp is np else xp.sqrt(squared + _EPS) - math.sqrt(_EPS)
 
 
 def _heights(xp, z, like):
@@ -40,7 +45,7 @@ def _to_segment(xp, x, y, ax, ay, bx, by):
     """The distance from the points ``(x, y)`` to the segment from ``(ax, ay)`` to ``(bx, by)``."""
     dx, dy = bx - ax, by - ay
     t = xp.clip(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + _EPS), 0.0, 1.0)
-    return xp.sqrt((x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2 + _EPS)
+    return _length(xp, (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2)
 
 
 def _to_front(xp, x, y, sy, a):
@@ -48,13 +53,13 @@ def _to_front(xp, x, y, sy, a):
     toward the acting arm, the shoulder at ``(0, sy)``, the slice's radius ``a``. The part is convex (three half planes
     and a disc), so outside it the distance is the least to its edges."""
     low = xp.clip(sy - a, 0.0, None)  # where the edge on the shoulders' line starts: the midline, or the disc's end
-    reach = xp.sqrt(xp.clip(a * a - sy * sy, 0.0, None) + _EPS)  # how far ahead the slice meets the midline
+    reach = _length(xp, xp.clip(a * a - sy * sy, 0.0, None))  # how far ahead the slice meets the midline
     ox, oy = a * _OUTER[0], sy + a * _OUTER[1]  # where the outer edge meets the arc
     d = xp.minimum(_to_segment(xp, x, y, 0.0, low, 0.0, sy),  # the shoulders' line
                    xp.minimum(_to_segment(xp, x, y, 0.0, low, reach, low),  # the midline (a point where a <= sy)
                               _to_segment(xp, x, y, 0.0, sy, ox, oy)))  # the outer edge
     ry = y - sy
-    from_shoulder = xp.sqrt(x * x + ry * ry + _EPS)
+    from_shoulder = _length(xp, x * x + ry * ry)
     # the arc runs counterclockwise from its end at the midline (or straight inward) to the outer edge: under 180 deg
     on_arc = (reach * ry + (sy - low) * x >= 0) & (x * _OUTER[1] - ry * _OUTER[0] >= 0)
     d = xp.where(on_arc, xp.minimum(d, xp.abs(from_shoulder - a)), d)
@@ -72,23 +77,38 @@ def _spot(region: ComfortReach, z):
     return out
 
 
-def _parts(region: ComfortReach, arm: str, local, z, xp):
+def _parts(region: ComfortReach, arm: str, local, z, low, xp):
     """What both measures start from: the target mirrored to the left arm's side, the shoulder, the slice's squared
-    radius, and the low part's disc (None for a region without one) with where it exists."""
+    radius, and for the low part (None for a region without one) the target's metres from the disc's centre, the
+    disc's radius and where it exists."""
     sx, sy, sz = region.shoulders[arm]
     x, y = local[..., 0], local[..., 1] * _SIDE[arm]
     z = _heights(xp, z, x)
     slice2 = region.radius ** 2 - (sz - z) ** 2
-    spot = _spot(region, z) if region.spots else None
-    return x, y, sx, sy * _SIDE[arm], slice2, spot, z <= region.low_top
+    spot = None
+    if region.spots:
+        ahead, side, radius = _spot(region, z)
+        lx, ly = (x, y) if low is None else (low[..., 0], low[..., 1] * _SIDE[arm])
+        spot = _length(xp, (lx - region.ankle_x - ahead) ** 2 + (ly - side) ** 2), radius, z <= region.low_top
+    return x, y, sx, sy * _SIDE[arm], slice2, spot
 
 
-def outside(region: ComfortReach, arm: str, local, z, xp=np):
+def low_centre(region: ComfortReach, arm: str, z: float):
+    """The centre ``(x, y)`` of ``arm``'s low part at height ``z`` in the stance frame; None where the region has no low
+    part at that height."""
+    if not region.spots or z > region.low_top:
+        return None
+    ahead, side, _ = _spot(region, np.asarray(z, dtype=float))
+    return region.ankle_x + float(ahead), _SIDE[arm] * float(side)
+
+
+def outside(region: ComfortReach, arm: str, local, z, xp=np, low=None):
     """``[k]`` horizontal metres from the targets ``local`` ``[k, 2]`` (stance frame) at heights ``z`` above the soles
     (a number or ``[k]``) to ``arm``'s comfort region, 0 inside. ``xp`` is ``numpy`` or ``torch``; under torch the
-    measure carries its gradient to ``local``."""
-    x, y, sx, sy, slice2, spot, low = _parts(region, arm, local, z, xp)
-    a = xp.sqrt(xp.clip(slice2, 0.0, None) + _EPS) - math.sqrt(_EPS)
+    measure carries its gradient to ``local``. ``low`` ``[k, 2]`` is the target the low part is measured to where it
+    is another (the plan search measures each part to its own nearest point of a target's box)."""
+    x, y, sx, sy, slice2, spot = _parts(region, arm, local, z, low, xp)
+    a = _length(xp, xp.clip(slice2, 0.0, None))
     grid = (-region.turn, region.turn, 2 * math.ceil(region.turn / _TURN_STEP - 1e-9) + 1)
     turns = np.linspace(*grid) if xp is np else xp.linspace(*grid, dtype=local.dtype, device=local.device)
     c, s = xp.cos(turns)[:, None], xp.sin(turns)[:, None]
@@ -96,20 +116,21 @@ def outside(region: ComfortReach, arm: str, local, z, xp=np):
     front = xp.amin(_to_front(xp, c * x + s * y - sx, c * y - s * x, sy, a), 0)
     if spot is None:
         return front
-    ahead, side, radius = spot
-    disc = (xp.sqrt((x - region.ankle_x - ahead) ** 2 + (y - side) ** 2 + _EPS) - radius).clip(0.0, None)
-    return xp.where(low, xp.where(slice2 > 0, xp.minimum(front, disc), disc), front)
+    centre, radius, exists = spot
+    disc = (centre - radius).clip(0.0, None)
+    return xp.where(exists, xp.where(slice2 > 0, xp.minimum(front, disc), disc), front)
 
 
-def centre_distance(region: ComfortReach, arm: str, local, z, xp=np):
+def centre_distance(region: ComfortReach, arm: str, local, z, xp=np, low=None):
     """``[k]`` horizontal metres from the targets to the nearest centre of the region's parts at ``z``: the standing
-    shoulder, people's low pick spot. The shoulder's where neither part exists. No turn carries a centre."""
-    x, y, sx, sy, slice2, spot, low = _parts(region, arm, local, z, xp)
-    shoulder = xp.sqrt((x - sx) ** 2 + (y - sy) ** 2)
+    shoulder, people's low pick spot. The shoulder's where neither part exists. No turn carries a centre. ``low`` as
+    :func:`outside`'s."""
+    x, y, sx, sy, slice2, spot = _parts(region, arm, local, z, low, xp)
+    shoulder = _length(xp, (x - sx) ** 2 + (y - sy) ** 2)
     if spot is None:
         return shoulder
-    centre = xp.sqrt((x - region.ankle_x - spot[0]) ** 2 + (y - spot[1]) ** 2)
-    return xp.where(low, xp.where(slice2 > 0, xp.minimum(shoulder, centre), centre), shoulder)
+    centre, _, exists = spot
+    return xp.where(exists, xp.where(slice2 > 0, xp.minimum(shoulder, centre), centre), shoulder)
 
 
 def in_stance(pairs, xy, xp=np):

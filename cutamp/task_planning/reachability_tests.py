@@ -15,6 +15,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from cutamp.task_planning.comfort import centre_distance, in_stance, low_centre, outside
 from cutamp.task_planning.reachability import (
     ReachMap,
     _box_gaps_rows,
@@ -120,16 +121,43 @@ def carried(pairs, local):
     return frame[:, :2] + local @ np.moveaxis(yaw_rotation(frame[:, 2]), -1, 0)
 
 
+def _nearest_spots(pairs, target, comfort):
+    """Per sole pair ``[k, 2, 3]``, in the pair's frame: the point of ``target``'s ``spots`` nearest the acting arm's
+    standing shoulder ``[k, 2]``, and the one nearest its low pick spot (None where the region has no low part at the
+    target's height). What the two measures of a reach are taken to."""
+    turn = yaw_rotation(-target.yaw)
+    centre = np.asarray(target.center[:2], dtype=float)
+
+    def nearest(local):
+        # ponytail: the box's point nearest the part's centre, not the nearest to the part; exact for a pick (a point)
+        # and for a part that is a disc. Take the least over the box's edges if a place's charge must be exact.
+        offset = np.clip((carried(pairs, np.asarray(local)) - centre) @ turn, -np.asarray(target.spots), target.spots)
+        return in_stance(pairs, centre + offset @ turn.T)
+
+    low = low_centre(comfort, target.arm, target.center[2])
+    return nearest(comfort.shoulders[target.arm][:2]), None if low is None else nearest(low)
+
+
 def reach_distances(pairs, target, comfort):
     """The metres a pick or place of ``target`` reaches from each of the sole pairs ``[k, 2, 3]``: ``[k]``. A pair's
-    distance is horizontal, from the acting arm's shoulder, where the standing robot has it on that pair (``comfort``,
-    :class:`~cutamp.robots.model.ComfortReach`), to the nearest of the target's ``spots``. Without a comfort region or
-    a target's box: ``None``."""
+    distance is horizontal, from the nearest centre of the comfort region at the target's height, where the standing
+    robot has it on that pair (``comfort``, :class:`~cutamp.robots.model.ComfortReach`: the acting arm's shoulder, or
+    low down the spot people pick over), to the nearest of the target's ``spots``. Without a comfort region or a
+    target's box: ``None``."""
     if comfort is None or target.center is None:
         return None
-    shoulder = carried(pairs, np.asarray(comfort.shoulders[target.arm][:2]))
-    offset = (shoulder - target.center[:2]) @ yaw_rotation(-target.yaw)
-    return np.linalg.norm(np.maximum(np.abs(offset) - target.spots, 0.0), axis=1)
+    local, low = _nearest_spots(pairs, target, comfort)
+    return centre_distance(comfort, target.arm, local, target.center[2], low=low)
+
+
+def outside_distances(pairs, target, comfort):
+    """The metres a pick or place of ``target`` is outside the comfort region from each of the sole pairs
+    ``[k, 2, 3]``: ``[k]``, 0 where some spot of the target is inside (:func:`cutamp.task_planning.comfort.outside`).
+    What the plan search charges a reach. Without a comfort region or a target's box: ``None``."""
+    if comfort is None or target.center is None:
+        return None
+    local, low = _nearest_spots(pairs, target, comfort)
+    return outside(comfort, target.arm, local, target.center[2], low=low)
 
 
 def reach_distance(pairs, target, mask, comfort):
