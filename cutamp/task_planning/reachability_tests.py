@@ -165,11 +165,11 @@ class _HandIndex:
         r_z = half[2] + half_cell + limit
         tree, points = self._scaled(r_xy / r_z), centers * (1, 1, r_xy / r_z)
         # The cell deepest in the box's own proportions comes first: where one touches, it nearly always does.
-        distance, seed = tree.query(points, p=np.inf)
+        distance, seed = tree.query(points, p=np.inf, workers=-1)  # on every core: a search asks about 100 sets
         passed = passes(np.arange(len(centers)), seed)
         rest = np.flatnonzero(~passed & (distance <= r_xy))
         if len(rest):
-            ids = tree.query_ball_point(points[rest], r_xy, p=np.inf, return_sorted=False)
+            ids = tree.query_ball_point(points[rest], r_xy, p=np.inf, return_sorted=False, workers=-1)
             rows = np.repeat(rest, [len(i) for i in ids])
             passed[rows[passes(rows, np.concatenate(ids).astype(np.intp))]] = True
         return passed

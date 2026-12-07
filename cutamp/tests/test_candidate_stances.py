@@ -211,6 +211,21 @@ def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
     assert body_clear(turned, ahead, *slab((0.15, 0.35, 0.60), bar, yaw=-pi / 4)).tolist() == [True]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_a_set_tested_on_the_gpu_is_the_set_tested_on_the_cpu(monkeypatch):
+    start = CandidateStances.start(HOME)
+    table = slab((0.36, 0.0, 0.60), (0.10, 0.30, 0.02))  # the body fits at some of the 8,192 draws' landings only
+    everything = stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=BODY)
+    cpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY)
+    where, feet, body = [], steps.feet_clear, steps.body_clear
+    monkeypatch.setattr(steps, "feet_clear", lambda *a: where.append(a[0].device.type) or feet(*a))
+    monkeypatch.setattr(steps, "body_clear", lambda *a: where.append(a[1].device.type) or body(*a))
+    gpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY, device="cuda")
+    assert where == ["cuda", "cuda"]  # both scene tests ran there
+    assert 0 < len(cpu) < len(everything)
+    assert gpu.pairs.device.type == "cpu" and torch.equal(gpu.pairs, cpu.pairs) and torch.equal(gpu.paths, cpu.paths)
+
+
 def test_a_landing_with_its_body_in_a_box_is_dropped_and_no_scene_keeps_all(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))  # the stance frame lands 0.06 and 0.12 m ahead
     start = CandidateStances.start(HOME)

@@ -80,7 +80,13 @@ def pads_touch(
     obj_from_tool = obj_from_G.detach().double().cpu().numpy() @ G_from_tool.detach().double().cpu().numpy()
     sweeps = pad_sweeps.detach().double().cpu().numpy()
     points = np.einsum("kij,psj->kpsi", obj_from_tool[:, :3, :3], sweeps) + obj_from_tool[:, None, None, :3, 3]
-    _, distance, _ = trimesh.proximity.closest_point(mesh, points.reshape(-1, 3))
+    samples = points.reshape(-1, 3)
+    # Only the samples within tol of the mesh's bounding box are asked for: any other is further than tol from the
+    # surface, and the query is most of a pick's pool time (1.2 s for 44,850 samples, 0.16 s for the near ones).
+    near = ((samples >= mesh.bounds[0] - tol) & (samples <= mesh.bounds[1] + tol)).all(1)
+    distance = np.full(len(samples), np.inf)
+    if near.any():
+        distance[near] = trimesh.proximity.closest_point(mesh, samples[near])[1]
     on = (distance.reshape(points.shape[:3]) <= tol).any(-1)  # [K, 5]: which pads close onto the object
     return torch.from_numpy(on[:, 0] & on[:, 1:].any(-1)).to(obj_from_G.device)
 

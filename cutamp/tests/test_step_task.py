@@ -487,7 +487,7 @@ def test_the_answers_a_pick_hands_on_for_a_later_place_are_the_maps_own():
 
 def test_a_long_reach_does_not_shift_the_draws_of_a_later_step(monkeypatch):
     drawn, real = [], steps.stepped
-    monkeypatch.setattr(steps, "stepped", lambda *a: drawn.append(a[3]) or real(*a))  # a[3] is the step's number
+    monkeypatch.setattr(steps, "stepped", lambda *a, **kw: drawn.append(a[3]) or real(*a, **kw))  # a[3]: its number
     task = make(block=(0.34, 0.0, 0.55), comfort=0.10)
     held = follow(task, task.initial_node, "LeftMoveFree", "LeftPick", "LeftRetractHolding")
     assert (held.steps_taken, held.long_reaches) == (0, 1) and held.g == pytest.approx(0.24 / RATE)

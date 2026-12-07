@@ -261,7 +261,7 @@ class StepTask:
         if number and node.history[-2] not in _FOOT.values():
             stances = steps.entering(stances, scene, self.foot_half)
         stances = steps.stepped(stances, node.history[-1], self.seed, number, scene, self.foot_half,
-                                self.world.model, self.body)
+                                self.world.model, self.body, device=getattr(self.world, "device", "cpu"))
         return _replace(node, stances=stances)
 
     def _scored(self, node):
