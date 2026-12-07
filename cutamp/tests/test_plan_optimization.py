@@ -189,7 +189,7 @@ def test_the_preferences_in_the_loss(stepped_call):
         lean = side_lean(q, stances, world.model)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, world.model.sole_box)).norm(dim=-1)
         effort = joint_effort(world, q)
-    assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort"}
+    assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort", "comfort"}  # comfort: its own tests
     tilt, bow = lean.abs().asin().amax(1), forward_lean(q, stances, world.model).abs().amax(1)
     torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
     torch.testing.assert_close(soft["values"]["side_lean"], (lean / UNIT_RAD).square().sum(1).to(soft["values"]["side_lean"]))
@@ -1087,3 +1087,76 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
     assert float(row[0]) > math.radians(5) and not bool(row[1:].any())
     mask = stepped_call["checker"].get_full_mask(cost)["NoLeanBack"]["lean_back"]
     assert not bool(mask[0]) and bool(mask[1:].all())
+
+
+# ---- The comfort preference: hand targets inside the comfort region (cutamp.task_planning.comfort) ------------------
+
+def outside_by_hand(plan, p):
+    """``[n, blocks]`` metres each pick and place's hand target is outside the comfort region of its stance, computed
+    here from the plan's stance table and hand targets."""
+    from cutamp.task_planning.comfort import in_stance, outside
+
+    table, targets, region = plan.stance_table(p), plan.hand_targets(p), plan.world.model.comfort
+    columns = []
+    for (_, op), target in zip(plan.groups, targets):
+        stance = table[op.arg("q")]
+        target = target.to(stance)
+        local = in_stance(stance, target[:, :2, 3], xp=torch)
+        columns.append(outside(region, op.operator.metadata.arm, local, target[:, 2, 3], xp=torch))
+    return torch.stack(columns, 1)
+
+
+@needs_cuda
+def test_the_cost_has_a_comfort_term_in_units_of_5_mm(stepped_call):
+    plan = make_plan(stepped_call)
+    p = plan.particles
+    with torch.no_grad():
+        soft = plan(plan.rollout(p), p)["soft"]
+        want = outside_by_hand(plan, p)
+    from cutamp.stepping.stance import UNIT_M
+
+    assert want.shape == (16, 2) and want.max() > 0.01  # the floor pick is outside for some candidate
+    torch.testing.assert_close(soft["outside"], want.to(soft["outside"]), atol=1e-5, rtol=0)
+    units = (want / UNIT_M).sum(1)
+    torch.testing.assert_close(soft["values"]["comfort"], units.to(soft["values"]["comfort"]), atol=1e-2, rtol=1e-5)
+    assert torch.equal(soft["comfort"], soft["values"]["comfort"].floor()) and not soft["comfort"].requires_grad
+
+
+@needs_cuda
+def test_the_comfort_terms_gradient_reaches_the_step_commands(stepped_call):
+    plan = make_plan(stepped_call)
+    p = plan.particles
+    u = p["step_commands_0"].requires_grad_()
+    term = plan(plan.rollout(p), p)["soft"]["values"]["comfort"]
+    (grad,) = torch.autograd.grad(term.sum(), u)
+    outside_pick = outside_by_hand(plan, p)[:, 0] > 1e-3  # the pick is the block the step is before
+    assert outside_pick.any() and grad.isfinite().all()
+    assert (grad[outside_pick].abs().amax((1, 2)) > 0).all()  # the feet are pulled where the target is outside
+
+
+@needs_cuda
+def test_a_particle_outside_the_region_is_still_valid(stepped_call):
+    plan = make_plan(stepped_call)
+    p = plan.particles
+    with torch.no_grad():
+        cost = plan(plan.rollout(p), p)
+        masks = stepped_call["checker"].get_full_mask(cost)
+        far = {**cost, "soft": {**cost["soft"], "values": {**cost["soft"]["values"],
+                                                           "comfort": cost["soft"]["values"]["comfort"] + 1e6}}}
+        again = stepped_call["checker"].get_full_mask(far)
+    assert "soft" not in masks  # a preference: the checker reads no soft value
+    assert all(torch.equal(mask, again[kind][key]) for kind, items in masks.items() for key, mask in items.items())
+
+
+@needs_cuda
+def test_a_robot_without_a_region_has_a_zero_comfort_term(stepped_call, monkeypatch):
+    from dataclasses import replace
+
+    plan = make_plan(stepped_call)
+    p = plan.particles
+    bare = replace(plan.world.model, comfort=None)
+    monkeypatch.setattr(type(plan.world), "model", property(lambda self: bare))
+    with torch.no_grad():
+        soft = plan(plan.rollout(p), p)["soft"]
+    assert soft["outside"].shape == (16, 2) and not soft["outside"].any()
+    assert not soft["values"]["comfort"].any() and not soft["comfort"].any()

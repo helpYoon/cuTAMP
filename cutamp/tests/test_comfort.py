@@ -207,3 +207,32 @@ def test_in_stance_matches_stance_frame():
     local = in_stance(t, torch.tensor(xy), xp=torch)
     assert local.detach().numpy() == pytest.approx(want)
     assert torch.autograd.grad(local.sum(), t)[0].abs().sum() > 0  # the feet move the target in their frame
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_the_measure_and_its_gradient_replay_in_a_recorded_cuda_graph():
+    """The optimizer's step is recorded as a CUDA graph: the measure must replay on new targets and heights."""
+    def draw(seed):
+        p = torch.tensor(targets(64, seed), device="cuda", dtype=torch.float32)
+        return p, torch.tensor(np.random.default_rng(seed).uniform(0.0, 1.7, 64), device="cuda", dtype=torch.float32)
+
+    def measure(p, z):
+        value = outside(TURNED, "left", p, z, xp=torch)
+        return value, torch.autograd.grad(value.sum(), p)[0]
+
+    p, z = draw(0)
+    p.requires_grad_()
+    for _ in range(3):  # warm up before recording
+        measure(p, z)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        value, grad = measure(p, z)
+    new_p, new_z = draw(1)
+    with torch.no_grad():
+        p.copy_(new_p)
+        z.copy_(new_z)
+    graph.replay()
+    want, want_grad = measure(new_p.requires_grad_(), new_z)
+    torch.testing.assert_close(value, want)
+    torch.testing.assert_close(grad, want_grad)
+    assert want.max() > 0.1 and want_grad.abs().max() > 0.5

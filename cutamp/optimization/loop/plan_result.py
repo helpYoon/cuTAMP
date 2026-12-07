@@ -192,6 +192,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             human_cost=max(human_costs.values()),
             rank=float(rank[i]),
             score=float(published["score"][i]),
+            outside_m=published["outside"][i].tolist(),  # per pick and place: the hand target outside the comfort region
+            comfort=float(published["comfort"][i]),
             cost=float(at_start[i]),
             gaps=_block_records(plan, particles, i),
             model_feasible=True,

@@ -37,6 +37,7 @@ from cutamp.optimization.objective.plan_costs import (
 from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import LocalLandingModel, _each, command_rows, refresh_block
 from cutamp.sampling.steps import NoStartingPath, draw_step_paths
+from cutamp.task_planning.comfort import in_stance, outside
 from cutamp.stepping.step_validation import StepStateAdapter, validate_step_geometry
 from cutamp.domain.constraints import NoLeanBack, StepCommand, StepTests
 from cutamp.optimization.ik.projection import GN_LEAN_BACK
@@ -647,8 +648,10 @@ class PlanOptimization:
         (nonzero from ``COM_INSIDE_MARGIN`` inside the region), the retracts' feet, the commands' rows, the last
         refresh's tests (read by the checker only), the lean-back limit (``NoLeanBack``), the step's checks on their
         straight lines in the commands (``StepChecks``) and, as the soft cost's only values, the preferences over the
-        pick and place postures, each in its unit: side lean (:func:`side_lean`), off centre and joint effort
-        (:func:`joint_effort`); beside them, detached, each particle's ``score`` (:func:`plan_score`: its worst side
+        pick and place postures, each in its unit: side lean (:func:`side_lean`), off centre, joint effort
+        (:func:`joint_effort`) and comfort (the metres each pick and place's hand target is outside the comfort region
+        of its stance, :func:`cutamp.task_planning.comfort.outside`, summed, in ``UNIT_M``; ``outside`` has them per
+        pick and place and ``comfort`` their whole units); beside them, detached, each particle's ``score`` (:func:`plan_score`: its worst side
         lean, off centre and forward lean, the first key of the order a plan's valid rows are tried in,
         ``PlanRow.order``), its ``rank`` (:func:`plan_rank`), its worst ``effort`` and ``cost_at_start_weights``, the
         total with every requirement at its starting weight and the check lines at weight 1, which the stop rule's
@@ -689,6 +692,23 @@ class PlanOptimization:
         cost[NoLeanBack.type] = {"type": "constraint",
                                  "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
+        # The comfort preference: each pick and place's hand target against the comfort region of its stance, metres
+        # outside it. A soft value like the others: no requirement and no check reads it.
+        region = self.world.model.comfort
+        targets = self.hand_targets(particles) if region is not None else None
+        reach = []
+        for j, (_, op) in enumerate(self.groups):
+            if region is None:
+                reach.append(com.new_zeros(len(com)))
+                continue
+            stance = table[op.arg("q")]
+            target = targets[j].to(stance)
+            reach.append(outside(region, op.operator.metadata.arm, in_stance(stance, target[:, :2, 3], xp=torch),
+                                 target[:, 2, 3], xp=torch).to(com))
+        reach = torch.stack(reach, 1)
+        soft["outside"] = reach.detach()
+        soft["values"]["comfort"] = (reach / UNIT_M).sum(1)
+        soft["comfort"] = soft["values"]["comfort"].detach().floor()
         self.weights.apply(cost)
         soft["cost_at_start_weights"] = self.weights.total_at_start(
             {**cost, "StepChecks": {"type": "cost", "values": {"lines": at_one}}})
