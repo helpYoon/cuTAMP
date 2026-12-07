@@ -202,9 +202,9 @@ def entering(stances: CandidateStances, scene, foot_half: Tensor) -> CandidateSt
     return stances.keep(feet_clear(stances.pairs, boxes, scene[1], foot_half))
 
 
-def draw_step_paths(orders, pool: Tensor, n: int, device,
-                    deadline: float | None = None) -> tuple[list[Tensor | None], dict]:
-    """The starting step commands of ``n`` candidates: candidate ``i`` takes path ``i`` mod ``k`` of ``pool``
+def draw_step_paths(orders, pool: Tensor, n: int, device, deadline: float | None = None,
+                    first: int = 0) -> tuple[list[Tensor | None], dict]:
+    """The starting step commands of ``n`` candidates: candidate ``i`` takes path ``first + i`` mod ``k`` of ``pool``
     ``[k, s, 3]``, the surviving left-swing paths of the plan's candidate stances (``RankedPlan.stances``).
 
     Returns ``(commands, info)``: per block, the commands ``[n, len(order), 3]`` float32 on ``device`` (``None`` for a
@@ -213,7 +213,7 @@ def draw_step_paths(orders, pool: Tensor, n: int, device,
     if not len(pool):
         raise NoStartingPath("the plan's candidate stances kept no path")
     check_deadline(deadline, "the step-command draw reached the planner deadline")
-    path = pool[torch.arange(n) % len(pool)]
+    path = pool[(first + torch.arange(n)) % len(pool)]
     out, i = [], 0
     for order in orders:
         if not order:

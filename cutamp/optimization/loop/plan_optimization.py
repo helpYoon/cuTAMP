@@ -36,7 +36,7 @@ from cutamp.optimization.objective.plan_costs import (
 )
 from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import LocalLandingModel, _each, command_rows, refresh_block
-from cutamp.sampling.steps import NoStartingPath
+from cutamp.sampling.steps import NoStartingPath, draw_step_paths
 from cutamp.stepping.step_validation import StepStateAdapter, validate_step_geometry
 from cutamp.domain.constraints import NoLeanBack, StepCommand, StepTests
 from cutamp.optimization.ik.projection import GN_LEAN_BACK
@@ -263,18 +263,11 @@ class PlanOptimization:
         """Take the sampled values (:class:`cutamp.sampling.plan.SampledParticles`) as the plan's particles and run the
         starting pass: the first refresh, each pick, place and retract posture set to the posture the robot stands
         in on the stance it gives, and the projection that takes each hand to its target."""
-        particles, objects, held_before = sampled.values, sampled.objects, sampled.held_before
+        particles = sampled.values
         self.pools = sampled.pools
-        n, like = self.config.num_particles, self.world.q_init
-        ok, head, before = torch.ones(n, dtype=torch.bool, device=like.device), None, self.incoming
-        for j, (steps, op) in enumerate(self.groups):
-            check_deadline(deadline, "step refinement exceeded the planner deadline")
-            seed = particles[self._start_of[j]]  # the posture the robot stands in here: the start, or its landing
-            if steps:
-                passed, before, head = self._run_block(j, particles, head, before, objects[j], held_before[j])
-                ok &= passed
-                seed = particles[steps[-1].arg("q_land")]
-            self._start_postures(j, particles, before, held_before[j], seed)
+        ok = self._starting_pass(sampled, deadline)
+        if self.command_names and not ok.any():
+            ok = self._later_paths(sampled, deadline)
         self.tests_ok = ok
         # The start is projected as every refresh is, with the iterations that take a standing posture's hand to
         # its target (GN_START_ITERS, in GN_START_STAGES stages), every posture together (nothing is recorded yet);
@@ -283,6 +276,63 @@ class PlanOptimization:
         self.project(particles, range(len(self.groups)), GN_START_ITERS, GN_START_STAGES)
         self.start_postures = {name: particles[name].clone() for name in self.block_of}
         self.particles = particles
+
+    def _starting_pass(self, sampled, deadline, slopes=True):
+        """The starting pass's blocks at the sampled commands, in order: each block's rollout and tests, then its
+        pick, place and retract postures set to the one the robot stands in there. Returns the step tests' pass
+        ``[n]``. Without ``slopes`` the rollout is of the particles' own rows only (a pass that only asks which
+        commands pass, after one with slopes)."""
+        particles, objects, held_before = sampled.values, sampled.objects, sampled.held_before
+        n, like = self.config.num_particles, self.world.q_init
+        ok, head, before = torch.ones(n, dtype=torch.bool, device=like.device), None, self.incoming
+        for j, (steps, op) in enumerate(self.groups):
+            check_deadline(deadline, "step refinement exceeded the planner deadline")
+            seed = particles[self._start_of[j]]  # the posture the robot stands in here: the start, or its landing
+            if steps:
+                passed, before, head = self._run_block(j, particles, head, before, objects[j], held_before[j], slopes)
+                ok &= passed
+                seed = particles[steps[-1].arg("q_land")]
+            self._start_postures(j, particles, before, held_before[j], seed)
+        return ok
+
+    def _later_paths(self, sampled, deadline):
+        """The start of a plan none of whose candidates passes the step tests on the pool's first paths
+        (``sampled.paths``, the plan search's, which judges a landing by a standing body): the pool's next paths, a
+        batch of one per candidate at a time and each path once, through the step tests until a candidate passes.
+        Each candidate then starts on the path it passed on, else on the one of its paths with the least summed
+        excess over the step checks (the lines the loop then drives down; a failing path with none above zero
+        diverged, or fails a test the checks leave out, and counts as the worst), and the starting pass is run on
+        those as on a first draw. Returns its step tests' pass. A pool that passes nowhere raises
+        :class:`NoStartingPath`: the plan has no path to start on."""
+        particles, n, pool = sampled.values, self.config.num_particles, sampled.paths
+        names = list(self.command_names.values())
+
+        def excess(ok):
+            total = sum(self.checks[j]["value"].clamp_min(0).sum(1) for j in self.command_names)
+            return torch.where(ok | (total > 0), total, torch.inf)
+
+        best, least = {name: particles[name].clone() for name in names}, excess(False)
+        # ponytail: every path of the pool is tried before giving up, a pass without slopes each batch; the pool
+        # holds at most the search's 8,192 draws. Thin the pool in the search if a hopeless plan costs too much.
+        for first in range(n, len(pool), n):
+            commands, _ = draw_step_paths(self.orders, pool, n, least.device, deadline, first)
+            for j, name in self.command_names.items():
+                particles[name] = commands[j]
+            ok = self._starting_pass(sampled, deadline, slopes=False)
+            here = excess(ok)
+            better = ok | (here < least)
+            least = torch.where(better, here, least)
+            for name in names:
+                best[name] = torch.where(better[:, None, None], particles[name], best[name])
+            if ok.any():
+                break
+        else:
+            raise NoStartingPath(f"none of the plan's {len(pool)} step paths passes the step tests")
+        for j, name in self.command_names.items():  # as on a first draw: nothing of the batches is left behind
+            particles[name] = best[name]
+            self.local_model.relative[j] = self.local_model.slope[j] = self.local_model.at[j] = None
+        self.checks.clear()
+        return self._starting_pass(sampled, deadline)
 
     def _start_postures(self, j, particles, before, held_before, seed):
         """Block ``j``'s pick or place posture and its retract before the starting projection: the posture the robot

@@ -209,6 +209,12 @@ def test_a_small_pool_is_shared_by_turns():
     assert torch.allclose(draws[0][:, 0].double(), pool[torch.arange(16) % 3, 0], atol=1e-6)
 
 
+def test_a_draw_can_start_further_down_the_pool():
+    pool = torch.tensor([[[0.12, 0.20, 0.0]], [[0.24, 0.20, 0.0]], [[0.18, 0.28, 0.2618]]], dtype=torch.float64)
+    draws, _ = draw_step_paths(("L",), pool, 2, torch.device("cpu"), first=2)
+    assert torch.allclose(draws[0][:, 0].double(), pool[[2, 0], 0], atol=1e-6)  # past the end it starts over
+
+
 def test_an_empty_pool_raises_and_a_passed_deadline_stops_the_draw():
     cpu = torch.device("cpu")
     with pytest.raises(NoStartingPath):

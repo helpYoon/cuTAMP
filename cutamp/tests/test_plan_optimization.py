@@ -25,6 +25,7 @@ def test_a_failed_refresh_test_adds_nothing_to_the_loss():
     assert (reducer(cost) == 0).all()
 
 
+import dataclasses
 import tempfile
 from time import monotonic
 
@@ -37,7 +38,7 @@ from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.loop.plan_optimization import PlanOptimization, start_optimization
 from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import command_rows
-from cutamp.sampling.steps import NoStartingPath
+from cutamp.sampling.steps import CandidateStances, NoStartingPath
 from cutamp.tests.conftest import as_commanded, first_schedules, needs_cuda, only_schedule
 from cutamp.tests.paired_grasp_scene import paired_setup
 
@@ -342,6 +343,57 @@ def test_expired_budget_is_reported(stepped_call):
                               predictor=c["predictor"], timer=c["timer"], visualizer=c["visualizer"],
                               deadline=monotonic() - 1.0)
     assert res.status == "budget_exhausted" and res.rows == []
+
+
+def with_pool(c, paths):
+    """``c`` with ``paths`` ``[k, 1, 3]`` as the pool of step paths the plan search hands over."""
+    pairs = c["proposal"].stances.pairs[:1].expand(len(paths), -1, -1).clone()
+    return {**c, "proposal": dataclasses.replace(c["proposal"], stances=CandidateStances(pairs, paths))}
+
+
+FAR, LEANING, NOWHERE = (0.6, 0.2, 0.0), (0.0, 0.6, 0.0), (0.0, 0.2, 0.0)  # all fail; NOWHERE with no check above zero
+
+
+def too_far(k, like, command=FAR):
+    """``k`` paths of one step the stepping model cannot take: 0.6 m ahead, unless another ``command`` is given."""
+    return torch.tensor([[command]], dtype=like.dtype).repeat(k, 1, 1)
+
+
+@needs_cuda
+def test_a_start_where_no_path_passes_the_step_tests_takes_the_pools_next_paths(stepped_call):
+    pool = stepped_call["proposal"].stances.paths
+    make_plan(stepped_call)  # a process's first plan is solved cold and comes out a little apart
+    usual = make_plan(stepped_call)
+    assert usual.tests_ok.all()  # the pool's first 16 paths pass
+    plan = make_plan(with_pool(stepped_call, torch.cat((too_far(32, pool), pool[:16]))))  # two batches fail first
+    assert plan.tests_ok.all()
+    for name, value in usual.particles.items():  # the start those 16 paths get when they come first
+        torch.testing.assert_close(plan.particles[name], value, rtol=0, atol=1e-5, msg=name)
+    torch.testing.assert_close(plan.local_model.slope[0], usual.local_model.slope[0], rtol=0, atol=1e-4)
+    for key in ("value", "slope", "weight"):  # nothing of the failed batches is left in the lines the loop reads
+        torch.testing.assert_close(plan.checks[0][key], usual.checks[0][key], rtol=0, atol=1e-4, msg=key)
+
+
+@needs_cuda
+@pytest.mark.parametrize("first, later, kept", [(FAR, LEANING, LEANING), (LEANING, FAR, LEANING), (FAR, NOWHERE, FAR)],
+                         ids=["a later path nearer passing", "an earlier path nearer passing",
+                              "a failing path with no check above zero is the worst"])
+def test_a_candidate_none_of_whose_paths_passes_starts_on_the_one_nearest_passing(stepped_call, first, later, kept):
+    pool = stepped_call["proposal"].stances.paths
+    plan = make_plan(with_pool(stepped_call, torch.cat((too_far(16, pool, first), pool[:8], too_far(8, pool, later)))))
+    assert plan.tests_ok.tolist() == [True] * 8 + [False] * 8
+    u = plan.particles["step_commands_0"]
+    torch.testing.assert_close(u[:8], pool[:8].to(u))
+    torch.testing.assert_close(u[8:], too_far(8, pool, kept).to(u))
+
+
+@needs_cuda
+def test_a_plan_whose_pool_passes_the_step_tests_nowhere_fails_its_initialization(stepped_call):
+    c = with_pool(stepped_call, too_far(20, stepped_call["proposal"].stances.paths))  # a batch of 16 and a rest
+    res = optimize_plan(c["proposal"], c["world"], c["config"], c["reducer"], c["checker"], initial_state=c["initial_state"],
+                              predictor=c["predictor"], timer=c["timer"], visualizer=c["visualizer"], deadline=None)
+    assert res.status == "initialization_failed" and res.rows == []
+    assert res.reason == "none of the plan's 20 step paths passes the step tests"
 
 
 @needs_cuda

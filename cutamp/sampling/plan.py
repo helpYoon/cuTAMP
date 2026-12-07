@@ -36,6 +36,7 @@ class SampledParticles:
     pools: dict
     draw: dict | None = None
     grasp_choice: dict = field(default_factory=dict)
+    paths: torch.Tensor | None = None  # the plan search's pool of step paths the commands were drawn from
 
 
 def sample_particles(proposal, world, n, *, tol, deadline=None, lift_cut=False):
@@ -63,7 +64,8 @@ def sample_particles(proposal, world, n, *, tol, deadline=None, lift_cut=False):
         for j, u in enumerate(commands):
             if u is not None:
                 values[names[j]] = u
-    return SampledParticles(values, objects, held_before, pools, draw, grasp_choice)
+    return SampledParticles(values, objects, held_before, pools, draw, grasp_choice,
+                            proposal.stances.paths if any(orders) else None)
 
 
 def sample_grasps_and_placements(groups, world, pools, n, orders=None):
