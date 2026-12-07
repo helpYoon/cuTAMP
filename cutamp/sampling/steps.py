@@ -147,14 +147,14 @@ _MIRROR = torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64)  # a left-swing c
 
 def _reachable_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tensor]:
     """``(reachable [m], landed [m, 2, 3])`` for the left-swing commands ``c`` ``[m, 3]`` swinging sole ``side`` (0
-    left, 1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on the CPU: inside ``model``'s step bound on the
+    left, 1 right) of the pairs ``pair`` ``[m, 2, 3]``, float64 on one device: inside ``model``'s step bound on the
     left-swing command (``g <= 0``, which holds ``sole_gap >= model.step.sole_gap``, a term of the step range) and
     with its travel inside ``model.step.travel``; ``landed`` is each pair with the swung sole where its command puts
     it."""
-    command = c * _MIRROR if side else c
+    command = c * _MIRROR.to(c) if side else c
     moved = travel(rel_pose(pair[:, 1 - side], pair[:, side]), command, rho(model))
-    bound, (lo, hi) = planner_step_bound(model, torch.device("cpu"), torch.float64), model.step.travel
-    ok = (bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= lo) & (moved <= hi)
+    bound, (lo, hi) = planner_step_bound(model, c.device, torch.float64), model.step.travel
+    ok = (bound.g(c, torch.ones(len(c), dtype=torch.bool, device=c.device)) <= 0) & (moved >= lo) & (moved <= hi)
     return ok, intended_pair(pair, side, command)
 
 
@@ -174,21 +174,22 @@ def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, 
     (:func:`body_clear`'s arguments after the pairs: the spheres, the world, the movables to skip), where the robot
     standing on the landed pair is too: the foot box clears a table top the trunk or a thigh would stand in. A kept
     draw's pair is the picked pair with the swung sole landed, its path the picked path plus the command, its charge
-    the picked pair's. The feet's test runs on ``device`` (a search builds dozens of sets, and on the CPU the test is
-    most of a set's time), the body's on the world's; the set is on the CPU either way."""
+    the picked pair's. The draws are made on the CPU (:func:`step_draws`) and tested on ``device``, the body on the
+    world's; the set is on the CPU either way."""
     if not len(stances):
         return CandidateStances(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
     c, picks = step_draws(seed, index, model.step)
     side = "LR".index(foot)
     pick = (picks * len(stances)).long()
-    ok, landed = _legal_step(stances.pairs[pick], side, c, model)
+    ok, landed = _legal_step(stances.pairs[pick].to(device), side, c.to(device), model)
     if scene is not None and ok.any():
         idx = ok.nonzero().squeeze(1)
-        there, boxes, halves = landed[idx].to(device), scene[0].to(device), scene[1].to(device)
+        there, boxes, halves = landed[idx], scene[0].to(device), scene[1].to(device)
         clear = feet_clear(there[:, side:side + 1], boxes.expand(len(idx), -1, -1, -1), halves, foot_half.to(device))
         if body is not None:
             clear &= body_clear(there, *body).to(clear.device)
-        ok[idx] = clear.cpu()
+        ok[idx] = clear
+    ok, landed = ok.cpu(), landed.cpu()
     return CandidateStances(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1),
                             stances.charge[pick[ok]])
 

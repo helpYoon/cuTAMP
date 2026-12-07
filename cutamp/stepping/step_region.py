@@ -81,16 +81,16 @@ def reach_per_step(model: RobotModel) -> float:
 
 
 def inside(region: StepRegion, side: int, c: torch.Tensor) -> torch.Tensor:
-    """``[N]`` bool: the left-swing commands ``c`` ``[N, 3]`` (float64, CPU) whose eight surrounding grid cells are
+    """``[N]`` bool: the left-swing commands ``c`` ``[N, 3]`` (float64) whose eight surrounding grid cells are
     all accepted for a swing of sole ``side`` (0 left, 1 right). A command off the grid is outside.
 
     All eight, not the nearest: on the T2's sweep scenes the nearest-cell rule kept more two-step paths the step model
     rejects (73 % accepted against 79 %) and four of sixteen plans failed, none of twelve with this rule."""
-    a = torch.as_tensor(region.accepted[side])
+    a = torch.as_tensor(region.accepted[side], device=c.device)
     cube = a[:-1, :-1, :-1].clone()  # a grid cube is in when its eight corners are
     for dx, dy, dp in ((0, 0, 1), (0, 1, 0), (0, 1, 1), (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1)):
         cube &= a[dx:a.shape[0] - 1 + dx, dy:a.shape[1] - 1 + dy, dp:a.shape[2] - 1 + dp]
-    ok, index = torch.ones(len(c), dtype=torch.bool), []
+    ok, index = torch.ones(len(c), dtype=torch.bool, device=c.device), []
     for k, axis in enumerate((region.xs, region.ys, region.ps)):
         lo, hi, n = float(axis[0]), float(axis[-1]), len(axis)
         ok &= (c[:, k] >= lo) & (c[:, k] <= hi)

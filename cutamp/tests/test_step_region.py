@@ -86,3 +86,17 @@ def test_a_foot_may_close_beside_the_other_after_a_forward_step():
         ok, landed = steps._legal_step(home, side, torch.tensor([[0.15, 0.20, 0.0]], dtype=F64), model)
         assert ok.item()
         assert steps._legal_step(landed, 1 - side, torch.tensor([[0.0, 0.20, 0.0]], dtype=F64), model)[0].item()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_the_legal_step_test_runs_on_the_device_of_its_draws():
+    model = load_t2()
+    c, _ = steps.step_draws(0, 0, model.step)
+    home = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64).expand(len(c), -1, -1)
+    for side in (0, 1):
+        ok, landed = steps._legal_step(home, side, c, model)
+        assert 0 < ok.sum() < len(c)
+        there, there_landed = steps._legal_step(home.cuda(), side, c.cuda(), model)
+        assert there.is_cuda and there_landed.is_cuda
+        assert (there.cpu() == ok).all()
+        torch.testing.assert_close(there_landed.cpu(), landed, rtol=0, atol=1e-12)
