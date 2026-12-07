@@ -229,6 +229,28 @@ def test_swing_geometry_clearance(rollout_scene):
 
 
 @needs_cuda
+def test_a_check_at_its_own_peak_ticks_gives_the_same_clearances(rollout_scene):
+    from cutamp.stepping.step_validation import validate_step_geometry
+
+    p, adapter, world, _, start, command = rollout_scene
+    result = p.rollout(start, "L", command)
+    pose = torch.eye(4, device=command.device)
+    pose[:3, 3] = command.new_tensor([0.273, 0.094, 0.024])       # the swing foot's leading edge meets this block
+    scene = {"block2": pose}
+    full = validate_step_geometry(world, adapter, result, object_poses=scene)
+    ticks = full["peak_ticks"]                                    # per step, [rows, checks]: each check's worst tick
+    assert len(ticks) == len(result.steps) and len(ticks[0]) == 1 and ticks[0].dtype == torch.long
+    assert full["penetration"]["left_sole_link_block2"] > 0
+    at_peaks = validate_step_geometry(world, adapter, result, object_poses=scene, ticks=ticks)
+    for name, value in full["penetration"].items():
+        torch.testing.assert_close(at_peaks["penetration"][name], value, atol=1.0e-7, rtol=0)
+    # At its first tick alone the foot has not reached the block.
+    first = [torch.zeros_like(t[:, :1]) for t in ticks]
+    early = validate_step_geometry(world, adapter, result, object_poses=scene, ticks=first)
+    assert early["penetration"]["left_sole_link_block2"] == 0
+
+
+@needs_cuda
 @torch.no_grad()
 def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
     from dataclasses import fields, is_dataclass

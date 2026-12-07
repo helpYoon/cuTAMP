@@ -130,16 +130,18 @@ CLEARANCE = 1e-6  # m and rad: the depth :func:`validate_step_geometry`'s verdic
 
 def _clearances(check, n, sets, device):
     """A block's geometry verdict and clearances over its refresh's rows: ``sets`` sets of ``n``, the particles' own
-    rows, then one set per perturbed command coordinate. ``check(rows)`` is :func:`validate_step_geometry` on the rows
-    ``rows`` of that rollout. The own rows are always checked; a particle's copies only where its own row has a
-    clearance above ``CLEARANCE``, else they take its own row's values, so its clearances get no slope. Returns
-    ``(valid [n], penetration {name: [sets * n]})``."""
+    rows, then one set per perturbed command coordinate. ``check(rows, ticks=None)`` is
+    :func:`validate_step_geometry` on the rows ``rows`` of that rollout. The own rows are always checked, at every
+    tick; a particle's copies only where its own row has a clearance above ``CLEARANCE``, and then only at the ticks
+    its own row's checks are deepest at (a clearance's slope is its slope at its deepest tick), else they take its own
+    row's values, so its clearances get no slope. Returns ``(valid [n], penetration {name: [sets * n]})``."""
     own = check(torch.arange(n, device=device))
     penetration = {name: value.repeat(sets) for name, value in own["penetration"].items()}
     violating = (torch.stack(tuple(own["penetration"].values()), 1) > CLEARANCE).any(1).nonzero().flatten()
     if len(violating) and sets > 1:
         rows = (torch.arange(1, sets, device=device)[:, None] * n + violating).flatten()
-        for name, value in check(rows)["penetration"].items():
+        ticks = [t[violating].repeat(sets - 1, 1) for t in own["peak_ticks"]]
+        for name, value in check(rows, ticks)["penetration"].items():
             penetration[name][rows] = value
     return own["valid"], penetration
 
@@ -346,14 +348,14 @@ class PlanOptimization:
         rows, hard = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies,
                                              self.world.model)
 
-        def check(chosen):
+        def check(chosen, ticks=None):
             # The geometry of those rows of the rollout, each in its own particle's scene. per_copy first: it lays a
             # pose out row by row, where a held pose (an inverse) comes column by column, and a product's last bit
             # follows that layout.
             return validate_step_geometry(
                 self.world, self.adapter, _each(checked, lambda x: x[chosen]),
                 object_poses={name: per_copy(pose)[chosen] for name, pose in objects.items()},
-                held={arm: (name, per_copy(pose)[chosen]) for arm, (name, pose) in held.items()},
+                held={arm: (name, per_copy(pose)[chosen]) for arm, (name, pose) in held.items()}, ticks=ticks,
             )
 
         valid, penetration = _clearances(check, n, sets, u.device)

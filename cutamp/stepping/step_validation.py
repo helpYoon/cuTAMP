@@ -474,9 +474,14 @@ def foot_half_extents(robot):
 
 @torch.no_grad()
 @prediction_precision()
-def validate_step_geometry(world, adapter, prediction, *, object_poses=None, held=None):
+def validate_step_geometry(world, adapter, prediction, *, object_poses=None, held=None, ticks=None):
     """Fresh, batched, 50-Hz trajectory checks on real achieved whole-body states: ``{"valid": [B] bool,
-    "penetration": {name: [B] peak over the steps}}``.
+    "penetration": {name: [B] peak over the steps}, "peak_ticks": per step [B, checks] long}``.
+
+    ``peak_ticks`` is the tick at which each whole-body check of a step is deepest for a row. Handed back as ``ticks``
+    (per step, [B, any] long), the whole-body checks of a step read those ticks of each row only, so the verdict and
+    the peaks then speak for those ticks alone: a row a little away from one already checked keeps its peaks near the
+    same ticks, and its clearances cost a few frames instead of the whole step. A HOLD is read at every tick.
 
     `held` maps an arm to (object name, world-tool-frame-relative object pose).
     Check the carried rigid object's geometry against the scene, every other movable
@@ -517,20 +522,23 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     validation_chunk = max(1, min(16384, (32 << 20) // max_pairs))
     totals = {}
     passed = torch.ones_like(prediction.tracking_ok)
-    for step in prediction.steps:
+    peak_ticks = []
+    for index, step in enumerate(prediction.steps):
         q, _ = adapter.planner(step.trajectory)
         T = q.shape[1]
+        chosen = torch.arange(B * T, device=q.device)
+        if ticks is not None and step.side != "HOLD":
+            chosen = (torch.arange(B, device=q.device)[:, None] * T + ticks[index]).flatten().unique()
 
         def at(poses, rows):
             poses = poses.reshape(-1, 4, 4)
             return poses.expand(B, -1, -1)[rows]
 
-        peaks = {}
+        peaks, per_tick = {}, {}
         moments = []
-        for start in range(0, B * T, validation_chunk):
-            stop = min(start + validation_chunk, B * T)
-            rows = torch.arange(start, stop, device=q.device) // T
-            frames = slice(start, stop)
+        for start in range(0, len(chosen), validation_chunk):
+            frames = chosen[start:start + validation_chunk]
+            rows = frames // T
             valid = step.valid_ticks.flatten()[frames]
             qpart = q.flatten(0, 1)[frames].contiguous()
             fk = world.kinematics.compute_kinematics(JointState.from_position(qpart))
@@ -597,7 +605,10 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
             for name, value in pen.items():
                 if name not in peaks:
                     peaks[name] = q.new_zeros(B)
-                peaks[name] = peaks[name].scatter_reduce(0, rows, value.masked_fill(~valid, 0.0), reduce="amax")
+                    per_tick[name] = q.new_zeros(B * T)
+                per_tick[name][frames] = value.masked_fill(~valid, 0.0)
+                peaks[name] = peaks[name].scatter_reduce(0, rows, per_tick[name][frames], reduce="amax")
+        peak_ticks.append(torch.stack([v.reshape(B, T).argmax(1) for v in per_tick.values()], 1))
         # The two feet stay within the 5 mm sole contact band throughout and finish
         # flat on the floor to the same tolerance that joins a supported arm motion.
         peaks["floor_penetration_m"] = (
@@ -629,7 +640,7 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
         for name, value in peaks.items():
             totals[name] = torch.maximum(totals.get(name, torch.zeros_like(value)), value)
         passed &= ok
-    return {"valid": passed, "penetration": totals}
+    return {"valid": passed, "penetration": totals, "peak_ticks": peak_ticks}
 
 
 def model_step_record(adapter, initial, step, command, row=0, *, preparation=None):

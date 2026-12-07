@@ -666,13 +666,16 @@ def test_clearances_are_read_on_the_copies_of_violating_particles_only():
     verdict = torch.tensor([True, False, True] + [False] * (blocks - 1) * n)
     calls = []
 
-    def check(rows):
-        calls.append(rows.tolist())
+    peaks = [torch.tensor([[0, 1], [2, 3], [4, 5]]), torch.tensor([[6, 7], [8, 9], [10, 11]])]   # two steps, two checks
+
+    def check(rows, ticks=None):
+        calls.append((rows.tolist(), None if ticks is None else [t.tolist() for t in ticks]))
         return {"valid": verdict[rows], "steps": [], "penetration": {k: v[rows] for k, v in table.items()},
-                "load_status": "unloaded"}
+                "load_status": "unloaded", "peak_ticks": [] if ticks is not None else [t[rows] for t in peaks]}
 
     valid, pen = _clearances(check, n, blocks, "cpu")
-    assert calls == [[0, 1, 2], [4, 7, 10]]                      # the own rows, then particle 1's three copies
+    # The own rows at every tick, then particle 1's three copies at the ticks its own row's checks peak at.
+    assert calls == [([0, 1, 2], None), ([4, 7, 10], [[[2, 3]] * 3, [[8, 9]] * 3])]
     assert valid.tolist() == [True, False, True]
     assert pen["a"].reshape(blocks, n).tolist() == [[1e-6, 2e-6, 0.0], [1e-6, 9.0, 0.0], [1e-6, 12.0, 0.0],
                                                     [1e-6, 15.0, 0.0]]     # rows 4, 7 and 10 where they belong
@@ -681,7 +684,7 @@ def test_clearances_are_read_on_the_copies_of_violating_particles_only():
     table["a"][1] = 0.0
     calls.clear()
     _clearances(check, n, blocks, "cpu")
-    assert calls == [[0, 1, 2]]                                  # nothing violated: the own rows only
+    assert calls == [([0, 1, 2], None)]                          # nothing violated: the own rows only
 
 
 @needs_cuda
@@ -703,12 +706,15 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
         rollout["all"] = out.copies
         return out
 
-    def check(world, adapter, prediction, *, object_poses, held):
-        out = geometry(world, adapter, prediction, object_poses=object_poses, held=held)
+    def check(world, adapter, prediction, *, object_poses, held, ticks=None):
+        out = geometry(world, adapter, prediction, object_poses=object_poses, held=held, ticks=ticks)
         if not calls:                                           # particles 2 and 5 violate a clearance, the rest none
             for value in out["penetration"].values():
                 value.zero_()
             next(iter(out["penetration"].values()))[[2, 5]] = 1.0
+            rollout["peaks"] = out["peak_ticks"]
+        else:
+            rollout["ticks"] = ticks
         calls.append((prediction.steps[-1].achieved, object_poses, held))
         return out
 
@@ -721,6 +727,8 @@ def test_a_refresh_checks_the_copies_of_violating_particles_only(stepped_call, m
         assert torch.equal(intended, rollout["all"].steps[-1].achieved[chosen])
         assert all(torch.equal(poses[name], scene[name][chosen % n]) for name in scene)
         assert all(torch.equal(hand[arm][1], carried[arm][1][chosen % n]) for arm in carried)
+    # The copies are checked at the ticks their particle's own row peaks at, not at every tick.
+    assert all(torch.equal(asked, own[[2, 5]].repeat(3, 1)) for asked, own in zip(rollout["ticks"], rollout["peaks"]))
     line = plan.checks[0]
     geometry_checks = [k for k, name in enumerate(line["names"]) if name.startswith("geometry_")]
     others = [i for i in range(n) if i not in (2, 5)]
@@ -772,11 +780,12 @@ def test_a_checked_row_reads_what_a_check_of_every_row_reads(stepped_call, monke
         rollout["all"] = refresh_block(*args, **kw)
         return rollout["all"]
 
-    def recorded(world, adapter, prediction, *, object_poses, held):
-        out = real(world, adapter, prediction, object_poses=object_poses, held=held)
+    def recorded(world, adapter, prediction, *, object_poses, held, ticks=None):
+        out = real(world, adapter, prediction, object_poses=object_poses, held=held, ticks=ticks)
         seen.append({name: value.clone() for name, value in out["penetration"].items()})
         if len(seen) == 1:                                       # particles 2 and 5 violate a clearance as well
             next(iter(out["penetration"].values()))[[2, 5]] = 1.0
+            rollout["peaks"] = out["peak_ticks"]
         return out
 
     monkeypatch.setattr(step_loop, "refresh_block", block)
@@ -784,15 +793,19 @@ def test_a_checked_row_reads_what_a_check_of_every_row_reads(stepped_call, monke
     plan._run_block(0, p, None, plan.incoming, objects[0], carried)
     copies = rollout["all"].copies
     assert all(part.isfinite().all() for step in copies.steps for part in step.trajectory)   # no row was zeroed
+    # Every row, each at the ticks its particle's own row is deepest at: what an own row reads over all its ticks.
     every = real(plan.world, plan.adapter, copies, object_poses={k: v.repeat(4, 1, 1) for k, v in objects[0].items()},
-                 held={arm: (name, pose.repeat(4, 1, 1)) for arm, (name, pose) in carried.items()})["penetration"]
+                 held={arm: (name, pose.repeat(4, 1, 1)) for arm, (name, pose) in carried.items()},
+                 ticks=[t.repeat(4, 1) for t in rollout["peaks"]])["penetration"]
     own, theirs = seen
     violating = (torch.stack(tuple(own.values()), 1) > 1e-6).any(1)
     violating[[2, 5]] = True
     rows = (torch.arange(1, 4, device=violating.device)[:, None] * n + violating.nonzero().flatten()).flatten()
     assert any((value > 0).any() for name, value in every.items() if name.startswith("payload_robot"))
     for name in every:
-        torch.testing.assert_close(own[name], every[name][:n], rtol=1e-5, atol=1e-7, msg=name)
+        # An own row over all its ticks against the same row at its deepest ticks: a batch of another size, so the
+        # GPU's products round differently (9 micrometres on a 2.4 m overlap).
+        torch.testing.assert_close(own[name], every[name][:n], rtol=1e-5, atol=2e-5, msg=name)
         torch.testing.assert_close(theirs[name], every[name][rows], rtol=1e-5, atol=1e-7, msg=name)
 
 
