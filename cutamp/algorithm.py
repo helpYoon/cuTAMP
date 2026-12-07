@@ -101,6 +101,7 @@ def setup_cutamp(
             robot=robot_container,
             q_init=q_init,
             grasps={},
+            cuda_graphs=config.cuda_graphs,
         )
         check_tamp_world_not_in_collision(world)
     gc.collect()

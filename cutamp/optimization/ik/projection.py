@@ -21,10 +21,12 @@ grasp choice (``sampling.grasp_choice``) and the posture weights' fit (``builder
 the approach check (``motion.step_preview``, ``preferences`` off, so levels 3 to 5 never run there), the step set's
 stance postures (``builders/step_set``, no hand target) and the hand reach map's builder (``builders/reach_map``).
 Its solves are the unchecked ``*_ex`` kernels, which wait on nothing (the Adam loop is host-launch-bound). Strictly
-local: a row that doesn't converge resumes at the next refresh.
+local: a row that doesn't converge resumes at the next refresh. On a world with the planner's CUDA graphs on
+(``world.cuda_graphs``), each iteration's balanced step is replayed from a recording (:func:`_replayed_step`).
 """
 
 import math
+from collections import OrderedDict
 from functools import lru_cache
 from typing import Optional, Sequence, Tuple
 
@@ -738,6 +740,48 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     return steps()[:3]
 
 
+#: The recordings :func:`_replayed_step` keeps, the least recently used dropped first. A plan uses about eight: the
+#: grasp costing's, the start's and the refreshes' batch sizes, each with and without the preference levels.
+STEP_GRAPHS = 16
+_STEP_GRAPHS: OrderedDict = OrderedDict()  # key -> (the static inputs, the recording)
+
+
+def _replayed_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, region, coll=None, centre=False,
+                   upright=None, heading=None, lean_home=(0.0, 0.0), scale=None, standing=None, model=None,
+                   upright_last=False):
+    """:func:`_balanced_step`, replayed as a CUDA graph: the same operations, so the same steps to the bit. Eager, a
+    step is about 2,000 small launches, 13 ms of an iteration's 18 at any batch size; replayed, an iteration takes 6
+    ms at 128 rows and 12 at 600. The step is tensor maths on its arguments alone, no scene in it, so one recording
+    serves every plan of the process with the same batch size, levels and robot: its inputs are copied into the
+    recording's own buffers, and a first use costs four eager steps (about 0.06 s). A recording that fails ends the
+    run (:class:`~cutamp.optimization.loop.cuda_graphs.CapturedGraph`); ``--no_cuda_graphs`` solves eagerly."""
+    from cutamp.optimization.loop.cuda_graphs import CapturedGraph
+
+    args = [q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, *region, *(coll or (None, None)),
+            heading, scale, standing]
+    key = (tuple(None if t is None else (t.shape, t.dtype) for t in args), centre, upright, tuple(lean_home), model,
+           upright_last and centre,  # without the preference levels the two forms of the last one are one step
+           torch.backends.cuda.matmul.allow_tf32)  # a recording keeps the float32 products' kernels
+    if key not in _STEP_GRAPHS:
+        s = [None if t is None else t.detach().clone() for t in args]
+
+        def body():
+            return _balanced_step(*s[:10], tuple(s[10:13]), coll=None if s[13] is None else (s[13], s[14]),
+                                  centre=centre, upright=upright, heading=s[15], lean_home=lean_home, scale=s[16],
+                                  standing=s[17], model=model, upright_last=upright_last)
+
+        _STEP_GRAPHS[key] = s, CapturedGraph("the IK's balanced step", body, body, ptrs=tuple)
+        while len(_STEP_GRAPHS) > STEP_GRAPHS:
+            _STEP_GRAPHS.popitem(last=False)[1][1].release()
+    _STEP_GRAPHS.move_to_end(key)
+    static, graph = _STEP_GRAPHS[key]
+    for buffer, value in zip(static, args):
+        if buffer is not None:
+            buffer.copy_(value)
+    graph.replay()
+    return tuple(out.clone() for out in graph.outputs)  # the next replay rewrites the recording's own
+
+
 def stance_sole_goals(stances: torch.Tensor) -> torch.Tensor:
     """``[..., 2, 4, 4]``: each sole of ``stances`` ``[..., 2, 3]`` (left then right, (x, y, yaw) in the world) as its
     planted sole frame, at height 0 with a pure yaw rotation: the convention of the feet requirement
@@ -834,6 +878,7 @@ def gn_project_balanced(
     kin, frames, joint_names, q, lower, upper, col_mask, is_left = _setup(world, q_full, arms)
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in world.model.sole_frames)
     upright = (joint_names.index("base_j_pitch"), joint_names.index("base_j_roll"))
+    balanced_step = _replayed_step if getattr(world, "cuda_graphs", False) and q.is_cuda else _balanced_step
     with torch.no_grad():
         heading = stance_heading(stances[..., 2])
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
@@ -892,10 +937,10 @@ def gn_project_balanced(
             # self-contact confs, measured on the centring level), which the next iteration's level 2 closes and the
             # last would leave.
             centre = collision and preferences and it < iters - 1
-            step, step3, step12 = _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
-                                                 region, coll=coll, centre=centre, upright=upright, heading=heading,
-                                                 lean_home=world.model.home_lean, scale=scale, standing=standing,
-                                                 model=world.model, upright_last=upright_last)
+            step, step3, step12 = balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
+                                                region, coll=coll, centre=centre, upright=upright, heading=heading,
+                                                lean_home=world.model.home_lean, scale=scale, standing=standing,
+                                                model=world.model, upright_last=upright_last)
             if centre:
                 # Levels 3 to 5 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
                 # alone, and where only the full step (levels 1-5) does, levels 1-3's. Each test is its own FK, read

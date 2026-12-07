@@ -291,3 +291,35 @@ def test_a_posture_with_a_nan_joint_is_never_valid(t2_world):
     with pytest.raises(RuntimeError) as rejected:
         ms._supported_segment_gate(w, path, planar(w.stance_soles))
     assert rejected.value.check == "soles"
+
+
+@needs_cuda
+@needs_graspgenx
+def test_the_ik_with_its_balanced_step_replayed_gives_the_eager_postures(t2_world, monkeypatch):
+    from cutamp.optimization.ik import projection
+    from cutamp.optimization.ik.projection import gn_project_balanced
+    from cutamp.optimization.objective.balance import hand_poses
+
+    w = t2_world
+    monkeypatch.setattr(projection, "_STEP_GRAPHS", type(projection._STEP_GRAPHS)())  # this test's recordings only
+
+    def solve(rows, refresh=False, arm="left"):
+        q = w.q_init.expand(rows, -1).contiguous()
+        target = hand_poses(w, q, arm).clone()
+        target[:, :3, 3] += torch.linspace(-0.12, 0.12, rows * 3, device=q.device).reshape(rows, 3)  # near and far
+        return gn_project_balanced(w, q, target, arm, stances=world_stances(w, rows), iters=4, upright_last=refresh)
+
+    eager, eager_refresh, eager_right = solve(8), solve(8, refresh=True), solve(8, arm="right")
+    assert not projection._STEP_GRAPHS  # a world without the planner's graphs solves eagerly
+    monkeypatch.setattr(w, "cuda_graphs", True)
+    assert torch.equal(solve(8), eager)  # to the bit: the same operations, replayed
+    assert len(projection._STEP_GRAPHS) == 2  # the step with the preference levels, and the last iteration's without
+    assert torch.equal(solve(8), eager) and len(projection._STEP_GRAPHS) == 2  # a second call records nothing
+    assert torch.equal(solve(8, arm="right"), eager_right) and len(projection._STEP_GRAPHS) == 2  # nor another arm's
+    assert torch.equal(solve(8, refresh=True), eager_refresh)  # a refresh's last level is its own recording
+    assert len(projection._STEP_GRAPHS) == 3  # and its last iteration, which has no preference level, the one above
+    solve(4)  # another batch size records two more
+    assert len(projection._STEP_GRAPHS) == 5
+    monkeypatch.setattr(projection, "STEP_GRAPHS", 3)
+    solve(2)  # past the most recordings kept, the least recently used are dropped
+    assert len(projection._STEP_GRAPHS) == 3

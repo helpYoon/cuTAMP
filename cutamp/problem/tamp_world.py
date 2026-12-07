@@ -69,9 +69,13 @@ class TAMPWorld:
         robot: RobotContainer,
         q_init: torch.Tensor,
         grasps: Dict[GraspKey, GraspSet],
+        cuda_graphs: bool = False,
     ):
         self.env = env
         self.device_cfg = device_cfg
+        # The planner's CUDA graphs are on (config.cuda_graphs): the IK replays its balanced step from a recording
+        # (optimization.ik.projection._replayed_step).
+        self.cuda_graphs = cuda_graphs
         self._grasps = grasps
 
         self._name_to_obj = {obj.name: obj for obj in env.movables + env.statics}
