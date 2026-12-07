@@ -181,7 +181,30 @@ def slab(center, half, yaw=0.0):
     return box[None, None], torch.tensor([half], dtype=F64)
 
 
-def test_a_pair_is_body_clear_only_where_no_sphere_touches_a_box():
+def scene_world(center, half, yaw=0.0, blocks=None):
+    """A stand-in world for :func:`cutamp.sampling.steps.body_clear`: its static scene, in cuRobo, is the one box of
+    :func:`slab`; its movables are ``blocks`` (name -> (spheres ``[k, 4]`` in the object's frame, its pose x, y, z,
+    yaw))."""
+    from curobo.scene import Cuboid, Scene
+    from curobo.types import DeviceCfg
+
+    from cutamp.utils.collision import WorldCollisionCost
+
+    scene, cfg, blocks = Scene(), DeviceCfg(), blocks or {}
+    scene.add_obstacle(Cuboid(name="slab", pose=[*center, cos(yaw / 2), 0.0, 0.0, sin(yaw / 2)],
+                              dims=[2 * h for h in half]))
+
+    def pose(obj):
+        x, y, z, turn = blocks[obj.name][1]
+        return torch.tensor([[cos(turn), -sin(turn), 0, x], [sin(turn), cos(turn), 0, y], [0, 0, 1, z], [0, 0, 0, 1]],
+                            dtype=F64)
+
+    return SimpleNamespace(collision_fn=WorldCollisionCost(scene, cfg),
+                           movables=[SimpleNamespace(name=name) for name in blocks],
+                           get_collision_spheres=lambda obj: cfg.to_device(blocks[obj.name][0]), get_object_pose=pose)
+
+
+def test_a_pair_is_body_clear_only_where_no_sphere_touches_the_scene():
     from cutamp.sampling.steps import body_clear
 
     home = HOME[0]
@@ -190,11 +213,32 @@ def test_a_pair_is_body_clear_only_where_no_sphere_touches_a_box():
     far[:, 0] -= 0.10
     turned[:, 0] += 0.20
     turned[:, 2] = 3.14159  # the body is a sphere on the axis: a turn changes nothing
-    table = slab((0.40, 0.0, 0.60), (0.10, 0.30, 0.02))  # its edge at x = 0.30: 0.15 m clear of home, 0.10 of near
-    assert body_clear(torch.stack((home, near, far, turned)), BODY, *table).tolist() == [True, False, True, False]
-    floor = slab((0.0, 0.0, -0.05), (2.0, 2.0, 0.05))  # top at 0: ignored
-    low = torch.tensor([[0.0, 0.0, 0.05, 0.10]], dtype=F64)  # a sphere through the floor's top
-    assert body_clear(home[None], low, *floor).tolist() == [True]
+    table = (0.41, 0.0, 0.60), (0.10, 0.30, 0.02)  # its edge at x = 0.31: 0.16 m clear of home, 0.11 of near
+    clear = body_clear(torch.stack((home, near, far, turned)), BODY, scene_world(*table))
+    assert clear.tolist() == [True, False, True, False] and clear.device.type == "cuda"  # cuRobo's device
+
+
+def test_the_body_keeps_clear_of_a_movable_unless_it_is_skipped():
+    from cutamp.sampling.steps import body_clear
+
+    away = (5.0, 0.0, 0.60), (0.10, 0.10, 0.02)
+    ball = [[0.10, 0.0, 0.0, 0.06]]  # 0.10 m ahead of its object's origin
+    # The block, a quarter turn to the left at (0.20, -0.10): its sphere is at (0.20, 0), 0.01 m into the body.
+    world = scene_world(*away, blocks={"block": (ball, (0.20, -0.10, 0.60, pi / 2)), "junk": (ball, (9.0, 0, 0.60, 0))})
+    assert body_clear(HOME, BODY, world).tolist() == [False]
+    assert body_clear(HOME, BODY, world, skip={"block"}).tolist() == [True]  # a picked object is not there
+    unturned = scene_world(*away, blocks={"block": (ball, (0.20, -0.10, 0.60, 0.0))})  # its sphere at (0.30, -0.10)
+    assert body_clear(HOME, BODY, unturned).tolist() == [True]
+
+
+def test_the_body_stands_half_way_between_soles_turned_either_side_of_a_half_turn():
+    from cutamp.sampling.steps import body_clear
+
+    ahead = torch.tensor([[0.20, 0.0, 0.60, 0.05]], dtype=F64)
+    pair = torch.tensor([[[0.0, -0.10, 3.0], [0.0, 0.10, -3.0]]], dtype=F64)  # half-way is a half turn, not 0
+    small = (0.03, 0.03, 0.02)
+    assert body_clear(pair, ahead, scene_world((-0.20, 0.0, 0.60), small)).tolist() == [False]  # the sphere is behind
+    assert body_clear(pair, ahead, scene_world((0.20, 0.0, 0.60), small)).tolist() == [True]
 
 
 def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
@@ -203,25 +247,29 @@ def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
     ahead = torch.tensor([[0.20, 0.0, 0.60, 0.05]], dtype=F64)  # a sphere 0.20 m ahead of the stance's middle
     turned = torch.tensor([[[-0.10, 0.0, pi / 2], [0.10, 0.0, pi / 2]]], dtype=F64)  # HOME a quarter turn to the left
     small = (0.03, 0.03, 0.02)
-    assert body_clear(turned, ahead, *slab((0.0, 0.20, 0.60), small)).tolist() == [False]  # the sphere is at (0, 0.20)
-    assert body_clear(turned, ahead, *slab((0.20, 0.0, 0.60), small)).tolist() == [True]  # where it was before the turn
-    assert body_clear(turned, ahead, *slab((0.0, -0.20, 0.60), small)).tolist() == [True]  # a turn the other way
+
+    def clear(center, half, yaw=0.0):
+        return body_clear(turned, ahead, scene_world(center, half, yaw)).tolist()
+
+    assert clear((0.0, 0.20, 0.60), small) == [False]  # the sphere is at (0, 0.20)
+    assert clear((0.20, 0.0, 0.60), small) == [True]  # where it was before the turn
+    assert clear((0.0, -0.20, 0.60), small) == [True]  # a turn the other way
     bar = (0.30, 0.02, 0.02)  # centred at (0.15, 0.35): turned 45 degrees it lies along y = x + 0.20, through the sphere
-    assert body_clear(turned, ahead, *slab((0.15, 0.35, 0.60), bar, yaw=pi / 4)).tolist() == [False]
-    assert body_clear(turned, ahead, *slab((0.15, 0.35, 0.60), bar, yaw=-pi / 4)).tolist() == [True]
+    assert clear((0.15, 0.35, 0.60), bar, yaw=pi / 4) == [False]
+    assert clear((0.15, 0.35, 0.60), bar, yaw=-pi / 4) == [True]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_a_set_tested_on_the_gpu_is_the_set_tested_on_the_cpu(monkeypatch):
     start = CandidateStances.start(HOME)
-    table = slab((0.36, 0.0, 0.60), (0.10, 0.30, 0.02))  # the body fits at some of the 8,192 draws' landings only
-    everything = stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=BODY)
-    cpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY)
-    where, feet, body = [], steps.feet_clear, steps.body_clear
+    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # the body fits at some of the 8,192 draws' landings only
+    table, body = slab(*box), (BODY, scene_world(*box))
+    everything = stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=body)
+    cpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body)
+    where, feet = [], steps.feet_clear
     monkeypatch.setattr(steps, "feet_clear", lambda *a: where.append(a[0].device.type) or feet(*a))
-    monkeypatch.setattr(steps, "body_clear", lambda *a: where.append(a[1].device.type) or body(*a))
-    gpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY, device="cuda")
-    assert where == ["cuda", "cuda"]  # both scene tests ran there
+    gpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body, device="cuda")
+    assert where == ["cuda"]  # the feet's test ran there (the body's is cuRobo's, on its own device)
     assert 0 < len(cpu) < len(everything)
     assert gpu.pairs.device.type == "cpu" and torch.equal(gpu.pairs, cpu.pairs) and torch.equal(gpu.paths, cpu.paths)
 
@@ -229,12 +277,13 @@ def test_a_set_tested_on_the_gpu_is_the_set_tested_on_the_cpu(monkeypatch):
 def test_a_landing_with_its_body_in_a_box_is_dropped_and_no_scene_keeps_all(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))  # the stance frame lands 0.06 and 0.12 m ahead
     start = CandidateStances.start(HOME)
-    table = slab((0.36, 0.0, 0.60), (0.10, 0.30, 0.02))  # edge at 0.26: the body (r 0.15) fits at 0.06, not at 0.12
+    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # edge at 0.26: the body (r 0.15) fits at 0.06, not at 0.12
+    table, body = slab(*box), (BODY, scene_world(*box))
     assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1)) == 2  # the feet are clear of a slab at 0.60 m
-    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=BODY)) == 1
-    assert len(stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=BODY)) == 2
-    wall = slab((0.0, 0.0, 0.60), (2.0, 2.0, 0.02))  # every landing's body is in it
-    none = stepped(start, "L", 0, 0, wall, FOOT_HALF, T1, body=BODY)
+    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body)) == 1
+    assert len(stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=body)) == 2
+    wall = (0.0, 0.0, 0.60), (2.0, 2.0, 0.02)  # every landing's body is in it
+    none = stepped(start, "L", 0, 0, slab(*wall), FOOT_HALF, T1, body=(BODY, scene_world(*wall)))
     assert len(none) == 0 and none.paths.shape[1:] == (1, 3)
 
 

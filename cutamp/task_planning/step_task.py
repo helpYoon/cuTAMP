@@ -246,8 +246,12 @@ class StepTask:
         """The foot scene of a step from ``state`` (:func:`cutamp.sampling.steps.foot_scene`): the statics and the
         movables not yet picked, at the poses the world has for them. A picked object is left out, as its pose once
         placed is not known before sampling."""
+        return self._foot_scene(self._picked(state))
+
+    def _picked(self, state):
+        """The movables ``state`` has picked up: a step's scene is without them."""
         unpicked = {a.values[0] for a in state if a.name == "HasNotPickedUp"}
-        return self._foot_scene(frozenset(obj.name for obj in self.world.movables if obj.name not in unpicked))
+        return frozenset(obj.name for obj in self.world.movables if obj.name not in unpicked)
 
     def _built(self, node):
         """``node``, a step without a set, with its set: its parent's, kept clear of the step's scene where this is the
@@ -260,8 +264,9 @@ class StepTask:
         number = node.steps_taken - 1
         if number and node.history[-2] not in _FOOT.values():
             stances = steps.entering(stances, scene, self.foot_half)
+        body = None if self.body is None else (self.body, self.world, self._picked(node.state))
         stances = steps.stepped(stances, node.history[-1], self.seed, number, scene, self.foot_half,
-                                self.world.model, self.body, device=getattr(self.world, "device", "cpu"))
+                                self.world.model, body, device=getattr(self.world, "device", "cpu"))
         return _replace(node, stances=stances)
 
     def _scored(self, node):

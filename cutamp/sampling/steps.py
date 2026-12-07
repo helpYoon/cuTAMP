@@ -15,9 +15,9 @@ from cutamp.stepping.stance import rel_pose
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_region import inside, load_step_region
 from cutamp.stepping.step_set import rho
-from cutamp.utils.common import action_4dof_to_mat4x4, check_deadline
+from cutamp.utils.collision import sphere_to_sphere_overlap
+from cutamp.utils.common import action_4dof_to_mat4x4, check_deadline, transform_spheres
 from cutamp.stepping.step_validation import obb_gap, object_box
-from cutamp.task_planning.reachability import stance_frame, yaw_rotation
 
 
 def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -> Tensor:
@@ -37,25 +37,28 @@ def feet_clear(feet: Tensor, boxes: Tensor, halves: Tensor, foot_half: Tensor) -
     return clear
 
 
-def body_clear(pairs: Tensor, body: Tensor, boxes: Tensor, halves: Tensor) -> Tensor:
+def body_clear(pairs: Tensor, body: Tensor, world, skip=()) -> Tensor:
     """``[m]`` bool: the standing robot's ``body`` (``[S, 4]`` spheres x, y, z, r in the stance frame,
     :func:`cutamp.stepping.step_validation.standing_body`), carried to the stance frame of each of the sole pairs
-    ``pairs`` ``[m, 2, 3]``, touches no box of the scene (``boxes`` ``[1, b, 4, 4]``, ``halves`` ``[b, 3]``, as
-    :func:`feet_clear` takes them), to that test's tolerance. A box whose top is at the floor is left out, as there.
-    Worked out, and returned, on ``body``'s device, where ``boxes`` and ``halves`` are too."""
-    frame = stance_frame(pairs.cpu().numpy())
-    turn = torch.from_numpy(np.moveaxis(yaw_rotation(frame[:, 2]), -1, 0)).to(body)  # [m, 2, 2], for row vectors
-    frame = torch.from_numpy(frame).to(body)
-    xy = frame[:, None, :2] + torch.einsum("sj,mji->msi", body[:, :2], turn)
-    centres = torch.cat((xy, body[None, :, 2:3].expand(*xy.shape[:2], 1)), -1)  # [m, S, 3]
-    clear = torch.ones(len(frame), dtype=torch.bool, device=body.device)
-    for box, half in zip(boxes[0], halves):
-        if box[2, 3] + (box[2, :3].abs() * half).sum() <= 1e-6:  # its top is at the floor
-            continue
-        local = (centres - box[:3, 3]) @ box[:3, :3]
-        gap = torch.linalg.norm((local.abs() - half).clamp_min(0.0), dim=-1) - body[:, 3]
-        clear &= (gap >= -1e-6).all(1)
-    return clear
+    ``pairs`` ``[m, 2, 3]``, touches nothing of ``world``, by the refresh's own two tests on the robot's spheres
+    (:func:`cutamp.optimization.ik.projection.collision_penetration`): cuRobo's on the static scene
+    (``world.collision_fn``) and the overlap with each movable's spheres where the world has it, the movables named in
+    ``skip`` left out. On the world's device."""
+    like = world.collision_fn.device_cfg.to_device([0.0])  # cuRobo's device and precision
+    pairs, body = pairs.to(like), body.to(like)
+    turn = pairs[:, 1, 2] - pairs[:, 0, 2]
+    yaw = pairs[:, 0, 2] + 0.5 * torch.atan2(torch.sin(turn), torch.cos(turn))  # half-way from the left sole's
+    c, s = torch.cos(yaw)[:, None], torch.sin(yaw)[:, None]
+    middle = pairs[:, :, :2].mean(1)
+    spheres = torch.stack((middle[:, :1] + body[:, 0] * c - body[:, 1] * s,
+                           middle[:, 1:] + body[:, 0] * s + body[:, 1] * c,
+                           body[:, 2].expand(len(pairs), -1), body[:, 3].expand(len(pairs), -1)), -1)
+    depth = world.collision_fn(spheres[:, None].contiguous())[:, 0]
+    for obj in world.movables:
+        if obj.name not in skip:
+            there = transform_spheres(world.get_collision_spheres(obj), world.get_object_pose(obj).to(like))
+            depth = depth + sphere_to_sphere_overlap(spheres, there.expand(len(pairs), -1, -1))
+    return depth <= 1e-6
 
 
 def foot_scene(world, poses: dict, held: dict, n: int, skip=()) -> tuple[torch.Tensor, torch.Tensor]:
@@ -164,15 +167,15 @@ def _legal_step(pair: Tensor, side: int, c: Tensor, model) -> tuple[Tensor, Tens
 
 
 def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, foot_half: Tensor,
-            model, body: Tensor = None, device="cpu") -> CandidateStances:
+            model, body=None, device="cpu") -> CandidateStances:
     """The set after step number ``index`` swings ``foot`` (``"L"`` or ``"R"``) of ``model``'s robot: each draw of
     :func:`step_draws` takes the pair its number picks and is kept where the step is legal (:func:`_legal_step`) and
-    the landed sole is clear of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``), and, given ``body``,
-    where the robot standing on the landed pair is too (:func:`body_clear`): the foot box clears a table top the trunk
-    or a thigh would stand in. A kept draw's pair is
-    the picked pair with the swung sole landed, its path the picked path plus the command, its charge the picked
-    pair's. The two scene tests run on ``device`` (a search builds dozens of sets, and on the CPU the tests are most
-    of a set's time); the set is on the CPU either way."""
+    the landed sole is clear of ``scene`` (``(boxes [1, b, 4, 4], halves [b, 3])`` or ``None``), and, given ``body``
+    (:func:`body_clear`'s arguments after the pairs: the spheres, the world, the movables to skip), where the robot
+    standing on the landed pair is too: the foot box clears a table top the trunk or a thigh would stand in. A kept
+    draw's pair is the picked pair with the swung sole landed, its path the picked path plus the command, its charge
+    the picked pair's. The feet's test runs on ``device`` (a search builds dozens of sets, and on the CPU the test is
+    most of a set's time), the body's on the world's; the set is on the CPU either way."""
     if not len(stances):
         return CandidateStances(stances.pairs, torch.empty(0, stances.paths.shape[1] + 1, 3, dtype=torch.float64))
     c, picks = step_draws(seed, index, model.step)
@@ -184,7 +187,7 @@ def stepped(stances: CandidateStances, foot: str, seed: int, index: int, scene, 
         there, boxes, halves = landed[idx].to(device), scene[0].to(device), scene[1].to(device)
         clear = feet_clear(there[:, side:side + 1], boxes.expand(len(idx), -1, -1, -1), halves, foot_half.to(device))
         if body is not None:
-            clear &= body_clear(there, body.to(device), boxes, halves)
+            clear &= body_clear(there, *body).to(clear.device)
         ok[idx] = clear.cpu()
     return CandidateStances(landed[ok], torch.cat((stances.paths[pick[ok]], c[ok][:, None]), 1),
                             stances.charge[pick[ok]])

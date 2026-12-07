@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from curobo.scene import Cuboid, Scene
+from curobo.types import DeviceCfg
 
 from cutamp.domain import domain
 from cutamp.robots.model import ComfortReach
@@ -18,6 +20,7 @@ from cutamp.stepping.step_region import reach_per_step
 from cutamp.task_planning import step_task
 from cutamp.task_planning.reachability import ReachMap
 from cutamp.task_planning.step_task import StepTask
+from cutamp.utils.collision import WorldCollisionCost
 
 HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
 NEAR, FAR = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0)  # left-foot commands: the stance frame moves 0.06 and 0.12 m forward
@@ -286,15 +289,38 @@ def test_a_landing_on_an_object_is_not_in_the_set():
     assert next(astar(task)).foot_orders() == ("R", "none")
 
 
-def test_the_search_drops_landings_whose_body_is_in_the_scene():
+def body_world(task, table):
+    """Give ``task``'s stand-in world what the body test asks: cuRobo's static scene with a 0.1 m table at ``table``,
+    and each movable as one sphere of 0.05 m at its origin."""
+    scene, cfg = Scene(), DeviceCfg()
+    scene.add_obstacle(Cuboid(name="table", pose=[*table, 1.0, 0.0, 0.0, 0.0], dims=[0.1, 0.1, 0.1]))
+    task.world.collision_fn = WorldCollisionCost(scene, cfg)
+    task.world.get_collision_spheres = lambda obj: cfg.to_device([[0.0, 0.0, 0.0, 0.05]])
+    task.__dict__["body"] = torch.tensor([[0.0, 0.0, 0.55, 0.30]], dtype=torch.float64)
+
+
+@pytest.mark.parametrize("table", [(0.45, 0.0, 0.55), (5.0, 0.0, 0.55)])
+def test_the_search_drops_landings_whose_body_is_in_the_scene(table):
     """The block and its table are 0.1 m across at 0.45 m, their near face at 0.40 m. A body sphere of 0.30 m over the
-    stance's middle reaches it from FAR (frame 0.12 m ahead: 0.28 m away) and not from NEAR (0.06 m ahead: 0.34 m)."""
+    stance's middle reaches them from FAR (frame 0.12 m ahead: 0.28 m away) and not from NEAR (0.06 m ahead: 0.34 m).
+    With cuRobo's table far away, the block alone, a sphere at its pose, drops FAR."""
     task = make(block=(0.45, 0.0, 0.55))
     free = task._built(follow(task, task.initial_node, "LeftStep"))
     task = make(block=(0.45, 0.0, 0.55))
-    task.__dict__["body"] = torch.tensor([[0.0, 0.0, 0.55, 0.30]], dtype=torch.float64)
+    body_world(task, table)
     kept = task._built(follow(task, task.initial_node, "LeftStep"))
     assert len(free.stances) == 2 and kept.stances.paths.tolist() == [[list(NEAR)]]
+
+
+def test_the_body_test_leaves_out_the_objects_already_picked(monkeypatch):
+    skipped, real = [], steps.body_clear
+    monkeypatch.setattr(steps, "body_clear", lambda *a: skipped.append(set(a[3])) or real(*a))
+    task = make(block=(0.45, 0.0, 0.55))
+    body_world(task, (5.0, 0.0, 0.55))
+    task.__dict__["body"] = torch.tensor([[0.0, 0.0, 2.0, 0.01]], dtype=torch.float64)  # a body that touches nothing
+    held = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick", "LeftRetractHolding")
+    task._built(follow(task, held, "RightStep"))
+    assert skipped == [set(), {"block"}]  # the first step's set, then the one after the pick
 
 
 def test_pairs_entering_a_later_gap_are_tested_against_its_scene(monkeypatch):
