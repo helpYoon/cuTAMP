@@ -148,7 +148,7 @@ def _world(rb, lim):
     limits ``lim`` ``[2, dof]`` and an empty scene with a floor (:func:`_floor`)."""
     return SimpleNamespace(model=rb.model, kinematics=rb.kin, kinematics_jac=rb.kin, joint_limits=lim,
                            collision_fn=_floor, tool_frame_for_arm=rb.model.tool_frames.__getitem__,
-                           joint_state=lambda q, *, heading, kin=None: joint_state(rb.kin, q, heading, locked=None),
+                           joint_state=lambda q, *, heading, kin=None: joint_state(rb.kin, q, heading, locked=ROOM),
                            strip_heading=lambda x, kin=None: x)
 
 
@@ -184,6 +184,8 @@ def _try(rb, cells, q0, use_com, lift, iters, use_coll=True, lim=None):
     L, R = _stance_world(cells, rb.facts["mid_x"], lift=lift)
     TL, TR = (action_4dof_to_mat4x4(torch.as_tensor(p, dtype=torch.float64)).to(d, torch.float32) for p in (L, R))
     stance = torch.as_tensor(np.stack([L[:, [0, 1, 3]], R[:, [0, 1, 3]]], 1), dtype=torch.float64, device=d)
+    # Every stance of the grid has heading 0 (:func:`_stance_world` turns the soles apart by the same angle), so its
+    # chart is room coordinates and the builder's kinematics, heading locked at 0, serve the IK.
     q0 = q0.clamp(*stance_joint_limits(stance.float(), *lim, rb.model, heading=ROOM))  # the projection starts inside its limits
     q = gn_project_balanced(_world(rb, lim), q0, None, (), stance.float(), iters=iters, collision=use_coll,
                             sole_goals=torch.stack([TL, TR], 1), balance=use_com, heading=ROOM)

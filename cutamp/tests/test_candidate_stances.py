@@ -297,7 +297,7 @@ def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet
     model = load_t2()
     y = float(load_yaml(str(model.cfg_path))["cutamp"]["sole_y"])
     home = torch.tensor([[0.0, y, 0.0], [0.0, -y, 0.0]], dtype=F64)
-    kinematics = get_kinematics(model)
+    kinematics = get_kinematics(model, unlock_heading=True)  # the world's: the body stands in its pair's chart
     body = standing_body(model, kinematics, home)
     assert body.shape == (47, 4) and body.dtype == F64 and body.device.type == "cpu"
     assert (body[:, 3] > 0).all() and (body[:, 2] - body[:, 3] > 0).all()  # nothing at or under the floor
@@ -305,7 +305,13 @@ def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet
     turned = home.clone()  # the same stance turned 1 rad about the origin
     turned[:, 2] += 1.0
     turned[:, :2] = home[:, :2] @ torch.tensor([[0.5403, 0.8415], [-0.8415, 0.5403]], dtype=F64)
-    assert torch.allclose(standing_body(model, kinematics, turned), body, atol=1e-3)  # it is in the stance's frame
+    # It is in the stance's frame and stands in the stance's chart: the same body whichever way the pair faces. (In
+    # room coordinates the standing posture's tilt was turned to first order, 0.6 mm off at the head.)
+    assert torch.allclose(standing_body(model, kinematics, turned), body, atol=1e-5)
+    quarter = torch.stack((-home[:, 1], home[:, 0], home[:, 2] + pi / 2), 1)  # turned 90 degrees
+    assert torch.allclose(standing_body(model, kinematics, quarter), body, atol=1e-5)
+    with pytest.raises(ValueError, match="locked"):  # kinematics locked at heading 0 cannot stand in another chart
+        standing_body(model, get_kinematics(model), turned)
 
 
 def test_the_search_hands_the_sampler_the_set_it_ended_on():

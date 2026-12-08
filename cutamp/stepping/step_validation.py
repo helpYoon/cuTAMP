@@ -11,7 +11,7 @@ import torch
 from curobo.config_io import load_yaml
 from torch import Tensor
 
-from cutamp.stepping.chart import ROOM, angular_axes, from_room, to_room, trunk_angles
+from cutamp.stepping.chart import ROOM, angular_axes, chart_heading, from_room, to_room, trunk_angles
 from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
 
 CONTROL_DT = 0.02  # s: the step controller's tick (50 Hz)
@@ -426,7 +426,8 @@ def spheres_excluding(kp, names):
 def standing_body(model, kinematics, pair: Tensor) -> Tensor:
     """``[S, 4]`` float64 on the CPU: the collision spheres (x, y, z, r) of ``model``'s robot standing on the sole
     pair ``pair`` ``[2, 3]`` in its standing posture
-    (:func:`cutamp.optimization.objective.posture_cost.standing_posture`), in the pair's stance frame
+    (:func:`cutamp.optimization.objective.posture_cost.standing_posture`, in the pair's chart: ``kinematics`` has the
+    heading joint free where the model has one, as the world's do), in the pair's stance frame
     (:func:`cutamp.task_planning.reachability.stance_frame`; z stays the height over the floor). What a landing of the
     plan search is kept clear of the scene with. Left out: the arms' and hands' spheres (the ones that move with the
     arm joints: the arms move out of the way), and those of each leg's ankle and foot links (the last two of
@@ -436,13 +437,15 @@ def standing_body(model, kinematics, pair: Tensor) -> Tensor:
     from cutamp.task_planning.reachability import stance_frame, yaw_rotation
 
     pair = pair.detach().to("cpu", torch.float64)
-    q = standing_posture(model, pair[None], heading=0.0).to(kinematics.device_cfg.device, kinematics.device_cfg.dtype)
+    heading = chart_heading(model, pair[None])
+    q = standing_posture(model, pair[None], heading=heading).to(kinematics.device_cfg.device,
+                                                               kinematics.device_cfg.dtype)
     moved = q.clone()
     for arm in (model.left_arm, model.right_arm):
         moved[:, arm] += 0.3
 
     def spheres(x):  # a copy: cuRobo hands out the same buffer on every call
-        state = kinematics.compute_kinematics(joint_state(kinematics, x, 0.0, locked=None))  # heading=0.0
+        state = kinematics.compute_kinematics(joint_state(kinematics, x, heading.to(x), locked=ROOM))
         return state.robot_spheres.reshape(-1, 4).clone()
 
     still, shifted = spheres(q), spheres(moved)
