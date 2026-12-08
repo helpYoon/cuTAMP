@@ -20,6 +20,7 @@ from cutamp.sampling.plan import sample_particles
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
+from cutamp.stepping.chart import chart_key
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
@@ -352,9 +353,12 @@ class PlanOptimization:
             q[:, other] = seed.new_tensor(world.model.home[other])
         lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model)
         q = q.clamp(lower, upper)
+        heading = q.new_zeros(len(q))  # heading=0.0
         _write(particles, name, q)
+        _write(particles, chart_key(name), heading)
         if retract is not None:
-            _write(particles, retract, pose_constraints.project(world, q, before)[0])
+            _write(particles, retract, pose_constraints.project(world, q, before, heading=heading)[0])
+            _write(particles, chart_key(retract), heading)
 
     def _run_block(self, j, particles, head, before, objects, held, slopes=True):
         """Block ``j``'s hold, its rollout and slope at the current commands, the local landing model set, its landing
@@ -393,6 +397,7 @@ class PlanOptimization:
             landed = prediction.steps[k]
             q_land = self.adapter.planner(_zero_unless(own, landed.terminal.tensors[:6]), heading=0.0)[0]
             _write(particles, step.arg("q_land"), q_land)
+            _write(particles, chart_key(step.arg("q_land")), q_land.new_zeros(len(q_land)))  # heading=0.0
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)
         feet = self.predictor.model.feet(start.state.tensors[:6])[0]
@@ -528,7 +533,8 @@ class PlanOptimization:
                     hand = targets[j], self.groups[j][1].operator.metadata.arm
                 else:
                     hand = None, None
-                q_new, jac = pose_constraints.project(self.world, q.detach(), table[name], *hand)
+                q_new, jac = pose_constraints.project(self.world, q.detach(), table[name], *hand,
+                                                      heading=particles[chart_key(name)])
                 q.copy_(q_new)
                 _write(self.constraint_jac, name, jac)
 
@@ -552,7 +558,8 @@ class PlanOptimization:
             for name, j in self.block_of.items():
                 if j not in blocks or not self._holds_hand(name):
                     continue
-                row = (particles[name].detach(), table[name], targets[j], self._objects_at[j](particles))
+                row = (particles[name].detach(), table[name], targets[j], self._objects_at[j](particles),
+                       particles[chart_key(name)])
                 fine = _finite_rows(row)
                 if not fine.any():
                     continue
@@ -560,8 +567,9 @@ class PlanOptimization:
                 rows.append([torch.where(fine.view(-1, *[1] * (x.ndim - 1)), x, x[first]) for x in row])
                 names.append(name), arms.append(self.groups[j][1].operator.metadata.arm), fines.append(fine)
             if names:
-                q, stance, target, objects = (torch.cat(x) for x in zip(*rows))
-                new = gn_project_staged(self.world, q, target, arms, stance, iters, stages, movables=objects)
+                q, stance, target, objects, heading = (torch.cat(x) for x in zip(*rows))
+                new = gn_project_staged(self.world, q, target, arms, stance, iters, stages, movables=objects,
+                                        heading=heading)
                 for name, fine, q_new in zip(names, fines, new.split(len(fines[0]))):
                     _keep_finite(particles[name], torch.where(fine[:, None], q_new, particles[name]))
         self.project_constraints(particles, blocks)
@@ -676,7 +684,8 @@ class PlanOptimization:
         q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
         lean = side_lean(q, stances, self.world.model)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, self.world.model.sole_box)).norm(dim=-1)
-        effort = joint_effort(self.world, q)
+        effort = joint_effort(self.world, q, heading=torch.stack([particles[chart_key(name)]
+                                                                  for name in rollout["conf_params"]], 1))
         worst = distance.detach().amax(1)
         # Detached per posture, for final_rows' report: the stances, the CoM's distance to the centroid, the side
         # lean's sine, the forward lean and the joint effort.

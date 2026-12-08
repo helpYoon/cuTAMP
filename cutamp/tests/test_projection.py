@@ -24,7 +24,7 @@ def _ik(world, target, arm):
     noise = torch.randn(q[:, arm_cols].shape, device=q.device, generator=torch.Generator(q.device).manual_seed(0))
     q[:, arm_cols] += 0.1 * noise
     movables = target.new_zeros(len(target), 0, 4)
-    q = gn_project_balanced(world, q, target, arm, stances=world_stances(world, len(q)), iters=30, movables=movables)
+    q = gn_project_balanced(world, q, target, arm, stances=world_stances(world, len(q)), iters=30, movables=movables, heading=0.0)
     ok, _, _ = ik_check(world, q, target, arm, movables, IKTol.from_checker(default_checker()))
     assert bool(ok.all()), (arm, int(ok.sum()))
     return q
@@ -138,7 +138,7 @@ def test_gn_project_balanced_keeps_com_in_and_closes_pose(real_world):
     moved = target.clone()
     moved[:, 0, 3] += 0.003
     moved[:, 2, 3] += 0.0025
-    q1 = gn_project_balanced(world, q0, moved, "left", stances=world_stances(world, len(q0)))
+    q1 = gn_project_balanced(world, q0, moved, "left", stances=world_stances(world, len(q0)), heading=0.0)
     pos, rot = _pose_errors(world, q1, moved, "left")
     assert bool((pos < 0.005).all() & (rot < 0.05).all()), f"pos {pos.max().item():.4f}"
     assert bool(balanced(world, q1).all())
@@ -146,7 +146,7 @@ def test_gn_project_balanced_keeps_com_in_and_closes_pose(real_world):
     far = target.clone()
     far[:, 0, 3] = 0.9
     pos0, _ = _pose_errors(world, q0, far, "left")
-    q2 = gn_project_balanced(world, q0, far, "left", stances=world_stances(world, len(q0)), iters=30)
+    q2 = gn_project_balanced(world, q0, far, "left", stances=world_stances(world, len(q0)), iters=30, heading=0.0)
     pos2, _ = _pose_errors(world, q2, far, "left")
     assert bool(balanced(world, q2).all())
     assert bool((pos2 < pos0 - 0.05).all()), f"{pos0.min().item():.3f} -> {pos2.max().item():.3f}"
@@ -157,7 +157,7 @@ def test_gn_project_balanced_keeps_com_in_and_closes_pose(real_world):
     # it (0.349 m): its joint limits stop it first. So half the rows, and the ones that leave.
     with pytest.MonkeyPatch.context() as m:
         _without_com_level(m)
-        q3 = gn_project_balanced(world, q0, far, "left", stances=world_stances(world, len(q0)), iters=30)
+        q3 = gn_project_balanced(world, q0, far, "left", stances=world_stances(world, len(q0)), iters=30, heading=0.0)
     pos3, _ = _pose_errors(world, q3, far, "left")
     out = ~balanced(world, q3)
     assert int(out.sum()) >= B // 2
@@ -173,10 +173,10 @@ def test_gn_project_balanced_pins_per_row(real_world):
     world = real_world
     model = world.model
     q, T, arms = _four_dep_stack(world)
-    q1 = gn_project_balanced(world, q, T, arms, stances=world_stances(world, len(q)))
-    per_dep = torch.cat([gn_project_balanced(world, qi, Ti, a, stances=world_stances(world, len(qi))) for qi, Ti, a in zip(q.split(8), T.split(8), arms)])
+    q1 = gn_project_balanced(world, q, T, arms, stances=world_stances(world, len(q)), heading=0.0)
+    per_dep = torch.cat([gn_project_balanced(world, qi, Ti, a, stances=world_stances(world, len(qi)), heading=0.0) for qi, Ti, a in zip(q.split(8), T.split(8), arms)])
     assert (q1 - per_dep).abs().max().item() <= 1e-5  # bitwise as measured; slack for batch-dependent GPU reductions
-    left_only = gn_project_balanced(world, q[:16], T[:16], arms[:2], stances=world_stances(world, len(q[:16])))  # a stack with no right-arm rows
+    left_only = gn_project_balanced(world, q[:16], T[:16], arms[:2], stances=world_stances(world, len(q[:16])), heading=0.0)  # a stack with no right-arm rows
     assert (left_only - per_dep[:16]).abs().max().item() <= 1e-5
     assert torch.equal(q1[:16, model.right_arm], q[:16, model.right_arm])
     assert torch.equal(q1[16:, model.left_arm], q[16:, model.left_arm])
@@ -189,7 +189,7 @@ def test_gn_project_balanced_pins_per_row(real_world):
     # A real blocks refresh interleaves the arms (left_q1, right_q1, left_q3, right_q3).
     perm = torch.cat([torch.arange(8, device="cuda") + 8 * b for b in (0, 2, 1, 3)])
     inter = ("left", "right", "left", "right")
-    q_int = gn_project_balanced(world, q[perm], T[perm], inter, stances=world_stances(world, len(q[perm])))
+    q_int = gn_project_balanced(world, q[perm], T[perm], inter, stances=world_stances(world, len(q[perm])), heading=0.0)
     assert (q_int - q1[perm]).abs().max().item() <= 1e-5
 
 

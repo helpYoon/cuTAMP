@@ -51,8 +51,9 @@ def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
     return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()) - home_pitch
 
 
-def joint_effort(world, q: Tensor) -> Tensor:
-    """Joint effort ``[n, H]`` of postures ``q`` ``[n, H, dof]``: at rest, each joint outside the base its torque
+def joint_effort(world, q: Tensor, *, heading) -> Tensor:
+    """Joint effort ``[n, H]`` of postures ``q`` ``[n, H, dof]`` (each in the chart of ``heading``, ``[n, H]`` or a
+    number): at rest, each joint outside the base its torque
     (``world.segment_torques``) over its limit, squared, summed. The torque model gives no gradient, so where ``q``
     requires one the value carries its slope by central differences of ``h`` on every joint, all ``1 + 2 dof`` rows of
     every posture in one call."""
@@ -60,13 +61,15 @@ def joint_effort(world, q: Tensor) -> Tensor:
     joints = torques.limbs
     flat = q.detach().reshape(-1, dof)
     rows = flat
+    charts = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(q.shape[:-1]).reshape(-1)
     if q.requires_grad:
         nudge = torch.eye(dof, device=q.device, dtype=q.dtype) * h
         rows = torch.cat((flat, (flat[:, None] + nudge).flatten(0, 1), (flat[:, None] - nudge).flatten(0, 1)))
+        charts = torch.cat((charts, charts.repeat_interleave(dof).repeat(2)))
     rows = rows.contiguous()
     rest = torch.zeros_like(rows)
     tau = torques(JointState(position=rows, velocity=rest, acceleration=rest.clone(),
-                             joint_names=list(world.model.joint_names)))
+                             joint_names=list(world.model.joint_names)), heading=charts)
     effort = (tau[:, joints] / torques.effort[joints]).square().sum(-1)
     value = effort[:len(flat)].reshape(q.shape[:-1])
     if not q.requires_grad:

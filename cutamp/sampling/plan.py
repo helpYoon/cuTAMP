@@ -13,6 +13,7 @@ from cutamp.sampling.grasp_choice import choose_grasps
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
 from cutamp.sampling.steps import draw_step_paths
+from cutamp.stepping.chart import chart_key
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
@@ -76,6 +77,7 @@ def sample_grasps_and_placements(groups, world, pools, n, orders=None):
     three are what those values imply (:func:`cutamp.utils.plan_structure.walk_targets`)."""
     like = world.q_init
     values = {k: like.expand(n, -1).clone() for k in ("left_q0", "right_q0")}
+    values.update({chart_key(k): like.new_zeros(n) for k in ("left_q0", "right_q0")})  # heading=0.0
     turn = torch.arange(n, device=like.device)
 
     def grasp_of(op):

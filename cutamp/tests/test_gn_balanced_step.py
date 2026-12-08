@@ -474,8 +474,8 @@ def test_a_posture_is_upright_last_in_its_refreshes_only(monkeypatch):
     seen = []
     monkeypatch.setattr(projection, "gn_project_balanced",
                         lambda world, q, target, arms, **k: seen.append((k["iters"], k["upright_last"])) or q)
-    monkeypatch.setattr("cutamp.optimization.objective.balance.hand_poses", lambda *a: torch.eye(4)[None])
-    projection.settled_posture(None, torch.zeros(1, 3), torch.eye(4)[None], "left", None)
+    monkeypatch.setattr("cutamp.optimization.objective.balance.hand_poses", lambda *a, **k: torch.eye(4)[None])
+    projection.settled_posture(None, torch.zeros(1, 3), torch.eye(4)[None], "left", None, heading=0.0)
     assert seen == [(5, False)] * 8 + [(3, True)] * 12
 
 

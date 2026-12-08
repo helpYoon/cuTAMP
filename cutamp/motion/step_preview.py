@@ -20,7 +20,7 @@ from cutamp.utils.common import check_deadline
 from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
 from cutamp.optimization.loop.plan_result import _take
-from cutamp.optimization.objective.balance import hand_poses
+from cutamp.optimization.objective.balance import fk_state, hand_poses
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.stepping.step_validation import (
     CONTROL_DT,
@@ -143,6 +143,11 @@ class PredictedSteppedMotion:
         self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model)
         self.world = copy(world)
         self.world._site_kinematics = {}
+        if world.model.heading_joint is not None:
+            # The motion stage plans on kinematics with the heading locked, as cuRobo's planner has them: the start's
+            # here, each stepped stance's in configure_stance. heading=0.0
+            self.world.robot_container = replace(world.robot_container,
+                                                 kinematics=get_kinematics(world.model, world.device_cfg))
         self.neutral_world = world
         self.by_op = {}
         self.last_state = None
@@ -207,22 +212,23 @@ class PredictedSteppedMotion:
         self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
         q = particle[op.arg("q")].reshape(1, -1)
-        hand = hand_poses(self.world, q, arm)[0]
+        hand = hand_poses(self.world, q, arm, heading=0.0)[0]
         default = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
 
         def solve(targets):
             """The two postures on ``targets`` and whether each is in contact."""
             linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
-                                         preferences=False).to(q)
-            linked = pose_constraints.project(world, linked, stances, targets, arm)[0]
+                                         preferences=False, heading=0.0).to(q)
+            linked = pose_constraints.project(world, linked, stances, targets, arm, heading=0.0)[0]
             # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
-            miss = pose_constraints.residuals(world, linked, stances, targets, arm)[0].reshape(2, 3, 2, 3).norm(dim=-1)
+            miss = pose_constraints.residuals(world, linked, stances, targets, arm,
+                                              heading=0.0)[0].reshape(2, 3, 2, 3).norm(dim=-1)
             reached = ((miss[:, 0, 0] <= ik_tol.pos) & (miss[:, 0, 1] <= ik_tol.rot)
                        & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
             if not reached.all():
                 raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
-            spheres = world.kinematics.compute_kinematics(JointState.from_position(linked.contiguous())).robot_spheres
+            spheres = fk_state(world, linked.contiguous(), heading=0.0).robot_spheres
             return linked, collision_penetration(world, spheres) > 0
 
         linked, hit = solve(default)
@@ -255,7 +261,7 @@ class PredictedSteppedMotion:
         if (still & hit).any():
             raise blocked
         linked = torch.where(hit[:, None], again, linked)
-        palms = hand_poses(self.world, linked, arm)
+        palms = hand_poses(self.world, linked, arm, heading=0.0)
         for k in hit.nonzero().flatten().tolist():
             start, end = (palms[0], hand) if k == 0 else (hand, palms[1])
             line = end[:3, 3] - start[:3, 3]

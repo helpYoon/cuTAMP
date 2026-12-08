@@ -335,7 +335,7 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(real_world,
     second = _preview(real_world, planners)
     scene = _scene(real_world)
     scene[obj] = scene[obj].clone()
-    scene[obj][..., :3, 3] = hand_poses(real_world, home, arm)[0, :3, 3]
+    scene[obj][..., :3, 3] = hand_poses(real_world, home, arm, heading=0.0)[0, :3, 3]
     again = second.fallback_planner(scene, {})
     assert again is used
     torch.testing.assert_close(kp.link_spheres, second.attachment_manager.kinematics_params.link_spheres,
@@ -427,7 +427,7 @@ def test_a_fallback_kept_from_the_last_plan_is_loaded_with_this_plans_scene(real
     assert bool(feasible(home))
 
     def block_the_hand(env):
-        env.statics[0].pose[:3] = hand_poses(real_world, home, arm)[0, :3, 3].tolist()
+        env.statics[0].pose[:3] = hand_poses(real_world, home, arm, heading=0.0)[0, :3, 3].tolist()
 
     other = _next_plans_world(real_world, block_the_hand)
     again = _preview(other, planners).fallback_planner(_scene(other), {})

@@ -645,7 +645,7 @@ def test_limits_are_the_middle_ninety_percent():
         mid, half, i = (lower + upper) / 2, (upper - lower) / 2, names.index(joint)
         assert abs(lo[i] - (mid - 0.9 * half)) < 1e-6 and abs(hi[i] - (mid + 0.9 * half)) < 1e-6, joint
     for link in cfg["robot_cfg"]["kinematics"]["extra_links"].values():  # the base keeps its ranges (clip 0)
-        if "joint_limits" in link:
+        if "joint_limits" in link and link["joint_name"] in names:  # locked: not among the joints
             i = names.index(link["joint_name"])
             assert np.abs([lo[i], hi[i]] - np.array(link["joint_limits"])).max() < 1e-6, link["joint_name"]
     expected = {"left_knee_pitch_joint": (0.1292, 2.4539), "right_ankle_pitch_joint": (-0.5969, 0.2827),

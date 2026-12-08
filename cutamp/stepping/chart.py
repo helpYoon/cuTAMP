@@ -18,6 +18,15 @@ from torch import Tensor
 from cutamp.motion.floor_wrench import base_axes
 from cutamp.stepping.stance import stance_heading
 
+#: The chart heading of room coordinates: the world frame itself.
+ROOM = 0.0
+
+
+def chart_key(name: str) -> str:
+    """The particles' entry that holds posture ``name``'s chart heading ``[n]``, beside the posture itself, so
+    whatever snapshots or restores the particles takes it along."""
+    return name + "@heading"
+
 
 def chart_heading(model, stances: Tensor) -> Tensor:
     """``[...]``: the chart heading of a posture that stands on ``stances`` ``[..., 2, 3]`` (each sole's x, y, yaw):

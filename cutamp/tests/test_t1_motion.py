@@ -73,7 +73,7 @@ def test_static_home_torques(real_world):
     # +3.92 N m, and the floor leaves the six base joints nothing.
     names = list(real_world.model.joint_names)
     torques = real_world.segment_torques
-    tau = torques(_ramp(real_world, {}, 2 * DT))  # 3 frames of home at rest
+    tau = torques(_ramp(real_world, {}, 2 * DT), heading=0.0)  # 3 frames of home at rest
     assert tau.shape == (3, len(names)) and torques.effort.shape == (len(names),)
     for side in ("Left", "Right"):
         knee, ankle = tau[:, names.index(f"{side}_Knee_Pitch")], tau[:, names.index(f"{side}_Ankle_Pitch")]
@@ -147,7 +147,7 @@ def test_segment_torques_equal_trajopt_s(real_world, real_plan, planner):
     # every trajopt transition computes, the cost's and the metrics'.
     names = list(real_world.model.joint_names)
     plan = planner.kinematics.get_active_js(_plan_reach(real_world, real_plan, planner).get_interpolated_plan())
-    tau = real_world.segment_torques(plan)
+    tau = real_world.segment_torques(plan, heading=0.0)
     assert tau.shape == (plan.position.shape[-2], len(names))
     assert float(tau[:, real_world.model.body].abs().max()) > 1.0  # the legs carry the robot: not a vacuous match
     for tm in _transitions(planner):
@@ -174,7 +174,7 @@ def test_planned_torques_equal_segment_torques(real_world, real_plan, planner):
         n = len(columns)
         frames = JointState(position=js.position.reshape(-1, n), velocity=js.velocity.reshape(-1, n),
                             acceleration=js.acceleration.reshape(-1, n), joint_names=columns)
-        tau = real_world.segment_torques(frames)
+        tau = real_world.segment_torques(frames, heading=0.0)
         planned = state.joint_torque.reshape(-1, n)[:, [columns.index(j) for j in names]]
         assert float(tau[:, real_world.model.body].abs().max()) > 1.0, label  # the legs carry the robot
         torch.testing.assert_close(planned, tau, atol=1e-3, rtol=0, msg=lambda m: f"{label}: {m}")
@@ -342,7 +342,7 @@ def test_t1_zmp_matches_multibody_reference(real_world):
     assert float(end[names.index("base_j_pitch")]) == pytest.approx(0.35, abs=1e-4)  # it stands: no fallback to home
     delta = end - home
     plan = _ramp(world, {j: float(d) for j, d in zip(names, delta) if d != 0}, T)
-    com, zmp = com_zmp_in_support(world, _model_frames(world, plan))
+    com, zmp = com_zmp_in_support(world, _model_frames(world, plan), heading=0.0)
     assert float((zmp - com).abs().max()) > 0.05  # the motion moves the ZMP: not a static match
 
     def q_of_t(t):
@@ -369,11 +369,11 @@ def test_the_gate_holds_the_zmp_to_the_functional_region(real_world):
     world, stance = real_world, planar(real_world.stance_soles)
     path = _there_and_back(world, {"Left_Hip_Pitch": -0.25, "Right_Hip_Pitch": -0.25}, 1.5)
     frames = ms._model_frames(world, path)
-    com, zmp = functional_margins(world, frames, stance)
+    com, zmp = functional_margins(world, frames, stance, heading=0.0)
     assert float(com.min()) >= 0 and float(zmp.min()) < 0
-    to_world = (fk_state(world, world.q_init).tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
+    to_world = (fk_state(world, world.q_init, heading=0.0).tool_poses.get_link_pose(world.model.support.link, make_contiguous=True)
                 .get_matrix().reshape(4, 4))
-    xy = com_zmp_in_support(world, frames)[1] @ to_world[:2, :2].T + to_world[:2, 3]
+    xy = com_zmp_in_support(world, frames, heading=0.0)[1] @ to_world[:2, :2].T + to_world[:2, 3]
     assert float(physical_support_margin(xy, stance.to(xy).expand(len(xy), 2, 3), world.model.sole_box).min()) > 0.02
     with pytest.raises(RuntimeError) as rejected:
         ms._supported_segment_gate(world, path, stance)
@@ -477,11 +477,11 @@ def test_gate_names_torque_in_every_torque_form():
             self.tau, self.effort, self.velocity = tau, torch.ones(n), torch.ones(n)
             self.limbs = torch.tensor([j for j in range(n) if j not in range(n)[T1.base]])
 
-        def __call__(self, js):
+        def __call__(self, js, *, heading):
             return torch.full((getattr(js, "position", torch.zeros(3, n)).shape[0], n), self.tau)
 
     def world(tau):
-        return SimpleNamespace(model=T1, segment_torques=Torques(tau))
+        return SimpleNamespace(model=T1, segment_torques=Torques(tau), locked_heading=0.0)
 
     rest = torch.zeros(3, n)
     js = SimpleNamespace(position=rest, velocity=rest + 8.0, acceleration=rest,
@@ -506,14 +506,14 @@ def test_torque_check_fails_a_nan_torque():
         def __init__(self, tau):
             self.tau = tau
 
-        def __call__(self, js):
+        def __call__(self, js, *, heading):
             return self.tau
 
     tau = torch.zeros(3, n)
-    _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau)), None)
+    _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau), locked_heading=0.0), None)
     tau[1, 7] = math.nan
     with pytest.raises(RuntimeError, match=f"torque passes {T1.joint_names[7]}'s"):
-        _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau)), None)
+        _check_torques(SimpleNamespace(model=T1, segment_torques=Torques(tau), locked_heading=0.0), None)
 
 
 def test_soles_planted_at_the_checker_tolerances():

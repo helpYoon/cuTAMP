@@ -188,7 +188,7 @@ def test_the_preferences_in_the_loss(stepped_call):
         stances = torch.stack([table[name] for name in names], 1)
         lean = side_lean(q, stances, world.model)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, world.model.sole_box)).norm(dim=-1)
-        effort = joint_effort(world, q)
+        effort = joint_effort(world, q, heading=0.0)
     assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort", "comfort"}  # comfort: its own tests
     tilt, bow = lean.abs().asin().amax(1), forward_lean(q, stances, world.model).abs().amax(1)
     torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
@@ -205,12 +205,12 @@ def test_joint_effort_has_a_slope(stepped_call):
     plan = make_plan(stepped_call)
     name = plan.groups[0][1].arg("q")
     q = plan.particles[name].detach()[:2, None].clone().requires_grad_(True)      # [2, 1, dof]
-    (grad,) = torch.autograd.grad(joint_effort(plan.world, q).sum(), q)
+    (grad,) = torch.autograd.grad(joint_effort(plan.world, q, heading=0.0).sum(), q)
     knee = list(plan.world.model.joint_names).index("Left_Knee_Pitch")
     step = torch.zeros_like(q)
     step[..., knee] = 1e-3
     with torch.no_grad():
-        measured = (joint_effort(plan.world, q + step) - joint_effort(plan.world, q - step)) / 2e-3
+        measured = (joint_effort(plan.world, q + step, heading=0.0) - joint_effort(plan.world, q - step, heading=0.0)) / 2e-3
     torch.testing.assert_close(grad[..., knee], measured, rtol=1e-3, atol=1e-5)
     assert grad.isfinite().all()
 
@@ -514,7 +514,7 @@ def test_the_postures_follow_the_feet(stepped_call):
         for name, j in plan.block_of.items():
             op = plan.groups[j][1]
             hand = (targets[j], op.operator.metadata.arm) if name == op.arg("q") else ()
-            reach &= pose_constraints.residuals(plan.world, p[name], table[name], *hand)[0].abs().amax(1) < 5e-3
+            reach &= pose_constraints.residuals(plan.world, p[name], table[name], *hand, heading=0.0)[0].abs().amax(1) < 5e-3
         p["step_commands_0"][..., 1] += 0.005                           # every stance moves 5 mm
         moved = plan(plan.rollout(p), p)["KinematicConstraint"]["values"]
     assert reach.sum() >= 8
@@ -572,7 +572,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
         def projected_at(c, by):
             moved = {**p, key: p[key].detach().clone()}
             moved[key][:, c] += by
-            return pose_constraints.project(plan.world, q0, stance, plan.hand_targets(moved)[1], arm)[0]
+            return pose_constraints.project(plan.world, q0, stance, plan.hand_targets(moved)[1], arm, heading=0.0)[0]
 
         lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0), plan.world.model)
 
@@ -1056,7 +1056,7 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
     p, table, targets = plan.particles, plan.stance_table(plan.particles), plan.hand_targets(plan.particles)
     for j, (_, op) in enumerate(plan.groups):
         r, _ = pose_constraints.residuals(plan.world, p[op.arg("q")], table[op.arg("q")], targets[j],
-                                          op.operator.metadata.arm)
+                                          op.operator.metadata.arm, heading=0.0)
         rows = r.isfinite().all(1)
         assert float(r[rows].abs().amax(1).median()) < 1e-4            # metres and radians: on the hand and the feet
 

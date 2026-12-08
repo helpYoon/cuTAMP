@@ -219,8 +219,8 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     w, m = t2_world, t2_world.model
     q = w.q_init[None].clone()
     stances = world_stances(w, 1)
-    penalty = functional_stability_penalties(w, {"q": q}, {"q": stances})["q"]
-    offset = fk_state(w, q).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
+    penalty = functional_stability_penalties(w, {"q": q, "q@heading": q.new_zeros(len(q))}, {"q": stances})["q"]
+    offset = fk_state(w, q, heading=0.0).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")
     assert penalty.item() <= COM_TOL
@@ -230,7 +230,7 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     # takes it there, sharing the move among the joints by their weights, 6 mrad of it in the trunk's bend. So the
     # pitch stays nearer home's lean than upright.
     ip = _col(m, "base_j_pitch")
-    out = gn_project_balanced(w, q, hand_poses(w, q, "left"), "left", stances=stances)
+    out = gn_project_balanced(w, q, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)
     pitch = out[0, ip].item()
     print(f"T2 home to the left hand's home pose: base pitch {pitch:.6f} rad (home {m.home_lean[0]:.2f})")
     assert abs(pitch - m.home_lean[0]) < abs(pitch)
@@ -243,7 +243,7 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     for start in (m.home_lean[0], 0.0):
         tilted = q.clone()
         tilted[0, ip] = start
-        pitch = gn_project_balanced(w, tilted, hand_poses(w, q, "left"), "left", stances=stances)[0, ip].item()
+        pitch = gn_project_balanced(w, tilted, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)[0, ip].item()
         print(f"no centring, from pitch {start:+.2f}: base pitch {pitch:.6f} rad")
         assert abs(pitch - m.home_lean[0]) <= 0.005
 
@@ -305,9 +305,9 @@ def test_the_ik_with_its_balanced_step_replayed_gives_the_eager_postures(t2_worl
 
     def solve(rows, refresh=False, arm="left"):
         q = w.q_init.expand(rows, -1).contiguous()
-        target = hand_poses(w, q, arm).clone()
+        target = hand_poses(w, q, arm, heading=0.0).clone()
         target[:, :3, 3] += torch.linspace(-0.12, 0.12, rows * 3, device=q.device).reshape(rows, 3)  # near and far
-        return gn_project_balanced(w, q, target, arm, stances=world_stances(w, rows), iters=4, upright_last=refresh)
+        return gn_project_balanced(w, q, target, arm, stances=world_stances(w, rows), iters=4, upright_last=refresh, heading=0.0)
 
     eager, eager_refresh, eager_right = solve(8), solve(8, refresh=True), solve(8, arm="right")
     assert not projection._STEP_GRAPHS  # a world without the planner's graphs solves eagerly

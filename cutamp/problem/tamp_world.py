@@ -30,7 +30,9 @@ from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
 from cutamp.robots import RobotContainer
+from cutamp.robots.curobo import joint_state, strip_heading
 from cutamp.robots.model import RobotModel
+from cutamp.stepping.chart import ROOM
 from cutamp.domain.domain import get_initial_state
 from cutamp.task_planning import State
 from cutamp.utils.collision import WorldCollisionCost
@@ -90,6 +92,9 @@ class TAMPWorld:
 
         self._kinematics_jac = None
         self._segment_torques = None
+        # The heading the kinematics are locked at, where a stance's planner has swapped in a locked one
+        # (motion.step_preview.configure_stance); the planner's own kinematics have the heading joint free.
+        self.locked_heading = 0.0
         self._site_kinematics: Dict[str, Kinematics] = {}
 
         # Each movable's surface spheres in its own frame, for the rollout, the costs, particle init and the
@@ -103,9 +108,7 @@ class TAMPWorld:
 
         # Arm-home end-effector positions in world frame: each tool frame's (model.tool_frames) home position, which
         # the plan search (task_planning/step_task.py) reads.
-        home_js = JointState.from_position(
-            self._q_init.to(self.kinematics.device_cfg.device).unsqueeze(0)
-        )
+        home_js = self.joint_state(self._q_init.to(self.kinematics.device_cfg.device).unsqueeze(0), heading=ROOM)
         home_ks = self.kinematics.compute_kinematics(home_js)
         self.arm_home_ee_world: Dict[str, torch.Tensor] = {
             arm: home_ks.tool_poses.get_link_pose(
@@ -146,6 +149,20 @@ class TAMPWorld:
     def kinematics(self) -> Kinematics:
         """Single Kinematics for the robot (covers all tool frames)."""
         return self.robot_container.kinematics
+
+    def joint_state(self, q: torch.Tensor, *, heading, kin: Kinematics | None = None, velocity=None,
+                    acceleration=None) -> JointState:
+        """The JointState of the postures ``q`` ``[..., dof]``, each in the chart of ``heading`` (``[...]`` or a
+        number), for ``kin`` (default ``kinematics``): :func:`cutamp.robots.curobo.joint_state`, the one door between
+        a posture and the world's kinematics."""
+        kin = self.kinematics if kin is None else kin
+        locked = self.locked_heading if self.model.heading_joint is not None else None
+        return joint_state(kin, q, heading, locked=locked, velocity=velocity, acceleration=acceleration)
+
+    def strip_heading(self, x: torch.Tensor, kin: Kinematics | None = None) -> torch.Tensor:
+        """``x`` ``[..., kin's joints]`` (a Jacobian, torques, a gradient of ``kin``, default ``kinematics``) on the
+        model's joints: without the heading's column (:func:`cutamp.robots.curobo.strip_heading`)."""
+        return strip_heading(self.kinematics if kin is None else kin, x)
 
     def tool_frame_for_arm(self, arm: str) -> str:
         """The tool-frame name of an arm, "left" or "right" (``model.tool_frames``)."""
@@ -301,7 +318,8 @@ class TAMPWorld:
         (``floor``) checks, which each segment must pass; the ZMP also times a direct path
         (``balance.least_balanced_time_scale``)."""
         if self._segment_torques is None:
-            self._segment_torques = SegmentTorques(self.model, self.kinematics.config)
+            locked = self.locked_heading if self.model.heading_joint is not None else None
+            self._segment_torques = SegmentTorques(self.model, self.kinematics.config, locked)
         return self._segment_torques
 
     def site_kinematics(self, name: str) -> Kinematics:

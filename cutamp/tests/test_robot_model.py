@@ -270,7 +270,7 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     assert float(start[hip]) == float(target[hip]) == float(upper[hip])
     assert float(target[ankle]) in (float(lower[ankle]), float(upper[ankle]))
     path = ms._direct_supported_path(JointState.from_position(start[None], joint_names=names), target,
-                                     w.kinematics_jac, m, dt)
+                                     w.kinematics_jac, m, dt, heading=0.0)
     with pytest.raises(RuntimeError) as rejected:  # the soles' check comes first: they pass
         ms._supported_segment_gate(w, path, planar(w.stance_soles))
     assert rejected.value.check == "com"
@@ -297,8 +297,8 @@ def test_a_direct_path_whose_mass_centre_leaves_the_region_is_not_stretched(t2_w
     stance = planar(w.stance_soles)
     start, target = (torch.tensor(q, device=w.device) for q in (FLOOR_INSERT_START, FLOOR_INSERT_TARGET))
     js = JointState.from_position(start[None], joint_names=list(m.joint_names))
-    plain = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt)
-    kept = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt, world=w, stance=stance)
+    plain = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt, heading=0.0)
+    kept = ms._direct_supported_path(js, target, w.kinematics_jac, m, dt, world=w, stance=stance, heading=0.0)
     for field in ("position", "velocity", "acceleration", "jerk"):
         assert torch.equal(getattr(kept, field), getattr(plain, field)), field
     with pytest.raises(RuntimeError) as rejected:
@@ -355,7 +355,7 @@ def test_a_floor_bow_the_legs_cannot_follow_bends_the_trunk_and_keeps_the_soles(
     # The joint limits are the ones the run corrected within: the trunk's base range follows the stance.
     ran = torch.tensor(json.loads(DIRECT_PATHS.read_text())["floor_bow"]["limits"], device=w.device)
     torch.testing.assert_close(kin.get_joint_limits().position, ran)
-    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0)
     stats = ms._supported_segment_gate(w, path, stance)  # or raises
     assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
     q = path.position
@@ -378,9 +378,9 @@ def test_a_floor_bow_given_more_time_keeps_its_soles(t2_world, monkeypatch):
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, "floor_bow")
     kin = _stepped_stance_kinematics(w, stance)
-    fast = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    fast = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0)
     monkeypatch.setattr(balance, "least_balanced_time_scale", lambda *args, **kwargs: 1.5)
-    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0)
     assert len(path.position) == 1 + math.ceil(1.5 * (len(fast.position) - 1))
     assert ms._soles_on_stance(w, ms._model_frames(w, path), stance)
 
@@ -398,7 +398,7 @@ def test_a_direct_path_keeps_its_mass_centre_on_the_line_between_its_ends(t2_wor
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     js, target, stance = _direct_request(w, name)
     kin = w.kinematics_jac if name == "raised_reach" else _stepped_stance_kinematics(w, stance)
-    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance)
+    path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0)
     names = list(kin.config.kinematics_config.joint_names)
     com = kin.compute_kinematics(JointState.from_position(path.position.contiguous(), joint_names=names))
     com = com.robot_com[..., :2].reshape(len(path.position), 2)
@@ -424,6 +424,6 @@ def test_a_bow_whose_mass_centre_left_the_region_on_the_way_passes_the_balance_c
     kin = _stepped_stance_kinematics(w, stance)
     ran = torch.tensor(json.loads(DIRECT_PATHS.read_text())["bow_off_balance"]["limits"], device=w.device)
     torch.testing.assert_close(kin.get_joint_limits().position, ran)
-    stats = ms._supported_segment_gate(w, ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance),
+    stats = ms._supported_segment_gate(w, ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0),
                                        stance)  # or raises
     assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0

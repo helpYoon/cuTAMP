@@ -48,7 +48,7 @@ def _tilt(q):
 
 def _margin(world, q, stances):
     """``[B]``: each conf's mass centre inside the functional stability region of its stance, at its hip height."""
-    com = fk_state(world, q).robot_com[..., :3].reshape(-1, 3)
+    com = fk_state(world, q, heading=0.0).robot_com[..., :3].reshape(-1, 3)
     region = functional_region_planes(stances, world.model.sole_box, hip_height_percent(world.model, q))
     return margin_from_support_planes(com[..., :2], *region)
 
@@ -113,10 +113,10 @@ def test_a_moved_stance_gives_the_moved_posture(real_world, real_plan):
     q0 = torch.minimum(torch.maximum(q0, lower + 0.01), upper - 0.01)
     targets, _ = _moved_targets(real_world, q0, arm)
     home = _home(real_world, len(q0))
-    want = gn_project_balanced(real_world, q0, targets, arm, collision=False, stances=home)
+    want = gn_project_balanced(real_world, q0, targets, arm, collision=False, stances=home, heading=0.0)
     want[:, :2] += torch.tensor(SHIFT, device=want.device)
     q1, targets1, stances1 = _shifted(q0, targets, home)
-    got = gn_project_balanced(real_world, q1, targets1, arm, collision=False, stances=stances1)
+    got = gn_project_balanced(real_world, q1, targets1, arm, collision=False, stances=stances1, heading=0.0)
     torch.testing.assert_close(got, want, rtol=0, atol=1e-4)
 
 
@@ -126,7 +126,7 @@ def test_out_of_reach_on_a_moved_stance_keeps_soles_and_balance(real_world, real
     targets, _ = _moved_targets(real_world, q, arm, FAR)
     q, targets, stances = _shifted(q, targets, _home(real_world, len(q)))
     for _ in range(4):
-        q = gn_project_balanced(real_world, q, targets, arm, collision=False, stances=stances)
+        q = gn_project_balanced(real_world, q, targets, arm, collision=False, stances=stances, heading=0.0)
         pos, rot = _sole_errors(real_world, q, stances)
         assert float(pos.max()) <= 1e-3 and float(rot.max()) <= 0.01      # as _assert_soles_held on the world's stance
         assert float(_margin(real_world, q, stances).min()) >= 0
@@ -142,7 +142,7 @@ def test_a_posture_follows_a_foot_that_moved(real_world, real_plan):
     stances[:, 1, 0] += 0.03
     stances[:, 1, 2] += math.radians(5)
     for _ in range(3):
-        q = gn_project_balanced(real_world, q, targets, arm, stances=stances)
+        q = gn_project_balanced(real_world, q, targets, arm, stances=stances, heading=0.0)
     pos, rot = _sole_errors(real_world, q, stances)
     assert float(pos.median()) <= POS_TOL and float(rot.median()) <= ROT_TOL
     assert float(_hand_error(real_world, q, targets, arm).median()) <= POS_TOL
@@ -165,7 +165,7 @@ def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
     tilted[:, roll] += 0.3 * torch.where(q0[:, roll] >= 0, 1.0, -1.0)      # further the way each conf already leans
     q = tilted
     for _ in range(5):
-        q = gn_project_balanced(real_world, q, targets, arm, stances=stances)
+        q = gn_project_balanced(real_world, q, targets, arm, stances=stances, heading=0.0)
     sideways = [float(side_lean(x, stances, T1).abs().median()) for x in (q, tilted)]
     assert sideways[0] < sideways[1]
     assert float(_tilt(q).mean()) < float(_tilt(tilted).mean())
@@ -179,4 +179,4 @@ def test_feet_in_line_give_finite_postures(real_world, real_plan):
     targets = _poses(real_world, q, real_world.tool_frame_for_arm(arm))
     stances = _home(real_world, len(q))
     stances[:, 1, :2] = stances[:, 0, :2] + torch.tensor([0.25, 0.0], device=q.device)
-    assert bool(gn_project_balanced(real_world, q, targets, arm, collision=False, stances=stances).isfinite().all())
+    assert bool(gn_project_balanced(real_world, q, targets, arm, collision=False, stances=stances, heading=0.0).isfinite().all())

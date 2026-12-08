@@ -127,7 +127,7 @@ class SegmentTorques:
     It runs on ``config``, ``model``'s KinematicsCfg (``TAMPWorld.kinematics``'s, which
     :func:`cutamp.robots.curobo.get_kinematics` builds and checks the joint order of). Calling it on a ``plan_js``
     (position, velocity and acceleration, by joint name) returns the second pass's ``[T, dof]`` torques in
-    ``model.joint_names`` order. It also runs inside a stepped plan's recorded Adam step (``plan_costs.joint_effort``):
+    ``model.joint_names`` order, each frame in the chart of the ``heading`` given with it. It also runs inside a stepped plan's recorded Adam step (``plan_costs.joint_effort``):
     cuRobo's ``Dynamics.setup_batch_size`` allocates its buffers on every call, so a recording owns the ones it
     allocated, and ``kin`` is in that recording's guard (``PlanOptimization.recorded``). ``limbs`` indexes the joints
     outside the base. ``effort`` ``[dof]`` is cuRobo's bound on each joint's |torque|: the pinned URDF's effort, and
@@ -136,15 +136,20 @@ class SegmentTorques:
     velocity times the YAML's velocity_scale: cuRobo applies that scale twice).
     """
 
-    def __init__(self, model: RobotModel, config: KinematicsCfg):
+    def __init__(self, model: RobotModel, config: KinematicsCfg, locked: float | None = None):
         from curobo._src.robot.dynamics.dynamics import Dynamics
         from curobo._src.robot.dynamics.dynamics_cfg import DynamicsCfg
         from curobo.kinematics import Kinematics
+
+        from cutamp.robots.curobo import strip_heading
 
         self.joint_names = list(model.joint_names)
         # The robot config's load_dynamics only makes RobotCfg build a DynamicsCfg like this one from the same
         # kinematics (types/robot.py); KinematicsCfg reads the URDF's inertias either way.
         self.kin = Kinematics(config, compute_com=True)  # get_kinematics' flags
+        # ``config``'s own joints: the model's, after the heading joint where ``config`` has it free. ``locked`` is the
+        # heading a config without it is locked at (None: the robot has no heading joint).
+        self._locked, kin_names = locked, list(self.kin.joint_names)
         kp = config.kinematics_config
         self.dyn = Dynamics(DynamicsCfg(kinematics_config=kp, device_cfg=config.device_cfg))
         tools = list(self.kin.tool_frames)
@@ -153,37 +158,49 @@ class SegmentTorques:
         self.limbs = torch.tensor([j for j in range(len(self.joint_names)) if j not in self.base],
                                   device=config.device_cfg.device)
         self.support = model.support.link
-        self.fn = make_floor_wrench_fn(self.base, tuple(tools.index(f) for f in model.sole_frames),
+        self.fn = make_floor_wrench_fn([kin_names.index(j) for j in model.joint_names[model.base]],
+                                       tuple(tools.index(f) for f in model.sole_frames),
                                        tuple(kp.link_name_to_idx_map[f] for f in model.sole_frames), kp.num_links)
-        limits = self.kin.get_joint_limits()  # each [2, dof]: -bound, +bound
-        self.effort, self.velocity = limits.effort[1].clone(), limits.velocity[1].clone()
+        limits = self.kin.get_joint_limits()  # each [2, kin's joints]: -bound, +bound
+        self.effort = strip_heading(self.kin, limits.effort[1]).clone()
+        self.velocity = strip_heading(self.kin, limits.velocity[1]).clone()
 
-    def _free_pass(self, plan_js: JointState):
-        """``(js, tau_free, ks)``: ``plan_js`` as ``[1, T, dof]`` in ``joint_names`` order, RNEA's first pass (nothing
-        touching the robot) and FK, each a clone of cuRobo's reused buffers."""
-        from curobo.types import JointState
+    def _free_pass(self, plan_js: JointState, heading):
+        """``(js, tau_free, ks)``: ``plan_js`` as ``[1, T, kin's joints]`` (:func:`cutamp.robots.curobo.joint_state`,
+        its frames in the chart of ``heading``), RNEA's first pass (nothing touching the robot) and FK, each a clone
+        of cuRobo's reused buffers."""
+        from cutamp.robots.curobo import joint_state
 
         if plan_js.joint_names is not None and list(plan_js.joint_names) != self.joint_names:
             plan_js = plan_js.reorder(self.joint_names)  # a plan also carries the locked joints
         n = len(self.joint_names)
-        p, v, a = (x.reshape(1, -1, n).contiguous() for x in (plan_js.position, plan_js.velocity, plan_js.acceleration))
-        js = JointState(position=p, velocity=v, acceleration=a, jerk=torch.zeros_like(p), joint_names=self.joint_names)
+        p, v, a = (x.reshape(1, -1, n) for x in (plan_js.position, plan_js.velocity, plan_js.acceleration))
+        js = joint_state(self.kin, p, heading, locked=self._locked, velocity=v, acceleration=a)
+        js.jerk = torch.zeros_like(js.position)
         self.dyn.setup_batch_size(1, p.shape[1])
         return js, self.dyn.compute_inverse_dynamics(js).clone(), self.kin.compute_kinematics(js).clone()
 
-    def __call__(self, plan_js: JointState) -> torch.Tensor:
-        with torch.no_grad():
-            js, tau_free, ks = self._free_pass(plan_js)
-            return self.dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free)).clone()[0]
+    def __call__(self, plan_js: JointState, *, heading) -> torch.Tensor:
+        """``[T, dof]``: the second pass's torques of ``plan_js``'s frames, each in the chart of ``heading``
+        (``[T]`` or a number), in ``model.joint_names`` order."""
+        from cutamp.robots.curobo import strip_heading
 
-    def floor(self, plan_js: JointState):
+        with torch.no_grad():
+            js, tau_free, ks = self._free_pass(plan_js, heading)
+            tau = self.dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free))[0]
+            return strip_heading(self.kin, tau).clone()
+
+    def floor(self, plan_js: JointState, *, heading):
         """``(force, moment, com)``, each ``[T, 3]`` in the support frame (``model.support.link``): the floor's wrench
         on the robot, which is the first pass's base wrench (``base_wrench``), with its moment about the support
         frame's origin, and the CoM about that origin. Linear in the first pass's torques, so at a uniform time scale s
-        the wrench is w_0 + (w_1 - w_0) / s^2, as the torques are."""
+        the wrench is w_0 + (w_1 - w_0) / s^2, as the torques are. ``heading`` as for :meth:`__call__`."""
+        from cutamp.robots.curobo import strip_heading
+
         with torch.no_grad():
-            js, tau_free, ks = self._free_pass(plan_js)
-            F, M, P = base_wrench(js.position[0][:, self.base], tau_free[0][:, self.base])
+            js, tau_free, ks = self._free_pass(plan_js, heading)
+            q, tau = strip_heading(self.kin, js.position[0]), strip_heading(self.kin, tau_free[0])
+            F, M, P = base_wrench(q[:, self.base], tau[:, self.base])
             X = ks.tool_poses.get_link_pose(self.support, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
             Rt, o = X[:, :3, :3].transpose(-1, -2), X[:, :3, 3]
             local = lambda w: (Rt @ w[..., None])[..., 0]  # noqa: E731

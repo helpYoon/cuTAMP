@@ -70,8 +70,8 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     targets = torch.cat(blocks)
     stances = stance.expand(len(targets), 2, 3)
     # cuRobo's FK takes no stride 0
-    q = settled_posture(world, q0.expand(len(targets), -1).contiguous(), targets, arms, stances)
-    pos, rot = curobo_pose_error(hand_poses(world, q, arms), targets)
+    q = settled_posture(world, q0.expand(len(targets), -1).contiguous(), targets, arms, stances, heading=0.0)
+    pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=0.0), targets)
     cost, reached = posture_cost(q, stances, world.model), (pos <= tol.pos) & (rot <= tol.rot)
     return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
             for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]

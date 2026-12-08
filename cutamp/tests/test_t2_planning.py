@@ -142,7 +142,7 @@ def _arm_segments(world, plan):
     from cutamp.utils.common import curobo_pose_error
 
     def soles(q):
-        state = fk_state(world, q)
+        state = fk_state(world, q, heading=0.0)
         return torch.stack([state.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
                             for f in world.model.sole_frames], dim=1)  # [T, 2, 4, 4]
 
@@ -205,12 +205,12 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     for k, entry, q, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
-        excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
+        excess = (torques(entry["plan"], heading=0.0).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
         if entry["phase"] in ("insert", "lift", "back_out"):  # still on its line from its first frame to its conf
-            palm = hand_poses(world, q, entry["arm"])[:, :3, 3]
+            palm = hand_poses(world, q, entry["arm"], heading=0.0)[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])
 
 
@@ -251,7 +251,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # Every arm segment: both soles planted, every torque within its effort, every speed within its limit.
     for k, entry, _, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
-        excess = (torques(entry["plan"]).abs() - torques.effort).amax(0)
+        excess = (torques(entry["plan"], heading=0.0).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
@@ -261,5 +261,5 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     assert raw["hand_shapes"]["closed"] == list(CLOSED_CLAMP)
     for seg in raw["segments"]:  # each straight segment still on its line from its first frame to its conf
         if seg["phase"] in ("insert", "lift", "back_out"):
-            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"])[:, :3, 3]
+            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"], heading=0.0)[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])

@@ -22,6 +22,7 @@ from cutamp.problem.utils import TAMPEnvironment, load_env, resolve_env_path
 from cutamp.robots import curobo_cfg, get_kinematics, load_container
 from cutamp.robots.envelope import ENVELOPES_DIR
 from cutamp.robots.model import joint_span, hip_height_percent, load_sweep_volume
+from cutamp.stepping.chart import ROOM
 from cutamp.stepping.step_set import source_urdf
 from cutamp.stepping.step_validation import leg_joints
 from cutamp.utils.common import sole_matrices
@@ -127,7 +128,8 @@ class HandMapSampler:
         # The sampled trunk joints: the body's joints that are not the legs' (T1: Waist; T2: its pitch, roll, yaw).
         legs = set(model.joint_names[model.legs])
         self.waist_index = joint_span(model.joint_names, [n for n in model.joint_names[model.body] if n not in legs])
-        locked = curobo_cfg(model)["robot_cfg"]["kinematics"]["lock_joints"]
+        locked = {joint: value for joint, value in curobo_cfg(model)["robot_cfg"]["kinematics"]["lock_joints"].items()
+                  if joint != model.heading_joint}  # the source URDF has no heading joint
         hulls, mesh_assets = _hand_hulls(model, locked)
         self.gripper_hulls = {arm: torch.as_tensor(points, device=self.device) for arm, points in hulls.items()}
         self.contact_offset = {}
@@ -366,11 +368,11 @@ class HandMapSampler:
                     source, target = source[still], target[still]
                     if not len(source):
                         continue
-                    pose = hand_poses(world, q[source], (arm,))
+                    pose = hand_poses(world, q[source], (arm,), heading=ROOM)
                     centre = (target - origin + 0.5) * voxel
                     pose[:, :3, 3] += (centre - points[source]).to(pose)
                     moved = gn_project_balanced(world, q[source], pose, (arm,),
-                                                stances=on_soles.expand(len(source), 2, 3)).to(q)
+                                                stances=on_soles.expand(len(source), 2, 3), heading=ROOM).to(q)
                     valid, at, clear = self._accepted(moved, arm, goals, on_soles)
                     valid &= (moved[:, pitch] - home_pitch
                               >= (q[source, pitch] - home_pitch).clamp(max=0) - LEAN_ROUNDING_RAD)

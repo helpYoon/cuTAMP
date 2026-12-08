@@ -124,7 +124,7 @@ def test_gn_holds_the_soles(real_world, real_plan):
     from cutamp.optimization.ik.projection import gn_project_balanced
     arm, _, q0 = _first_pick(real_world, real_plan)
     targets, before = _moved_targets(real_world, q0, arm)
-    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)))
+    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), heading=0.0)
     _assert_soles_held(real_world, q)
     assert bool(balanced(real_world, q).all())
     after = _hand_error(real_world, q, targets, arm)
@@ -141,7 +141,7 @@ def test_gn_holds_the_soles_out_of_reach(real_world, real_plan):
     arm, _, q = _first_pick(real_world, real_plan)
     targets, _ = _moved_targets(real_world, q, arm, FAR)
     for _ in range(4):
-        q = gn_project_balanced(real_world, q, targets, arm, stances=world_stances(real_world, len(q)))
+        q = gn_project_balanced(real_world, q, targets, arm, stances=world_stances(real_world, len(q)), heading=0.0)
         hand = _hand_error(real_world, q, targets, arm)
         assert float(hand.min()) > 0.02, float(hand.min())
         _assert_soles_held(real_world, q)
@@ -161,7 +161,7 @@ def test_gn_holds_the_com_in_the_stances_region(real_world, real_plan, monkeypat
         return step(*args, **kwargs)
 
     monkeypatch.setattr(projection, "_balanced_step", spy)
-    projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, n))
+    projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, n), heading=0.0)
     assert calls == [((n, 12), (n, 12), True, (n, 2))] * projection.GN_ITERS
 
 
@@ -177,7 +177,7 @@ def test_gn_without_sole_rows_slides_the_soles(real_world, real_plan, monkeypatc
         return col_mask.new_zeros(col_mask.shape[0], 12), col_mask.new_zeros(col_mask.shape[0], 12, col_mask.shape[1])
 
     monkeypatch.setattr(projection, "_sole_residual_and_jacobian", zeros)
-    pos, _ = _sole_errors(real_world, projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0))))
+    pos, _ = _sole_errors(real_world, projection.gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), heading=0.0))
     assert float(pos.max()) > 0.005, float(pos.max())
 
 
@@ -231,7 +231,7 @@ def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan, mo
     q0 = q[standing & (_self_collision(real_world, q) > 0)][:64]
     assert len(q0) >= 32, len(q0)
     targets = _poses(real_world, q0, real_world.tool_frame_for_arm(arm))
-    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10)
+    q = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10, heading=0.0)
     clear = _self_collision(real_world, q) == 0
     assert int((~clear).sum()) <= 1, int((~clear).sum())
     from cutamp.utils.common import curobo_pose_error
@@ -240,7 +240,7 @@ def test_collision_row_clears_contact_holding_the_hand(real_world, real_plan, mo
     _assert_soles_held(real_world, q)
     assert bool(balanced(real_world, q).all())
     monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
-    blind = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10, collision=False)
+    blind = gn_project_balanced(real_world, q0, targets, arm, stances=world_stances(real_world, len(q0)), iters=10, collision=False, heading=0.0)
     assert bool((_self_collision(real_world, blind) > 0).all())
 
 
@@ -319,7 +319,7 @@ def test_trunk_pose_from_q_has_the_fk_trunks_vertical(real_world):
     for joint, span in (("base_j_pitch", 0.6), ("base_j_roll", 0.3), ("base_j_yaw", 1.0)):
         q[:, names.index(joint)] = (2 * torch.rand(16, generator=g) - 1) * span
     q = q.to(real_world.device)
-    ks = fk_state(real_world, q, link_kinematics(real_world))
+    ks = fk_state(real_world, q, link_kinematics(real_world), heading=0.0)
     trunk = ks.tool_poses.get_link_pose("Trunk", make_contiguous=True)
     cos = trunk_pose_from_q(real_world.model, q.cpu())[..., 2, 2]
     assert torch.allclose(trunk.get_matrix()[..., 2, 2].cpu().double(), cos, atol=1e-5)

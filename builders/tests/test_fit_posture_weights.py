@@ -88,10 +88,10 @@ def test_the_refreshes_bow_the_t2_less_at_a_saved_floor_pick():
         noise[0] = 0
         noise[:, :3] *= 0.1
         q0 = standing_posture(m, stances).to(noise) + noise
-        off = gn_project_staged(world, q0, target, "left", stances, GN_START_ITERS, GN_START_STAGES)
+        off = gn_project_staged(world, q0, target, "left", stances, GN_START_ITERS, GN_START_STAGES, heading=0.0)
         for _ in range(POSTURE_REFRESHES):
-            off = gn_project_balanced(world, off, target, "left", stances=stances, iters=GN_ITERS).to(off)
-        on = settled_posture(world, q0, target, "left", stances)
+            off = gn_project_balanced(world, off, target, "left", stances=stances, iters=GN_ITERS, heading=0.0).to(off)
+        on = settled_posture(world, q0, target, "left", stances, heading=0.0)
         bow_off, bow_on = (forward_lean(q, stances, m).rad2deg().median().item() for q in (off, on))
     finally:
         del world

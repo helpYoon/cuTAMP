@@ -49,6 +49,7 @@ from scipy.spatial.transform import Rotation
 
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, posture_fit_path, posture_sha1, trunk_pose_from_q
+from cutamp.stepping.chart import ROOM
 from cutamp.task_planning.reachability import yaw_rotation, stance_frame
 
 HERE = Path(__file__).resolve().parent
@@ -256,9 +257,10 @@ def _settle(world, goal, weights=None):
     n = len(goal)
     q0 = world.q_init[None].repeat(n, 1)
     stances = planar(world.stance_soles)[None].repeat(n, 1, 1)
-    target = hand_poses(world, q0, ARM)
+    target = hand_poses(world, q0, ARM, heading=ROOM)
     target[:, :3, 3] = torch.as_tensor(goal, dtype=target.dtype, device=target.device)
-    return settled_posture(world, q0, target, ARM, stances, position_only=True, weights=weights), stances
+    return settled_posture(world, q0, target, ARM, stances, position_only=True, weights=weights,
+                           heading=ROOM), stances
 
 
 def _measured(model: RobotModel, curve: dict, q, goal, cost) -> list:
@@ -350,9 +352,10 @@ def settle_reaches(world, model: RobotModel, weight_sets, people: dict) -> tuple
     w = torch.tensor([with_weights(model, groups, ws).posture_weights for ws in weight_sets], dtype=torch.float64,
                      device=world.device).repeat_interleave(len(qh), 0)                     # [sets * M, dof]
     q0 = world.q_init[None].repeat(len(w), 1)
-    target = hand_poses(world, qh, ARM).detach().repeat(len(weight_sets), 1, 1).to(q0)
-    q = settled_posture(world, q0, target, ARM, planar(world.stance_soles)[None].repeat(len(w), 1, 1), weights=w)
-    return (q, *curobo_pose_error(hand_poses(world, q, ARM), target))
+    target = hand_poses(world, qh, ARM, heading=ROOM).detach().repeat(len(weight_sets), 1, 1).to(q0)
+    q = settled_posture(world, q0, target, ARM, planar(world.stance_soles)[None].repeat(len(w), 1, 1), weights=w,
+                        heading=ROOM)
+    return (q, *curobo_pose_error(hand_poses(world, q, ARM, heading=ROOM), target))
 
 
 def compared_joints(model: RobotModel) -> list:

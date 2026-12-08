@@ -81,7 +81,7 @@ def test_t1_com_gradient_matches_finite_differences(real_world, real_plan):
     W = torch.randn(q0.shape[0], 3, device=q0.device, generator=gen)
 
     def weighted_com(x) -> torch.Tensor:
-        return (fk_state(real_world, x["q"], kin).robot_com[..., :3].reshape(-1, 3) * W).sum(-1)
+        return (fk_state(real_world, x["q"], kin, heading=0.0).robot_com[..., :3].reshape(-1, 3) * W).sum(-1)
 
     d = torch.randn(q0.shape, device=q0.device, generator=gen)
     _assert_fd({"robot_com": _fd_check(weighted_com, {"q": q0}, {"q": d})})

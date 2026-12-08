@@ -29,7 +29,8 @@ from curobo.types import JointState
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, collision_penetration, gn_project_balanced
 from cutamp.robots.model import RobotModel, hip_height_percent
-from cutamp.robots.curobo import get_kinematics
+from cutamp.robots.curobo import get_kinematics, joint_state
+from cutamp.stepping.chart import ROOM
 from cutamp.stepping.stance import STEP_LIFT, stance_joint_limits
 from cutamp.stepping.step_validation import leg_joints
 from cutamp.utils.common import action_4dof_to_mat4x4, sole_matrices, strict_fp32
@@ -146,7 +147,9 @@ def _world(rb, lim):
     """What :func:`gn_project_balanced` reads of a planner world, for the builder: the model, its kinematics, the joint
     limits ``lim`` ``[2, dof]`` and an empty scene with a floor (:func:`_floor`)."""
     return SimpleNamespace(model=rb.model, kinematics=rb.kin, kinematics_jac=rb.kin, joint_limits=lim,
-                           collision_fn=_floor, tool_frame_for_arm=rb.model.tool_frames.__getitem__)
+                           collision_fn=_floor, tool_frame_for_arm=rb.model.tool_frames.__getitem__,
+                           joint_state=lambda q, *, heading, kin=None: joint_state(rb.kin, q, heading, locked=None),
+                           strip_heading=lambda x, kin=None: x)
 
 
 @torch.no_grad()
@@ -183,7 +186,7 @@ def _try(rb, cells, q0, use_com, lift, iters, use_coll=True, lim=None):
     stance = torch.as_tensor(np.stack([L[:, [0, 1, 3]], R[:, [0, 1, 3]]], 1), dtype=torch.float64, device=d)
     q0 = q0.clamp(*stance_joint_limits(stance.float(), *lim, rb.model))  # the projection starts inside its limits
     q = gn_project_balanced(_world(rb, lim), q0, None, (), stance.float(), iters=iters, collision=use_coll,
-                            sole_goals=torch.stack([TL, TR], 1), balance=use_com)
+                            sole_goals=torch.stack([TL, TR], 1), balance=use_com, heading=ROOM)
     soles, lim_ok, com_ok, coll_ok = _check(rb, q, TL, TR, stance if use_com else None, use_coll=use_coll, lim=lim)
     return soles & lim_ok & coll_ok & com_ok, q
 

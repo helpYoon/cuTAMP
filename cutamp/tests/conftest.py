@@ -294,7 +294,8 @@ def balanced(world, q) -> torch.Tensor:
     """``[N]`` bool: each posture of ``q`` ``[N, dof]`` has its CoM inside the functional stability region of the
     world's stance, by the planner's own balance constraint and its tolerance."""
     from cutamp.optimization.objective.balance import COM_TOL, functional_stability_penalties
-    return functional_stability_penalties(world, {"q": q}, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
+    particles = {"q": q, "q@heading": q.new_zeros(len(q))}
+    return functional_stability_penalties(world, particles, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
 
 
 def ik_check(world, q, world_from_ee, arms, movables, tol):
@@ -310,7 +311,7 @@ def ik_check(world, q, world_from_ee, arms, movables, tol):
 
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     _, is_left = _row_layout(world.model, arms, q.shape[0], q.shape[1], q.device, q.dtype)
-    state = fk_state(world, q)
+    state = fk_state(world, q, heading=0.0)
     pos, quat = _row_tool_pose(state, world.tool_frame_for_arm("left"), world.tool_frame_for_arm("right"), is_left)
     pos_err, rot_err = curobo_pose_error(
         Pose(position=pos.contiguous(), quaternion=quat.contiguous()).get_matrix(), world_from_ee,

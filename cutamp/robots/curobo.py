@@ -116,9 +116,48 @@ def _check_joint_order(model: RobotModel, joint_names, heading: bool = False) ->
 
 def heading_index(kin) -> Optional[int]:
     """The heading joint's column in ``kin``'s joint order (0: :func:`_check_joint_order`), None where ``kin`` has
-    it locked or the robot has none."""
-    names = list(kin.joint_names)
-    return names.index(HEADING_JOINT) if HEADING_JOINT in names else None
+    it locked or the robot has none. Kept on ``kin`` after the first call."""
+    if not hasattr(kin, "_heading_index"):
+        names = list(kin.joint_names)
+        kin._heading_index = names.index(HEADING_JOINT) if HEADING_JOINT in names else None
+        kin._joint_name_list = names
+    return kin._heading_index
+
+
+def joint_state(kin, q: torch.Tensor, heading, *, locked: Optional[float], velocity=None, acceleration=None):
+    """The cuRobo JointState of the postures ``q`` ``[..., dof]`` (the model's joints, each in the chart of
+    ``heading``, ``[...]`` or a number; ``cutamp.stepping.chart``) for ``kin``: the one door between a posture and a
+    kinematics. Where ``kin`` has the heading joint free, the heading goes in its column, at rest; ``velocity`` and
+    ``acceleration`` (``q``'s shape) ride along. Where it does not, ``q`` passes as it is and the heading must be the
+    one ``kin`` is locked at, ``locked`` (None: the robot has no heading joint, nothing to check)."""
+    from curobo.types import JointState
+
+    i = heading_index(kin)
+    names = kin._joint_name_list
+    width = len(names) - (i is not None)
+    if q.shape[-1] != width:
+        raise ValueError(f"a posture has the model's {width} joints, not {q.shape[-1]}")
+    if i is None:
+        if locked is not None and not bool((torch.as_tensor(heading) - locked).abs().max() <= 1e-6):
+            raise ValueError(f"these kinematics have the heading locked at {locked}; the postures' chart is not it")
+        cols = [None if x is None else x.contiguous() for x in (q, velocity, acceleration)]
+    else:
+        h = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(q.shape[:-1])[..., None]
+        rest = torch.zeros_like(h)
+        cols = [None if x is None else torch.cat((x[..., :i], first, x[..., i:]), -1)
+                for x, first in ((q, h), (velocity, rest), (acceleration, rest))]
+    if velocity is None and acceleration is None:
+        return JointState.from_position(cols[0], joint_names=names)
+    return JointState(position=cols[0], velocity=cols[1], acceleration=cols[2], joint_names=names)
+
+
+def strip_heading(kin, x: torch.Tensor) -> torch.Tensor:
+    """``x`` ``[..., kin's joints]`` (a Jacobian, torques, limits, a gradient) without the heading's column: the
+    model's joints. ``x`` itself where ``kin`` has no free heading joint."""
+    i = heading_index(kin)
+    if i is None:
+        return x
+    return x[..., 1:] if i == 0 else torch.cat((x[..., :i], x[..., i + 1:]), -1)
 
 
 def _unlock_heading(cfg: dict) -> dict:

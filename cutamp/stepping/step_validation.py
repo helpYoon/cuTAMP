@@ -11,7 +11,7 @@ import torch
 from curobo.config_io import load_yaml
 from torch import Tensor
 
-from cutamp.stepping.chart import angular_axes, from_room, to_room, trunk_angles
+from cutamp.stepping.chart import ROOM, angular_axes, from_room, to_room, trunk_angles
 from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
 
 CONTROL_DT = 0.02  # s: the step controller's tick (50 Hz)
@@ -431,9 +431,8 @@ def standing_body(model, kinematics, pair: Tensor) -> Tensor:
     plan search is kept clear of the scene with. Left out: the arms' and hands' spheres (the ones that move with the
     arm joints: the arms move out of the way), and those of each leg's ankle and foot links (the last two of
     :func:`foot_links`: the foot box covers them, and they touch the floor)."""
-    from curobo.types import JointState
-
     from cutamp.optimization.objective.posture_cost import standing_posture
+    from cutamp.robots.curobo import joint_state
     from cutamp.task_planning.reachability import stance_frame, yaw_rotation
 
     pair = pair.detach().to("cpu", torch.float64)
@@ -443,7 +442,8 @@ def standing_body(model, kinematics, pair: Tensor) -> Tensor:
         moved[:, arm] += 0.3
 
     def spheres(x):  # a copy: cuRobo hands out the same buffer on every call
-        return kinematics.compute_kinematics(JointState.from_position(x)).robot_spheres.reshape(-1, 4).clone()
+        state = kinematics.compute_kinematics(joint_state(kinematics, x, 0.0, locked=None))  # heading=0.0
+        return state.robot_spheres.reshape(-1, 4).clone()
 
     still, shifted = spheres(q), spheres(moved)
     keep = ((still[:, :3] - shifted[:, :3]).norm(dim=1) < 1e-5) & (still[:, 3] > 0)
@@ -485,8 +485,6 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     on, each tick at its own hip height. A step's swing is not checked for balance (the stepping model's own phase
     checks, ``deadline_ok``, ``support_ok`` and ``hold_ok``, decide it).
     """
-    from curobo.types import JointState
-
     from cutamp.utils.collision import sphere_to_sphere_overlap
     from cutamp.optimization.ik.projection import collision_penetration
     from cutamp.utils.common import transform_spheres
@@ -518,7 +516,7 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     passed = torch.ones_like(prediction.tracking_ok)
     peak_ticks = []
     for index, step in enumerate(prediction.steps):
-        q, _ = adapter.planner(step.trajectory, heading=0.0)
+        q, _ = adapter.planner(step.trajectory, heading=ROOM)  # the checks are the world's: room coordinates
         T = q.shape[1]
         chosen = torch.arange(B * T, device=q.device)
         if ticks is not None and step.side != "HOLD":
@@ -535,7 +533,7 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
             rows = frames // T
             valid = step.valid_ticks.flatten()[frames]
             qpart = q.flatten(0, 1)[frames].contiguous()
-            fk = world.kinematics.compute_kinematics(JointState.from_position(qpart))
+            fk = world.kinematics.compute_kinematics(world.joint_state(qpart, heading=ROOM))
             if step.side == "HOLD":
                 moments.append(fk.robot_com.reshape(-1, 4)[:, :2].clone())
 

@@ -198,7 +198,7 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
     ahead = hold.sole_trace.clone()
     ahead[..., 0] += 0.085
     q = adapter.planner(hold.trajectory, heading=0.0)[0][0]
-    com = fk_state(world, q).robot_com[..., :2].reshape(-1, 2)
+    com = fk_state(world, q, heading=0.0).robot_com[..., :2].reshape(-1, 2)
     stance = ahead[0, 0].expand(len(q), 2, 3)
     assert float(physical_support_margin(com, stance, world.model.sole_box).min()) > 0.02
     region = functional_region_planes(stance, world.model.sole_box, hip_height_percent(world.model, q))
@@ -346,7 +346,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     motion.stance = step.achieved[0].clone()
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
-    wrist = hand_poses(world, q, "left")[0]
+    wrist = hand_poses(world, q, "left", heading=0.0)[0]
     grasp = mat4x4_to_grasp_7dof(wrist @ torch.linalg.inv(tool))
     stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
     for op in (LeftPick, LeftPlace):
@@ -390,7 +390,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
     motion.deadline = motion.last_state = None
     motion.stance = step.achieved[0].clone()
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
-    wrist = hand_poses(world, q, "left")[0]
+    wrist = hand_poses(world, q, "left", heading=0.0)[0]
     world_from_obj = torch.eye(4).to(wrist)
     world_from_obj[:3, 3] = wrist[:3, 3] + object_along_hand * wrist[:3, 0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
@@ -447,8 +447,8 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
             targets = torch.stack(approach_targets(wrist, kind))
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
             was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,
-                                      preferences=False).to(q)
-            was = pose_constraints.project(world, was, stances, targets, "left")[0]
+                                      preferences=False, heading=0.0).to(q)
+            was = pose_constraints.project(world, was, stances, targets, "left", heading=0.0)[0]
             torch.testing.assert_close(torch.stack((pre, post)), was, atol=1e-6, rtol=0)
     finally:
         rollout_scene[2].get_object_pose = get_pose
@@ -486,7 +486,7 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
             assert (collision_penetration(world, spheres) == 0).all()
             # The box pushes the hand sideways, away from its near face (the hand's -y), by its 10 mm depth and
             # the 5 mm margin; each segment's line is the solved pose's own, 17 degrees off the hand's axis.
-            palms = hand_poses(world, postures, "left")[:, :3, 3]
+            palms = hand_poses(world, postures, "left", heading=0.0)[:, :3, 3]
             for k, direction in enumerate((insert, leave)):
                 moved = palms[k] - (wrist[:3, 3] - 0.05 * wrist[:3, 0])
                 assert 0.010 < moved.norm() < 0.020 and float(moved @ -wrist[:3, 1]) > 0.8 * moved.norm()
@@ -518,7 +518,7 @@ def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_sphere
         box, plate = _box_by_the_hand(wrist), _box(wrist, [0.13, -0.06, -0.06], [0.23, 0.06, 0.06])
         world.collision_fn = lambda spheres: scene(spheres) + box(spheres) + plate(spheres)
         pre, post, _, _ = motion.approach(*make(LeftPick), tol)
-        palms = hand_poses(world, torch.stack((pre, post)), "left")[:, :3, 3]
+        palms = hand_poses(world, torch.stack((pre, post)), "left", heading=0.0)[:, :3, 3]
         # The empty hand's pose moves for the box alone; the carrying pose also comes 28 mm back toward the grasp.
         along = float((palms[1] - palms[0]) @ wrist[:3, 0])
         lines = (palms - wrist[:3, 3]).norm(dim=-1)  # each straight segment's length

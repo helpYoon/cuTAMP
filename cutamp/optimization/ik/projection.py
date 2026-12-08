@@ -34,7 +34,6 @@ from typing import Optional, Sequence, Tuple
 import roma
 import torch
 
-from curobo.types import JointState
 
 from cutamp._curobo_internals import sphere_position_vjp
 from cutamp.optimization.objective.posture_cost import posture_offset, posture_scale, standing_posture
@@ -152,7 +151,7 @@ def _setup(world, q_full: torch.Tensor, arms: tuple[str, ...]):
         (frame, list(kin.tool_frames).index(frame))
         for frame in (world.tool_frame_for_arm("left"), world.tool_frame_for_arm("right"))
     )
-    joint_names = list(kin.config.kinematics_config.joint_names)
+    joint_names = list(world.model.joint_names)
     q = q_full.detach().clone()
 
     lower, upper = world.joint_limits.to(q.device, q.dtype)
@@ -213,11 +212,18 @@ def _pose_residual_and_jacobian(state, frames, world_from_ee, col_mask, is_left)
     return torch.cat([r_pos, r_rot], dim=-1), _row_tool_jacobian(state, frames, col_mask, is_left)
 
 
+def _model_columns(jacs, col_mask):
+    """The kinematics' tool Jacobians ``[..., joints]`` on the model's joints (``col_mask``'s ``[N, dof]``): without
+    the heading joint's column, which is the first where the kinematics have it free
+    (:func:`cutamp.robots.curobo.heading_index`). The heading is the chart a posture is written in, not a freedom."""
+    return jacs if jacs.shape[-1] == col_mask.shape[-1] else jacs[..., 1:]
+
+
 def _row_tool_jacobian(state, frames, col_mask, is_left):
     """Each row's own arm's column-masked tool Jacobian ``[N, 6, dof]``: rows 0-2
     linear, 3-5 angular, world frame (finite-diff verified; see test_projection.py)."""
     (_, left_idx), (_, right_idx) = frames
-    jacs = state.tool_jacobians[:, 0]
+    jacs = _model_columns(state.tool_jacobians[:, 0], col_mask)
     jac = torch.where(is_left.view(-1, 1, 1), jacs[:, left_idx], jacs[:, right_idx])
     return jac * col_mask.unsqueeze(1)
 
@@ -234,7 +240,7 @@ def _sole_residual_and_jacobian(state, sole_idx: Tuple[int, int], goals: torch.T
     rot = roma.unitquat_to_rotmat(quat.roll(-1, dims=-1))
     r_pos = goals[..., :3, 3] - pos
     r_rot = _rotmat_to_rotvec(goals[..., :3, :3] @ rot.transpose(-1, -2))
-    jacs = state.tool_jacobians[:, 0]
+    jacs = _model_columns(state.tool_jacobians[:, 0], col_mask)
     jac = torch.stack([jacs[:, i] for i in sole_idx], dim=1).reshape(N, 12, -1)
     return torch.cat([r_pos, r_rot], dim=-1).reshape(N, 12), jac * col_mask.unsqueeze(1)
 
@@ -815,10 +821,13 @@ def gn_project_balanced(
     weights: torch.Tensor | None = None,
     upright_last: bool = False,
     preferences: bool = True,
+    *,
+    heading: torch.Tensor,
 ) -> torch.Tensor:
     """Project ``q_full`` (``[N, dof]`` full-cspace joint positions, not modified) toward
     ``FK(q) == world_from_ee`` (``[N, 4, 4]`` target tool poses), balance first, on ``world.kinematics_jac``, each
     row on its own stance ``stances`` ``[N, 2, 3]`` (the left then the right sole as (x, y, yaw) in the world).
+    Each posture is read and returned in the chart of ``heading`` ``[N]`` (``cutamp.stepping.chart``).
     Returns ``[N, dof]`` projected joint positions, clamped to the joint limits. Convergence is NOT guaranteed.
 
     Each step is a hierarchy (Kanoun et al. T-RO 2011; Escande et al. IJRR 2014), each level in whatever freedom the
@@ -887,6 +896,7 @@ def gn_project_balanced(
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in world.model.sole_frames)
     upright = (joint_names.index("base_j_pitch"), joint_names.index("base_j_roll"))
     balanced_step = _replayed_step if getattr(world, "cuda_graphs", False) and q.is_cuda else _balanced_step
+    chart = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(N)  # each posture's chart heading
     with torch.no_grad():
         heading = stance_heading(stances[..., 2])
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
@@ -913,13 +923,13 @@ def gn_project_balanced(
             return normals, support_region_sides(normals, bounds), centroid
 
     def in_contact_at(q_end):
-        spheres = kin.compute_kinematics(JointState.from_position(q_end, joint_names=joint_names)).robot_spheres
+        spheres = kin.compute_kinematics(world.joint_state(q_end, heading=chart, kin=kin)).robot_spheres
         return (collision_penetration(world, spheres, movables) > 0).unsqueeze(-1)
 
     for it in range(iters):
         q_g = q.detach().requires_grad_(True)
         with torch.enable_grad():
-            state = kin.compute_kinematics(JointState.from_position(q_g, joint_names=joint_names))
+            state = kin.compute_kinematics(world.joint_state(q_g, heading=chart, kin=kin))
             com_g = state.robot_com[..., :2].reshape(N, 2)                      # world x, y: the region's frame
             # Clone: cuRobo's backward writes into a reused buffer, so without
             # it the next grad call overwrites the x row with the y row.
@@ -928,7 +938,7 @@ def gn_project_balanced(
             if collision:
                 pen_g = collision_penetration(world, state.robot_spheres, movables)
                 forces = torch.autograd.grad(pen_g.sum(), state.robot_spheres)[0]
-                jpen = sphere_position_vjp(kin, forces).reshape_as(q_g)
+                jpen = world.strip_heading(sphere_position_vjp(kin, forces), kin).reshape_as(q_g)
         with torch.no_grad():
             region = region_at(q)
             jac_com = torch.stack([jcx, jcy], dim=1) * col_mask.unsqueeze(1)    # [N, 2, dof]
@@ -959,7 +969,7 @@ def gn_project_balanced(
             q = (q + step).clamp(lower, upper)
 
     with torch.no_grad():
-        state = kin.compute_kinematics(JointState.from_position(q, joint_names=joint_names))
+        state = kin.compute_kinematics(world.joint_state(q, heading=chart, kin=kin))
         q = (q + _sole_closing_step(state, frames if hand else None, sole_idx, goals, q, lower, upper, col_mask,
                                     is_left)).clamp(lower, upper)
     return q.detach()
@@ -982,7 +992,7 @@ def between(start, target, fraction):
 
 @torch.no_grad()
 def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=None, position_only=False,
-                      weights=None):
+                      weights=None, *, heading):
     """:func:`gn_project_balanced` from ``q`` toward ``target`` in ``stages`` calls of ``iters // stages`` iterations,
     the target of each a step further along the way from where the hand is (:func:`between`), the last on ``target``
     itself; one call of ``iters`` with ``stages`` 1, a refresh, the only one whose last preference is little trunk bow
@@ -992,22 +1002,24 @@ def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=N
     12 to 45 cm short on a third of a stepped plan's starting postures. Returns ``[N, dof]`` in ``q``'s dtype."""
     from cutamp.optimization.objective.balance import hand_poses
 
-    start, new = hand_poses(world, q, arms).to(target) if stages > 1 else None, q
+    start, new = hand_poses(world, q, arms, heading=heading).to(target) if stages > 1 else None, q
     for stage in range(1, stages + 1):
         goal = target if stage == stages else between(start, target, stage / stages)
         new = gn_project_balanced(world, new, goal, arms, stances=stances, iters=iters // stages, movables=movables,
-                                  position_only=position_only, weights=weights, upright_last=stages == 1).to(q)
+                                  position_only=position_only, weights=weights, upright_last=stages == 1,
+                                  heading=heading).to(q)
     return new
 
 
 @torch.no_grad()
-def settled_posture(world, q, target, arms, stances, movables=None, position_only=False, weights=None):
+def settled_posture(world, q, target, arms, stances, movables=None, position_only=False, weights=None, *,
+                    heading):
     """The posture the planner settles on for ``target`` from ``q``: the plan's staged start
     (:func:`gn_project_staged`, ``GN_START_ITERS`` in ``GN_START_STAGES`` stages), then ``POSTURE_REFRESHES`` refreshes
     of ``GN_ITERS``, as the Adam loop's take it further; the arguments are :func:`gn_project_balanced`'s."""
     q = gn_project_staged(world, q, target, arms, stances, GN_START_ITERS, GN_START_STAGES, movables=movables,
-                          position_only=position_only, weights=weights)
+                          position_only=position_only, weights=weights, heading=heading)
     for _ in range(POSTURE_REFRESHES):
         q = gn_project_staged(world, q, target, arms, stances, GN_ITERS, 1, movables=movables,
-                              position_only=position_only, weights=weights)
+                              position_only=position_only, weights=weights, heading=heading)
     return q

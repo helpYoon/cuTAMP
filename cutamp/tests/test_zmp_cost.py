@@ -127,8 +127,11 @@ def _gate_world(model):
     from cutamp.robots.curobo import get_kinematics
 
     kin = get_kinematics(model, DeviceCfg())
+    from cutamp.robots.curobo import joint_state
+
     return SimpleNamespace(model=model, kinematics=kin, q_init=torch.tensor(model.home, device=kin.device_cfg.device),
-                           segment_torques=SegmentTorques(model, kin.config))
+                           segment_torques=SegmentTorques(model, kin.config), locked_heading=0.0,
+                           joint_state=lambda q, *, heading, kin=kin: joint_state(kin, q, heading, locked=None))
 
 
 @needs_cuda
@@ -255,16 +258,16 @@ def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
         js = state.joint_state
         frames = JointState(position=js.position[0], velocity=js.velocity[0], acceleration=js.acceleration[0],
                             joint_names=names)
-        force, _, _ = e.world.segment_torques.floor(frames)
+        force, _, _ = e.world.segment_torques.floor(frames, heading=0.0)
         assert float(force[:, 2].min()) > ZMP_FZ_FLOOR  # the cost divides by F_z itself on every frame
-        _, zmp = com_zmp_in_support(e.world, frames)
-        X = (fk_state(e.world, e.world.q_init).tool_poses
+        _, zmp = com_zmp_in_support(e.world, frames, heading=0.0)
+        X = (fk_state(e.world, e.world.q_init, heading=0.0).tool_poses
              .get_link_pose(e.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
         gate_zmp = zmp @ X[:2, :2].T + X[:2, 3]
         span = gate_zmp.amax(0) - gate_zmp.amin(0)
         assert float(span.min()) > 0.005, span  # fore-aft and sideways
         torch.testing.assert_close(cost.zmp(state)[0], gate_zmp, atol=1e-5, rtol=0)
-        _, zmp_margin = functional_margins(e.world, frames, turned)
+        _, zmp_margin = functional_margins(e.world, frames, turned, heading=0.0)
         torch.testing.assert_close(cost.outside(state)[0], -zmp_margin, atol=1e-5, rtol=0)
 
 
@@ -276,7 +279,7 @@ def test_a_planned_segment_is_inside_the_region_by_the_gates_measure(eager):
     from cutamp.optimization.objective.balance import functional_margins
 
     e = eager
-    com, zmp = functional_margins(e.world, _model_frames(e.world, e.plan), e.soles)
+    com, zmp = functional_margins(e.world, _model_frames(e.world, e.plan), e.soles, heading=0.0)
     assert float(com.min()) >= 0 and float(zmp.min()) >= 0, (float(com.min()), float(zmp.min()))
 
 
@@ -495,7 +498,7 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
                                      JointState.from_position(home, joint_names=names), max_attempts=20)
     assert result is not None and bool(result.success.any())
     world = _gate_world(model)
-    com, zmp = functional_margins(world, _model_frames(world, result.get_interpolated_plan()), soles)
+    com, zmp = functional_margins(world, _model_frames(world, result.get_interpolated_plan()), soles, heading=0.0)
     assert float(com.min()) >= 0 and float(zmp.min()) >= 0, (float(com.min()), float(zmp.min()))
     # The success test's last judgement, the returned seeds' interpolated frames (TrajOptSolver._finalize_result): the
     # balance constraint is there and zero on every frame of at least one seed.

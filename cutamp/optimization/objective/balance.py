@@ -30,6 +30,7 @@ from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
+from cutamp.stepping.chart import ROOM, chart_key
 from cutamp.stepping.stance import stance_heading
 
 
@@ -204,30 +205,29 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         return torch.maximum(super()._kernel(state, buffers)[1], self._kernel(state, buffers)[1]).clamp_min(0)
 
 
-def hand_poses(world, q: torch.Tensor, arms) -> torch.Tensor:
+def hand_poses(world, q: torch.Tensor, arms, *, heading) -> torch.Tensor:
     """``[N, 4, 4]``: the hand's tool-frame pose (``*_base_link``, whose +x is the approach) at each conf of ``q``
-    ``[N, dof]`` (the model's joint order), by one FK on ``world.kinematics``: every row on ``arms`` if a ``str``, else
+    ``[N, dof]`` (the model's joint order, each in the chart of ``heading``), by one FK on ``world.kinematics``: every row on ``arms`` if a ``str``, else
     the rows in ``len(arms)`` equal blocks, block ``i`` on ``arms[i]``. ``get_matrix`` builds a new tensor, so the next
     FK call cannot overwrite it."""
     arms = (arms,) if isinstance(arms, str) else arms
-    state = fk_state(world, q)
+    state = fk_state(world, q, heading=heading)
     pose = {arm: state.tool_poses.get_link_pose(world.tool_frame_for_arm(arm), make_contiguous=True)
             .get_matrix().reshape(-1, 4, 4) for arm in set(arms)}
     n = len(q) // len(arms)
     return torch.cat([pose[arm][i * n:(i + 1) * n] for i, arm in enumerate(arms)])
 
 
-def fk_state(world, q_batch: torch.Tensor, kin=None):
-    """FK ``q_batch`` (``[B, full_dof]`` or ``[full_dof]``) through ``kin`` (default ``world.kinematics``);
-    return its kinematics state. Differentiable through cuRobo's FK chain."""
-    from curobo.types import JointState
+def fk_state(world, q_batch: torch.Tensor, kin=None, *, heading):
+    """FK ``q_batch`` (``[B, full_dof]`` or ``[full_dof]``, each posture in the chart of ``heading``, ``[B]`` or a
+    number) through ``kin`` (default ``world.kinematics``); return its kinematics state. Differentiable through
+    cuRobo's FK chain."""
     kin = world.kinematics if kin is None else kin
     q_batch = q_batch.to(kin.device_cfg.device)
     if q_batch.ndim == 1:
         q_batch = q_batch.unsqueeze(0)
-    js = JointState.from_position(q_batch, joint_names=list(kin.joint_names))
-    # No kin.get_active_js(js): js is already in kin's order, and the reorder index is a blocking H2D copy.
-    return kin.compute_kinematics(js)
+    # No kin.get_active_js(js): the state is already in kin's order, and the reorder index is a blocking H2D copy.
+    return kin.compute_kinematics(world.joint_state(q_batch, heading=heading, kin=kin))
 
 
 def physical_support_planes(soles_xyyaw: torch.Tensor, sole_box: Tuple[float, float]):
@@ -259,9 +259,9 @@ def margin_from_support_planes(com_xy: torch.Tensor, normals: torch.Tensor, boun
     return (bounds - (normals * com_xy.unsqueeze(-2)).sum(-1)).amin(dim=-1)
 
 
-def com_zmp_in_support(world, plan_js):
-    """``(com_xy [T, 2], zmp_xy [T, 2])`` of a plan's frames (position, velocity and acceleration, by joint name) in
-    the support frame, about its origin (the home mid-sole) and on the sole plane (test_t1_support.py).
+def com_zmp_in_support(world, plan_js, *, heading):
+    """``(com_xy [T, 2], zmp_xy [T, 2])`` of a plan's frames (position, velocity and acceleration, by joint name,
+    in the chart of ``heading``) in the support frame, about its origin (the home mid-sole) and on the sole plane (test_t1_support.py).
 
     The ZMP is the multibody one, exact: the floor's wrench on the robot is RNEA's first-pass base wrench
     (``world.segment_torques.floor``), so with its moment about the origin, the ZMP is (-M_y, M_x) / F_z. That counts
@@ -270,23 +270,23 @@ def com_zmp_in_support(world, plan_js):
 
     The floor can only push. A frame whose F_z is not positive would need it to pull: the soles would leave the floor
     and there is no ZMP, so that frame's is +inf, outside every support region."""
-    force, moment, com = world.segment_torques.floor(plan_js)
+    force, moment, com = world.segment_torques.floor(plan_js, heading=heading)
     zmp = torch.stack([-moment[:, 1], moment[:, 0]], dim=-1) / force[:, 2:]
     return com[:, :2], torch.where(force[:, 2:] > 0, zmp, math.inf)
 
 
-def functional_margins(world, frames, stance):
+def functional_margins(world, frames, stance, *, heading):
     """``(com [T], zmp [T])``: how far inside the functional stability region of ``stance`` (``[2, 3]``, left then
     right sole as x, y, yaw) each frame's mass centre and exact ZMP lie, in metres (negative outside), each frame at
     its own hip height. ``frames`` is a plan's frames in the model's joint order (position, velocity, acceleration
-    ``[T, n]``, ``motion_solver._model_frames``); the ZMP is :func:`com_zmp_in_support`'s, and a frame whose floor
+    ``[T, n]``, ``motion_solver._model_frames``), in the chart of ``heading``; the ZMP is :func:`com_zmp_in_support`'s, and a frame whose floor
     would have to pull has none: its margin is ``-inf``."""
     from cutamp.robots.model import hip_height_percent
 
     s = stance.reshape(2, 3).to(world.q_init)
-    to_world = (fk_state(world, world.q_init).tool_poses
+    to_world = (fk_state(world, world.q_init, heading=ROOM).tool_poses
                 .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
-    com, zmp = com_zmp_in_support(world, frames)
+    com, zmp = com_zmp_in_support(world, frames, heading=heading)
     hip = hip_height_percent(world.model, frames.position)
     normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
 
@@ -297,7 +297,7 @@ def functional_margins(world, frames, stance):
     return margin(com), torch.where(pushes, margin(torch.where(pushes[:, None], zmp, 0.0)), -math.inf)
 
 
-def least_balanced_time_scale(world, frames, stance) -> float:
+def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
     """The least factor ``s >= 1`` by which ``frames``' duration must grow, the same path at the same points, for
     every frame's exact ZMP to lie inside the functional stability region of ``stance`` at its hip height, in closed
     form (``frames``, ``stance`` as for :func:`functional_margins`): 1.0 when it already does, inf when no ``s`` does
@@ -314,9 +314,9 @@ def least_balanced_time_scale(world, frames, stance) -> float:
 
     still = JointState(position=frames.position, velocity=torch.zeros_like(frames.velocity),
                        acceleration=torch.zeros_like(frames.acceleration), joint_names=frames.joint_names)
-    (F1, M1, _), (F0, M0, _) = world.segment_torques.floor(frames), world.segment_torques.floor(still)
+    (F1, M1, _), (F0, M0, _) = (world.segment_torques.floor(js, heading=heading) for js in (frames, still))
     s = stance.reshape(2, 3).to(world.q_init)
-    X = (fk_state(world, world.q_init).tool_poses
+    X = (fk_state(world, world.q_init, heading=ROOM).tool_poses
          .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4)).double()
     hip = hip_height_percent(world.model, frames.position)
     normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
@@ -344,7 +344,8 @@ def functional_stability_penalties(
     stability region (:func:`functional_region_planes`) of the stance it stands on, at its own hip height.
 
     For every posture in ``particles`` (a name starting with ``left_q``, ``right_q`` or ``q``, ``[B, full_dof]``)
-    and its stance in ``achieved_stances`` (same name, ``[B, 2, 3]``), from one batched FK on the world's
+    and its stance in ``achieved_stances`` (same name, ``[B, 2, 3]``), read in its chart (``chart_key(name)``'s
+    entry of ``particles``), from one batched FK on the world's
     ``site_kinematics("com")``. Returns ``{name: [B]}`` in m², differentiable through cuRobo's FK chain; other
     particles (poses, grasps) are skipped, and no posture gives an empty dict.
 
@@ -362,7 +363,8 @@ def functional_stability_penalties(
     # One FK for all confs, on its own site (TAMPWorld.site_kinematics).
     qs = [particles[name] for name in conf_names]
     q_all = torch.cat(qs)
-    com_world = fk_state(world, q_all, world.site_kinematics("com")).robot_com[..., :3].reshape(-1, 3)
+    headings = torch.cat([particles[chart_key(name)] for name in conf_names])
+    com_world = fk_state(world, q_all, world.site_kinematics("com"), heading=headings).robot_com[..., :3].reshape(-1, 3)
     soles = torch.cat([achieved_stances[name] for name in conf_names])
     n, b = functional_region_planes(soles, world.model.sole_box, hip_height_percent(world.model, q_all))
     pen = com_barrier(-margin_from_support_planes(com_world[..., :2], n, b))

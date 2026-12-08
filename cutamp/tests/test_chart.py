@@ -199,3 +199,65 @@ def test_chart_heading_is_the_stance_heading_on_the_t2_and_zero_on_the_t1():
     h = chart_heading(load_model("t2"), stances)
     assert h[0].item() == pytest.approx(0.5) and abs(abs(h[1].item()) - math.pi) < 1e-9
     assert torch.equal(chart_heading(load_model("t1"), stances), torch.zeros(2, dtype=torch.float64))
+
+
+# ---- the kinematics' one door: robots.curobo.joint_state / strip_heading ---------------------------------------------
+
+@needs_cuda
+def test_joint_state_puts_the_heading_in_its_column():
+    from cutamp.robots.curobo import get_kinematics, heading_index, joint_state, strip_heading
+
+    t2, before = load_model("t2"), np.load(FK_BEFORE)
+    kin = get_kinematics(t2, unlock_heading=True)
+    q = torch.tensor(before["q"][:8], device=kin.device_cfg.device)
+    h = torch.linspace(-1.0, 1.0, 8, device=q.device)
+    js = joint_state(kin, q, h, locked=0.0)
+    assert list(js.joint_names) == list(kin.joint_names) and js.position.shape == (8, 36)
+    assert torch.equal(js.position[:, heading_index(kin)], h) and torch.equal(strip_heading(kin, js.position), q)
+    assert torch.equal(joint_state(kin, q, 0.25, locked=0.0).position[:, 0], torch.full((8,), 0.25, device=q.device))
+    moving = joint_state(kin, q, h, locked=0.0, velocity=q * 2, acceleration=q * 3)
+    assert torch.equal(strip_heading(kin, moving.velocity), q * 2) and (moving.velocity[:, 0] == 0).all()
+    assert torch.equal(strip_heading(kin, moving.acceleration), q * 3) and (moving.acceleration[:, 0] == 0).all()
+    with pytest.raises(ValueError, match="35"):
+        joint_state(kin, js.position, h, locked=0.0)  # a posture is the model's 35 numbers, never the kinematics' 36
+    # limits, Jacobians, torques: the heading's column goes, whatever leads
+    assert strip_heading(kin, kin.get_joint_limits().position).shape == (2, 35)
+
+
+@needs_cuda
+def test_joint_state_on_a_locked_kinematics_checks_the_lock():
+    from cutamp.robots.curobo import get_kinematics, joint_state, strip_heading
+
+    t2, before = load_model("t2"), np.load(FK_BEFORE)
+    kin = get_kinematics(t2)  # the shipped file: the heading locked at 0
+    q = torch.tensor(before["q"][:4], device=kin.device_cfg.device)
+    assert torch.equal(joint_state(kin, q, 0.0, locked=0.0).position, q)
+    assert torch.equal(joint_state(kin, q, torch.zeros(4, device=q.device), locked=0.0).position, q)
+    with pytest.raises(ValueError, match="locked"):
+        joint_state(kin, q, 0.3, locked=0.0)
+    with pytest.raises(ValueError, match="locked"):
+        joint_state(kin, q, torch.full((4,), 0.3, device=q.device), locked=0.0)
+    assert strip_heading(kin, q) is q
+    # a robot without the joint: any chart heading is 0 by construction and nothing is checked
+    from cutamp.robots.t1 import T1
+    t1 = get_kinematics(T1)
+    q1 = torch.zeros(2, len(T1.joint_names), device=t1.device_cfg.device)
+    assert torch.equal(joint_state(t1, q1, 0.0, locked=None).position, q1)
+
+
+@needs_cuda
+def test_room_exit_keeps_fk_past_blind_spot():
+    # A deep forward bow on a stance turned 90 degrees, written back in room coordinates and charted again, is the
+    # same robot: at chart pitch 1.45 and 1.75 the room's roll sits 7 and 10 degrees off its blind spot.
+    from cutamp.robots.curobo import get_kinematics, joint_state
+    from cutamp.stepping.chart import from_room, to_room
+
+    t2 = load_model("t2")
+    kin = get_kinematics(t2, unlock_heading=True)
+    q = torch.tensor(t2.home, dtype=torch.float64).repeat(3, 1)
+    q[:, t2.joint_names.index("base_j_pitch")] = torch.tensor([1.45, 1.57, 1.75], dtype=torch.float64)
+    h = math.pi / 2
+    back = from_room(to_room(q, h), h)
+    a = _fk(kin, joint_state(kin, q.float().to(kin.device_cfg.device), h, locked=0.0).position)
+    b = _fk(kin, joint_state(kin, back.float().to(kin.device_cfg.device), h, locked=0.0).position)
+    assert (a[0] - b[0]).norm(dim=-1).max() < 1e-5 and (a[2] - b[2]).norm(dim=-1).max() < 1e-5

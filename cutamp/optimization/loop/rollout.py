@@ -20,10 +20,10 @@ from typing import Dict, List, Literal, Optional, TypedDict
 
 import torch
 
-from curobo.types import JointState
 
 from cutamp.domain.domain import Conf
 from cutamp.problem.tamp_world import TAMPWorld
+from cutamp.stepping.chart import chart_key
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
@@ -127,8 +127,9 @@ class RolloutFunction:
         # so there is at least one actionable conf.
         confs = torch.stack([particles[c] for c in self.conf_params], dim=1)
         confs_flat = confs.view(-1, confs.shape[-1])
-        js = JointState.from_position(confs_flat)
-        kin_state = self.world.site_kinematics("rollout").compute_kinematics(js)
+        headings = torch.stack([particles[chart_key(c)] for c in self.conf_params], dim=1).view(-1)
+        kin = self.world.site_kinematics("rollout")
+        kin_state = kin.compute_kinematics(self.world.joint_state(confs_flat, heading=headings, kin=kin))
         ee_pose = kin_state.tool_poses  # ToolPose [B*H, 1, num_links, 3/4]
 
         # Per-timestep ee selection: for each conf, pick that arm's tool frame.

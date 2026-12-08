@@ -27,7 +27,7 @@ from curobo.types import DeviceCfg
 from cutamp.config import ROBOTS
 
 from .model import RobotModel, tool_from_ee, tool_link_spheres
-from .curobo import curobo_cfg, get_kinematics, get_motion_planner, load_rerun
+from .curobo import curobo_cfg, get_kinematics, get_motion_planner, load_rerun, strip_heading
 from .t2 import load_t2
 
 
@@ -60,8 +60,10 @@ class RobotContainer:
 
 def load_container(model: RobotModel, device_cfg: DeviceCfg) -> RobotContainer:
     """The robot on ``model``, as a single robot with a tool frame per arm."""
-    kin = get_kinematics(model, device_cfg)
-    joint_limits = kin.get_joint_limits().position
+    # The planner's own kinematics: the heading joint free where the model has one, so each posture is read in its
+    # own chart (curobo.joint_state); the limits are the model's joints'.
+    kin = get_kinematics(model, device_cfg, unlock_heading=True)
+    joint_limits = strip_heading(kin, kin.get_joint_limits().position)
     assert joint_limits.shape[0] == 2
 
     tools = tool_from_ee(model, device_cfg)

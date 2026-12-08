@@ -51,6 +51,7 @@ from cutamp.optimization.objective.balance import hand_poses, soles_planted
 from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
+from cutamp.robots.curobo import joint_state, strip_heading
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
@@ -349,10 +350,11 @@ def _select_idle_arm_route(path, names, dt, collides):
     return path, "curobo_collision_avoidance"
 
 
-def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=None):
+def _direct_supported_path(start, target, kin, model, dt, *, heading, world=None, stance=None):
     """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose legs and trunk
     are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals and the mass centre on the
-    straight line between its places at the two ends (:func:`_direct_curve`).
+    straight line between its places at the two ends (:func:`_direct_curve`). The two states are in the chart of
+    ``heading`` (a number), and so is the path.
 
     Its duration is the speed-limit one: unit peak joint speed and, from rest, every joint inside ``kin``'s jerk
     limit, at least 0.5 s, rounded up to the frame grid. Given
@@ -369,18 +371,18 @@ def _direct_supported_path(start, target, kin, model, dt, *, world=None, stance=
     # 13 % over, on 8 of the short moves of four T2 floor plans. The trajectory gate uses the actual
     # per-joint limits and dynamics.
     move = (target - q0).abs()
-    jerk_time = float((60 * move / kin.get_joint_limits().jerk[1].reshape(-1).to(move)).pow(1 / 3).max())
+    jerk_time = float((60 * move / strip_heading(kin, kin.get_joint_limits().jerk[1].reshape(-1)).to(move)).pow(1 / 3).max())
     count = 1 + math.ceil(max(0.5, 1.875 * float(move.max()), jerk_time) / dt)
-    path = _direct_curve(start, target, kin, model, dt, count)
+    path = _direct_curve(start, target, kin, model, dt, count, heading)
     if world is None:
         return path
-    scale = least_balanced_time_scale(world, _model_frames(world, path), stance)
+    scale = least_balanced_time_scale(world, _model_frames(world, path), stance, heading=heading)
     if not 1.0 < scale < math.inf:
         return path
-    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)))
+    return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)), heading)
 
 
-def _direct_curve(start, target, kin, model, dt, count):
+def _direct_curve(start, target, kin, model, dt, count, heading):
     """The direct path from ``start`` to ``target`` on ``count`` frames ``dt`` apart: a minimum-jerk joint curve whose
     leg joints and the trunk's six base joints are corrected, by a few damped Gauss-Newton steps, to keep both soles
     on their goals and, in the freedom the soles leave, the mass centre (x, y) on the straight line between its places
@@ -408,11 +410,10 @@ def _direct_curve(start, target, kin, model, dt, count):
     a0 = torch.zeros_like(q0) if start.acceleration is None else start.acceleration.reshape(-1)
     zero = torch.zeros_like(q0)
     q, v, a, jerk = _quintic_segment(q0, target, v0, zero, a0, zero, count, dt)
-    names = list(kin.config.kinematics_config.joint_names)
     sole_idx = tuple(list(kin.tool_frames).index(frame) for frame in model.sole_frames)
 
     def fk(curve):
-        return kin.compute_kinematics(JointState.from_position(curve.contiguous(), joint_names=names))
+        return kin.compute_kinematics(joint_state(kin, curve.contiguous(), heading, locked=None))
 
     # Each sole's goal along the motion: from its pose at the start to its pose at the end.
     poses = fk(q).tool_poses
@@ -426,7 +427,7 @@ def _direct_curve(start, target, kin, model, dt, count):
     goals[..., :3, :3] = first[..., :3, :3] @ roma.rotvec_to_rotmat(turn * s)
     joints = range(len(model.joint_names))
     cols = torch.tensor(list(joints[model.legs]) + list(joints[model.base]), device=q.device)
-    lower, upper = kin.get_joint_limits().position[:, cols].to(q)
+    lower, upper = strip_heading(kin, kin.get_joint_limits().position)[:, cols].to(q)
     identity = torch.eye(len(cols), dtype=torch.float64, device=q.device)
     every = torch.ones_like(q)
 
@@ -592,6 +593,7 @@ def solve_curobo(
         step_motion.check_supported_start()
         stance = step_motion.stance
         dt = step_motion.direct_dt
+        chart = world.locked_heading  # the chart this stance's segments are planned in: its kinematics' locked heading
 
         def checked(path):
             from cutamp.stepping.step_validation import boundary_errors, compatible_boundary
@@ -604,16 +606,16 @@ def solve_curobo(
             _check_supported_path_geometry(planner, world, self_collision, path, dt)
             _check_path_rates(planner, path)
             if line:
-                palm = hand_poses(world, _model_frames(world, path).position, arm)[:, :3, 3]
-                check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm)[0, :3, 3])
+                palm = hand_poses(world, _model_frames(world, path).position, arm, heading=chart)[:, :3, 3]
+                check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm, heading=chart)[0, :3, 3])
             return path, stats
 
         try:
             solved = None
             source = "curobo"
             with _disabled_world_obstacle(planner, disable):
-                path = _direct_supported_path(last_js, conf, world.kinematics_jac, world.model, dt, world=world,
-                                              stance=stance)
+                path = _direct_supported_path(last_js, conf, world.kinematics_jac, world.model, dt, heading=chart,
+                                              world=world, stance=stance)
                 try:
                     solved = checked(path)
                     source = "direct_supported"
@@ -715,7 +717,7 @@ def solve_curobo(
             # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the
             # pre conf are checked against the statics here.
             frame = world.tool_frame_for_arm(arm)
-            world_from_obj = (hand_poses(world, q_pre.reshape(1, -1), arm)[0]
+            world_from_obj = (hand_poses(world, q_pre.reshape(1, -1), arm, heading=world.locked_heading)[0]
                               @ torch.inverse(world.tool_from_ee[frame]) @ held[arm][1])
             spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
             penetration = float(world.collision_fn(spheres[None, None].contiguous()).sum())
@@ -794,11 +796,12 @@ def _gate_error(check: str, message: str) -> RuntimeError:
 
 
 def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
-    """Raise a RuntimeError naming the torque unless every frame of ``plan_js`` keeps every joint's |torque|, by
+    """Raise a RuntimeError naming the torque unless every frame of ``plan_js`` (in the chart the world's kinematics
+    are locked at, ``world.locked_heading``, as every check of the gate reads a segment) keeps every joint's |torque|, by
     cuRobo's two RNEA passes with the floor's push (``world.segment_torques``), within its effort. A NaN torque
     fails."""
     torques = world.segment_torques
-    tau = torques(plan_js).abs()
+    tau = torques(plan_js, heading=world.locked_heading).abs()
     if bool((tau <= torques.effort).all()):
         return
     excess = (tau - torques.effort).nan_to_num(nan=math.inf).amax(0)  # [dof]
@@ -841,7 +844,8 @@ def _soles_on_stance(world, frames, stance) -> bool:
     from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
 
-    soles = sole_matrices(fk_state(world, frames.position).tool_poses, world.model.sole_frames, -1)
+    soles = sole_matrices(fk_state(world, frames.position, heading=world.locked_heading).tool_poses,
+                          world.model.sole_frames, -1)
     goal = stance_sole_goals(stance.reshape(2, 3))
     return bool(soles_planted(*curobo_pose_error(soles, goal.expand_as(soles))).all())
 
@@ -856,7 +860,7 @@ def _supported_segment_gate(world, plan, stance):
     frames = _model_frames(world, plan)
     if not _soles_on_stance(world, frames, stance):
         raise _gate_error("soles", "Supported motion leaves the achieved stance")
-    com, zmp = (float(m.min()) for m in functional_margins(world, frames, stance))
+    com, zmp = (float(m.min()) for m in functional_margins(world, frames, stance, heading=world.locked_heading))
     if not com >= 0:
         raise _gate_error("com", "Supported motion's CoM leaves the functional stability region")
     if not zmp >= 0:

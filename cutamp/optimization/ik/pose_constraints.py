@@ -12,7 +12,6 @@ costs by ``mu · d``, the gradient of :func:`stance_transfer` and :func:`target_
 """
 
 import torch
-from curobo.types import JointState
 
 from cutamp.optimization.ik.projection import _pose_residual_and_jacobian, _sole_residual_and_jacobian, stance_sole_goals
 from cutamp.stepping.stance import stance_joint_limits
@@ -23,9 +22,9 @@ MAX_CORRECTION = 0.2  # rad (m for the base's x, y): the most a pass moves a joi
 
 @torch.no_grad()
 def residuals(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
-              arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(r [n, m], J [n, m, dof])`` in float64 for the postures ``q`` ``[n, dof]`` on the sole pairs ``stance``
-    ``[n, 2, 3]``: goal minus current, world frame, and how it moves with ``q`` (``r`` changes by ``−J dq``). The 12
+              arm: str | None = None, *, heading) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(r [n, m], J [n, m, dof])`` in float64 for the postures ``q`` ``[n, dof]`` (each in the chart of ``heading``
+    ``[n]``) on the sole pairs ``stance`` ``[n, 2, 3]``: goal minus current, world frame, and how it moves with ``q`` (``r`` changes by ``−J dq``). The 12
     sole rows are left position, left rotation vector, right position, right rotation vector; with ``target``
     ``[n, 4, 4]`` (the tool frame of ``arm``) the hand's 6 rows come first (``m`` 18). A ``target`` needs its
     ``arm``."""
@@ -34,7 +33,7 @@ def residuals(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor
     kin = world.kinematics_jac
     tools = list(kin.tool_frames)
     q = q.contiguous()
-    state = kin.compute_kinematics(JointState.from_position(q, joint_names=list(kin.config.kinematics_config.joint_names)))
+    state = kin.compute_kinematics(world.joint_state(q, heading=heading, kin=kin))
     every = torch.ones_like(q)
     sole_idx = tuple(tools.index(frame) for frame in world.model.sole_frames)
     r, jac = _sole_residual_and_jacobian(state, sole_idx, stance_sole_goals(stance.to(q)), every)
@@ -50,7 +49,7 @@ def residuals(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor
 
 @torch.no_grad()
 def project(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor | None = None,
-            arm: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+            arm: str | None = None, *, heading) -> tuple[torch.Tensor, torch.Tensor]:
     """``(q_new [n, dof], J [n, m, dof])``: ``q`` projected onto its :func:`residuals` by two Newton passes,
     each clamped to the joint limits (the base to the stance's reach box,
     :func:`~cutamp.stepping.stance.stance_joint_limits`); in both, a joint sitting on a limit stays there. ``J``
@@ -59,7 +58,7 @@ def project(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor |
     ``J``."""
     lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
     for _ in range(2):
-        r, jac = residuals(world, q, stance, target, arm)
+        r, jac = residuals(world, q, stance, target, arm, heading=heading)
         ok = r.isfinite().all(1) & jac.isfinite().all((1, 2)) & q.isfinite().all(1) & stance.isfinite().all((1, 2))
         r, jac = r.nan_to_num(0.0) * ok[:, None], jac.nan_to_num(0.0) * ok[:, None, None]
         jac = jac * ~((q <= lower + 1e-7) | (q >= upper - 1e-7))[:, None, :]

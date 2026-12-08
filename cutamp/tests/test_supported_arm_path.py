@@ -29,7 +29,7 @@ def _from_rest(on, start, target, **balance):
 
     start, target = (on.q_init.new_tensor(q) for q in (start, target))
     js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
-    return _direct_supported_path(js, target, on.kinematics_jac, T1, MOTION_INTERPOLATION_DT, **balance)
+    return _direct_supported_path(js, target, on.kinematics_jac, T1, MOTION_INTERPOLATION_DT, **balance, heading=0.0)
 
 
 def _home_stance(world):
@@ -98,7 +98,7 @@ def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
     stance = _home_stance(real_world)
     fast = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET)
     count = len(fast.position)
-    scale = least_balanced_time_scale(real_world, ms._model_frames(real_world, fast), stance)
+    scale = least_balanced_time_scale(real_world, ms._model_frames(real_world, fast), stance, heading=0.0)
     closed = len(_from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world,
                             stance=stance).position)
     assert 1.0 < scale < math.inf and closed == 1 + math.ceil(scale * (count - 1))
@@ -106,8 +106,8 @@ def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
     js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
 
     def inside(n):
-        path = ms._direct_curve(js, target, real_world.kinematics_jac, T1, MOTION_INTERPOLATION_DT, n)
-        return bool(functional_margins(real_world, ms._model_frames(real_world, path), stance)[1].min() >= 0)
+        path = ms._direct_curve(js, target, real_world.kinematics_jac, T1, MOTION_INTERPOLATION_DT, n, 0.0)
+        return bool(functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)[1].min() >= 0)
 
     least = next(n for n in range(count, 4 * count) if inside(n))
     assert abs(closed - least) <= 1, (closed, least)
@@ -117,7 +117,7 @@ def _soles(world, q):
     """``[N, 2, 4, 4]``: both soles' poses at each row of ``q``."""
     from cutamp.optimization.objective.balance import fk_state
 
-    state = fk_state(world, q.to(world.q_init))
+    state = fk_state(world, q.to(world.q_init), heading=0.0)
     return torch.stack([state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
                         for frame in world.model.sole_frames], 1)
 
