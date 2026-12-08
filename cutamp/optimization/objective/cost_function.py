@@ -25,7 +25,7 @@ from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.stepping.stance import stance_joint_limits
 from cutamp.optimization.loop.rollout import Rollout, get_retract_parameters
 from cutamp.problem.tamp_world import TAMPWorld
-from cutamp.stepping.chart import chart_key
+from cutamp.stepping.chart import heading_of
 from cutamp.task_planning import PlanSkeleton
 from cutamp.domain.constraints import (
     Collision,
@@ -134,7 +134,7 @@ class CostFunction:
         robot_spheres = rollout["robot_spheres"]
 
         soles = torch.stack([achieved_stances[name] for name in rollout["conf_params"]], dim=1)
-        headings = torch.stack([self._particles[chart_key(name)] for name in rollout["conf_params"]], dim=1)
+        headings = torch.stack([heading_of(self.world.model, self._particles, name) for name in rollout["conf_params"]], dim=1)
         joint_limits = stance_joint_limits(soles, *self.world.joint_limits, model=self.world.model, heading=headings)
         dist_from_joint_lims = dist_from_bounds_jit(confs, *joint_limits)
 
@@ -153,7 +153,7 @@ class CostFunction:
         names = self.retract_info
         q = torch.stack([self._particles[name] for name in names], dim=1)  # [N, R, dof]
         n, r = q.shape[0], q.shape[1]
-        charts = torch.stack([self._particles[chart_key(name)] for name in names], dim=1)
+        charts = torch.stack([heading_of(self.world.model, self._particles, name) for name in names], dim=1)
         headings = charts.view(-1)
         kin = self.world.site_kinematics("retract_motion")
         kin_state = kin.compute_kinematics(self.world.joint_state(q.view(n * r, -1), heading=headings, kin=kin))
@@ -246,7 +246,7 @@ class CostFunction:
         ops = [op for op in self.plan_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")]
         names = [op.arg("q_retract" if op.operator.metadata.action_type == "retract" else "q") for op in ops]
         q = torch.stack([particles[name] for name in names], dim=1)
-        headings = torch.stack([particles[chart_key(name)] for name in names], dim=1)
+        headings = torch.stack([heading_of(self.world.model, particles, name) for name in names], dim=1)
         b, h = q.shape[:2]
         kin = self.world.site_kinematics("stepped_scene")
         fk = kin.compute_kinematics(self.world.joint_state(q.flatten(0, 1), heading=headings.flatten(), kin=kin))

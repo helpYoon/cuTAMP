@@ -233,7 +233,7 @@ class PredictedSteppedMotion:
 
         self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
-        q = charted(particle, op.arg("q"), self.heading).reshape(1, -1)
+        q = charted(self.world.model, particle, op.arg("q"), self.heading).reshape(1, -1)
         hand = hand_poses(self.world, q, arm, heading=self.heading)[0]
         default = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
@@ -506,7 +506,7 @@ class PredictedSteppedMotion:
         self.last_state, self.stance = step.terminal, step.achieved[0]
         op = self.skeleton[idx]
         self.bindings[op.arg("q_land")] = plan.position[-1]  # room coordinates, as the step model landed
-        self.bindings[chart_key(op.arg("q_land"))] = torch.zeros_like(self.bindings[chart_key(op.arg("q_land"))])
+        self.bindings[chart_key(op.arg("q_land"))] = plan.position.new_zeros(())
         self.bindings[op.arg("sole_to")] = self.stance["LR".index(step.side)]
         if j + 1 == len(prediction.steps):
             self.configure_stance(held)

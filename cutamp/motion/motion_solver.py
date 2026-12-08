@@ -595,7 +595,7 @@ def solve_curobo(
     approach = {}
 
     # The initial state: particles are in the planner's joint order (the module docstring).
-    last_js = JointState.from_position(charted(best_particle, "left_q0", world.locked_heading).clone().reshape(1, -1),
+    last_js = JointState.from_position(charted(world.model, best_particle, "left_q0", world.locked_heading).clone().reshape(1, -1),
                                        joint_names=list(planner.kinematics.joint_names))
     if 0 in step_motion.inputs:
         # The first gap may start from measured nonzero rates.
@@ -722,13 +722,13 @@ def solve_curobo(
             pass
 
         elif metadata.action_type == "retract":
-            segment(ground_op, idx, arm, charted(best_particle, ground_op.values[-1], world.locked_heading).clone(),
+            segment(ground_op, idx, arm, charted(world.model, best_particle, ground_op.values[-1], world.locked_heading).clone(),
                     "retract")
 
         elif metadata.action_type == "pick":
             obj_name, grasp_name, q_name = ground_op.values
             obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
-            q_grasp = charted(best_particle, q_name, world.locked_heading).clone()
+            q_grasp = charted(world.model, best_particle, q_name, world.locked_heading).clone()
             q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
@@ -745,7 +745,7 @@ def solve_curobo(
         elif metadata.action_type == "place":
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
             world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
-            q_place = charted(best_particle, q_name, world.locked_heading).clone()
+            q_place = charted(world.model, best_particle, q_name, world.locked_heading).clone()
             q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the

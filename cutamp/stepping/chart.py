@@ -46,9 +46,18 @@ def room_postures(particles: dict, headings: bool = True) -> dict:
     return out
 
 
-def charted(particles: dict, name: str, heading):
+def heading_of(model, particles: dict, name: str) -> Tensor:
+    """``[...]``: the chart heading of posture ``name`` of ``particles`` (``[..., dof]``): its entry
+    (:func:`chart_key`). On a robot without a heading joint there is one chart, 0, whether or not the particles
+    carry the entry (a hand-built set need not)."""
+    if model.heading_joint is None:
+        return torch.zeros_like(particles[name][..., 0])
+    return particles[chart_key(name)]
+
+
+def charted(model, particles: dict, name: str, heading):
     """Posture ``name`` of ``particles`` in the chart of ``heading``, from the chart its own entry says it is in."""
-    return rechart(particles[name], particles[chart_key(name)], heading)
+    return rechart(particles[name], heading_of(model, particles, name), heading)
 
 
 def chart_heading(model, stances: Tensor) -> Tensor:

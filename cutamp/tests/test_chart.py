@@ -375,3 +375,19 @@ def test_room_postures_keep_the_robot_and_zero_the_headings():
 
     for a, b in zip(where(out["q"], 0.0), where(q, heading)):
         torch.testing.assert_close(a, b, atol=1e-5, rtol=0)
+
+
+def test_a_robot_without_the_joint_reads_heading_0_with_or_without_an_entry():
+    # The T1 has one chart: a hand-built set of postures needs no heading entries. A robot with the joint must carry
+    # them: a posture without its heading is not read as room coordinates.
+    from types import SimpleNamespace
+
+    from cutamp.stepping.chart import chart_key, heading_of
+
+    q, h = torch.zeros(3, 35), torch.full((3,), 0.4)
+    without, with_joint = SimpleNamespace(heading_joint=None), SimpleNamespace(heading_joint="base_j_heading")
+    assert torch.equal(heading_of(without, {"q": q}, "q"), torch.zeros(3))
+    assert torch.equal(heading_of(without, {"q": q, chart_key("q"): h}, "q"), torch.zeros(3))
+    assert heading_of(with_joint, {"q": q, chart_key("q"): h}, "q") is h
+    with pytest.raises(KeyError):
+        heading_of(with_joint, {"q": q}, "q")

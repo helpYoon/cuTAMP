@@ -31,7 +31,7 @@ from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
 from cutamp.motion.floor_wrench import turn, turn_quaternion
-from cutamp.stepping.chart import chart_key, into_chart
+from cutamp.stepping.chart import heading_of, into_chart
 from cutamp.stepping.stance import stance_heading
 
 
@@ -367,8 +367,8 @@ def functional_stability_penalties(
     stability region (:func:`functional_region_planes`) of the stance it stands on, at its own hip height.
 
     For every posture in ``particles`` (a name starting with ``left_q``, ``right_q`` or ``q``, ``[B, full_dof]``)
-    and its stance in ``achieved_stances`` (same name, ``[B, 2, 3]``), read in its chart (``chart_key(name)``'s
-    entry of ``particles``), from one batched FK on the world's
+    and its stance in ``achieved_stances`` (same name, ``[B, 2, 3]``), read in its chart
+    (:func:`cutamp.stepping.chart.heading_of`), from one batched FK on the world's
     ``site_kinematics("com")``. Returns ``{name: [B]}`` in m², differentiable through cuRobo's FK chain; other
     particles (poses, grasps) are skipped, and no posture gives an empty dict.
 
@@ -386,7 +386,7 @@ def functional_stability_penalties(
     # One FK for all confs, on its own site (TAMPWorld.site_kinematics).
     qs = [particles[name] for name in conf_names]
     q_all = torch.cat(qs)
-    headings = torch.cat([particles[chart_key(name)] for name in conf_names])
+    headings = torch.cat([heading_of(world.model, particles, name) for name in conf_names])
     com_world = fk_state(world, q_all, world.site_kinematics("com"), heading=headings).robot_com[..., :3].reshape(-1, 3)
     soles = torch.cat([achieved_stances[name] for name in conf_names])
     n, b = functional_region_planes(soles, world.model.sole_box, hip_height_percent(world.model, q_all))
