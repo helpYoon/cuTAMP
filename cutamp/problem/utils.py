@@ -95,7 +95,7 @@ def load_env(env_path: str) -> TAMPEnvironment:
                 q = np.array(obj_dict["pose"][3:7], dtype=float)
                 obj_dict["pose"] = [float(v) for v in obj_dict["pose"][:3]] + (q / np.linalg.norm(q)).tolist()
             if cls is Mesh and not os.path.isabs(obj_dict["file_path"]):
-                obj_dict["file_path"] = os.path.join(os.path.dirname(os.path.abspath(env_path)), obj_dict["file_path"])
+                obj_dict["file_path"] = os.path.join(os.path.dirname(os.path.realpath(env_path)), obj_dict["file_path"])
             obj = cls(name=name, **obj_dict)
             name_to_obj[name] = obj
 
@@ -257,10 +257,13 @@ def get_env_dir() -> str:
 
 def resolve_env_path(arg: str) -> str:
     """``--env``: an existing file as given, else the shipped scene ``arg`` names, with or without ``.yml``: at the top
-    of the scene folder, by its set's folder (``reach/reach_90_95``), or by its name alone when one set holds it."""
+    of the scene folder, by its set's folder (``reach/reach_90_95``), or by its name alone when one set holds it
+    (``benchmark/`` only links to scenes of the other sets)."""
     if os.path.isfile(arg):
         return arg
     name = arg.removesuffix(".yml") + ".yml"
     path = os.path.join(get_env_dir(), name)
-    in_sets = [] if os.path.isfile(path) or os.sep in name else glob.glob(os.path.join(get_env_dir(), "*", name))
-    return in_sets[0] if len(in_sets) == 1 else path
+    # benchmark/ holds links to scenes of the other sets: a link and its scene count once
+    in_sets = [] if os.path.isfile(path) or os.sep in name else sorted(
+        {os.path.realpath(p) for p in glob.glob(os.path.join(get_env_dir(), "*", name))})
+    return os.path.realpath(in_sets[0] if len(in_sets) == 1 else path)
