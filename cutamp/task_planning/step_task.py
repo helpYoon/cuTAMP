@@ -66,7 +66,8 @@ class SearchNode(_Node):
     - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the origin of
       that pick, to its object, averaged over the origin, summed over the picks;
     - ``idle_steps``: the steps taken before picks that needed none: per pick whose object every stance of the origin
-      of its steps reaches from inside the comfort region, the steps from that origin to the pick, summed;
+      of its steps reaches from inside the comfort region, the steps from that origin to the pick, summed (a hand
+      without a map counts as reaching, as it does for the pick itself; without a comfort region nothing counts);
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
     - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
       the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from

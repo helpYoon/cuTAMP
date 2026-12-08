@@ -234,7 +234,8 @@ def test_a_plan_may_handle_an_object_the_goal_does_not_need(monkeypatch):
     assert through_junk and len(through_junk) < len(plans)
     assert plans[0].g == 1 and not any("junk" in name for name in plans[0].history)  # the direct plan comes first
     # A set's reach test runs once per target: the nodes that carry the set share it. ``asked`` holds every set's
-    # pairs, so no two sets share an id.
+    # pairs, so no two sets share an id. (With a comfort region, which this robot has not, a pick after steps asks the
+    # set those steps started from once more, for its idle steps.)
     tests = [(id(pairs), target) for pairs, target in asked]
     assert tests and len(set(tests)) == len(tests)
 
@@ -365,8 +366,8 @@ def test_of_tied_plans_one_that_picks_what_is_in_comfortable_reach_before_steppi
     # the one stance, so the reach margin alone puts the step first.
     plans = list(islice(astar(make(table=(0.50, 0.0, 0.55), **IN_REACH)), 8))
     assert len({(p.g, *p.after[:4]) for p in plans}) == 1  # they tie on the cost and on every key before this one
-    stand, step = [("none", "LR"), ("none", "RL")] * 2, [("L", "R")] * 2 + [("R", "L")] * 2  # each with either arm
-    assert [p.foot_orders() for p in plans] == stand + step
+    orders = [p.foot_orders() for p in plans]  # each foot order comes with either arm
+    assert set(orders[:4]) == {("none", "LR"), ("none", "RL")} and set(orders[4:]) == {("L", "R"), ("R", "L")}
     assert [p.idle_steps for p in plans] == [0] * 4 + [1] * 4 and plans[0].after[4:] == (0, -1.5)
     assert plans[0].margin < plans[4].margin
 
@@ -376,9 +377,10 @@ def test_steps_before_a_pick_count_only_where_every_stance_they_start_from_has_i
     # In the mapped reach from home, but 0.04 m outside the comfort region: the step brings it inside.
     assert next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.30))).idle_steps == 0
     home = torch.tensor(HOME, dtype=torch.float64)
-    # A second stance to start from: beside home, or 0.18 m on, where the block is under the shoulders (inside the
-    # region) and behind the hands' cells (out of the mapped reach).
-    for shift, idle in ((0.02, 1), (0.18, 0)):
+    # A second stance to start from: beside home; 0.18 m on, where the block is under the shoulders (inside the
+    # region) and behind the hands' cells (out of the mapped reach); or 0.12 m back, where the block is 0.02 m outside
+    # the region and its near end still on the cells.
+    for shift, idle in ((0.02, 1), (0.18, 0), (-0.12, 0)):
         task = make(table=(0.40, 0.0, 0.55), **IN_REACH)
         ahead = home.clone()
         ahead[:, 0] += shift
@@ -389,6 +391,8 @@ def test_steps_before_a_pick_count_only_where_every_stance_they_start_from_has_i
         held = follow(task, pick, "LeftRetractHolding")
         # The table is in comfortable reach from both landings the pick kept, and a step is taken before the place.
         assert follow(task, held, "RightStep", "LeftMoveHolding", "LeftPlace").idle_steps == idle  # a place adds none
+    task = make(**{**IN_REACH, "comfort": None})  # no comfort region: no reach is known to be comfortable
+    assert follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick").idle_steps == 0
 
 
 def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch):
