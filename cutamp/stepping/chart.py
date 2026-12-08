@@ -105,6 +105,15 @@ def _axes_rate(angles: Tensor, rates: Tensor) -> Tensor:
     return (torch.func.jvp(angular_axes, (angles,), (rates,))[1] @ rates[..., None])[..., 0]
 
 
+def _solve(axes: Tensor, b: Tensor) -> Tensor:
+    """``axes^-1 b`` for the 3 x 3 ``axes`` ``[..., 3, 3]`` and ``b`` ``[..., 3]``, by the adjugate, elementwise: a
+    row that is not finite stays so and touches no other (torch's batched solve raises on such a batch on the
+    GPU)."""
+    a0, a1, a2 = axes.unbind(-1)
+    rows = torch.stack((torch.linalg.cross(a1, a2), torch.linalg.cross(a2, a0), torch.linalg.cross(a0, a1)), -2)
+    return (rows * b[..., None, :]).sum(-1) / (a0 * rows[..., 0, :]).sum(-1, keepdim=True)
+
+
 def rechart(q: Tensor, from_heading, to_heading, qd: Tensor | None = None, qdd: Tensor | None = None):
     """The posture ``q`` ``[..., dof]`` written in the chart of ``from_heading``, in the chart of ``to_heading`` (each
     ``[...]`` or a number, rad): the same trunk in the world, exactly. Its x, y are turned by ``from - to`` and its
@@ -112,11 +121,13 @@ def rechart(q: Tensor, from_heading, to_heading, qd: Tensor | None = None, qdd: 
     (:func:`trunk_angles`); z and every joint past the base are untouched. With ``qd`` (and ``qdd``) the base's
     velocity (and acceleration) are converted with it, the headings being constant in time, and the result is the
     tuple ``(q, qd)`` (or ``(q, qd, qdd)``). Computed in float64, returned in ``q``'s dtype; a row whose two headings
-    are equal comes back as it was given, to the bit. Rows are independent: a row that is not finite stays so and
-    touches no other."""
+    are equal comes back as it was given, to the bit (two equal plain numbers: the very tensors given, with no work
+    done). Rows are independent: a row that is not finite stays so and touches no other."""
     if qdd is not None and qd is None:
         raise ValueError("an acceleration needs its velocity")
     given = (q, qd, qdd)
+    if isinstance(from_heading, (int, float)) and isinstance(to_heading, (int, float)) and from_heading == to_heading:
+        return q if qd is None else tuple(x for x in given if x is not None)
     q = q.to(torch.float64)
     delta = (torch.as_tensor(from_heading, dtype=torch.float64, device=q.device)
              - torch.as_tensor(to_heading, dtype=torch.float64, device=q.device)).expand(q.shape[:-1])
@@ -132,12 +143,12 @@ def rechart(q: Tensor, from_heading, to_heading, qd: Tensor | None = None, qdd: 
         qd = qd.to(torch.float64)
         axes, new_axes = angular_axes(angles), angular_axes(new_angles)
         rates = qd[..., 3:6]
-        new_rates = torch.linalg.solve(new_axes, turned((axes @ rates[..., None])[..., 0]))
+        new_rates = _solve(new_axes, turned((axes @ rates[..., None])[..., 0]))
         out.append(torch.cat((turned(qd[..., :3]), new_rates, qd[..., 6:]), -1))
         if qdd is not None:
             qdd = qdd.to(torch.float64)
             spin_rate = (axes @ qdd[..., 3:6, None])[..., 0] + _axes_rate(angles, rates)
-            new_acc = torch.linalg.solve(new_axes, turned(spin_rate) - _axes_rate(new_angles, new_rates))
+            new_acc = _solve(new_axes, turned(spin_rate) - _axes_rate(new_angles, new_rates))
             out.append(torch.cat((turned(qdd[..., :3]), new_acc, qdd[..., 6:]), -1))
     out = [torch.where((delta == 0)[..., None], old, new.to(old.dtype)) for old, new in zip(given, out)]
     return out[0] if qd is None else tuple(out)

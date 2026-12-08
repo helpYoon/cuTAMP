@@ -391,3 +391,37 @@ def test_a_robot_without_the_joint_reads_heading_0_with_or_without_an_entry():
     assert heading_of(with_joint, {"q": q, chart_key("q"): h}, "q") is h
     with pytest.raises(KeyError):
         heading_of(with_joint, {"q": q}, "q")
+
+
+@needs_cuda
+def test_rechart_with_rates_keeps_rows_apart_on_the_gpu():
+    # A row that is not finite (a failed step rollout), or whose heading is not, with velocities and accelerations
+    # riding along: the other rows come out as they do without it, and the bad rows stay not finite. torch's batched
+    # linear solve raises on such a batch on the GPU, taking every row down.
+    from cutamp.stepping.chart import rechart
+
+    dev = torch.device("cuda")
+    q, qd, qdd = (_random_postures(8, seed=s).to(dev) for s in (0, 1, 2))
+    here = torch.full((8,), 0.2, dtype=torch.float64, device=dev)
+    good = rechart(q, here, 0.9, qd, qdd)
+    bad, bad_here = q.clone(), here.clone()
+    bad[3] = float("nan")
+    bad_here[5] = float("nan")
+    out = rechart(bad, bad_here, 0.9, qd, qdd)
+    keep = [0, 1, 2, 4, 6, 7]
+    for got, want in zip(out, good):
+        assert torch.equal(got[keep], want[keep])
+        assert got[3, 3:6].isnan().all() and got[5, [0, 1, 3, 4, 5]].isnan().all()  # z is not turned
+
+
+def test_rechart_between_the_same_two_plain_headings_does_no_work():
+    # A conversion from a heading to itself, both plain numbers (room coordinates to room coordinates, the step
+    # model's every call), hands back the very tensors it was given.
+    from cutamp.stepping.chart import ROOM, rechart, to_room
+
+    q, qd, qdd = (_random_postures(4, seed=s) for s in (0, 1, 2))
+    assert rechart(q, 0.3, 0.3) is q and to_room(q, ROOM) is q
+    out = rechart(q, ROOM, ROOM, qd, qdd)
+    assert out[0] is q and out[1] is qd and out[2] is qdd
+    with pytest.raises(ValueError, match="needs its velocity"):
+        rechart(q, ROOM, ROOM, None, qdd)

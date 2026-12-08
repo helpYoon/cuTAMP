@@ -291,3 +291,27 @@ def test_the_joined_trajectory_is_in_room_coordinates_and_joins_exactly(stepped_
         yaw = torch.atan2(planted[:, 1, 0], planted[:, 0, 0])
         turned = max(turned, abs(float(yaw.mean())))
     assert turned > math.radians(5)
+
+
+def test_a_curobo_segment_leaves_with_its_heading_joint_at_0():
+    # cuRobo's trajectories also carry the joints its planner locked, the heading joint among them, at the heading
+    # the segment was planned in. In room coordinates that joint is 0: left as it was, a reader of every column would
+    # turn the robot twice.
+    from types import SimpleNamespace
+
+    import cutamp.motion.motion_solver as ms
+    from cutamp.robots.model import HEADING_JOINT
+    from cutamp.stepping.chart import to_room
+
+    names = load_model("t2").joint_names
+    world = SimpleNamespace(model=SimpleNamespace(joint_names=names))
+    torch.manual_seed(0)
+    q, v, a = (0.3 * torch.randn(1, 5, len(names) + 2) for _ in range(3))
+    q[..., 0], v[..., 0], a[..., 0] = 1.2, 0.0, 0.0
+    plan = JointState(position=q, velocity=v, acceleration=a, joint_names=[HEADING_JOINT, *names, "head_pitch_joint"])
+    out = ms._room_plan(world, plan, 1.2, None)
+    assert out.position.shape == q.shape and not out.position[..., 0].any()
+    want = to_room(q[0, :, 1:-1], 1.2, v[0, :, 1:-1], a[0, :, 1:-1])
+    for got, x in zip((out.position, out.velocity, out.acceleration), want):
+        assert torch.equal(got[0, :, 1:-1], x)
+    assert torch.equal(out.position[..., -1], q[..., -1])  # the other locked joints as they were

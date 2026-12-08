@@ -52,6 +52,7 @@ from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
 from cutamp.robots.curobo import joint_state, strip_heading
+from cutamp.robots.model import HEADING_JOINT
 from cutamp.stepping.chart import ROOM, charted, from_room, to_room
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
@@ -358,7 +359,13 @@ def _room_plan(world: TAMPWorld, plan: JointState, heading: float, first) -> Joi
     (:func:`cutamp.stepping.chart.to_room`). ``first`` is the room frame the segment before ended on (``[n]``, the
     model's order) where this one starts exactly there, else None: a frame two segments share is converted once, so
     they still join to the bit. At heading 0 the plan is returned as it is. The converted plan has no jerk (the gate
-    has read it, in the chart; nothing after does)."""
+    has read it, in the chart; nothing after does), and the heading joint, where the plan carries it among the joints
+    its planner locked, is 0.
+
+    Room coordinates have a blind spot where the trunk's roll nears 90 degrees (a deep bow on a stance that faces
+    sideways in the world): each frame is still the right pose, but its pitch and yaw can jump by up to a full turn
+    from one frame to the next and their rates are large there (``plan_processor.raw_motion_plan`` says so to the
+    plan's readers)."""
     if heading == ROOM:
         return plan
     dof = plan.position.shape[-1]
@@ -367,6 +374,8 @@ def _room_plan(world: TAMPWorld, plan: JointState, heading: float, first) -> Joi
     q[:, cols], v[:, cols], a[:, cols] = to_room(q[:, cols], heading, v[:, cols], a[:, cols])
     if first is not None:
         q[0, cols] = first
+    if HEADING_JOINT in plan.joint_names:
+        q[:, list(plan.joint_names).index(HEADING_JOINT)] = ROOM
     shape = plan.position.shape  # cuRobo's trajectories have a leading 1
     return JointState(position=q.reshape(shape), velocity=v.reshape(shape), acceleration=a.reshape(shape),
                       joint_names=list(plan.joint_names))

@@ -49,7 +49,13 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
         }
 
     The joint positions use the planner's columns; the head, which the planner locks, has its own array. A segment
-    without native velocities or accelerations raises rather than having them fabricated."""
+    without native velocities or accelerations raises rather than having them fabricated.
+
+    The base's six joints (x, y, z, pitch, roll, yaw) are the trunk's pose in the world frame, frame by frame. Where
+    the trunk's roll nears 90 degrees (the T2 bowing deep on a stance that faces sideways in the world) the pitch
+    and the yaw can jump by up to a full turn from one frame to the next, and their velocities and accelerations are
+    large there: read each frame as a pose (a rotation), and do not interpolate those two numbers or track their
+    rates."""
     names = list(model.joint_names)
 
     def frames(plan_js: JointState) -> Dict[str, np.ndarray]:
