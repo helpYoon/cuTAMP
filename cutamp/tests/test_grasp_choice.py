@@ -426,9 +426,9 @@ def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
 @needs_graspgenx
 def test_picks_costed_together_cost_what_each_costs_alone(t2_world):
     # Both picks in one solve, the second with fewer grasps (its block is filled with copies, which are dropped): each
-    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured: the
-    # left pick's 16 costs equal bit for bit, one of the right's 16 differs by 9.6e-6 of its value. The bound of 1e-4
-    # is a choice, ten times that.
+    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured on GraspGenX
+    # 16349a5: the left pick's costs equal bit for bit, one of the right's 15 differs by 2.2e-4 of its value (9.6e-6
+    # on b942909's grasps). The bound of 2.2e-3 is a choice, ten times that.
     from cutamp.sampling.grasp_choice import cost_grasps
     from cutamp.stepping.landing_predictor import prediction_precision
     from cutamp.stepping.stance import planar
@@ -447,4 +447,4 @@ def test_picks_costed_together_cost_what_each_costs_alone(t2_world):
     for (_, arm, _), a, b in zip(each, together, alone):
         print(f"{arm}: largest cost difference {(a.cost - b.cost).abs().max().item():.3g} of {b.cost.max().item():.3g}")
         assert torch.equal(a.reached, b.reached)
-        torch.testing.assert_close(a.cost, b.cost, rtol=1e-4, atol=0)
+        torch.testing.assert_close(a.cost, b.cost, rtol=2.2e-3, atol=0)

@@ -262,6 +262,7 @@ def _bounded_grasp_proposals(points, sampler, budget):
         num_grasps=budget - 5 * yaws, grasp_threshold=-1.0, topk_num_grasps=-1,
         moe_obb_density="dense-topandside", moe_obb_position_spacing_cm=0.0,
         moe_num_yaws=yaws, moe_z_offsets_cm=(0.0,),
+        moe_obb_mode="advanced",  # the box fit by hull and rotating calipers; GraspGenX's default is now "pca"
     )[0]
 
 

@@ -33,8 +33,8 @@ MAX_GRASPS = 128  # the planner's default particle count (TAMPConfiguration.num_
 # measured: how many GraspGenX gives, how many of those drop_grasps keeps (the hand's spheres clear of the block and
 # above its bottom face), and how many of those pads_touch keeps (the thumb's pad and a finger's close onto it).
 BLOCK_GRASPS = {
-    "left": {"given": 128, "spheres": 21, "thumb": 18},
-    "right": {"given": 128, "spheres": 21, "thumb": 17},
+    "left": {"given": 128, "spheres": 20, "thumb": 17},
+    "right": {"given": 128, "spheres": 20, "thumb": 16},
 }
 # Each hand's open box as measured (builders/sweep_volume/t2.py), metres: extents and offset in its own G. The probes:
 # X from the thumb pad's face to the index pad's, the nearest finger; Y across the outer edges of the pinky and index
