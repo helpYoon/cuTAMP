@@ -41,11 +41,11 @@ def _col(m, name: str) -> int:
 def test_the_t2s_home_scores_no_lean():
     m = load_model("t2")
     home, stance = torch.tensor(m.home, dtype=torch.float64)[None], _home_stance(m)
-    assert side_lean(home, stance, m).abs().max() < 1e-12 and forward_lean(home, stance, m).abs().max() < 1e-12
+    assert side_lean(home, stance, m, heading=0.0).abs().max() < 1e-12 and forward_lean(home, stance, m, heading=0.0).abs().max() < 1e-12
     bowed = home.clone()
     bowed[0, _col(m, "base_j_pitch")] += 0.05
-    assert forward_lean(bowed, stance, m).item() == pytest.approx(0.05, abs=1e-9)  # one unit, counted from home
-    assert plan_score(torch.zeros(1), torch.zeros(1), forward_lean(home, stance, m).abs()).item() == 0.0
+    assert forward_lean(bowed, stance, m, heading=0.0).item() == pytest.approx(0.05, abs=1e-9)  # one unit, counted from home
+    assert plan_score(torch.zeros(1), torch.zeros(1), forward_lean(home, stance, m, heading=0.0).abs()).item() == 0.0
 
 
 def test_lean_rows_measure_from_home():
@@ -64,7 +64,7 @@ def test_lean_rows_measure_from_home():
     stance[..., 2] = ((torch.rand(n, generator=g, dtype=torch.float64) * 2 - 1) * math.pi)[:, None]
     rows, target = _side_lean_row(q, cols, free, stance_heading(stance[..., 2]), home=leaning.home_lean)
     x = q.clone().requires_grad_()
-    lean = side_lean(x, stance, leaning)
+    lean = side_lean(x, stance, leaning, heading=0.0)
     (slope,) = torch.autograd.grad(lean.sum(), x)
     torch.testing.assert_close(target[:, 0], -lean.detach(), atol=1e-12, rtol=0)
     torch.testing.assert_close(rows[:, 0], slope * free, atol=1e-12, rtol=0)
@@ -116,7 +116,7 @@ def test_home_turned_to_any_heading_has_no_lean():
     stance = torch.cat((want[..., :2, 3], torch.atan2(want[..., 1, 0], want[..., 0, 0]).unsqueeze(-1)), -1)
     heading = stance_heading(stance[..., 2])
     torch.testing.assert_close(heading, torch.tensor(HEADINGS, dtype=torch.float64), atol=1e-6, rtol=0)
-    assert side_lean(q, stance, m).abs().max() < 1e-6 and forward_lean(q, stance, m).abs().max() < 1e-6
+    assert side_lean(q, stance, m, heading=0.0).abs().max() < 1e-6 and forward_lean(q, stance, m, heading=0.0).abs().max() < 1e-6
     _, target = _side_lean_row(q, (base[3], base[4]), torch.ones_like(q), heading, home=m.home_lean)
     assert target.abs().max() < 1e-6
 
@@ -192,7 +192,7 @@ def test_trajopts_balance_cost_pushes_where_the_t2s_transfers_rocked_back():
     m = load_model("t2")
     stance = _home_stance(m)[0].float()
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    cost = ComOverAchievedStanceCost(cfg, stance, m)
+    cost = ComOverAchievedStanceCost(cfg, stance, m, heading=0.0)
     com = torch.zeros(1, 2, 4)
     com[0, :, :2] = stance[:, :2].mean(0)
     com[0, 0, 0] -= 0.040

@@ -261,3 +261,93 @@ def test_room_exit_keeps_fk_past_blind_spot():
     a = _fk(kin, joint_state(kin, q.float().to(kin.device_cfg.device), h, locked=0.0).position)
     b = _fk(kin, joint_state(kin, back.float().to(kin.device_cfg.device), h, locked=0.0).position)
     assert (a[0] - b[0]).norm(dim=-1).max() < 1e-5 and (a[2] - b[2]).norm(dim=-1).max() < 1e-5
+
+
+# ---- the readers of the base numbers, each in the chart of the posture it reads ---------------------------------------
+
+def _t2_stance(h=0.0, about=(0.0, 0.0)):
+    """``[2, 3]`` float64: a side-by-side stance about the T2's home mid-sole point (the soles 0.1 m either side),
+    turned by ``h`` about the floor point ``about``."""
+    from cutamp.optimization.objective.posture_cost import _home_mid_x
+
+    soles = torch.tensor([[_home_mid_x(load_model("t2")), 0.1, 0.0], [_home_mid_x(load_model("t2")), -0.1, 0.0]],
+                         dtype=torch.float64)
+    c, s, p = math.cos(h), math.sin(h), torch.tensor(about, dtype=torch.float64)
+    xy = (soles[:, :2] - p) @ torch.tensor([[c, s], [-s, c]], dtype=torch.float64) + p
+    return torch.cat((xy, soles[:, 2:] + h), -1)
+
+
+@pytest.mark.parametrize("h", [0.0, 0.7, math.pi / 2, 3.0])
+def test_standing_posture_is_home_in_its_own_chart(h):
+    from cutamp.optimization.objective.posture_cost import standing_posture
+    from cutamp.stepping.chart import chart_heading, into_chart
+
+    t2 = load_model("t2")
+    home = torch.tensor(t2.home, dtype=torch.float64)
+    stance = _t2_stance(h, about=(0.4, -0.3))[None]
+    heading = chart_heading(t2, stance)
+    standing = standing_posture(t2, stance, heading=heading)[0]
+    # In its own chart only the place differs from home: the stance's centre, seen from the chart.
+    centre = into_chart(torch.cat((stance[0, :, :2].mean(0), torch.zeros(1, dtype=torch.float64))), heading[0])[:2]
+    moved = home.clone()
+    moved[:2] += centre - _t2_stance()[:, :2].mean(0)
+    torch.testing.assert_close(standing, moved, atol=1e-12, rtol=0)
+
+
+def test_posture_cost_same_in_every_heading():
+    from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
+    from cutamp.stepping.chart import chart_heading
+
+    t2 = load_model("t2")
+    ix = t2.joint_names.index("base_j_x")
+    gen = torch.Generator().manual_seed(0)
+    for h in (0.0, 0.7, math.pi / 2, 3.0):
+        stance = _t2_stance(h)[None].repeat(8, 1, 1)  # the whole problem turned about the room's origin
+        heading = chart_heading(t2, stance)
+        standing = standing_posture(t2, stance, heading=heading)
+        # The same robot turned with its stance has the same numbers in the turned chart, so the same cost.
+        q = standing + 0.2 * torch.randn(8, len(t2.home), generator=gen, dtype=torch.float64)
+        at_home = standing_posture(t2, _t2_stance()[None].repeat(8, 1, 1), heading=torch.zeros(8, dtype=torch.float64))
+        want = posture_cost(q - standing + at_home, _t2_stance()[None].repeat(8, 1, 1), t2,
+                            heading=torch.zeros(8, dtype=torch.float64))
+        torch.testing.assert_close(posture_cost(q, stance, t2, heading=heading), want, atol=1e-9, rtol=0)
+        # 0.10 m of the pelvis along the robot's own forward costs the same whichever way it faces.
+        forward = standing[:1].clone()
+        forward[0, ix] += 0.10
+        cost = float(posture_cost(forward, stance[:1], t2, heading=heading[:1]))
+        assert cost == pytest.approx(t2.posture_weights[ix] * 0.01, rel=1e-9)
+
+
+def test_stance_limits_turn_with_the_stance():
+    from cutamp.stepping.chart import chart_heading
+    from cutamp.stepping.stance import stance_joint_limits
+
+    t2 = load_model("t2")
+    lower, upper = torch.zeros(2, len(t2.home), dtype=torch.float64)
+    want = stance_joint_limits(_t2_stance()[None], lower, upper, t2, heading=torch.zeros(1, dtype=torch.float64))
+    for h in (0.7, math.pi / 2, 3.0):
+        stance = _t2_stance(h)[None]
+        got = stance_joint_limits(stance, lower, upper, t2, heading=chart_heading(t2, stance))
+        for a, b in zip(got, want):  # the box is rounded outward to 1 mm
+            torch.testing.assert_close(a[:, :2], b[:, :2], atol=1e-3 + 1e-9, rtol=0)
+
+
+def test_leans_are_read_along_the_stance_in_every_heading():
+    from cutamp.optimization.objective.plan_costs import forward_lean, side_lean
+    from cutamp.optimization.objective.posture_cost import standing_posture
+    from cutamp.stepping.chart import chart_heading
+
+    t2 = load_model("t2")
+    pitch, roll = (t2.joint_names.index(f"base_j_{a}") for a in ("pitch", "roll"))
+    for h in (0.0, 0.7, math.pi / 2, 3.0):
+        stance = _t2_stance(h, about=(0.4, -0.3))[None]
+        heading = chart_heading(t2, stance)
+        q = standing_posture(t2, stance, heading=heading)
+        assert abs(float(side_lean(q, stance, t2, heading=heading))) < 1e-12
+        assert abs(float(forward_lean(q, stance, t2, heading=heading))) < 1e-12
+        q[0, pitch] += 0.3  # a bow, in the chart: forward along the stance whichever way it faces
+        assert float(forward_lean(q, stance, t2, heading=heading)) == pytest.approx(0.3, abs=1e-12)
+        q[0, pitch] -= 0.3
+        q[0, roll] -= 0.2   # to the robot's left
+        assert float(side_lean(q, stance, t2, heading=heading)) == pytest.approx(
+            math.sin(0.2 + t2.home_lean[1]) - math.sin(t2.home_lean[1]), abs=1e-9)

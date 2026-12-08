@@ -132,7 +132,7 @@ def test_a_t2_world_builds(t2_world):
     kp = w.kinematics.kinematics_config
     assert len(payload_body_ids(w, kp, "left")) == kp.link_sphere_idx_map.numel() - 26
     assert foot_half_extents(m) == (0.10791, 0.040886, 0.037616)
-    lower, upper = stance_joint_limits(planar(w.stance_soles), *w.joint_limits, model=m)
+    lower, upper = stance_joint_limits(planar(w.stance_soles), *w.joint_limits, model=m, heading=0.0)
     extra = load_yaml(str(m.cfg_path))["robot_cfg"]["kinematics"]["extra_links"]
     xy = lower.new_tensor([extra[f"base_link_{axis}"]["joint_limits"] for axis in "xy"])  # [axis, (lower, upper)]
     torch.testing.assert_close(lower[:2], xy[:, 0], atol=1e-6, rtol=0)
@@ -260,11 +260,11 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     from curobo.types import JointState
 
     from cutamp.motion import motion_solver as ms
-    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
+    from cutamp.robots.curobo import MOTION_INTERPOLATION_DT, get_kinematics
     from cutamp.stepping.stance import planar
     w, m, dt = t2_world, t2_world.model, MOTION_INTERPOLATION_DT
     names = list(m.joint_names)
-    lower, upper = w.kinematics.get_joint_limits().position  # the same config as the motion stage's FK (step_preview)
+    lower, upper = w.strip_heading(w.kinematics.get_joint_limits().position)  # the same config as the motion stage's FK (step_preview)
     start, target = (torch.tensor(q, device=w.device) for q in (FLOOR_INSERT_START, FLOOR_INSERT_TARGET))
     hip, ankle = names.index("right_hip_roll_joint"), names.index("left_ankle_pitch_joint")
     assert float(start[hip]) == float(target[hip]) == float(upper[hip])
@@ -278,7 +278,7 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(t2_world, monkey
     ms._check_velocity(w, ms._model_frames(w, path))  # or raises
     monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
         torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
-    planner = SimpleNamespace(kinematics=w.kinematics)
+    planner = SimpleNamespace(kinematics=get_kinematics(m, w.device_cfg))  # a planner's: the heading joint locked
     ms._check_supported_path_geometry(planner, w, None, path, dt)  # or raises
     ms._check_path_rates(planner, path)  # or raises
 
@@ -334,7 +334,7 @@ def _stepped_stance_kinematics(world, stance):
 
     cfg = copy.deepcopy(curobo_cfg(world.model))
     kin = cfg["robot_cfg"]["kinematics"]
-    set_stance_base_limits(kin, stance.tolist(), model=world.model)
+    set_stance_base_limits(kin, stance.tolist(), model=world.model, heading=0.0)
     kin["urdf_path"] = str(source_urdf(world.model))
     kin["cspace"]["position_limit_clip"] = [0.0] * len(kin["cspace"]["joint_names"])
     return Kinematics(get_kinematics(world.model, world.device_cfg, robot_cfg=cfg).config, compute_com=True,
@@ -400,7 +400,7 @@ def test_a_direct_path_keeps_its_mass_centre_on_the_line_between_its_ends(t2_wor
     kin = w.kinematics_jac if name == "raised_reach" else _stepped_stance_kinematics(w, stance)
     path = ms._direct_supported_path(js, target, kin, m, dt, world=w, stance=stance, heading=0.0)
     names = list(kin.config.kinematics_config.joint_names)
-    com = kin.compute_kinematics(JointState.from_position(path.position.contiguous(), joint_names=names))
+    com = kin.compute_kinematics(w.joint_state(path.position.contiguous(), heading=0.0, kin=kin))
     com = com.robot_com[..., :2].reshape(len(path.position), 2)
     t = torch.linspace(0, 1, len(com), device=com.device, dtype=com.dtype)[:, None]
     line = torch.lerp(com[:1], com[-1:], t.pow(3) * (10 - 15 * t + 6 * t.square()))

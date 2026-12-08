@@ -213,4 +213,35 @@ def test_install_floor_wrench_needs_dynamics(biped):
     robot["robot_cfg"]["load_dynamics"] = False
     cfg = MotionPlannerCfg.create(robot=robot, self_collision_check=False, device_cfg=DeviceCfg())
     with MotionPlanner(cfg) as mp, pytest.raises(ValueError, match="load_dynamics"):
-        install_floor_wrench(mp, BASE_JOINTS, SOLES)
+        install_floor_wrench(mp, BASE_JOINTS, SOLES, heading=0.0)
+
+
+@needs_cuda
+def test_the_floors_push_is_the_same_in_every_heading():
+    # The same moving robot written in the room's chart and in a chart turned 1.2 rad: the floor's wrench and the mass
+    # centre in the support frame, and every limb's torque, are the same; the floor leaves the base joints nothing.
+    from curobo.types import JointState
+
+    from cutamp.motion.floor_wrench import SegmentTorques
+    from cutamp.robots import load_model
+    from cutamp.robots.curobo import get_kinematics
+    from cutamp.stepping.chart import rechart
+
+    t2 = load_model("t2")
+    torques = SegmentTorques(t2, get_kinematics(t2, unlock_heading=True).config)
+    gen = torch.Generator().manual_seed(0)
+    n, dof = 20, len(t2.joint_names)
+    q = torch.tensor(t2.home, dtype=torch.float64).repeat(n, 1) + 0.05 * torch.randn(n, dof, generator=gen, dtype=torch.float64)
+    qd, qdd = (scale * torch.randn(n, dof, generator=gen, dtype=torch.float64) for scale in (0.3, 1.0))
+
+    def read(heading):
+        device = torques.effort.device
+        frames = JointState(*(x.float().to(device) for x in rechart(q, 0.0, heading, qd, qdd)),
+                            joint_names=list(t2.joint_names))
+        return (*torques.floor(frames, heading=heading), torques(frames, heading=heading))
+
+    room, turned = read(0.0), read(1.2)
+    for a, b, scale in zip(room, turned, (300.0, 300.0, 1.0, 100.0)):
+        torch.testing.assert_close(a, b, atol=1e-4 * scale, rtol=1e-4)
+    assert float(turned[3][:, list(range(dof))[t2.base]].abs().max()) < 1e-2
+    assert float(room[0][:, 2].min()) > 100.0  # a real push: the robot's weight

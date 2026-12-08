@@ -186,11 +186,11 @@ def test_the_preferences_in_the_loss(stepped_call):
         names = rollout["conf_params"]
         q = torch.stack([p[name] for name in names], 1)
         stances = torch.stack([table[name] for name in names], 1)
-        lean = side_lean(q, stances, world.model)
+        lean = side_lean(q, stances, world.model, heading=0.0)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, world.model.sole_box)).norm(dim=-1)
         effort = joint_effort(world, q, heading=0.0)
     assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort", "comfort"}  # comfort: its own tests
-    tilt, bow = lean.abs().asin().amax(1), forward_lean(q, stances, world.model).abs().amax(1)
+    tilt, bow = lean.abs().asin().amax(1), forward_lean(q, stances, world.model, heading=0.0).abs().amax(1)
     torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
     torch.testing.assert_close(soft["values"]["side_lean"], (lean / UNIT_RAD).square().sum(1).to(soft["values"]["side_lean"]))
     torch.testing.assert_close(soft["values"]["off_centre"], (distance / UNIT_M).sum(1).to(soft["values"]["off_centre"]))
@@ -574,7 +574,7 @@ def test_the_placements_share_is_the_slope_along_the_held_surface(stepped_call):
             moved[key][:, c] += by
             return pose_constraints.project(plan.world, q0, stance, plan.hand_targets(moved)[1], arm, heading=0.0)[0]
 
-        lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0), plan.world.model)
+        lower, upper = stance_joint_limits(stance.to(q0), *plan.world.joint_limits.to(q0), plan.world.model, heading=0.0)
 
         def on_limit(x):
             return (x <= lower + 1e-7) | (x >= upper - 1e-7)
@@ -1078,11 +1078,11 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
         rollout = plan.rollout(p)
         name = rollout["conf_params"][0]
         table = plan.stance_table(p)
-        p[name][0, pitch] -= forward_lean(p[name][:1], table[name][:1], model)[0] + math.radians(20)
+        p[name][0, pitch] -= forward_lean(p[name][:1], table[name][:1], model, heading=0.0)[0] + math.radians(20)
         cost = plan(rollout, p)
         q = torch.stack([p[n] for n in rollout["conf_params"]], 1)
         stances = torch.stack([plan.stance_table(p)[n] for n in rollout["conf_params"]], 1)
-        want = (-forward_lean(q, stances, model) - GN_LEAN_BACK).clamp_min(0).amax(1)
+        want = (-forward_lean(q, stances, model, heading=0.0) - GN_LEAN_BACK).clamp_min(0).amax(1)
     row = cost["NoLeanBack"]["values"]["lean_back"]
     torch.testing.assert_close(row, want.to(row))
     assert float(row[0]) > math.radians(5) and not bool(row[1:].any())

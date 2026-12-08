@@ -56,7 +56,7 @@ def project(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor |
     (float64) is the second pass's, those joints' columns zero. Each pass's correction is scaled down to
     ``MAX_CORRECTION``. A row with anything not finite (posture, stance or rows) keeps its ``q`` and gets a zero
     ``J``."""
-    lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model)
+    lower, upper = stance_joint_limits(stance.to(q), *world.joint_limits.to(q), model=world.model, heading=heading)
     for _ in range(2):
         r, jac = residuals(world, q, stance, target, arm, heading=heading)
         ok = r.isfinite().all(1) & jac.isfinite().all((1, 2)) & q.isfinite().all(1) & stance.isfinite().all((1, 2))

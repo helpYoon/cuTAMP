@@ -55,10 +55,15 @@ def _base_reach(path, device, dtype):
     return reach.mean(-1), (reach[..., 1] - reach[..., 0]) * 0.5, data["base_margin"]
 
 
-def stance_joint_limits(soles, lower, upper, model):
-    """Transport both leg reach boxes into world XY and intersect them for each stance. The boxes are ``model``'s
+def stance_joint_limits(soles, lower, upper, model, *, heading):
+    """Transport both leg reach boxes into the base's XY and intersect them for each stance ``soles`` ``[..., 2, 3]``
+    (x, y, yaw in the world): the limits of a posture written in the chart of ``heading`` (``[...]`` or a number,
+    :mod:`cutamp.stepping.chart`), whose base x and y run along that chart. The boxes are ``model``'s
     (``sole_base_reach.json`` in its ``asset_root``)."""
+    from cutamp.stepping.chart import into_chart  # here: chart reads this module
+
     center, radius, padding = _base_reach(model.asset_root / "sole_base_reach.json", soles.device, soles.dtype)
+    soles = into_chart(soles, torch.as_tensor(heading, dtype=soles.dtype, device=soles.device)[..., None])
     yaw = soles[..., 2]
     c, s = yaw.cos(), yaw.sin()
     rot = torch.stack((c, -s, s, c), -1).reshape(*yaw.shape, 2, 2)

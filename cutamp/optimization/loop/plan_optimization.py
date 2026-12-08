@@ -351,9 +351,9 @@ class PlanOptimization:
             q[:, other] = particles[self._start_of[j]][:, other]
         else:
             q[:, other] = seed.new_tensor(world.model.home[other])
-        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model)
-        q = q.clamp(lower, upper)
         heading = q.new_zeros(len(q))  # heading=0.0
+        lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model, heading=heading)
+        q = q.clamp(lower, upper)
         _write(particles, name, q)
         _write(particles, chart_key(name), heading)
         if retract is not None:
@@ -643,7 +643,7 @@ class PlanOptimization:
             for name in self.block_of:
                 q = particles[name]
                 lower, upper = stance_joint_limits(table[name].to(q), *self.world.joint_limits.to(q),
-                                                   model=self.world.model)
+                                                   model=self.world.model, heading=particles[chart_key(name)])
                 _keep_finite(q, q.clamp(lower, upper))
             for _, op in self.groups:
                 if op.operator.metadata.action_type == "place":
@@ -682,10 +682,10 @@ class PlanOptimization:
             at_one = at_one + excess.detach().sum(1)
         cost["StepChecks"] = {"type": "cost", "values": {"lines": steer}}
         q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
-        lean = side_lean(q, stances, self.world.model)
+        charts = torch.stack([particles[chart_key(name)] for name in rollout["conf_params"]], 1)
+        lean = side_lean(q, stances, self.world.model, heading=charts)
         distance = (rollout["com_xy"] - physical_support_centroid(stances, self.world.model.sole_box)).norm(dim=-1)
-        effort = joint_effort(self.world, q, heading=torch.stack([particles[chart_key(name)]
-                                                                  for name in rollout["conf_params"]], 1))
+        effort = joint_effort(self.world, q, heading=charts)
         worst = distance.detach().amax(1)
         # Detached per posture, for final_rows' report: the stances, the CoM's distance to the centroid, the side
         # lean's sine, the forward lean and the joint effort.
@@ -696,7 +696,7 @@ class PlanOptimization:
                           "joint_effort": effort.sum(1)}
         tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
         soft["rank"] = plan_rank(tilt, worst)
-        bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model)
+        bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model, heading=charts)
         soft["score"] = plan_score(tilt, worst, bow.abs().amax(1))
         # The lean's limit, for the checker: the worst backward lean past it over the particle's postures.
         cost[NoLeanBack.type] = {"type": "constraint",

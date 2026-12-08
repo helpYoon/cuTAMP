@@ -298,7 +298,7 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
     q = world.q_init
     s = q.new_tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=world.device_cfg)
-    cost = ComOverAchievedStanceCost(cfg, s, world.model)
+    cost = ComOverAchievedStanceCost(cfg, s, world.model, heading=0.0)
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=q.new_zeros(1, 1, 4)),
                             joint_state=SimpleNamespace(position=q.reshape(1, 1, -1)))
     before = [buffer.data_ptr() for buffer in cost.sides]

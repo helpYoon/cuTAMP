@@ -286,7 +286,7 @@ def table(world, model: RobotModel):
     L, shoulder0, _ = _geometry(model)
     goal = targets(curve, shoulder0, L)
     q, stances = _settle(world, goal)
-    rows = _measured(model, curve, q.cpu().numpy(), goal, posture_cost(q, stances, model).cpu().numpy())
+    rows = _measured(model, curve, q.cpu().numpy(), goal, posture_cost(q, stances, model, heading=ROOM).cpu().numpy())
     return rows, loss(rows, curve)
 
 
@@ -306,7 +306,7 @@ def tables(world, model: RobotModel, weight_sets) -> list:
     w = torch.tensor([with_weights(model, groups, ws).posture_weights for ws in weight_sets], dtype=torch.float64,
                      device=world.q_init.device).repeat_interleave(n, 0)                    # [sets * n, dof]
     q, stances = _settle(world, np.tile(goal, (len(weight_sets), 1)), weights=w)
-    cost = (posture_offset(q, standing_posture(model, stances), model) ** 2 * w).sum(-1).cpu().numpy()
+    cost = (posture_offset(q, standing_posture(model, stances, heading=ROOM), model) ** 2 * w).sum(-1).cpu().numpy()
     q = q.cpu().numpy()
     out = []
     for k in range(len(weight_sets)):
@@ -396,7 +396,7 @@ def deepest_bow(model: RobotModel, people: dict) -> float:
     from cutamp.optimization.objective.plan_costs import forward_lean
 
     q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64)
-    lean = forward_lean(q, torch.zeros(len(q), 2, 3, dtype=torch.float64), model).numpy()
+    lean = forward_lean(q, torch.zeros(len(q), 2, 3, dtype=torch.float64), model, heading=ROOM).numpy()
     band = np.array([r["band"] for r in people["reaches"]])
     return float(max(np.median(lean[band == k]) for k in np.unique(band)))
 

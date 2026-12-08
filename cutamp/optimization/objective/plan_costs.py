@@ -15,8 +15,9 @@ WEIGHT_CAP = 1e6  # times the weight a row starts at
 RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off centre
 
 
-def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Tensor]:
-    """The base's own pitch and roll in postures ``q`` and the mean heading of ``stance`` (:func:`stance_heading`).
+def _trunk_angles(q: Tensor, stance: Tensor, model, heading) -> tuple[Tensor, Tensor, Tensor]:
+    """The base's own pitch and roll in postures ``q`` (each in the chart of ``heading``) and the mean heading of
+    ``stance`` (:func:`stance_heading`) seen from that chart: the "world" below is the chart's.
 
     With R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`~cutamp.robots.model.trunk_pose_from_q`) the trunk's up axis in the
     world is R e_z = (sin p cos r, -sin r, cos p cos r): the base's yaw does not turn it, and its pitch and roll are
@@ -26,27 +27,29 @@ def _trunk_angles(q: Tensor, stance: Tensor, model) -> tuple[Tensor, Tensor, Ten
     :func:`forward_lean`)."""
     p = q[..., model.joint_names.index("base_j_pitch")]
     r = q[..., model.joint_names.index("base_j_roll")]
-    return p, r, stance_heading(stance[..., 2].to(q))
+    return p, r, stance_heading(stance[..., 2].to(q)) - heading
 
 
-def side_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The side lean ``[...]`` of postures ``q`` ``[..., dof]`` on ``stance`` ``[..., 2, 3]`` (each sole's x, y, yaw),
+def side_lean(q: Tensor, stance: Tensor, model, *, heading) -> Tensor:
+    """The side lean ``[...]`` of postures ``q`` ``[..., dof]`` (each in the chart of ``heading``, ``[...]`` or a
+    number) on ``stance`` ``[..., 2, 3]`` (each sole's x, y, yaw),
     measured from home's: the part of the trunk's up axis along the left of the two soles' mean heading, less the part
     of home's up axis turned to that heading (+ sin of home's roll; :func:`_trunk_angles`). A sine where home stands
     upright; 0 at home on a stance of any heading. Positive toward the robot's left."""
-    p, r, h = _trunk_angles(q, stance, model)
+    p, r, h = _trunk_angles(q, stance, model, heading)
     _, home_roll = model.home_lean
     return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin() + math.sin(home_roll)
 
 
-def forward_lean(q: Tensor, stance: Tensor, model) -> Tensor:
-    """The forward lean ``[...]`` in radians, measured from home's: the trunk's up axis tipped along the two soles'
+def forward_lean(q: Tensor, stance: Tensor, model, *, heading) -> Tensor:
+    """The forward lean ``[...]`` in radians of postures ``q`` (each in the chart of ``heading``), measured from
+    home's: the trunk's up axis tipped along the two soles'
     mean heading, the angle of its part along the heading over its vertical part, less that angle of home's up axis
     turned to that heading, which is home's pitch (:func:`_trunk_angles`). 0 at home on a stance of any heading.
     Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
     with the trunk upside down, and past 90 degrees its slope points there (blocks folded a place 120 degrees back
     on it)."""
-    p, r, h = _trunk_angles(q, stance, model)
+    p, r, h = _trunk_angles(q, stance, model, heading)
     home_pitch, _ = model.home_lean
     return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()) - home_pitch
 

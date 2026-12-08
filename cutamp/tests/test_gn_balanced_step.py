@@ -51,7 +51,7 @@ def _step(args, region=None, heading=None, **kwargs):
     region = args[10] if region is None else region
     heading = torch.zeros(len(args[0]), dtype=args[0].dtype) if heading is None else heading
     return _balanced_step(*args[:10], region, *args[11:], upright=UPRIGHT, heading=heading,
-                          standing=standing_posture(T1, _stance(heading)), **{"model": T1, **kwargs})
+                          standing=standing_posture(T1, _stance(heading), heading=0.0), **{"model": T1, **kwargs})
 
 
 def _violation(region, com):
@@ -234,7 +234,7 @@ def test_the_side_lean_row_reads_the_heading():
     stance[..., 2] = heading[:, None]
     rows, target = _side_lean_row(q, UPRIGHT, torch.ones(B, dof), heading)
     d = _null_space_step(torch.zeros(B, 1, dof), torch.zeros(B, 6, dof), rows, target).to(q.dtype)
-    before, after = side_lean(q, stance, T1).abs(), side_lean(q + d, stance, T1).abs()
+    before, after = side_lean(q, stance, T1, heading=0.0).abs(), side_lean(q + d, stance, T1, heading=0.0).abs()
     assert bool((after < 0.2 * before).all())
     assert float(d[0, UPRIGHT[0]]) == 0 and float(d[0, UPRIGHT[1]]) < 0
     assert float(d[1, UPRIGHT[0]].abs()) > 5 * float(d[1, UPRIGHT[1]].abs())
@@ -272,7 +272,7 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     for rows in (jac_sole, jac):
         assert float((rows @ d3.unsqueeze(-1))[leaned].abs().max()) < 1e-6
         assert float((rows @ d4.unsqueeze(-1))[centred].abs().max()) < 1e-6
-    lean12, lean3 = (side_lean(q + s, stance, T1).abs() for s in (step12, step3))
+    lean12, lean3 = (side_lean(q + s, stance, T1, heading=0.0).abs() for s in (step12, step3))
     assert bool((lean3[leaned] < lean12[leaned]).all())
     row = _side_lean_row(q + step12, UPRIGHT, torch.ones_like(q), heading)[0].to(q.dtype)
     assert float((row @ d4.unsqueeze(-1))[centred].abs().max()) < 1e-6
@@ -304,7 +304,7 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
     assert int(moved.sum()) >= 40
-    cost4, cost5 = (posture_cost(q + s, stance, T1) for s in (step4, step))
+    cost4, cost5 = (posture_cost(q + s, stance, T1, heading=0.0) for s in (step4, step))
     assert bool((cost5[moved] < cost4[moved]).all())
     for rows in (jac_sole, jac, jac_com, row):
         assert float((rows @ d5.unsqueeze(-1))[moved].abs().max()) < 1e-6
@@ -355,15 +355,15 @@ def test_the_upright_rows_are_the_slopes_of_the_bow_and_the_turn(robot):
     q = 2 * torch.rand(64, len(names), generator=g, dtype=F64) - 1
     heading = 3 * torch.rand(64, generator=g, dtype=F64) - 1.5
     stance = _stance(heading)
-    standing = standing_posture(model, stance)
+    standing = standing_posture(model, stance, heading=0.0)
     rows, target = _upright_rows(q, torch.ones_like(q), heading, standing, model)
-    torch.testing.assert_close(target[:, 0], -forward_lean(q, stance, model))
+    torch.testing.assert_close(target[:, 0], -forward_lean(q, stance, model, heading=0.0))
     torch.testing.assert_close(target[:, 1], -posture_offset(q, standing, model)[:, yaw])
     want = torch.zeros_like(rows)
     for col in (pitch, roll):
         h = torch.zeros_like(q)
         h[:, col] = 1e-6
-        want[:, 0, col] = (forward_lean(q + h, stance, model) - forward_lean(q - h, stance, model)) / 2e-6
+        want[:, 0, col] = (forward_lean(q + h, stance, model, heading=0.0) - forward_lean(q - h, stance, model, heading=0.0)) / 2e-6
     want[:, 1, yaw] = 1
     torch.testing.assert_close(rows, want, rtol=0, atol=1e-7)
 
@@ -375,14 +375,14 @@ def test_the_upright_rows_go_the_short_way_round():
     names = list(T1.joint_names)
     pitch, yaw = names.index("base_j_pitch"), names.index("base_j_yaw")
     heading = torch.tensor([math.pi - 0.1], dtype=F64)
-    standing = standing_posture(T1, _stance(heading))
+    standing = standing_posture(T1, _stance(heading), heading=0.0)
     free = torch.ones_like(standing)
     for off, want in ((0.2 - 2 * math.pi, -0.2), (math.pi - 0.01, 0.01 - math.pi), (math.pi + 0.01, math.pi - 0.01)):
         q = standing.clone()
         q[:, yaw] += off
         assert _upright_rows(q, free, heading, standing, T1)[1][0, 1] == pytest.approx(want, abs=1e-9)
     zero = torch.zeros(1, dtype=F64)
-    standing = standing_posture(T1, _stance(zero))
+    standing = standing_posture(T1, _stance(zero), heading=0.0)
     q = standing.clone()
     q[:, pitch] = 2.9
     rows, target = _upright_rows(q, free, zero, standing, T1)
@@ -406,7 +406,7 @@ def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
     q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
     heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
     stance, scale = _stance(heading), posture_scale(T1, "cpu")
-    standing, yaw = standing_posture(T1, stance), T1.joint_names.index("base_j_yaw")
+    standing, yaw = standing_posture(T1, stance, heading=0.0), T1.joint_names.index("base_j_yaw")
     step, _, step12 = _step(stack, heading=heading, scale=scale, upright_last=True)
     per_row = _step(stack, heading=heading, scale=scale.expand(len(q), -1), upright_last=True)[0]
     torch.testing.assert_close(per_row, step)                        # the weight fit's joint weights, one set a row
@@ -421,7 +421,7 @@ def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
 
     def off_upright(s):
         turn = posture_offset(q + s, standing, T1)[:, yaw]
-        return forward_lean((q + s).to(F64), stance, T1) ** 2 + turn ** 2
+        return forward_lean((q + s).to(F64), stance, T1, heading=0.0) ** 2 + turn ** 2
 
     assert bool((off_upright(step) < off_upright(step4))[moved].all())
     side = _side_lean_row(q + step12, UPRIGHT, torch.ones_like(q), heading)[0].to(q.dtype)
@@ -449,11 +449,11 @@ def test_upright_last_acts_only_past_peoples_deepest_bow():
     assert torch.equal(none_past, posture)
     all_past = _step(stack, upright_last=True, model=replace(T1, deepest_bow=-10.0), **on)[0]
     assert torch.equal(all_past, upright)
-    cap = float(forward_lean(q.to(F64), _stance(heading), T1).median())
+    cap = float(forward_lean(q.to(F64), _stance(heading), T1, heading=0.0).median())
     some = _step(stack, upright_last=True, model=replace(T1, deepest_bow=cap), **on)[0]
     as_upright, as_posture = (some == upright).all(-1), (some == posture).all(-1)
     assert bool((as_upright & ~as_posture).any()) and bool((as_posture & ~as_upright).any())
-    off = (forward_lean(q.to(F64), _stance(heading), T1) - cap).abs() > 0.5  # far from the number at the start
+    off = (forward_lean(q.to(F64), _stance(heading), T1, heading=0.0) - cap).abs() > 0.5  # far from the number at the start
     assert bool(off.any()) and bool((as_upright | as_posture)[off].all())
     # with the upright form off (the start's lead), the number is not read
     assert torch.equal(posture, _step(stack, model=replace(T1, deepest_bow=-10.0), **on)[0])

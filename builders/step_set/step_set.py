@@ -184,7 +184,7 @@ def _try(rb, cells, q0, use_com, lift, iters, use_coll=True, lim=None):
     L, R = _stance_world(cells, rb.facts["mid_x"], lift=lift)
     TL, TR = (action_4dof_to_mat4x4(torch.as_tensor(p, dtype=torch.float64)).to(d, torch.float32) for p in (L, R))
     stance = torch.as_tensor(np.stack([L[:, [0, 1, 3]], R[:, [0, 1, 3]]], 1), dtype=torch.float64, device=d)
-    q0 = q0.clamp(*stance_joint_limits(stance.float(), *lim, rb.model))  # the projection starts inside its limits
+    q0 = q0.clamp(*stance_joint_limits(stance.float(), *lim, rb.model, heading=ROOM))  # the projection starts inside its limits
     q = gn_project_balanced(_world(rb, lim), q0, None, (), stance.float(), iters=iters, collision=use_coll,
                             sole_goals=torch.stack([TL, TR], 1), balance=use_com, heading=ROOM)
     soles, lim_ok, com_ok, coll_ok = _check(rb, q, TL, TR, stance if use_com else None, use_coll=use_coll, lim=lim)

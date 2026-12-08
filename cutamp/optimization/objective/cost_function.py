@@ -134,7 +134,8 @@ class CostFunction:
         robot_spheres = rollout["robot_spheres"]
 
         soles = torch.stack([achieved_stances[name] for name in rollout["conf_params"]], dim=1)
-        joint_limits = stance_joint_limits(soles, *self.world.joint_limits, model=self.world.model)
+        headings = torch.stack([self._particles[chart_key(name)] for name in rollout["conf_params"]], dim=1)
+        joint_limits = stance_joint_limits(soles, *self.world.joint_limits, model=self.world.model, heading=headings)
         dist_from_joint_lims = dist_from_bounds_jit(confs, *joint_limits)
 
         # Single self-collision cost: setup once per shape, then evaluate.
@@ -152,11 +153,12 @@ class CostFunction:
         names = self.retract_info
         q = torch.stack([self._particles[name] for name in names], dim=1)  # [N, R, dof]
         n, r = q.shape[0], q.shape[1]
-        headings = torch.stack([self._particles[chart_key(name)] for name in names], dim=1).view(-1)
+        charts = torch.stack([self._particles[chart_key(name)] for name in names], dim=1)
+        headings = charts.view(-1)
         kin = self.world.site_kinematics("retract_motion")
         kin_state = kin.compute_kinematics(self.world.joint_state(q.view(n * r, -1), heading=headings, kin=kin))
         stances = torch.stack([achieved_stances[name] for name in names], dim=1)
-        joint_limits = stance_joint_limits(stances, *self.world.joint_limits, model=self.world.model)
+        joint_limits = stance_joint_limits(stances, *self.world.joint_limits, model=self.world.model, heading=charts)
         self.retract_self_collision_cost_fn.setup_batch_tensors(n, r)
         soles = sole_matrices(kin_state.tool_poses, self.world.model.sole_frames, n, r)
         sole_pos, sole_rot = curobo_pose_error(soles, stance_sole_goals(stances))

@@ -287,6 +287,7 @@ def build_motion_planner(world: TAMPWorld, *, initial_soles, robot_cfg=None) -> 
         get_world_cfg(world.env, include_movables=True),
         device_cfg=world.device_cfg,
         initial_soles=initial_soles,
+        heading=world.locked_heading,
         robot_cfg=robot_cfg,
     )
 

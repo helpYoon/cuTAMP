@@ -52,7 +52,7 @@ def _planner(robot, use_cuda_graph):
     model, dc = load_model(robot), DeviceCfg()
     soles = _home_soles(model, dc)
     planner = get_motion_planner(model, get_world_cfg(_env(robot), include_movables=True),
-                                    use_cuda_graph=use_cuda_graph, device_cfg=dc, initial_soles=soles)
+                                    use_cuda_graph=use_cuda_graph, device_cfg=dc, initial_soles=soles, heading=0.0)
     return model, soles, planner
 
 
@@ -84,7 +84,7 @@ def _unbalanceable(model, soles, planner):
     forward[0, [names.index(j) for j in names if "shoulder_pitch" in j.lower()]] -= 1.5
 
     def outside(q, stance):  # the mass centre's distance past the region, at rest
-        cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg()), stance, model)
+        cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg()), stance, model, heading=0.0)
         ks = planner.kinematics.compute_kinematics(JointState.from_position(q, joint_names=names))
         return float(cost.outside(SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=ks.robot_com[None]),
                                                   joint_state=SimpleNamespace(position=q[None]))))
@@ -252,7 +252,7 @@ def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
     names = list(e.planner.trajopt_solver.joint_names)
     support = list(e.planner.trajopt_solver.tool_frames).index(e.model.support.link)
     cost = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg), turned,
-                                     e.model, support, names)
+                                     e.model, support, names, heading=0.0)
     with torch.no_grad():
         state = e.rollout.evaluate_action(e.knots).state
         js = state.joint_state
@@ -296,7 +296,7 @@ def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager)
     ahead[:, 0] += 0.3
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg)
     support = list(e.planner.trajopt_solver.tool_frames).index(e.model.support.link)
-    cost = ZmpOverAchievedStanceCost(cfg, ahead, e.model, support, e.planner.trajopt_solver.joint_names)
+    cost = ZmpOverAchievedStanceCost(cfg, ahead, e.model, support, e.planner.trajopt_solver.joint_names, heading=0.0)
     weights = None
 
     def functional(x):
@@ -333,8 +333,8 @@ def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
     stance[:, 2] += 0.4
     cfg = ComOverStanceCostCfg(weight=[5.0e5], device_cfg=e.rollout.device_cfg)
     names, tools = list(e.planner.trajopt_solver.joint_names), list(e.planner.trajopt_solver.tool_frames)
-    com = ComOverAchievedStanceCost(cfg, stance, e.model)
-    zmp = ZmpOverAchievedStanceCost(cfg, stance, e.model, tools.index(e.model.support.link), names)
+    com = ComOverAchievedStanceCost(cfg, stance, e.model, heading=0.0)
+    zmp = ZmpOverAchievedStanceCost(cfg, stance, e.model, tools.index(e.model.support.link), names, heading=0.0)
     kp = e.rollout.transition_model.robot_dynamics.kinematics_config
     hook = ([names.index(j) for j in e.model.joint_names[e.model.base]],
             tuple(tools.index(f) for f in e.model.sole_frames),
@@ -343,7 +343,7 @@ def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
     def push(fn):
         return lambda state: fn(state.joint_state, state.cuda_robot_model_state, state.free_joint_torque)
 
-    pairs = {"floor": (push(FloorWrench(*hook)), push(make_floor_wrench_fn(*hook))),
+    pairs = {"floor": (push(FloorWrench(*hook, heading=0.0)), push(make_floor_wrench_fn(*hook))),
              "com": (com.forward, com.forward_reference), "zmp": (zmp.forward, zmp.forward_reference),
              "violation": (zmp.violation, zmp.violation_reference)}
     weights = {}
@@ -488,7 +488,7 @@ def test_the_shelf_place_approach_returns_a_trajectory_inside_the_region():
     model, dc = load_model("t2"), DeviceCfg()
     soles = _home_soles(model, dc)
     planner = get_motion_planner(model, get_world_cfg(load_env(resolve_env_path("shelf")), include_movables=True),
-                                    use_cuda_graph=True, device_cfg=dc, initial_soles=soles)
+                                    use_cuda_graph=True, device_cfg=dc, initial_soles=soles, heading=0.0)
     names = list(planner.trajopt_solver.joint_names)
     assert names == list(model.joint_names)
     home = torch.tensor(model.home, device=dc.device)[None]

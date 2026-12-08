@@ -6,6 +6,7 @@ quaternions off unit length, floors that push hard, barely, and pull), on stance
 each kernel's value is the reference's, and each hand-written gradient is the reference's autograd in float64, which
 itself matches central differences."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -86,7 +87,7 @@ def _state(q, tau, position, quaternion, com):
                                tool_poses=SimpleNamespace(position=position, quaternion=quaternion), robot_com=com))
 
 
-def _costs(model, stance, dtype, device):
+def _costs(model, stance, dtype, device, heading=0.0):
     """The CoM and the ZMP cost on ``stance``, at trajopt's weights, their stance buffers in ``dtype``."""
     from curobo.types import DeviceCfg
 
@@ -99,28 +100,31 @@ def _costs(model, stance, dtype, device):
 
     soles = torch.tensor(STANCES[stance], dtype=dtype, device=device)
     dc = DeviceCfg(device=torch.device(device))
-    com = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=dc), soles, model)
+    com = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=dc), soles, model, heading=heading)
     zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=dc), soles, model,
-                                    SUPPORT_TOOL, model.joint_names)
+                                    SUPPORT_TOOL, model.joint_names, heading=heading)
     return com, zmp
 
 
-def _floor(model, kind):
+def _floor(model, kind, heading=0.0):
     from cutamp.motion.floor_wrench import make_floor_wrench_fn
     from cutamp.motion.wp_balance import FloorWrench
 
     base = list(range(len(model.joint_names)))[model.base]
     make = FloorWrench if kind == "kernel" else make_floor_wrench_fn
-    fn = make(base, SOLE_TOOLS, SOLE_LINKS, N_LINKS)
-    return lambda state: fn(state.joint_state, state.cuda_robot_model_state, state.free_joint_torque)
-
-
-def _functions(model, stance, dtype, device, kind):
-    """``{name: state -> tensor}``: the kernels (``kind`` ``"kernel"``) or their PyTorch reference."""
-    com, zmp = _costs(model, stance, dtype, device)
     if kind == "kernel":
-        return {"floor": _floor(model, kind), "com": com.forward, "zmp": zmp.forward, "violation": zmp.violation}
-    return {"floor": _floor(model, kind), "com": com.forward_reference, "zmp": zmp.forward_reference,
+        fn = make(base, SOLE_TOOLS, SOLE_LINKS, N_LINKS, heading=heading)
+        return lambda state: fn(state.joint_state, state.cuda_robot_model_state, state.free_joint_torque)
+    fn = make(base, SOLE_TOOLS, SOLE_LINKS, N_LINKS)
+    return lambda state: fn(state.joint_state, state.cuda_robot_model_state, state.free_joint_torque, heading=heading)
+
+
+def _functions(model, stance, dtype, device, kind, heading=0.0):
+    """``{name: state -> tensor}``: the kernels (``kind`` ``"kernel"``) or their PyTorch reference."""
+    com, zmp = _costs(model, stance, dtype, device, heading)
+    if kind == "kernel":
+        return {"floor": _floor(model, kind, heading), "com": com.forward, "zmp": zmp.forward, "violation": zmp.violation}
+    return {"floor": _floor(model, kind, heading), "com": com.forward_reference, "zmp": zmp.forward_reference,
             "violation": zmp.violation_reference}
 
 
@@ -264,3 +268,35 @@ def test_the_kernels_replay_in_a_cuda_graph_and_follow_the_stance():
     replayed = [x.clone() for x in out]
     for got, want in zip(replayed, run()):
         torch.testing.assert_close(got, want, rtol=1e-6, atol=0)
+
+
+@needs_cuda
+@pytest.mark.parametrize("kind", ["kernel", "reference"])
+def test_the_costs_and_the_floors_push_are_the_same_in_every_heading(kind):
+    # Trajopt on kinematics with the heading locked at 1.2 rad: the base's numbers and torques are along the turned
+    # chart, the tool poses and the mass centre in the room. The same frames written both ways cost the same.
+    from cutamp.motion.floor_wrench import base_axes, base_wrench
+    from cutamp.stepping.chart import rechart
+
+    model, h, device = _model("t2"), 1.2, "cuda"
+    base = list(range(len(model.joint_names)))[model.base]
+    state, (q, tau, position, quaternion, com) = _frames(model, torch.float32, device, stance="turned")
+    c, s = math.cos(h), math.sin(h)
+    back = torch.tensor([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=device)  # Rz(-h)
+    q64, tau64 = q.detach().double(), tau.detach().double()
+    force, moment, _ = base_wrench(q64[..., base], tau64[..., base])
+    q_h = rechart(q64, 0.0, h)
+    tau_h = tau64.clone()
+    tau_h[..., base[:3]] = force @ back.T
+    axes = base_axes(q_h[..., base[3]], q_h[..., base[4]])
+    tau_h[..., base[3:]] = torch.stack([(axis * (moment @ back.T)).sum(-1) for axis in axes], -1)
+    turned = _state(q_h.float(), tau_h.float(), position.detach(), quaternion.detach(), com.detach())
+    room = _state(*(x.detach() for x in (q, tau, position, quaternion, com)))
+    here, there = _functions(model, "turned", torch.float32, device, kind), _functions(model, "turned", torch.float32,
+                                                                                         device, kind, heading=h)
+    for name in here:
+        a, b = here[name](room).clone(), there[name](turned).clone()
+        fine = a.isfinite() & b.isfinite()
+        assert bool((a.isfinite() == b.isfinite()).all()), name
+        scale = float(a[fine].abs().max().clamp_min(1.0))
+        assert float((a[fine] - b[fine]).abs().max()) <= 2e-4 * scale, name

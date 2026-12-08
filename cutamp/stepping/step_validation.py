@@ -436,7 +436,7 @@ def standing_body(model, kinematics, pair: Tensor) -> Tensor:
     from cutamp.task_planning.reachability import stance_frame, yaw_rotation
 
     pair = pair.detach().to("cpu", torch.float64)
-    q = standing_posture(model, pair[None]).to(kinematics.device_cfg.device, kinematics.device_cfg.dtype)
+    q = standing_posture(model, pair[None], heading=0.0).to(kinematics.device_cfg.device, kinematics.device_cfg.dtype)
     moved = q.clone()
     for arm in (model.left_arm, model.right_arm):
         moved[:, arm] += 0.3

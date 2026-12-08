@@ -898,11 +898,11 @@ def gn_project_balanced(
     balanced_step = _replayed_step if getattr(world, "cuda_graphs", False) and q.is_cuda else _balanced_step
     chart = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(N)  # each posture's chart heading
     with torch.no_grad():
-        heading = stance_heading(stances[..., 2])
+        heading = stance_heading(stances[..., 2]) - chart  # the stance's heading as each posture's chart sees it
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
-        lower, upper = stance_joint_limits(stances, lower, upper, model=world.model)
+        lower, upper = stance_joint_limits(stances, lower, upper, model=world.model, heading=chart)
         centroid = physical_support_centroid(stances, world.model.sole_box)
-        scale, standing = posture_scale(world.model, q.device), standing_posture(world.model, stances)
+        scale, standing = posture_scale(world.model, q.device), standing_posture(world.model, stances, heading=chart)
         if weights is not None:
             scale = weights.to(device=q.device, dtype=torch.float64).rsqrt()
         if not hand:

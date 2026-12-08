@@ -34,6 +34,8 @@ import torch
 import warp as wp
 from curobo._src.util.warp import get_warp_device_stream, init_warp
 
+from cutamp.motion.floor_wrench import turn, turn_quaternion
+
 wp.set_module_options({"enable_backward": False})  # every gradient below is written by hand
 
 HIP_CHAIN_MAX = 4
@@ -677,8 +679,12 @@ class FloorWrench:
     are that transition's."""
 
     def __init__(self, base_joints: Sequence[int], sole_tools: tuple[int, int], sole_links: tuple[int, int],
-                 n_links: int):
+                 n_links: int, *, heading: float):
         init_warp()  # as cuRobo's Warp costs do in their constructors
+        # The chart the base joints are along (the heading the kinematics are locked at). The kernel reads the base's
+        # wrench along it, so the world's tool poses and mass centre are turned into it first; the answer, each
+        # sole's wrench in that sole's own frame, is the same in any chart.
+        self.heading = float(heading)
         self.base = ivec6(*base_joints)
         self.sole_tools, self.sole_links, self.n_links = wp.vec2i(*sole_tools), wp.vec2i(*sole_links), n_links
         self._scratch: dict = {}
@@ -691,8 +697,11 @@ class FloorWrench:
                      g_position=(batch, horizon, dof), g_tau=(batch, horizon, dof),
                      g_tool_position=(batch, horizon, tools, 3), g_tool_quaternion=(batch, horizon, tools, 4),
                      g_com=(batch, horizon, 4))
-        return _FloorWrench.apply(position, tau_free, pose.position, pose.quaternion, kin_state.robot_com, s.f_ext,
-                                  self, s)
+        tool_position, tool_quaternion, com = pose.position, pose.quaternion, kin_state.robot_com
+        if self.heading:
+            tool_position, tool_quaternion = turn(tool_position, -self.heading), turn_quaternion(tool_quaternion, -self.heading)
+            com = torch.cat((turn(com[..., :3], -self.heading), com[..., 3:]), -1)
+        return _FloorWrench.apply(position, tau_free, tool_position, tool_quaternion, com, s.f_ext, self, s)
 
 
 @functools.lru_cache(maxsize=None)

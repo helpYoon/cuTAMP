@@ -101,7 +101,7 @@ def test_standing_posture_on_the_home_stance_is_home(robot):
     from cutamp.optimization.objective.posture_cost import standing_posture
     m = load_model(robot)
     stance, _, _ = home_stance(m)
-    assert torch.equal(standing_posture(m, stance), torch.tensor([m.home], dtype=F64))
+    assert torch.equal(standing_posture(m, stance, heading=0.0), torch.tensor([m.home], dtype=F64))
 
 
 def test_standing_posture_carried_by_a_shift_and_a_quarter_turn():
@@ -113,7 +113,7 @@ def test_standing_posture_carried_by_a_shift_and_a_quarter_turn():
     # the home soles (mid_x, +-y) turned by h about the centre: (cx -+ y sin h, cy +- y cos h)
     stance = torch.tensor([[[cx - y * math.sin(h), cy + y * math.cos(h), h],
                             [cx + y * math.sin(h), cy - y * math.cos(h), h]]], dtype=F64)
-    s = dict(zip(m.joint_names, standing_posture(m, stance)[0].tolist()))
+    s = dict(zip(m.joint_names, standing_posture(m, stance, heading=0.0)[0].tolist()))
     assert s["base_j_x"] == pytest.approx(mid_x + 0.3 - home["base_j_y"], abs=1e-12)
     assert s["base_j_y"] == pytest.approx(0.2 + (home["base_j_x"] - mid_x), abs=1e-12)
     assert s["base_j_yaw"] == pytest.approx(home["base_j_yaw"] + h, abs=1e-12)
@@ -132,7 +132,7 @@ def test_cost_by_hand():
     q[0, m.joint_names.index("waist_yaw_joint")] += 0.1
     q[0, m.right_arm.start] += 0.2
     want = 0.01 * T2_W["base_yaw"] + 0.01 * T2_W["waist_yaw"] + 0.04 * 1.0
-    assert posture_cost(q, stance, m).item() == pytest.approx(want, rel=1e-12)
+    assert posture_cost(q, stance, m, heading=0.0).item() == pytest.approx(want, rel=1e-12)
 
 
 def test_a_turn_across_pi_costs_its_short_way():
@@ -140,9 +140,9 @@ def test_a_turn_across_pi_costs_its_short_way():
     m = load_model("t2")
     yaw = math.radians(-179)
     stance = torch.tensor([[[0.0, 0.1, yaw], [0.0, -0.1, yaw]]], dtype=F64)
-    q = standing_posture(m, stance).clone()
+    q = standing_posture(m, stance, heading=0.0).clone()
     q[0, m.joint_names.index("base_j_yaw")] = m.home[m.joint_names.index("base_j_yaw")] + math.radians(179)
-    assert posture_cost(q, stance, m).item() == pytest.approx(math.radians(2) ** 2 * T2_W["base_yaw"], rel=1e-9)
+    assert posture_cost(q, stance, m, heading=0.0).item() == pytest.approx(math.radians(2) ** 2 * T2_W["base_yaw"], rel=1e-9)
 
 
 def test_scale_follows_a_replaced_model():

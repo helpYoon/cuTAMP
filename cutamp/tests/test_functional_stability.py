@@ -147,7 +147,7 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    cost = ComOverAchievedStanceCost(cfg, soles, T1)
+    cost = ComOverAchievedStanceCost(cfg, soles, T1, heading=0.0)
     upright = torch.tensor(T1.home, dtype=torch.float32)
     deepest = upright.clone()
     deepest[T1.joint_names.index("base_j_z")] -= hip_height(T1, upright) - HIP_HEIGHT_DEEPEST
@@ -180,7 +180,7 @@ def _zmp_cost():
 
     soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    return ZmpOverAchievedStanceCost(cfg, soles, T1, support_tool=0, joint_names=T1.joint_names)
+    return ZmpOverAchievedStanceCost(cfg, soles, T1, support_tool=0, joint_names=T1.joint_names, heading=0.0)
 
 
 def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
@@ -195,7 +195,7 @@ def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
     base_last = names[T1.base.stop:] + names[T1.base]
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
     with pytest.raises(ValueError, match="joint order"):
-        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), T1, support_tool=0, joint_names=base_last)
+        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), T1, support_tool=0, joint_names=base_last, heading=0.0)
 
 
 def _floor_state(fz, zmp, com):

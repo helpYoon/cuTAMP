@@ -30,7 +30,8 @@ from curobo._src.cost.cost_base import BaseCost
 from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
-from cutamp.stepping.chart import ROOM, chart_key
+from cutamp.motion.floor_wrench import turn, turn_quaternion
+from cutamp.stepping.chart import ROOM, chart_key, into_chart
 from cutamp.stepping.stance import stance_heading
 
 
@@ -70,18 +71,20 @@ class ComOverAchievedStanceCost(BaseCost):
     CoM pushed inside the region they are held to. ``sides`` is the stance's part of that region
     (:func:`functional_region_sides` of ``initial_soles``, ``[2, 3]`` on the rollout's device), in buffers that can
     follow each validated landing; ``forward`` adds only the hip height's part. ``model`` gives the sole box and the hip
-    height of a frame's joints (``model.joint_names``' order).
+    height of a frame's joints (``model.joint_names``' order). ``heading`` is the chart trajopt's kinematics lock their
+    heading joint at (:mod:`cutamp.stepping.chart`; 0 on a robot without one): the region and the mass centre are
+    read in that chart, where the base joints' own wrench is (:class:`ZmpOverAchievedStanceCost`).
 
     ``forward`` is what trajopt runs: a Warp kernel with a hand-written gradient
     (``cutamp.motion.wp_balance.com_cost``). ``forward_reference`` is the same cost in plain PyTorch, which the kernel
     is held to (test_wp_balance.py)."""
 
-    def __init__(self, cfg, initial_soles, model):
+    def __init__(self, cfg, initial_soles, model, *, heading: float):
         from cutamp.motion.wp_balance import hip_constants
 
         super().__init__(cfg)
-        self.model = model
-        self.sides = functional_region_sides(initial_soles, model.sole_box)
+        self.model, self.heading = model, float(heading)
+        self.sides = functional_region_sides(into_chart(initial_soles, self.heading), model.sole_box)
         self._hip = hip_constants(model)
         # The kernels' outputs and gradients, per [batch, horizon]: the cost's, and the success test's constraint's
         # own, so that a constraint read between a cost and its backward leaves that cost's gradient alone.
@@ -89,14 +92,27 @@ class ComOverAchievedStanceCost(BaseCost):
 
     def set_stance(self, soles):
         # An already captured cuRobo CUDA graph reads these same tensor addresses.
-        for buffer, value in zip(self.sides, functional_region_sides(soles.to(self.sides[0]), self.model.sole_box)):
+        soles = into_chart(soles.to(self.sides[0]), self.heading)
+        for buffer, value in zip(self.sides, functional_region_sides(soles, self.model.sole_box)):
             buffer.copy_(value)
+
+    def _com(self, state) -> torch.Tensor:
+        """``[B, H, 4]``: each frame's mass centre (and mass) in the chart."""
+        com = state.cuda_robot_model_state.robot_com
+        return torch.cat((turn(com[..., :3], -self.heading), com[..., 3:]), -1) if self.heading else com
+
+    def _tools(self, state):
+        """``(position [B, H, T, 3], quaternion [B, H, T, 4])``: each frame's tool poses in the chart."""
+        pose = state.cuda_robot_model_state.tool_poses
+        if not self.heading:
+            return pose.position, pose.quaternion
+        return turn(pose.position, -self.heading), turn_quaternion(pose.quaternion, -self.heading)
 
     def outside(self, state) -> torch.Tensor:
         """``[B, H]``: how far each frame's CoM lies past the region, in metres (negative inside)."""
         from cutamp.robots.model import hip_height_percent
 
-        xy = state.cuda_robot_model_state.robot_com[..., :2]
+        xy = self._com(state)[..., :2]
         q = state.joint_state.position
         if q.shape[-1] != len(self.model.joint_names):  # hip_height_percent reads q by the model's joint order
             raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
@@ -115,7 +131,7 @@ class ComOverAchievedStanceCost(BaseCost):
         q = state.joint_state.position
         if q.shape[-1] != len(self.model.joint_names):  # the hip height is read from q by the model's joint order
             raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
-        return com_cost(state.cuda_robot_model_state.robot_com, q, self._weight, self.sides, self._hip, buffers)
+        return com_cost(self._com(state), q, self._weight, self.sides, self._hip, buffers)
 
     def forward(self, state):
         return self._kernel(state, self._buffers)[0]
@@ -142,23 +158,23 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     ``forward`` and ``violation`` are what trajopt runs, on Warp kernels (``cutamp.motion.wp_balance.zmp_cost``);
     ``forward_reference`` and ``violation_reference`` are the same in plain PyTorch."""
 
-    def __init__(self, cfg, initial_soles, model, support_tool: int, joint_names):
+    def __init__(self, cfg, initial_soles, model, support_tool: int, joint_names, *, heading: float):
         if tuple(joint_names) != tuple(model.joint_names):
             raise ValueError("trajopt's joint order is not the model's: the ZMP cost reads the base joints at "
                              f"{model.base} and the hip height by the model's order")
-        super().__init__(cfg, initial_soles, model)
+        super().__init__(cfg, initial_soles, model, heading=heading)
         self.support = support_tool
 
     def _floor(self, state):
-        """``(origin [B, H, 2], p [B, H, 2], fz [B, H, 1])``: the support frame's origin in the world, ``F_z (zmp -
+        """``(origin [B, H, 2], p [B, H, 2], fz [B, H, 1])``: the support frame's origin in the chart, ``F_z (zmp -
         origin)`` and ``F_z``, from RNEA's free base wrench, its moment about the support origin in that frame."""
         from cutamp.motion.floor_wrench import base_wrench
 
         q = state.joint_state.position
         force, moment, pelvis = base_wrench(q[..., self.model.base], state.free_joint_torque[..., self.model.base])
-        pose = state.cuda_robot_model_state.tool_poses
-        origin = pose.position[..., self.support, :]
-        rot = torch_quaternion_to_matrix(pose.quaternion[..., self.support, :])
+        position, quaternion = self._tools(state)
+        origin = position[..., self.support, :]
+        rot = torch_quaternion_to_matrix(quaternion[..., self.support, :])
         f, m = ((rot.transpose(-1, -2) @ v.unsqueeze(-1)).squeeze(-1)
                 for v in (force, moment + torch.linalg.cross(pelvis - origin, force)))
         p = (rot[..., :2, :2] @ torch.stack([-m[..., 1], m[..., 0]], -1).unsqueeze(-1)).squeeze(-1)
@@ -167,7 +183,8 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     def zmp(self, state) -> torch.Tensor:
         """``[B, H, 2]``: each frame's ZMP in the world (meaningless where ``F_z <= 0``)."""
         origin, p, fz = self._floor(state)
-        return origin + p / fz
+        zmp = origin + p / fz
+        return turn(torch.cat((zmp, zmp[..., :1]), -1), self.heading)[..., :2] if self.heading else zmp
 
     def outside(self, state) -> torch.Tensor:
         """``[B, H]``: how far each frame's ZMP lies past the region, in metres (negative inside). Per side ``n . p <=
@@ -188,8 +205,8 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     def _kernel(self, state, buffers):
         from cutamp.motion.wp_balance import zmp_cost
 
-        q, pose = state.joint_state.position, state.cuda_robot_model_state.tool_poses
-        return zmp_cost(q, state.free_joint_torque, pose.position, pose.quaternion, self._weight, self.sides,
+        q, (position, quaternion) = state.joint_state.position, self._tools(state)
+        return zmp_cost(q, state.free_joint_torque, position, quaternion, self._weight, self.sides,
                         self._hip, range(q.shape[-1])[self.model.base], self.support, buffers)
 
     def violation_reference(self, state) -> torch.Tensor:

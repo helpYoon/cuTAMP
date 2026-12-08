@@ -272,9 +272,12 @@ def get_motion_planner(
     use_cuda_graph: bool = True,
     device_cfg: DeviceCfg = None,
     initial_soles: torch.Tensor,
+    heading: float,
     robot_cfg=None,
 ) -> MotionPlanner:
-    """Single MotionPlanner for ``model``'s robot, with every joint free, the base included.
+    """Single MotionPlanner for ``model``'s robot, with every joint free, the base included. ``heading`` is the chart
+    its kinematics lock their heading joint at (:mod:`cutamp.stepping.chart`; 0 on a robot without one), which the
+    floor's push and the balance costs read the base joints in.
 
     The planner also:
 
@@ -342,7 +345,7 @@ def get_motion_planner(
     from curobo.types import ToolPoseCriteria
     from cutamp.motion.floor_wrench import install_floor_wrench
 
-    install_floor_wrench(planner, model.joint_names[model.base], model.sole_frames)
+    install_floor_wrench(planner, model.joint_names[model.base], model.sole_frames, heading=heading)
     criteria = {
         frame: ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=0.0)  # the hands
         for frame in planner.kinematics.tool_frames
@@ -371,13 +374,14 @@ def get_motion_planner(
     # one the planner's postures are held to.
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
     cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
-                                     initial_soles, model)
+                                     initial_soles, model, heading=heading)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
     # The same barrier on the exact ZMP, on the CoM cost's stance buffers, so set_support_stance moves both.
     support = list(planner.trajopt_solver.tool_frames).index(model.support.link)
     zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=rollout_device_cfg),
-                                    initial_soles, model, support, planner.trajopt_solver.joint_names)
+                                    initial_soles, model, support, planner.trajopt_solver.joint_names,
+                                    heading=heading)
     zmp.sides = cost.sides
     add_extra_cost(planner, "zmp_polygon", zmp)
     # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.

@@ -166,7 +166,7 @@ def test_a_tilted_start_ends_less_tilted(real_world, real_plan):
     q = tilted
     for _ in range(5):
         q = gn_project_balanced(real_world, q, targets, arm, stances=stances, heading=0.0)
-    sideways = [float(side_lean(x, stances, T1).abs().median()) for x in (q, tilted)]
+    sideways = [float(side_lean(x, stances, T1, heading=0.0).abs().median()) for x in (q, tilted)]
     assert sideways[0] < sideways[1]
     assert float(_tilt(q).mean()) < float(_tilt(tilted).mean())
     assert float(_hand_error(real_world, q, targets, arm).median()) <= POS_TOL

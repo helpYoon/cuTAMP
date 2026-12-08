@@ -95,15 +95,15 @@ def _drop_on_curobo_error(planner, planners):
     planner.plan_cspace = dropping
 
 
-def set_stance_base_limits(cfg, soles, model):
+def set_stance_base_limits(cfg, soles, model, *, heading):
     """Write the virtual-base XY range of the stance ``soles`` (two sole poses x, y, yaw), both legs' reach boxes
     intersected (:func:`cutamp.stepping.stance.stance_joint_limits`, ``model``'s boxes), into the kinematics ``cfg``'s
-    base limits."""
+    base limits: along the chart of ``heading``, the one ``cfg`` locks its heading joint at."""
     soles = torch.as_tensor(soles, dtype=torch.float64)
     if soles.shape != (2, 3) or not torch.isfinite(soles).all():
         raise ValueError("Expected two finite sole poses (x, y, yaw)")
     none = torch.zeros(2, dtype=torch.float64)
-    lower, upper = stance_joint_limits(soles, none, none, model=model)
+    lower, upper = stance_joint_limits(soles, none, none, model=model, heading=heading)
     if (lower >= upper).any():
         raise ValueError("The two leg workspaces have no shared virtual-base XY range")
     for k, axis in enumerate("xy"):
@@ -371,7 +371,7 @@ class PredictedSteppedMotion:
         cfg = deepcopy(self.charts)
         kin_cfg = cfg["robot_cfg"]["kinematics"]
         kin_cfg["lock_joints"].update(dict(zip(world.model.head_joints, angles.tolist())))
-        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model)
+        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model, heading=0.0)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.

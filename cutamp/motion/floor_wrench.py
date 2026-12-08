@@ -7,6 +7,7 @@ two soles by where the CoM sits between them, and the second pass leaves the bas
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Callable, Sequence
 
 import torch
@@ -45,6 +46,23 @@ def base_wrench(q_base: torch.Tensor, tau_base: torch.Tensor):
     return tau_base[..., :3], moment, q_base[..., :3]
 
 
+def turn(v: torch.Tensor, angle) -> torch.Tensor:
+    """The vector ``v`` ``[..., 3]`` turned by ``angle`` (a number or ``[...]``, rad) about the vertical: by a chart's
+    heading (:mod:`cutamp.stepping.chart`) it takes a vector along the chart into the world, by minus the heading the
+    world's into the chart. Elementwise, so cuRobo's reduced-precision matrix products leave it alone and a number
+    costs a captured CUDA graph no copy; at angle 0 the values come back as they were given."""
+    c, s = (angle.cos(), angle.sin()) if isinstance(angle, torch.Tensor) else (math.cos(angle), math.sin(angle))
+    return torch.stack((c * v[..., 0] - s * v[..., 1], s * v[..., 0] + c * v[..., 1], v[..., 2]), -1)
+
+
+def turn_quaternion(q: torch.Tensor, angle: float) -> torch.Tensor:
+    """The rotation of quaternion ``q`` ``[..., 4]`` (w, x, y, z) turned by ``angle`` about the vertical, as
+    :func:`turn` turns a vector."""
+    a, d = math.cos(angle / 2), math.sin(angle / 2)
+    w, x, y, z = q.unbind(-1)
+    return torch.stack((a * w - d * z, a * x - d * y, a * y + d * x, a * z + d * w), -1)
+
+
 def split_between_soles(F, M, P, s_left, s_right, com):
     """Split the wrench ``(F, M about P)`` between the soles: ``(f_l, m_l, f_r, m_r)``, world frame.
 
@@ -67,14 +85,18 @@ def make_floor_wrench_fn(
 
     ``base_joints`` index the six base joints in the joint state, ``sole_tools`` the soles in the
     tool frames, and ``sole_links`` the soles in Dynamics' links. It returns ``f_ext``
-    ``[B, H, n_links, 6]``, zero but for the sole rows, each ``[torque, force]`` in that sole's frame.
+    ``[B, H, n_links, 6]``, zero but for the sole rows, each ``[torque, force]`` in that sole's frame. Its ``heading``
+    (``[B, H]`` or a number, default 0) is the chart the base joints are along (:mod:`cutamp.stepping.chart`): their
+    wrench is turned from it into the world, where the tool poses and the mass centre are.
     """
     base_joints = list(base_joints)
 
-    def floor_wrench(state, kin_state, tau_free: torch.Tensor) -> torch.Tensor:
+    def floor_wrench(state, kin_state, tau_free: torch.Tensor, heading=None) -> torch.Tensor:
         q = torch.stack([state.position[..., j] for j in base_joints], -1)
         tau = torch.stack([tau_free[..., j] for j in base_joints], -1)
         F, M, P = base_wrench(q, tau)
+        if heading is not None:
+            F, M, P = (turn(v, heading) for v in (F, M, P))
         pos, quat = kin_state.tool_poses.position, kin_state.tool_poses.quaternion
         wrenches = split_between_soles(F, M, P, pos[..., sole_tools[0], :], pos[..., sole_tools[1], :],
                                        kin_state.robot_com[..., :3])
@@ -89,9 +111,11 @@ def make_floor_wrench_fn(
     return floor_wrench
 
 
-def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str], sole_frames: tuple[str, str]) -> None:
+def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str], sole_frames: tuple[str, str], *,
+                         heading: float) -> None:
     """Hook the floor wrench into trajopt's own transitions. Call it before ``planner``'s first plan or
-    warm-up: cuRobo's CUDA graphs keep the hook they were captured with.
+    warm-up: cuRobo's CUDA graphs keep the hook they were captured with. ``heading`` is the chart ``planner``'s
+    kinematics lock their heading joint at (0 on a robot without one).
 
     cuRobo gives each rollout two transitions: its cost's (``transition_model``) and its metrics'
     (``metrics_transition_model``, which the success test runs); the interpolated re-check runs on the
@@ -117,7 +141,8 @@ def install_floor_wrench(planner: MotionPlanner, base_joint_names: Sequence[str]
     for tm in transitions:
         set_external_wrench_fn(tm, FloorWrench([names.index(j) for j in base_joint_names],
                                                tuple(tools.index(f) for f in sole_frames),
-                                               tuple(kp.link_name_to_idx_map[f] for f in sole_frames), kp.num_links))
+                                               tuple(kp.link_name_to_idx_map[f] for f in sole_frames), kp.num_links,
+                                               heading=heading))
 
 
 class SegmentTorques:
@@ -187,7 +212,7 @@ class SegmentTorques:
 
         with torch.no_grad():
             js, tau_free, ks = self._free_pass(plan_js, heading)
-            tau = self.dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free))[0]
+            tau = self.dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free, heading))[0]
             return strip_heading(self.kin, tau).clone()
 
     def floor(self, plan_js: JointState, *, heading):
@@ -200,7 +225,7 @@ class SegmentTorques:
         with torch.no_grad():
             js, tau_free, ks = self._free_pass(plan_js, heading)
             q, tau = strip_heading(self.kin, js.position[0]), strip_heading(self.kin, tau_free[0])
-            F, M, P = base_wrench(q[:, self.base], tau[:, self.base])
+            F, M, P = (turn(v, heading) for v in base_wrench(q[:, self.base], tau[:, self.base]))
             X = ks.tool_poses.get_link_pose(self.support, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
             Rt, o = X[:, :3, :3].transpose(-1, -2), X[:, :3, 3]
             local = lambda w: (Rt @ w[..., None])[..., 0]  # noqa: E731

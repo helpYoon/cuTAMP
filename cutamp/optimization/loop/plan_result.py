@@ -14,6 +14,7 @@ from cutamp.optimization.objective.balance import functional_region_planes, marg
 from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.robots.model import hip_height_percent
+from cutamp.stepping.chart import chart_key
 from cutamp.stepping.step_validation import StepStateAdapter
 
 
@@ -170,7 +171,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         rank, worst_effort = published["rank"], published["effort"]
         # Each pick and place posture's human posture cost on its own stance, after the rollout's constraint projection.
         stances = plan.stance_table(particles)
-        human = {name: posture_cost(particles[name], stances[name], plan.world.model).tolist()
+        human = {name: posture_cost(particles[name], stances[name], plan.world.model,
+                                    heading=particles[chart_key(name)]).tolist()
                  for name in plan.block_of if plan._holds_hand(name)}
     adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []

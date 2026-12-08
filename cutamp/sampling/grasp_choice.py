@@ -72,7 +72,7 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     # cuRobo's FK takes no stride 0
     q = settled_posture(world, q0.expand(len(targets), -1).contiguous(), targets, arms, stances, heading=0.0)
     pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=0.0), targets)
-    cost, reached = posture_cost(q, stances, world.model), (pos <= tol.pos) & (rot <= tol.rot)
+    cost, reached = posture_cost(q, stances, world.model, heading=0.0), (pos <= tol.pos) & (rot <= tol.rot)
     return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
             for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]
 

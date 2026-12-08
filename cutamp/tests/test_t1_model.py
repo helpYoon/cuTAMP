@@ -245,7 +245,7 @@ def test_factories_keep_the_soft_limits_on_their_joints(real_world):
         soft[joint] = (max(soft[joint][0], lo), min(soft[joint][1], hi))
     s = real_world.stance_soles
     soles = torch.cat((s[:, :2, 3], torch.atan2(s[:, 1, 0], s[:, 0, 0]).unsqueeze(-1)), dim=-1)
-    planner = get_motion_planner(T1, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles)
+    planner = get_motion_planner(T1, get_world_cfg(real_world.env), use_cuda_graph=False, initial_soles=soles, heading=0.0)
     builds = {"kinematics": real_world.kinematics, "kinematics_jac": real_world.kinematics_jac,
               "planner": planner.kinematics}
     for what, kin in builds.items():

@@ -38,11 +38,13 @@ def chart_heading(model, stances: Tensor) -> Tensor:
 
 def into_chart(planar: Tensor, heading: Tensor) -> Tensor:
     """``[..., 3]``: the floor pose ``planar`` (x, y, yaw in the world) in the chart of ``heading`` ``[...]``: turned
-    by ``-heading`` about the world's origin, the yaw wrapped to [-pi, pi)."""
+    by ``-heading`` about the world's origin, the yaw wrapped to [-pi, pi). At heading 0 the pose comes back as it
+    was given, to the bit."""
     heading = torch.as_tensor(heading, dtype=planar.dtype, device=planar.device)
     c, s = heading.cos(), heading.sin()
     x, y = planar[..., 0], planar[..., 1]
     yaw = torch.remainder(planar[..., 2] - heading + torch.pi, 2 * torch.pi) - torch.pi
+    yaw = torch.where(heading == 0, planar[..., 2], yaw)
     return torch.stack((c * x + s * y, -s * x + c * y, yaw), -1)
 
 
