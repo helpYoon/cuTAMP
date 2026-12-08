@@ -176,7 +176,7 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     seen, solve = {}, ms.solve_curobo
 
     def solve_spy(plan_info, particle, world, *args, **kwargs):
-        seen["world"] = world  # the last call's: the motion that passed
+        seen["motion"] = kwargs["step_motion"]  # the last call's: the motion that passed
         return solve(plan_info, particle, world, *args, **kwargs)
 
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
@@ -199,12 +199,18 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 
     lean = metrics["forward_lean_rad"]
     assert min(lean) >= -GN_LEAN_BACK, [round(math.degrees(x), 1) for x in lean]
-    world = seen["world"]
+    # The plan is in room coordinates: read on the planner's own world, at heading 0. The motion stage's limits are
+    # those of the stance the step reached, along its heading.
+    from cutamp.stepping.chart import from_room
+
+    motion = seen["motion"]
+    world = motion.neutral_world
     torques = world.segment_torques
-    lower, upper = world.kinematics.get_joint_limits().position
+    lower, upper = motion.world.kinematics.get_joint_limits().position
     for k, entry, q, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
-        assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
+        own = from_room(q, motion.heading)
+        assert bool(((own >= lower - 1e-6) & (own <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
         excess = (torques(entry["plan"], heading=0.0).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
@@ -221,13 +227,13 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     # Both blocks with both hands: `run_cutamp --robot t2 --env blocks
     # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
     # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
-    # planner. Then the plan's audit on the world solve_curobo saw (soles planted, torques and speeds within
+    # planner. Then the plan's audit, read at heading 0 on the planner's own world (soles planted, torques and speeds within
     # their limits on every arm segment, each straight segment on its line), and the --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
     import cutamp.scripts.run_cutamp as rc
     seen, run, solve = {}, rc.run_cutamp, ms.solve_curobo
 
     def solve_spy(plan_info, particle, world, *args, **kwargs):
-        seen["world"] = world  # the last call's: the motion that passed
+        seen["motion"] = kwargs["step_motion"]  # the last call's: the motion that passed
         return solve(plan_info, particle, world, *args, **kwargs)
 
     monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: seen.setdefault("run", run(*a, **kw)))
@@ -246,7 +252,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     assert {p.split(":")[1] for p in picks} == {"block2", "block3"}, picks       # the two blocks between them
     assert sum("Place" in op for op in skeleton) == 2 and len(plan) == 16
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    world = seen["world"]
+    world = seen["motion"].neutral_world  # the plan is in room coordinates: read on the planner's own world
     torques = world.segment_torques
     # Every arm segment: both soles planted, every torque within its effort, every speed within its limit.
     for k, entry, _, pos, rot in _arm_segments(world, plan):

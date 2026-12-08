@@ -92,8 +92,9 @@ class TAMPWorld:
 
         self._kinematics_jac = None
         self._segment_torques = None
-        # The heading the kinematics are locked at, where a stance's planner has swapped in a locked one
-        # (motion.step_preview.configure_stance); the planner's own kinematics have the heading joint free.
+        # The heading the kinematics are locked at, where the motion stage has swapped in a locked one for the stance
+        # it plans arm motions on (motion.step_preview.PredictedSteppedMotion); the planner's own kinematics have the
+        # heading joint free.
         self.locked_heading = 0.0
         self._site_kinematics: Dict[str, Kinematics] = {}
 

@@ -31,7 +31,7 @@ from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
 from cutamp.motion.floor_wrench import turn, turn_quaternion
-from cutamp.stepping.chart import ROOM, chart_key, into_chart
+from cutamp.stepping.chart import chart_key, into_chart
 from cutamp.stepping.stance import stance_heading
 
 
@@ -292,6 +292,14 @@ def com_zmp_in_support(world, plan_js, *, heading):
     return com[:, :2], torch.where(force[:, 2:] > 0, zmp, math.inf)
 
 
+def support_pose(world) -> torch.Tensor:
+    """``[4, 4]``: the support frame (``model.support.link``) in the world. The frame hangs from the world itself,
+    above every joint, so the posture the FK is given does not matter: the start's numbers go in as a posture of
+    whatever heading ``world``'s kinematics are locked at."""
+    return (fk_state(world, world.q_init, heading=world.locked_heading).tool_poses
+            .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
+
+
 def functional_margins(world, frames, stance, *, heading):
     """``(com [T], zmp [T])``: how far inside the functional stability region of ``stance`` (``[2, 3]``, left then
     right sole as x, y, yaw) each frame's mass centre and exact ZMP lie, in metres (negative outside), each frame at
@@ -301,8 +309,7 @@ def functional_margins(world, frames, stance, *, heading):
     from cutamp.robots.model import hip_height_percent
 
     s = stance.reshape(2, 3).to(world.q_init)
-    to_world = (fk_state(world, world.q_init, heading=ROOM).tool_poses
-                .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4))
+    to_world = support_pose(world)
     com, zmp = com_zmp_in_support(world, frames, heading=heading)
     hip = hip_height_percent(world.model, frames.position)
     normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
@@ -333,8 +340,7 @@ def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
                        acceleration=torch.zeros_like(frames.acceleration), joint_names=frames.joint_names)
     (F1, M1, _), (F0, M0, _) = (world.segment_torques.floor(js, heading=heading) for js in (frames, still))
     s = stance.reshape(2, 3).to(world.q_init)
-    X = (fk_state(world, world.q_init, heading=ROOM).tool_poses
-         .get_link_pose(world.model.support.link, make_contiguous=True).get_matrix().reshape(4, 4)).double()
+    X = support_pose(world).double()
     hip = hip_height_percent(world.model, frames.position)
     normals, bounds = functional_region_planes(s.expand(len(hip), 2, 3), world.model.sole_box, hip)
     normals, bounds = normals.double(), bounds.double()

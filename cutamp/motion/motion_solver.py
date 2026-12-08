@@ -52,6 +52,7 @@ from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
 from cutamp.robots.curobo import joint_state, strip_heading
+from cutamp.stepping.chart import ROOM, charted, from_room, to_room
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
@@ -351,6 +352,26 @@ def _select_idle_arm_route(path, names, dt, collides):
     return path, "curobo_collision_avoidance"
 
 
+def _room_plan(world: TAMPWorld, plan: JointState, heading: float, first) -> JointState:
+    """``plan`` (an arm segment, its frames in the chart of ``heading``) in room coordinates, as the joined trajectory
+    leaves the planner: the base's six joints converted, positions, velocities and accelerations
+    (:func:`cutamp.stepping.chart.to_room`). ``first`` is the room frame the segment before ended on (``[n]``, the
+    model's order) where this one starts exactly there, else None: a frame two segments share is converted once, so
+    they still join to the bit. At heading 0 the plan is returned as it is. The converted plan has no jerk (the gate
+    has read it, in the chart; nothing after does)."""
+    if heading == ROOM:
+        return plan
+    dof = plan.position.shape[-1]
+    cols = [list(plan.joint_names).index(j) for j in world.model.joint_names]
+    q, v, a = (x.reshape(-1, dof).clone() for x in (plan.position, plan.velocity, plan.acceleration))
+    q[:, cols], v[:, cols], a[:, cols] = to_room(q[:, cols], heading, v[:, cols], a[:, cols])
+    if first is not None:
+        q[0, cols] = first
+    shape = plan.position.shape  # cuRobo's trajectories have a leading 1
+    return JointState(position=q.reshape(shape), velocity=v.reshape(shape), acceleration=a.reshape(shape),
+                      joint_names=list(plan.joint_names))
+
+
 def _direct_supported_path(start, target, kin, model, dt, *, heading, world=None, stance=None):
     """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose legs and trunk
     are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals and the mass centre on the
@@ -555,6 +576,11 @@ def solve_curobo(
     ``step_motion`` (a ``PredictedSteppedMotion``) gives the planner (``get_planner``). ``ik_tol``: the tolerances the
     run's checker holds every IK conf to, which the pre and post confs of the picks and places meet too
     (``step_motion.approach``).
+
+    Each stance's arm segments are planned and checked in that stance's chart (``step_motion.heading``, which
+    ``world``'s kinematics lock; the particle's postures are read into it, :func:`cutamp.stepping.chart.charted`,
+    from the chart the loop left each in, the same to rounding); the steps between are the
+    step model's, in room coordinates. The trajectories returned are all in room coordinates (:func:`_room_plan`).
     """
 
     with timer.time("curobo_motion_gen_warmup", log_callback=_log.debug):
@@ -569,7 +595,7 @@ def solve_curobo(
     approach = {}
 
     # The initial state: particles are in the planner's joint order (the module docstring).
-    last_js = JointState.from_position(best_particle["left_q0"].clone().reshape(1, -1),
+    last_js = JointState.from_position(charted(best_particle, "left_q0", world.locked_heading).clone().reshape(1, -1),
                                        joint_names=list(planner.kinematics.joint_names))
     if 0 in step_motion.inputs:
         # The first gap may start from measured nonzero rates.
@@ -578,7 +604,7 @@ def solve_curobo(
 
     accum_plans: List[dict] = []
     gate_stats: List[dict] = []
-
+    room_last = None  # the last frame of the segment before, in room coordinates ([n], the model's order)
 
     def segment(ground_op, idx, arm, conf, phase, *, disable=None, gripper=None, line=False, direction=None):
         # One segment of ground_op (index idx) from last_js to conf (_plan_arm_to_conf, disabling the obstacle
@@ -589,7 +615,7 @@ def solve_curobo(
         # end ("close" after a pick's insert, "open" after a place's, else None). A straight segment (`line`) plans
         # under _line_motion, along the goal palm's +x or the world `direction`, and FK of its frames checks the palm's
         # line (check_line) from where it starts to the conf's palm. A failure names the op and the phase.
-        nonlocal last_js
+        nonlocal last_js, room_last
         what = f"{ground_op} {phase}"
         step_motion.check_supported_start()
         stance = step_motion.stance
@@ -658,8 +684,12 @@ def solve_curobo(
             entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
                      "motion_source": source}
             gate_stats.append(stats)
-            entry.update(plan=plan, held_objs=_held_obj_poses(world, planner, held, plan))
+            joins = room_last is not None and torch.equal(_model_frames(world, plan).position[0],
+                                                          last_js.position.reshape(-1))
+            entry.update(plan=_room_plan(world, plan, chart, room_last if joins else None),
+                         held_objs=_held_obj_poses(world, planner, held, plan))
             accum_plans.append(entry)
+            room_last = _model_frames(world, entry["plan"]).position[-1]
         except RuntimeError as e:
             e.args = (f"{what}: {e}",)  # the same error object, so a gate error keeps its `check`
             raise
@@ -678,24 +708,27 @@ def solve_curobo(
             approach[idx] = step_motion.approach(ground_op, best_particle, ik_tol)
         if metadata.action_type == "step":
             for plan, record in step_motion.step_segments(idx, last_js, obj_to_current_pose, held):
+                # The step's frames are in room coordinates; the planner's FK reads the heading it stands in now.
+                standing = JointState.from_position(from_room(plan.position, step_motion.heading),
+                                                    joint_names=plan.joint_names)
                 accum_plans.append({"arm": None, "dt": record["dt"], "op_idx": idx, "phase": record["phase"],
                                     "gripper": None, "plan": plan, "step": record,
-                                    "held_objs": _held_obj_poses(world, planner, held, plan)})
+                                    "held_objs": _held_obj_poses(world, planner, held, standing)})
             planner.set_support_stance(step_motion.stance)
-            last_js = JointState(position=plan.position[-1:], velocity=plan.velocity[-1:],
-                                 acceleration=plan.acceleration[-1:], joint_names=plan.joint_names)
+            last_js, room_last = step_motion.arriving_state(plan), plan.position[-1]
         elif metadata.is_motion and metadata.action_type is None:
             # MoveFree / MoveHolding — no trajectory; pick/place chain
             # from the previous trajectory's terminal state via last_js.
             pass
 
         elif metadata.action_type == "retract":
-            segment(ground_op, idx, arm, best_particle[ground_op.values[-1]].clone(), "retract")
+            segment(ground_op, idx, arm, charted(best_particle, ground_op.values[-1], world.locked_heading).clone(),
+                    "retract")
 
         elif metadata.action_type == "pick":
             obj_name, grasp_name, q_name = ground_op.values
             obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
-            q_grasp = best_particle[q_name].clone()
+            q_grasp = charted(best_particle, q_name, world.locked_heading).clone()
             q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # The insert ends at the COM-safe particle conf, an exact IK solution for the grasp pose, with the
@@ -712,7 +745,7 @@ def solve_curobo(
         elif metadata.action_type == "place":
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
             world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
-            q_place = best_particle[q_name].clone()
+            q_place = charted(best_particle, q_name, world.locked_heading).clone()
             q_pre, q_post, insert_direction, leave_direction = approach[idx]
 
             # GN cannot see a held object (projection.collision_penetration), so the held block's spheres at the

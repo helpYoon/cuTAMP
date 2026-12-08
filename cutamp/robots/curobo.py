@@ -174,11 +174,22 @@ def _unlock_heading(cfg: dict) -> dict:
     return cfg
 
 
+def _at_heading(cfg: dict, heading: float) -> dict:
+    """A copy of the robot config ``cfg`` with the heading joint locked at ``heading`` (rad); a robot without the
+    joint has nothing to lock."""
+    cfg = copy.deepcopy(cfg)
+    locks = cfg["robot_cfg"]["kinematics"]["lock_joints"]
+    if HEADING_JOINT in locks:
+        locks[HEADING_JOINT] = float(heading)
+    return cfg
+
+
 # =============================================================================
 # Kinematics and MotionPlanner factories
 # =============================================================================
 
-@lru_cache(maxsize=4)
+# Eight: each robot's file as shipped, with the heading free, and locked at the heading of a plan's start stance.
+@lru_cache(maxsize=8)
 def _nominal_kinematics_cfg(config_json, device_cfg, _asset_versions):
     """Parsed nominal robot tensors. Callers copy them before changing a chart or attaching geometry."""
     cfg = KinematicsCfg.from_robot_yaml_file(json.loads(config_json), device_cfg=device_cfg)
@@ -188,15 +199,15 @@ def _nominal_kinematics_cfg(config_json, device_cfg, _asset_versions):
 
 
 def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg=None,
-                   unlock_heading: bool = False) -> Kinematics:
+                   unlock_heading: bool = False, heading: float = 0.0) -> Kinematics:
     """``model``'s Kinematics over its whole cspace (both arms and the base, which nothing here locks).
 
     Always built with ``compute_com=True`` so ``KinematicsState.robot_com``
     is populated on every FK call (COM constraint/gate consumers). ``TAMPWorld`` builds its other Kinematics (the
     Jacobian twin, the FK sites, the gate's torques) on this one's config. With ``unlock_heading``, on a model that
     has a heading joint, the joint is free and first in the joint order (:func:`heading_index`): the planner's own
-    kinematics, which take a heading per row (``TAMPWorld.joint_state``); else it stays as ``robot_cfg`` (default:
-    the shipped file, locked at 0) has it.
+    kinematics, which take a heading per row (``TAMPWorld.joint_state``); else it is locked at ``heading``, the chart
+    the motion stage plans a stance's arm motions in (``robot_cfg``: default the shipped file).
     """
     if device_cfg is None:
         device_cfg = DeviceCfg()
@@ -204,14 +215,14 @@ def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg
     # The cuRobo loader replaces each extra-link dictionary with a LinkParams
     # in place. Other consumers use the original YAML units and field names.
     if robot_cfg is None and device_cfg.device != torch.device("cuda"):
-        cfg = _unlock_heading(curobo_cfg(model)) if unlock else curobo_cfg(model)
+        cfg = _unlock_heading(curobo_cfg(model)) if unlock else _at_heading(curobo_cfg(model), heading)
         parameters = cfg["robot_cfg"]["kinematics"]
         paths = (parameters["urdf_path"], parameters.get("collision_spheres"))
         versions = tuple(file_version(Path(p)) for p in paths if isinstance(p, str))
         kin_cfg = copy.deepcopy(_nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions))
     else:
         cfg = robot_cfg if robot_cfg is not None else curobo_cfg(model)
-        cfg = _unlock_heading(cfg) if unlock else copy.deepcopy(cfg)
+        cfg = _unlock_heading(cfg) if unlock else _at_heading(cfg, heading)
         kin_cfg = KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=device_cfg)
     kin = Kinematics(kin_cfg, compute_com=True)
     _check_joint_order(model, kin.joint_names, heading=unlock)
@@ -312,7 +323,7 @@ def get_motion_planner(
     """
     if device_cfg is None:
         device_cfg = DeviceCfg()
-    cfg_dict = copy.deepcopy(curobo_cfg(model) if robot_cfg is None else robot_cfg)
+    cfg_dict = _at_heading(curobo_cfg(model) if robot_cfg is None else robot_cfg, heading)
     cfg_dict["robot_cfg"]["load_dynamics"] = True
     cfg = MotionPlannerCfg.create(
         robot=cfg_dict,

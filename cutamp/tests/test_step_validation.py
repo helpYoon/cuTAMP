@@ -343,7 +343,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     motion.world = motion.neutral_world = world
     motion.deadline = motion.last_state = None
     # The loop's last refresh leaves the pick or place posture on the landing; the motion stage takes it as it is.
-    motion.stance = step.achieved[0].clone()
+    motion.stance, motion.heading = step.achieved[0].clone(), 0.0
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
     wrist = hand_poses(world, q, "left", heading=0.0)[0]
@@ -352,7 +352,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     for op in (LeftPick, LeftPlace):
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | stance)
         posture = q[0].clone()
-        particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
+        particle = {"q": posture, "q@heading": q.new_zeros(()), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
         pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
@@ -388,7 +388,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
     motion = object.__new__(PredictedSteppedMotion)
     motion.world = motion.neutral_world = world
     motion.deadline = motion.last_state = None
-    motion.stance = step.achieved[0].clone()
+    motion.stance, motion.heading = step.achieved[0].clone(), 0.0
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     wrist = hand_poses(world, q, "left", heading=0.0)[0]
     world_from_obj = torch.eye(4).to(wrist)
@@ -399,7 +399,8 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
 
     def make(op):
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | names)
-        return action, {"q": q[0].clone(), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
+        return action, {"q": q[0].clone(), "q@heading": q.new_zeros(()), "grasp": grasp.clone(),
+                        "placement": q.new_zeros(4)}
 
     def no_world_pose(name):
         raise AssertionError("the approach read the object's pose from the world")

@@ -29,7 +29,7 @@ from cutamp.stepping.step_validation import (
     compatible_boundary,
     validate_step_geometry,
 )
-from cutamp.stepping.chart import room_postures
+from cutamp.stepping.chart import ROOM, chart_heading, chart_key, charted, from_room, to_room
 from cutamp.stepping.stance import stance_joint_limits
 from cutamp.stepping.step_set import source_urdf
 from cutamp.utils.common import get_world_cfg
@@ -68,10 +68,11 @@ def _obstacle_counts(scene) -> dict:
 
 def _holds(planners, world, scene) -> bool:
     """Whether the kept fallback of ``planners`` can plan on ``world``: it was built for this robot model on this
-    device, and its obstacle storage holds ``scene``, the scene to load into it (None: its own is loaded). cuRobo
+    device with its heading joint locked at the heading ``world``'s is (the start stance's), and its obstacle storage holds ``scene``, the scene to load into it (None: its own is loaded). cuRobo
     sizes the storage when the planner is built, for as many obstacles of each kind as that scene has
     (``SceneData.from_scene_cfg``), and loading a scene past it raises."""
     same_robot = planners["model"] is world.model and planners["device"] == world.device_cfg.device
+    same_robot = same_robot and abs(planners["heading"] - world.locked_heading) <= 1e-6
     return same_robot and (scene is None
                            or all(n <= planners["holds"][kind] for kind, n in _obstacle_counts(scene).items()))
 
@@ -136,7 +137,13 @@ def sole_tracking_scale(held) -> float:
 
 class PredictedSteppedMotion:
     """One model-only step/arm motion attempt, shared across the grounded operators. All mutable FK and obstacle
-    state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own."""
+    state belongs to this attempted trajectory: ``world`` is a private copy, ``neutral_world`` the planner's own.
+
+    ``heading`` is the chart (:mod:`cutamp.stepping.chart`) the arm motions of the stance the robot stands on are
+    planned, checked and handed between segments in: that stance's heading, which ``world``'s kinematics and the
+    cuRobo fallback's lock their heading joint at (the start's from the first; a stepped stance's from
+    ``configure_stance``). The steps between are the step model's, in room coordinates; so is the joined trajectory
+    that leaves (``motion_solver.solve_curobo``)."""
 
     direct_dt = MOTION_INTERPOLATION_DT
 
@@ -144,11 +151,13 @@ class PredictedSteppedMotion:
         self.inputs, self.adapter = inputs, StepStateAdapter(adapter.predictor, world.model)
         self.world = copy(world)
         self.world._site_kinematics = {}
+        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None], heading=ROOM))[0][0]
+        self.heading = self.world.locked_heading = float(chart_heading(world.model, self.stance[None])[0])
         if world.model.heading_joint is not None:
-            # The motion stage plans on kinematics with the heading locked, as cuRobo's planner has them: the start's
-            # here, each stepped stance's in configure_stance. heading=0.0
-            self.world.robot_container = replace(world.robot_container,
-                                                 kinematics=get_kinematics(world.model, world.device_cfg))
+            # The motion stage plans on kinematics with the heading locked, as cuRobo's planner has them: at the
+            # start stance's here, at each stepped stance's in configure_stance.
+            self.world.robot_container = replace(
+                world.robot_container, kinematics=get_kinematics(world.model, world.device_cfg, heading=self.heading))
         self.neutral_world = world
         self.by_op = {}
         self.last_state = None
@@ -172,12 +181,24 @@ class PredictedSteppedMotion:
         self.planners = planners
         # The plan's first stance gets the soles' hold of a stance a step reaches: it starts holding nothing.
         self.sole_tracking_scale = sole_tracking_scale({})
-        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None], heading=0.0))[0][0]
+
+    def room_state(self, state):
+        """``state`` (a JointState ``[1, n]`` in the heading the robot stands in: an arm motion's last frame) in room
+        coordinates, where the step model's segments are; at rest where it has no velocity."""
+        velocity = torch.zeros_like(state.position) if state.velocity is None else state.velocity
+        q, v = to_room(state.position, self.heading, velocity)
+        return JointState(position=q, velocity=v, joint_names=state.joint_names)
+
+    def arriving_state(self, plan):
+        """The last frame of ``plan`` (a step's segment, room coordinates) in the heading the robot stands in now: the
+        state the next arm motion starts from, its velocity and acceleration converted with it."""
+        q, v, a = from_room(plan.position[-1:], self.heading, plan.velocity[-1:], plan.acceleration[-1:])
+        return JointState(position=q, velocity=v, acceleration=a, joint_names=plan.joint_names)
 
     def initial_velocity(self):
         initial, _, _, *preparations = self.inputs[0]
         source = preparations[0].initial if preparations and preparations[0] is not None else initial
-        return self.adapter.planner(source.tensors[:6], heading=0.0)[1]
+        return self.adapter.planner(source.tensors[:6], heading=self.heading)[1]
 
     def approach(self, op, particle, ik_tol):
         """``(q_pre, q_post, insert_direction, leave_direction)``: the pre and post postures of pick or place ``op``
@@ -185,7 +206,7 @@ class PredictedSteppedMotion:
         along the goal hand's own +x).
 
         The postures come from ``particle[q]``, which the loop's last refresh left on that stance and which is taken as
-        it is: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the
+        it is, read in the stance's heading (to rounding the chart the loop left it in), as the two returned are: the planner's IK projection (:func:`~cutamp.optimization.ik.projection.gn_project_balanced`) takes the
         hand to each of the two approach targets (:func:`~cutamp.motion.approach.approach_targets`), balance and feet
         first, and the constraint projection closes the hand and the feet
         (:func:`~cutamp.optimization.ik.pose_constraints.project`). Its collision row is on (the static scene and the
@@ -212,24 +233,24 @@ class PredictedSteppedMotion:
 
         self.check_supported_start()
         kind, arm = op.operator.metadata.action_type, op.operator.metadata.arm
-        q = particle[op.arg("q")].reshape(1, -1)
-        hand = hand_poses(self.world, q, arm, heading=0.0)[0]
+        q = charted(particle, op.arg("q"), self.heading).reshape(1, -1)
+        hand = hand_poses(self.world, q, arm, heading=self.heading)[0]
         default = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
 
         def solve(targets):
             """The two postures on ``targets`` and whether each is in contact."""
             linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
-                                         preferences=False, heading=0.0).to(q)
-            linked = pose_constraints.project(world, linked, stances, targets, arm, heading=0.0)[0]
+                                         preferences=False, heading=self.heading).to(q)
+            linked = pose_constraints.project(world, linked, stances, targets, arm, heading=self.heading)[0]
             # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
             miss = pose_constraints.residuals(world, linked, stances, targets, arm,
-                                              heading=0.0)[0].reshape(2, 3, 2, 3).norm(dim=-1)
+                                              heading=self.heading)[0].reshape(2, 3, 2, 3).norm(dim=-1)
             reached = ((miss[:, 0, 0] <= ik_tol.pos) & (miss[:, 0, 1] <= ik_tol.rot)
                        & (miss[:, 1:, 0] <= ik_tol.sole_pos).all(1) & (miss[:, 1:, 1] <= ik_tol.sole_rot).all(1))
             if not reached.all():
                 raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
-            spheres = fk_state(world, linked.contiguous(), heading=0.0).robot_spheres
+            spheres = fk_state(world, linked.contiguous(), heading=self.heading).robot_spheres
             return linked, collision_penetration(world, spheres) > 0
 
         linked, hit = solve(default)
@@ -262,7 +283,7 @@ class PredictedSteppedMotion:
         if (still & hit).any():
             raise blocked
         linked = torch.where(hit[:, None], again, linked)
-        palms = hand_poses(self.world, linked, arm, heading=0.0)
+        palms = hand_poses(self.world, linked, arm, heading=self.heading)
         for k in hit.nonzero().flatten().tolist():
             start, end = (palms[0], hand) if k == 0 else (hand, palms[1])
             line = end[:3, 3] - start[:3, 3]
@@ -306,7 +327,8 @@ class PredictedSteppedMotion:
         balance cost back on this stance), so it plans what a fresh one would; a try that dies inside its
         ``plan_cspace`` drops it (:func:`_drop_on_curobo_error`). A plan's first try on a kept planner loads the
         plan's scene into it by cuRobo's own ``MotionPlanner.update_world``; a kept planner of another robot, or one
-        whose obstacle storage is too small for the scene (:func:`_holds`), is dropped and a new one built. A stance a
+        whose obstacle storage is too small for the scene, or one built on a start stance of another heading
+        (:func:`_holds`), is dropped and a new one built. A stance a
         step reaches gets its own.
 
         A preview holding the run's planner after it was dropped lets go of it. cuRobo's planner sits in reference
@@ -334,7 +356,8 @@ class PredictedSteppedMotion:
                 if self.physical_cfg is None:
                     built_on = get_world_cfg(self.world.env, include_movables=True)
                     self.planners.update(start=shared, env=self.world.env, model=self.world.model,
-                                         device=self.world.device_cfg.device, holds=_obstacle_counts(built_on))
+                                         device=self.world.device_cfg.device, holds=_obstacle_counts(built_on),
+                                         heading=self.heading)
                     _drop_on_curobo_error(shared, self.planners)
             else:
                 reset_planner(shared)
@@ -367,12 +390,17 @@ class PredictedSteppedMotion:
         return planner
 
     def configure_stance(self, held):
+        """Make the stance the last step reached the one the arm motions are planned on: ``heading`` becomes its
+        heading, and ``world``'s kinematics are rebuilt with the heading joint locked there, the head where the step
+        left it and the base's x, y range the stance's, along that heading. The cuRobo fallback is built on the same
+        when a segment needs it."""
         world = self.world
         angles = self.last_state.tensors[4][0, self.adapter.columns]
+        self.heading = world.locked_heading = float(chart_heading(world.model, self.stance[None])[0])
         cfg = deepcopy(self.charts)
         kin_cfg = cfg["robot_cfg"]["kinematics"]
         kin_cfg["lock_joints"].update(dict(zip(world.model.head_joints, angles.tolist())))
-        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model, heading=0.0)
+        set_stance_base_limits(kin_cfg, self.stance.tolist(), model=world.model, heading=self.heading)
 
         # The supported endpoints respect the operating envelope. The joined trajectory starts
         # at the controller's actual terminal state and is bounded by the source joint ranges.
@@ -380,7 +408,7 @@ class PredictedSteppedMotion:
         physical = physical_cfg["robot_cfg"]["kinematics"]
         physical["urdf_path"] = str(source_urdf(world.model))
         physical["cspace"]["position_limit_clip"] = [0.0] * len(physical["cspace"]["joint_names"])
-        kin = get_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg)
+        kin = get_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg, heading=self.heading)
         world.robot_container = replace(
             world.robot_container, kinematics=kin, joint_limits=kin.get_joint_limits().position
         )
@@ -406,7 +434,9 @@ class PredictedSteppedMotion:
                 raise ValueError("Predicted head velocity cannot join supported motion")
 
     def _segment(self, trace, arrival, phase, **details):
-        q, v = self.adapter.planner(trace, heading=0.0)
+        """The step model's ``trace`` as a segment, in room coordinates as the model wrote it, once it is checked to
+        join ``arrival`` (the state before it, room coordinates)."""
+        q, v = self.adapter.planner(trace, heading=ROOM)
         q, v = q[0].contiguous(), v[0].contiguous()
         arriving_v = arrival.velocity if arrival.velocity is not None else torch.zeros_like(arrival.position)
         if not compatible_boundary(boundary_errors(q[:1], v[:1], arrival.position, arriving_v)).all():
@@ -428,14 +458,16 @@ class PredictedSteppedMotion:
     def step_segments(self, idx, last, object_poses, held):
         """Step ``idx``'s segments from the hold and rollout of the loop's last refresh; the learned dynamics model is
         not run again. A block's first step starts with its stored hold, when it has one, once the stored start is
-        checked to join ``last``, the state the arm motion arrives in."""
+        checked to join ``last``, the state the arm motion arrives in (in ``heading``; it is compared in room
+        coordinates, where the segments are)."""
         check_deadline(self.deadline, "step refinement exceeded the planner deadline")
         block, j = self.by_op[idx]
+        last = self.room_state(last)
         segments = []
         if j == 0:
             start, commands, prediction, prep = self.inputs[block]
             first = tuple(x[:, 0] for x in prep.steps[0].trajectory) if prep is not None else start.tensors[:6]
-            q, v = self.adapter.planner(first, heading=0.0)
+            q, v = self.adapter.planner(first, heading=ROOM)
             arriving = last.velocity if last.velocity is not None else torch.zeros_like(last.position)
             if not compatible_boundary(boundary_errors(q, v, last.position, arriving)).all():
                 raise ValueError("Stored step does not start where the arm motion ended")
@@ -445,7 +477,7 @@ class PredictedSteppedMotion:
             }
             if prep is not None:
                 segments.append(self._segment(prep.steps[0].trajectory, last, "model_preparation"))
-                q, v = self.adapter.planner(start.tensors[:6], heading=0.0)
+                q, v = self.adapter.planner(start.tensors[:6], heading=ROOM)
                 last = JointState(position=q, velocity=v, joint_names=list(self.world.model.joint_names))
             order = "".join(s.side for s in prediction.steps)
             _check_issued_landings(self.adapter.predictor, start, order, commands, prediction, self.world.model)
@@ -473,7 +505,8 @@ class PredictedSteppedMotion:
         segments.append((plan, summary))
         self.last_state, self.stance = step.terminal, step.achieved[0]
         op = self.skeleton[idx]
-        self.bindings[op.arg("q_land")] = plan.position[-1]
+        self.bindings[op.arg("q_land")] = plan.position[-1]  # room coordinates, as the step model landed
+        self.bindings[chart_key(op.arg("q_land"))] = torch.zeros_like(self.bindings[chart_key(op.arg("q_land"))])
         self.bindings[op.arg("sole_to")] = self.stance["LR".index(step.side)]
         if j + 1 == len(prediction.steps):
             self.configure_stance(held)
@@ -487,7 +520,7 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     ``planners`` is the run's fallback cache, which its tries share (``PredictedSteppedMotion.fallback_planner``)."""
     from cutamp.optimization.loop.plan_result import _evidence
 
-    bindings = room_postures(row.particle)  # the motion stage reads room coordinates
+    bindings = dict(row.particle)  # each posture in its stance's chart, with its heading entry
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
         plan, metrics = ms.solve_curobo(skeleton, bindings, motion.world, timer, step_motion=motion, ik_tol=ik_tol)

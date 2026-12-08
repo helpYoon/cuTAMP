@@ -241,8 +241,9 @@ def _retract(world, planner, start, conf, monkeypatch):
     motion = SimpleNamespace(inputs={}, stance=planar(world.stance_soles), direct_dt=DT,
                              check_supported_start=lambda: None, fallback_planner=lambda poses, held: planner,
                              get_planner=lambda: planner)
-    return ms.solve_curobo([_Retract()], {"left_q0": start, "q_end": conf}, world, TorchTimer(), ik_tol=None,
-                           step_motion=motion)
+    here = start.new_zeros(())  # each posture's chart heading: the T1 has one chart
+    particle = {"left_q0": start, "left_q0@heading": here, "q_end": conf, "q_end@heading": here}
+    return ms.solve_curobo([_Retract()], particle, world, TorchTimer(), ik_tol=None, step_motion=motion)
 
 
 @functools.lru_cache(maxsize=1)

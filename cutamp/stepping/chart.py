@@ -46,6 +46,11 @@ def room_postures(particles: dict, headings: bool = True) -> dict:
     return out
 
 
+def charted(particles: dict, name: str, heading):
+    """Posture ``name`` of ``particles`` in the chart of ``heading``, from the chart its own entry says it is in."""
+    return rechart(particles[name], particles[chart_key(name)], heading)
+
+
 def chart_heading(model, stances: Tensor) -> Tensor:
     """``[...]``: the chart heading of a posture that stands on ``stances`` ``[..., 2, 3]`` (each sole's x, y, yaw):
     the soles' mean heading (:func:`~cutamp.stepping.stance.stance_heading`) where ``model`` has a heading joint,

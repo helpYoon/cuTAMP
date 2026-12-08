@@ -7,6 +7,7 @@ import tempfile
 
 import pytest
 import torch
+from curobo.types import JointState
 
 import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
@@ -188,3 +189,105 @@ def test_reaches_are_solved_the_same_at_0_and_90_degrees():
     assert bool(reached_a[:2].all())  # the two reaches at the floor
     torch.testing.assert_close(q_b[reached_a, 6:], q_a[reached_a, 6:], atol=0.01, rtol=0)
     torch.testing.assert_close(q_b[reached_a, :6], q_a[reached_a, :6], atol=1e-3, rtol=0)
+
+
+@pytest.fixture(scope="module")
+def stepped_t2_motion():
+    """The T2's benchmark scene ``blocks`` planned whole, with the arm-motion check: the chosen plan's joined
+    trajectory, and the motion stage of the last try that passed, left on the last stance its steps reached."""
+    import cutamp.motion.motion_solver as ms
+    from cutamp.problem.utils import get_env_dir, load_env
+
+    got, solve = {}, ms.solve_curobo
+
+    def spy(skeleton, particle, world, timer, **kw):
+        out = solve(skeleton, particle, world, timer, **kw)
+        got["motion"] = kw["step_motion"]
+        return out
+
+    with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory() as out:
+        mp.setattr(ms, "solve_curobo", spy)
+        env = load_env(os.path.join(get_env_dir(), "benchmark", "blocks.yml"))
+        torch.manual_seed(env.demo_seed if env.demo_seed is not None else 0)
+        cfg = TAMPConfiguration(robot="t2", enable_visualizer=False, curobo_plan=True, experiment_root=out)
+        plan, _, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult.copy()),
+                                          ConstraintChecker(default_constraint_to_tol.copy()), experiment_id="motion")
+    assert plan is not None and metrics["total_steps"] > 0, metrics.get("motion_plan_failures")
+    return dict(got, plan=plan)
+
+
+def test_the_kept_planner_is_dropped_on_another_heading():
+    # The worker's planner on the start stance has its heading joint locked where it was built: a plan that starts on
+    # a stance of another heading cannot use it.
+    from types import SimpleNamespace
+
+    from cutamp.motion.step_preview import _holds
+
+    model, device = object(), torch.device("cpu")
+    kept = {"start": "planner", "model": model, "device": device, "holds": {}, "heading": 0.0}
+
+    def world(heading):
+        return SimpleNamespace(model=model, device_cfg=SimpleNamespace(device=device), locked_heading=heading)
+
+    assert _holds(kept, world(0.0), None)
+    assert not _holds(kept, world(0.3), None)
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.slow
+def test_a_stepped_stances_arm_motions_are_planned_in_its_heading(stepped_t2_motion):
+    # On the stance its last step reached, the motion stage's kinematics have the heading joint locked at that
+    # stance's heading, and the base's x, y limits are the stance's, along that heading.
+    from cutamp.robots.model import HEADING_JOINT
+    from cutamp.stepping.stance import stance_joint_limits
+
+    motion = stepped_t2_motion["motion"]
+    world, free = motion.world, motion.neutral_world
+    heading = float(chart_heading(world.model, motion.stance[None])[0])
+    assert abs(heading) > math.radians(1)
+    assert motion.heading == pytest.approx(heading, abs=1e-6) and world.locked_heading == motion.heading
+    assert HEADING_JOINT not in world.kinematics.joint_names
+    q = free.q_init[None]  # any numbers, read as a posture in the stance's heading
+    locked = world.kinematics.compute_kinematics(JointState.from_position(q.clone())).tool_poses.position.clone()
+    torch.testing.assert_close(locked, fk_state(free, q, heading=heading).tool_poses.position, atol=1e-5, rtol=0)
+    none = torch.zeros(2, dtype=torch.float64)
+    lower, upper = stance_joint_limits(motion.stance.double().cpu(), none, none, model=world.model, heading=heading)
+    limits = world.kinematics.get_joint_limits().position[:, :2].double().cpu()
+    torch.testing.assert_close(limits, torch.stack((lower, upper)), atol=1e-6, rtol=0)
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.slow
+def test_the_joined_trajectory_is_in_room_coordinates_and_joins_exactly(stepped_t2_motion):
+    # Every segment starts on the frame the one before ended on: to the bit (experiments/physics/export_plan.py
+    # demands it of a plan whose steps come first), except a step's first segment after an arm motion, which the step
+    # model wrote from its own state (one float32 rounding off). Read at heading 0 every arm segment keeps both soles
+    # where the step before it, which the step model wrote in room coordinates, put them: a segment left in a turned
+    # stance's own heading would move them.
+    import cutamp.motion.motion_solver as ms
+    from cutamp.stepping.chart import ROOM
+    from cutamp.utils.common import sole_matrices
+
+    world, plan = stepped_t2_motion["motion"].neutral_world, stepped_t2_motion["plan"]
+    frames = [ms._model_frames(world, entry["plan"]).position for entry in plan]
+    for k, (a, b) in enumerate(zip(frames, frames[1:])):
+        gap = float((a[-1] - b[0]).abs().max())
+        into_a_step = "step" in plan[k + 1] and "step" not in plan[k]
+        assert gap <= 1e-6 if into_a_step else torch.equal(a[-1], b[0]), (k, gap)
+
+    def soles(q):
+        return sole_matrices(fk_state(world, q, heading=ROOM).tool_poses, world.model.sole_frames, len(q))
+
+    planted, turned = soles(frames[0][:1])[0], 0.0
+    for k, (entry, q) in enumerate(zip(plan, frames)):
+        at = soles(q)
+        if "step" in entry:
+            planted = at[-1]
+            continue
+        off = (at[:, :, :3, 3] - planted[:, :3, 3]).norm(dim=-1).max()
+        assert off < 0.005, (k, entry["phase"], float(off))
+        yaw = torch.atan2(planted[:, 1, 0], planted[:, 0, 0])
+        turned = max(turned, abs(float(yaw.mean())))
+    assert turned > math.radians(5)
