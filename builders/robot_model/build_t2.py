@@ -80,8 +80,11 @@ FINGER_JOINTS = ("thumb_metacarpal", "thumb_proximal", "index_proximal", "middle
 OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
 CLOSED_CLAMP = (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
 HEAD_JOINTS = ("aa_head_yaw_joint", "head_pitch_joint")  # its yaw, then its pitch
-# The head at 0, each hand locked in the open clamp, for the whole plan.
+HEADING_JOINT = "base_j_heading"  # a turn about the vertical between the world and the base chain (_extra_links)
+# The head at 0, each hand locked in the open clamp, for the whole plan; the heading at 0 in the shipped file (the
+# planner frees it in its own kinematics and locks it per stance in the motion planner's).
 LOCK_JOINTS = {
+    HEADING_JOINT: 0.0,
     **dict.fromkeys(HEAD_JOINTS, 0.0),
     **{f"{s}_{j}_joint": v for s in SIDES for j, v in zip(FINGER_JOINTS, OPEN_CLAMP)},
 }
@@ -701,7 +704,12 @@ def _extra_links(mid_sole: list, limits: dict) -> dict:
     stance. A held object is fixed to its hand's grasp link (in the URDF) at the identity: the motion solver takes the
     tool frame's pose as the attach link's."""
     identity = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-    extra, parent = {}, "world"
+    # The heading: the base chain's six numbers are the trunk's pose in the world frame turned by it about the origin.
+    extra = {"base_link_heading": {
+        "parent_link_name": "world", "link_name": "base_link_heading", "joint_name": HEADING_JOINT,
+        "joint_type": "Z_ROT", "fixed_transform": list(identity), "joint_limits": [-math.pi, math.pi],
+        "joint_velocity_limits": [-BASE_VELOCITY_LIMIT, BASE_VELOCITY_LIMIT], "link_mass": 0.0}}
+    parent = "base_link_heading"
     for i, (n, joint_type) in enumerate(BASE):
         link = {"parent_link_name": parent}
         if i == len(BASE) - 1:

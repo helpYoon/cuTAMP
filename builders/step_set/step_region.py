@@ -51,7 +51,7 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
     adapter = StepStateAdapter(predictor, model)
     with torch.no_grad(), prediction_precision():
         standing = predictor.standing_start(nominal_landing_dynamics(predictor, 1, f.lag))
-        q_init = adapter.planner(standing.tensors[:6])[0][0]
+        q_init = adapter.planner(standing.tensors[:6], heading=0.0)[0][0]
     floor = Cuboid(name="floor", dims=[4.0, 4.0, 0.2], pose=[0.0, 0.0, -0.101, 1.0, 0.0, 0.0, 0.0])
     env = TAMPEnvironment("step_region", [], [floor], {"Movable": [], "Surface": []}, frozenset(),
                           robot_start="synthetic_standing")
@@ -65,8 +65,8 @@ def build_step_region(model: RobotModel, out_path, log=print) -> None:
         rep = lambda t: t.repeat(k, *([1] * (t.ndim - 1)))  # noqa: E731
         observed = LandingState(tuple(rep(t) for t in standing.tensors), rep(standing.dynamics), standing.history_source)
         with torch.no_grad(), prediction_precision():
-            first = adapter.initialize(rep(q_init[None]), observed.dynamics, adapter.planner(observed.tensors[:6])[1],
-                                       observed=observed, world=world)
+            first = adapter.initialize(rep(q_init[None]), observed.dynamics, adapter.planner(observed.tensors[:6], heading=0.0)[1],
+                                       observed=observed, world=world, heading=0.0)
             pred = predictor.rollout(first.state, foot, u)
             feet = predictor.model.feet(first.state.tensors[:6])[0]
             rows, hard = landing_constraint_rows(predictor, feet, foot, u, pred, model)

@@ -254,9 +254,9 @@ class PlanOptimization:
         self.incoming = planar(world.stance_soles).expand(n, -1, -1).clone()
         if self.groups[0][0]:
             rest = values["left_q0"]
-            qd = self.adapter.planner(observed.tensors[:6])[1] if observed is not None else torch.zeros_like(rest)
+            qd = self.adapter.planner(observed.tensors[:6], heading=0.0)[1] if observed is not None else torch.zeros_like(rest)
             self._first = self.adapter.initialize(rest, d, qd, observed=observed, world=world, object_poses=objects,
-                                                  held=held)
+                                                  held=held, heading=0.0)
             self.incoming = self.predictor.model.feet(self._first.state.tensors[:6])[0]
         return self.incoming
 
@@ -369,7 +369,7 @@ class PlanOptimization:
         else:
             self.adapter.head = head
             start = self.adapter.initialize(particles[self._start_of[j]].detach(), self._dynamics, world=self.world,
-                                            object_poses=objects, held=held)
+                                            object_poses=objects, held=held, heading=0.0)
         u = particles[self.command_names[j]]
         n = len(u)
         anchor = before[:, 1 - "LR".index(order[0])]
@@ -391,7 +391,7 @@ class PlanOptimization:
                                               for s in copies.steps))
         for k, step in enumerate(steps):
             landed = prediction.steps[k]
-            q_land = self.adapter.planner(_zero_unless(own, landed.terminal.tensors[:6]))[0]
+            q_land = self.adapter.planner(_zero_unless(own, landed.terminal.tensors[:6]), heading=0.0)[0]
             _write(particles, step.arg("q_land"), q_land)
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)

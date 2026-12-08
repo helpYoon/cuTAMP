@@ -166,12 +166,12 @@ class PredictedSteppedMotion:
         self.planners = planners
         # The plan's first stance gets the soles' hold of a stance a step reaches: it starts holding nothing.
         self.sole_tracking_scale = sole_tracking_scale({})
-        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None]))[0][0]
+        self.stance = self.adapter.predictor.model.feet(self.adapter.physical(world.q_init[None], heading=0.0))[0][0]
 
     def initial_velocity(self):
         initial, _, _, *preparations = self.inputs[0]
         source = preparations[0].initial if preparations and preparations[0] is not None else initial
-        return self.adapter.planner(source.tensors[:6])[1]
+        return self.adapter.planner(source.tensors[:6], heading=0.0)[1]
 
     def approach(self, op, particle, ik_tol):
         """``(q_pre, q_post, insert_direction, leave_direction)``: the pre and post postures of pick or place ``op``
@@ -399,7 +399,7 @@ class PredictedSteppedMotion:
                 raise ValueError("Predicted head velocity cannot join supported motion")
 
     def _segment(self, trace, arrival, phase, **details):
-        q, v = self.adapter.planner(trace)
+        q, v = self.adapter.planner(trace, heading=0.0)
         q, v = q[0].contiguous(), v[0].contiguous()
         arriving_v = arrival.velocity if arrival.velocity is not None else torch.zeros_like(arrival.position)
         if not compatible_boundary(boundary_errors(q[:1], v[:1], arrival.position, arriving_v)).all():
@@ -428,7 +428,7 @@ class PredictedSteppedMotion:
         if j == 0:
             start, commands, prediction, prep = self.inputs[block]
             first = tuple(x[:, 0] for x in prep.steps[0].trajectory) if prep is not None else start.tensors[:6]
-            q, v = self.adapter.planner(first)
+            q, v = self.adapter.planner(first, heading=0.0)
             arriving = last.velocity if last.velocity is not None else torch.zeros_like(last.position)
             if not compatible_boundary(boundary_errors(q, v, last.position, arriving)).all():
                 raise ValueError("Stored step does not start where the arm motion ended")
@@ -438,7 +438,7 @@ class PredictedSteppedMotion:
             }
             if prep is not None:
                 segments.append(self._segment(prep.steps[0].trajectory, last, "model_preparation"))
-                q, v = self.adapter.planner(start.tensors[:6])
+                q, v = self.adapter.planner(start.tensors[:6], heading=0.0)
                 last = JointState(position=q, velocity=v, joint_names=list(self.world.model.joint_names))
             order = "".join(s.side for s in prediction.steps)
             _check_issued_landings(self.adapter.predictor, start, order, commands, prediction, self.world.model)

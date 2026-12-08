@@ -48,8 +48,17 @@ robot_cfg:
     collision_sphere_buffer: {}
     extra_collision_spheres: {attached_object_left: 6, attached_object_right: 6}
     extra_links:
-      base_link_x:
+      base_link_heading:
         parent_link_name: world
+        link_name: base_link_heading
+        joint_name: base_j_heading
+        joint_type: Z_ROT
+        fixed_transform: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        joint_limits: [-3.141592653589793, 3.141592653589793]
+        joint_velocity_limits: [-2.0, 2.0]
+        link_mass: 0.0
+      base_link_x:
+        parent_link_name: base_link_heading
         link_name: base_link_x
         joint_name: base_j_x
         joint_type: X_PRISM
@@ -138,7 +147,7 @@ robot_cfg:
         joint_type: FIXED
         fixed_transform: [0.042485, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
         link_mass: 0.0
-    lock_joints: {aa_head_yaw_joint: 0.0, head_pitch_joint: 0.0, left_thumb_metacarpal_joint: 1.57, left_thumb_proximal_joint: 0.0,
+    lock_joints: {base_j_heading: 0.0, aa_head_yaw_joint: 0.0, head_pitch_joint: 0.0, left_thumb_metacarpal_joint: 1.57, left_thumb_proximal_joint: 0.0,
       left_index_proximal_joint: 0.35, left_middle_proximal_joint: 0.35, left_ring_proximal_joint: 0.35, left_pinky_proximal_joint: 0.35,
       right_thumb_metacarpal_joint: 1.57, right_thumb_proximal_joint: 0.0, right_index_proximal_joint: 0.35, right_middle_proximal_joint: 0.35,
       right_ring_proximal_joint: 0.35, right_pinky_proximal_joint: 0.35}

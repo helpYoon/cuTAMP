@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, NamedTuple, Optional, Tuple
 
@@ -79,6 +80,17 @@ class ComfortReach:
         return math.sqrt(max(self.radius ** 2 - (self.shoulders[arm][2] - z) ** 2, 0.0))
 
 
+#: The turn about the vertical between the world and the base chain, in a robot file that has one. The shipped file
+#: locks it at 0; the planner's own kinematics free it (``robots.curobo.get_kinematics(unlock_heading=True)``).
+HEADING_JOINT = "base_j_heading"
+
+
+@lru_cache(maxsize=None)
+def _heading_joint(cfg_path: Path) -> Optional[str]:
+    links = load_yaml(str(cfg_path))["robot_cfg"]["kinematics"].get("extra_links") or {}
+    return HEADING_JOINT if any(link.get("joint_name") == HEADING_JOINT for link in links.values()) else None
+
+
 @dataclass(frozen=True, eq=False)        # identity hash: usable in lru_cache keys
 class RobotModel:
     """A robot's planning model: its cuRobo config, cspace layout, home and support region, and the facts about its
@@ -138,6 +150,13 @@ class RobotModel:
         if self.posture_cut is None:
             return read_posture_cut(self.cfg_path.parent / "human_posture.json", self.robot)
         return self.posture_cut
+
+    @property
+    def heading_joint(self) -> Optional[str]:
+        """:data:`HEADING_JOINT` where the robot's file has it (the T2), else None (the T1). With it, the six base
+        numbers of a posture are the trunk's pose in the world frame turned by the posture's chart heading about the
+        origin (``cutamp.stepping.chart``); without it every chart heading is 0."""
+        return _heading_joint(self.cfg_path)
 
     @property
     def home_lean(self) -> Tuple[float, float]:

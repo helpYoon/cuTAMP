@@ -11,7 +11,7 @@ import torch
 from curobo.config_io import load_yaml
 from torch import Tensor
 
-from cutamp.motion.floor_wrench import base_axes
+from cutamp.stepping.chart import angular_axes, from_room, to_room, trunk_angles
 from cutamp.stepping.landing_predictor import LandingState, _hold_trace, prediction_precision
 
 CONTROL_DT = 0.02  # s: the step controller's tick (50 Hz)
@@ -22,12 +22,6 @@ class StepStart:
     state: LandingState
     compatible: Tensor
     preparation: object | None = None
-
-
-def _angular_axes(angles):
-    """World axes of the planner's serial pitch(Y), roll(X), yaw(Z) joints, as the columns of ``[..., 3, 3]``."""
-    pitch, roll, _ = angles.unbind(-1)
-    return torch.stack(base_axes(pitch, roll), -1)
 
 
 def boundary_errors(current, velocity, expected, expected_velocity):
@@ -89,12 +83,15 @@ class StepStateAdapter:
         self.bfm_columns = [self.names.index(n) for n in model.joint_names[6:]]
         self.columns = [self.names.index(n) for n in model.head_joints]
 
-    def physical(self, q, qd=None):
-        """Convert ``[..., dof]`` planner coordinates and rates to p, R, v, w and the controller's joints and rates."""
+    def physical(self, q, qd=None, *, heading):
+        """Convert ``[..., dof]`` planner coordinates and rates, written in the chart of ``heading`` (``[...]`` or a
+        number; 0.0: room coordinates, :mod:`cutamp.stepping.chart`), to the world's p, R, v, w and the controller's
+        joints and rates."""
         if q.shape[-1] != len(self.robot.joint_names) or (qd is not None and qd.shape != q.shape):
             raise ValueError(f"Expected the {self.robot.name} model's {len(self.robot.joint_names)} coordinates and "
                              f"matching velocities")
         qd = torch.zeros_like(q) if qd is None else qd
+        q, qd = to_room(q, heading, qd)
         joint = q.new_zeros(*q.shape[:-1], len(self.names))
         joint_vel = torch.zeros_like(joint)
         joint[..., self.bfm_columns] = q[..., 6:]
@@ -103,21 +100,17 @@ class StepStateAdapter:
             joint[..., self.columns] = self.head.to(joint)
         angle = q[..., 3:6]
         R = roma.euler_to_rotmat("YXZ", angle)
-        w = (_angular_axes(angle) @ qd[..., 3:6, None]).squeeze(-1)
+        w = (angular_axes(angle) @ qd[..., 3:6, None]).squeeze(-1)
         return q[..., :3], R, qd[..., :3], w, joint, joint_vel
 
-    def planner(self, physical):
-        """Project physical states, including full-time traces, into the model's named planner coordinates."""
+    def planner(self, physical, *, heading):
+        """Project physical states, including full-time traces, into the model's named planner coordinates, in the
+        chart of ``heading`` (as for :meth:`physical`)."""
         p, R, v, w, joint, joint_vel = physical
-        # In the model's joint box |roll|<pi/2. atan2 avoids asin at the poles.
-        roll = torch.atan2(-R[..., 1, 2], torch.linalg.vector_norm(R[..., 1, :2], dim=-1))
-        pitch = torch.atan2(R[..., 0, 2], R[..., 2, 2])
-        yaw = torch.atan2(R[..., 1, 0], R[..., 1, 1])
-        angle = torch.stack((pitch, roll, yaw), -1)
-        axes = _angular_axes(angle)
-        rates = torch.linalg.solve(axes, w.unsqueeze(-1)).squeeze(-1)
-        return (
-            torch.cat((p, angle, joint[..., self.bfm_columns]), -1),
+        angle = trunk_angles(R)
+        rates = torch.linalg.solve(angular_axes(angle), w.unsqueeze(-1)).squeeze(-1)
+        return from_room(
+            torch.cat((p, angle, joint[..., self.bfm_columns]), -1), heading,
             torch.cat((v, rates, joint_vel[..., self.bfm_columns]), -1),
         )
 
@@ -128,8 +121,9 @@ class StepStateAdapter:
             self.predictor.context_scale) * dynamics
 
     @prediction_precision()
-    def initialize(self, q, dynamics, qd=None, *, observed=None, world=None, object_poses=None, held=None):
-        """Issue state for one block of steps; caller must honor the per-row compatibility mask.
+    def initialize(self, q, dynamics, qd=None, *, heading, observed=None, world=None, object_poses=None, held=None):
+        """Issue state for one block of steps, from the postures ``q`` (and rates ``qd``) written in the chart of
+        ``heading`` (:meth:`physical`); caller must honor the per-row compatibility mask.
 
         An observed state contains its ten raw observations, two previous actions
         (newest first) and the controller's live clock and anchors. When unobserved,
@@ -147,7 +141,7 @@ class StepStateAdapter:
         if dynamics.shape != (q.shape[0], self.predictor.context_dim):
             raise ValueError(f"Expected normalized [{q.shape[0]}, {self.predictor.context_dim}] dynamics, not "
                              f"{list(dynamics.shape)}")
-        physical = self.physical(q, qd)
+        physical = self.physical(q, qd, heading=heading)
         preparation = None
         diagnostics = {}
         if observed is None:
@@ -198,7 +192,7 @@ class StepStateAdapter:
         synchronized = (actual_obs - history[:, -1]).abs().amax(-1) < 1.0e-4
         synchronized &= torch.stack([v.reshape(len(q), -1).isfinite().all(-1) for v in state.tensors]).all(0)
         diagnostics["joint_hard_limit_rad"] = _physical_joint_excess(self.robot, self.names, joints)
-        current, velocity = self.planner(state.tensors[:6])
+        current, velocity = self.planner(state.tensors[:6], heading=heading)
         diagnostics.update(boundary_errors(current, velocity, q, qd))
         now, _, _ = self.predictor.model.feet(state.tensors[:6])
         expected, _, _ = self.predictor.model.feet(physical)
@@ -524,7 +518,7 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     passed = torch.ones_like(prediction.tracking_ok)
     peak_ticks = []
     for index, step in enumerate(prediction.steps):
-        q, _ = adapter.planner(step.trajectory)
+        q, _ = adapter.planner(step.trajectory, heading=0.0)
         T = q.shape[1]
         chosen = torch.arange(B * T, device=q.device)
         if ticks is not None and step.side != "HOLD":

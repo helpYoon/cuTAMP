@@ -21,7 +21,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
 import rerun as rr
@@ -36,7 +36,7 @@ from curobo.scene import Scene
 from curobo.types import DeviceCfg
 
 from cutamp.robots.envelope import Envelope
-from cutamp.robots.model import RobotModel, trunk_pose_from_q
+from cutamp.robots.model import HEADING_JOINT, RobotModel, trunk_pose_from_q
 from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
 
@@ -101,17 +101,38 @@ def _cut_to_envelope(kinematics: dict, envelope: Envelope) -> None:
         kinematics["urdf_path"] = str(path)
 
 
-def _check_joint_order(model: RobotModel, joint_names) -> None:
+def _check_joint_order(model: RobotModel, joint_names, heading: bool = False) -> None:
     """Raise unless a build's joints are ``model.joint_names``, in that order (the YAML's lock_joints, the head and
-    fingers, are not among them).
+    fingers, are not among them), with the heading joint first where the build frees it (``heading``).
 
     cuRobo orders the cspace by walking the tool frames, then adds ``position_limit_clip`` (the soft limits)
     without reordering it (``CSpaceParams.inplace_reindex``). A build
     in another order would put the soft limits on the wrong joints, silently, and every consumer indexes q by
     ``model``'s slices."""
-    if tuple(joint_names) != model.joint_names:
-        raise RuntimeError(f"cuRobo built the {model.name} model's joints as {list(joint_names)}, "
-                           f"not {list(model.joint_names)}")
+    want = ((HEADING_JOINT,) if heading else ()) + model.joint_names
+    if tuple(joint_names) != want:
+        raise RuntimeError(f"cuRobo built the {model.name} model's joints as {list(joint_names)}, not {list(want)}")
+
+
+def heading_index(kin) -> Optional[int]:
+    """The heading joint's column in ``kin``'s joint order (0: :func:`_check_joint_order`), None where ``kin`` has
+    it locked or the robot has none."""
+    names = list(kin.joint_names)
+    return names.index(HEADING_JOINT) if HEADING_JOINT in names else None
+
+
+def _unlock_heading(cfg: dict) -> dict:
+    """A copy of the robot config ``cfg`` with the heading joint freed: out of ``lock_joints`` and first in the
+    cspace (home 0, no soft limit)."""
+    cfg = copy.deepcopy(cfg)
+    kin = cfg["robot_cfg"]["kinematics"]
+    del kin["lock_joints"][HEADING_JOINT]
+    cs = kin["cspace"]
+    cs["joint_names"] = [HEADING_JOINT, *cs["joint_names"]]
+    for key, first in (("default_joint_position", 0.0), ("position_limit_clip", 0.0), ("cspace_distance_weight", 1.0),
+                       ("null_space_weight", 1.0), ("velocity_scale", 1.0)):
+        cs[key] = [first, *cs[key]]
+    return cfg
 
 
 # =============================================================================
@@ -127,28 +148,34 @@ def _nominal_kinematics_cfg(config_json, device_cfg, _asset_versions):
     return cfg
 
 
-def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg=None) -> Kinematics:
+def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg=None,
+                   unlock_heading: bool = False) -> Kinematics:
     """``model``'s Kinematics over its whole cspace (both arms and the base, which nothing here locks).
 
     Always built with ``compute_com=True`` so ``KinematicsState.robot_com``
     is populated on every FK call (COM constraint/gate consumers). ``TAMPWorld`` builds its other Kinematics (the
-    Jacobian twin, the FK sites, the gate's torques) on this one's config.
+    Jacobian twin, the FK sites, the gate's torques) on this one's config. With ``unlock_heading``, on a model that
+    has a heading joint, the joint is free and first in the joint order (:func:`heading_index`): the planner's own
+    kinematics, which take a heading per row (``TAMPWorld.joint_state``); else it stays as ``robot_cfg`` (default:
+    the shipped file, locked at 0) has it.
     """
     if device_cfg is None:
         device_cfg = DeviceCfg()
+    unlock = unlock_heading and model.heading_joint is not None
     # The cuRobo loader replaces each extra-link dictionary with a LinkParams
     # in place. Other consumers use the original YAML units and field names.
     if robot_cfg is None and device_cfg.device != torch.device("cuda"):
-        cfg = curobo_cfg(model)
+        cfg = _unlock_heading(curobo_cfg(model)) if unlock else curobo_cfg(model)
         parameters = cfg["robot_cfg"]["kinematics"]
         paths = (parameters["urdf_path"], parameters.get("collision_spheres"))
         versions = tuple(file_version(Path(p)) for p in paths if isinstance(p, str))
         kin_cfg = copy.deepcopy(_nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions))
     else:
         cfg = robot_cfg if robot_cfg is not None else curobo_cfg(model)
-        kin_cfg = KinematicsCfg.from_robot_yaml_file(copy.deepcopy(cfg), device_cfg=device_cfg)
+        cfg = _unlock_heading(cfg) if unlock else copy.deepcopy(cfg)
+        kin_cfg = KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=device_cfg)
     kin = Kinematics(kin_cfg, compute_com=True)
-    _check_joint_order(model, kin.joint_names)
+    _check_joint_order(model, kin.joint_names, heading=unlock)
     return kin
 
 

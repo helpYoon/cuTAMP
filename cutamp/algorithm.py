@@ -230,7 +230,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         predictor = _load_predictor(config, model)
         context = nominal_landing_dynamics(predictor, 1, model.step.lag)
         initial_state = predictor.standing_start(context)
-        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6])
+        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6], heading=0.0)
         q_init = q[0].tolist()
     budget = config.max_loop_dur
     logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, model=model)

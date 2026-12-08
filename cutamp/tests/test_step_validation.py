@@ -32,8 +32,8 @@ def test_the_adapter_round_trips_a_t2_posture(t2_predictor):
     q[1, :6] += torch.rand(6, generator=g, dtype=torch.float64) - 0.5
     q[1, 6:] = lo + (hi - lo) * torch.rand(len(lo), generator=g, dtype=torch.float64)
     qd = torch.randn(q.shape, generator=g, dtype=torch.float64)
-    physical = adapter.physical(q, qd)
-    restored, restored_qd = adapter.planner(physical)
+    physical = adapter.physical(q, qd, heading=0.0)
+    restored, restored_qd = adapter.planner(physical, heading=0.0)
     torch.testing.assert_close(restored, q, atol=1e-6, rtol=0)
     torch.testing.assert_close(restored_qd, qd, atol=1e-6, rtol=0)
     assert physical[4].shape == (2, 31) and torch.count_nonzero(physical[4][..., adapter.columns]) == 0
@@ -56,21 +56,21 @@ def test_named_state_and_noncommuting_angular_velocity():
     q[1, 10] += 0.1
     q[2, 16] -= 0.12
     v = torch.linspace(-0.06, 0.09, 33).double().expand_as(q)
-    physical = adapter.physical(q, v)
-    restored, restored_v = adapter.planner(physical)
+    physical = adapter.physical(q, v, heading=0.0)
+    restored, restored_v = adapter.planner(physical, heading=0.0)
     torch.testing.assert_close(restored, q)
     torch.testing.assert_close(restored_v, v)
     assert physical[4].shape == (3, 29) and torch.count_nonzero(physical[4][..., :2]) == 0
     eps = 1e-6
     rot = physical[1]
-    drdt = (adapter.physical(q + eps * v)[1] - adapter.physical(q - eps * v)[1]) / (2 * eps)
+    drdt = (adapter.physical(q + eps * v, heading=0.0)[1] - adapter.physical(q - eps * v, heading=0.0)[1]) / (2 * eps)
     skew = drdt @ rot.transpose(-1, -2)
     w_fd = skew[:, [2, 0, 1], [1, 2, 0]]
     torch.testing.assert_close(w_fd, physical[3])
     adapter.head = torch.tensor([0.1, -0.2])
-    torch.testing.assert_close(adapter.physical(q)[4][..., adapter.columns], adapter.head.to(q).expand(len(q), -1))
+    torch.testing.assert_close(adapter.physical(q, heading=0.0)[4][..., adapter.columns], adapter.head.to(q).expand(len(q), -1))
     adapter.head = None
-    assert torch.count_nonzero(adapter.physical(q)[4][..., adapter.columns]) == 0
+    assert torch.count_nonzero(adapter.physical(q, heading=0.0)[4][..., adapter.columns]) == 0
 
 
 @needs_cuda
@@ -94,19 +94,19 @@ def test_source_sole_frames_and_observed_handoffs():
         dim=1,
     )
     sole = torch.stack((T[..., 0, 3], T[..., 1, 3], torch.atan2(T[..., 1, 0], T[..., 0, 0])), -1)
-    torch.testing.assert_close(pred.model.feet(adapter.physical(q))[0], sole, atol=0.00006, rtol=0)
+    torch.testing.assert_close(pred.model.feet(adapter.physical(q, heading=0.0))[0], sole, atol=0.00006, rtol=0)
     ctx = q.new_zeros(3, 38)
     state = pred.standing_start(ctx)
-    start_q, start_qd = adapter.planner(state.tensors[:6])
-    same = adapter.initialize(start_q, ctx, start_qd, observed=state)
+    start_q, start_qd = adapter.planner(state.tensors[:6], heading=0.0)
+    same = adapter.initialize(start_q, ctx, start_qd, observed=state, heading=0.0)
     assert same.state is state and same.compatible.all()
     wrong = start_q.clone()
     wrong[1, 0] += 0.1
     wrong[2, 9] += 0.2
-    assert adapter.initialize(wrong, ctx, start_qd, observed=state).compatible.tolist() == [True, False, False]
+    assert adapter.initialize(wrong, ctx, start_qd, observed=state, heading=0.0).compatible.tolist() == [True, False, False]
     drifting = start_qd.clone()
     drifting[0, 0] += 0.25
-    assert not adapter.initialize(start_q, ctx, drifting, observed=state).compatible[0]
+    assert not adapter.initialize(start_q, ctx, drifting, observed=state, heading=0.0).compatible[0]
 
     # The measured head is present in the controller state and history, even though cuRobo locks it.
     from dataclasses import replace
@@ -116,7 +116,7 @@ def test_source_sole_frames_and_observed_handoffs():
     raw[4][1, head] = 1.5
     raw[7][1, -1, head] = raw[4][1, head] - pred.model.home_joints.reshape(-1)[head]
     measured = replace(state, tensors=tuple(raw))
-    assert adapter.initialize(start_q, ctx, start_qd, observed=measured).compatible.tolist() == [True, False, True]
+    assert adapter.initialize(start_q, ctx, start_qd, observed=measured, heading=0.0).compatible.tolist() == [True, False, True]
 
 
 @pytest.fixture(scope="module")
@@ -145,14 +145,14 @@ def rollout_scene():
 @needs_cuda
 def test_checked_hold_prepares_actual_home_without_instantaneous_pose_reset(rollout_scene):
     _, adapter, world, context, _, _ = rollout_scene
-    initial = adapter.initialize(world.q_init[None], context, world=world)
+    initial = adapter.initialize(world.q_init[None], context, world=world, heading=0.0)
     assert initial.compatible.all()
     assert initial.preparation.steps[0].valid_ticks.sum().item() == 51
     trace = initial.preparation.steps[0].trajectory
-    q, qd = adapter.planner(trace)
+    q, qd = adapter.planner(trace, heading=0.0)
     torch.testing.assert_close(q[:, 0], world.q_init[None])
     torch.testing.assert_close(qd[:, 0], torch.zeros_like(qd[:, 0]))
-    t, v = adapter.planner(initial.state.tensors[:6])
+    t, v = adapter.planner(initial.state.tensors[:6], heading=0.0)
     torch.testing.assert_close(q[:, -1], t)
     torch.testing.assert_close(qd[:, -1], v)
     assert not torch.allclose(t, world.q_init[None], atol=1.0e-4)
@@ -167,7 +167,7 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
     from cutamp.stepping.step_validation import validate_step_geometry
 
     _, adapter, world, context, _, _ = rollout_scene
-    preparation = adapter.initialize(world.q_init[None], context, world=world).preparation
+    preparation = adapter.initialize(world.q_init[None], context, world=world, heading=0.0).preparation
     hold = preparation.steps[0]
     assert hold.side == "HOLD" and hold.tracking_ok.all()
     assert validate_step_geometry(world, adapter, preparation)["valid"].all()
@@ -193,11 +193,11 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
     from cutamp.stepping.step_validation import validate_step_geometry
 
     _, adapter, world, context, _, _ = rollout_scene
-    preparation = adapter.initialize(world.q_init[None], context, world=world).preparation
+    preparation = adapter.initialize(world.q_init[None], context, world=world, heading=0.0).preparation
     hold = preparation.steps[0]
     ahead = hold.sole_trace.clone()
     ahead[..., 0] += 0.085
-    q = adapter.planner(hold.trajectory)[0][0]
+    q = adapter.planner(hold.trajectory, heading=0.0)[0][0]
     com = fk_state(world, q).robot_com[..., :2].reshape(-1, 2)
     stance = ahead[0, 0].expand(len(q), 2, 3)
     assert float(physical_support_margin(com, stance, world.model.sole_box).min()) > 0.02
@@ -344,7 +344,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     motion.deadline = motion.last_state = None
     # The loop's last refresh leaves the pick or place posture on the landing; the motion stage takes it as it is.
     motion.stance = step.achieved[0].clone()
-    q = adapter.planner(step.terminal.tensors[:6])[0]
+    q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
     wrist = hand_poses(world, q, "left")[0]
     grasp = mat4x4_to_grasp_7dof(wrist @ torch.linalg.inv(tool))
@@ -356,7 +356,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
         pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
-            soles = predictor.model.feet(adapter.physical(pose[None]))[0][0]
+            soles = predictor.model.feet(adapter.physical(pose[None], heading=0.0))[0][0]
             torch.testing.assert_close(soles, motion.stance, atol=0.002, rtol=0)
         torch.testing.assert_close(particle["grasp"], grasp)
     # A pre or post posture in contact that no move of its target clears (a depth with no gradient) fails here: the
@@ -389,7 +389,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
     motion.world = motion.neutral_world = world
     motion.deadline = motion.last_state = None
     motion.stance = step.achieved[0].clone()
-    q = adapter.planner(step.terminal.tensors[:6])[0]
+    q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     wrist = hand_poses(world, q, "left")[0]
     world_from_obj = torch.eye(4).to(wrist)
     world_from_obj[:3, 3] = wrist[:3, 3] + object_along_hand * wrist[:3, 0]
@@ -576,7 +576,7 @@ def test_selected_model_evidence_replays_synthetic_preparation_from_its_true_fir
     q[1, 0] += 0.03
     dynamics = context.expand(2, -1)
     with torch.no_grad(), prediction_precision():
-        start = adapter.initialize(q, dynamics, world=world)
+        start = adapter.initialize(q, dynamics, world=world, heading=0.0)
         cmds = command.expand(2, -1, -1)
         result = predictor.rollout(start.state, "L", cmds)
         selected = _take((start.state, cmds, result, start.preparation), 1, "cpu")

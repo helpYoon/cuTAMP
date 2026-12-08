@@ -87,7 +87,7 @@ def test_starting_values(stepped_call):
                                                     plan.world.model).values())
     (land,) = plan.landing_confs
     start, commands, prediction, _ = plan.last[0]
-    torch.testing.assert_close(p[land], plan.adapter.planner(prediction.steps[-1].terminal.tensors[:6])[0])
+    torch.testing.assert_close(p[land], plan.adapter.planner(prediction.steps[-1].terminal.tensors[:6], heading=0.0)[0])
     standin_after, final = plan.local_model.stances(plan.incoming, [u, None])
     torch.testing.assert_close(standin_after[0][:, -1], prediction.steps[-1].achieved, rtol=0, atol=1e-5)
     torch.testing.assert_close(final[1], final[0])
