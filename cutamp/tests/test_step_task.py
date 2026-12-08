@@ -348,8 +348,47 @@ def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypa
 def test_a_finished_plan_sorts_behind_every_unfinished_node_it_ties_with():
     task = make()
     plan = next(astar(task))
-    assert plan.after == (False, 0, 0.0, plan.approach, -1)  # its pick and its place each keep the one stance
-    assert task.initial_node.after == (False, 0, 0.0, 0.0, -inf)
+    assert plan.after == (False, 0, 0.0, plan.approach, 0, -1)  # its pick and its place each keep the one stance
+    assert task.initial_node.after == (False, 0, 0.0, 0.0, 0, -inf)
+
+
+# ---- Among tied plans, fewer steps before a pick the robot could already make in comfort ----------------------------
+# A block 0.3 m long at 0.2 m, with the hands' cells at 0.2 m, is in the mapped reach from home, from NEAR and from
+# FAR, and inside a comfort region 0.30 m deep from all three.
+IN_REACH = dict(block=(0.2, 0.0, 0.55), dims=(0.3, 0.1, 0.1), comfort=0.30,
+                cells=((0.2, 0.005, 0.555), (0.2, 0.005, 0.655)))
+
+
+def test_of_tied_plans_one_that_picks_what_is_in_comfortable_reach_before_stepping_comes_first(monkeypatch):
+    monkeypatch.setattr(step_task, "reach_per_step", lambda model: 0.05)
+    # The place is two steps on. A step before the pick keeps both its landings at the pick and the pick from home
+    # the one stance, so the reach margin alone puts the step first.
+    plans = list(islice(astar(make(table=(0.50, 0.0, 0.55), **IN_REACH)), 8))
+    assert len({(p.g, *p.after[:4]) for p in plans}) == 1  # they tie on the cost and on every key before this one
+    stand, step = [("none", "LR"), ("none", "RL")] * 2, [("L", "R")] * 2 + [("R", "L")] * 2  # each with either arm
+    assert [p.foot_orders() for p in plans] == stand + step
+    assert [p.idle_steps for p in plans] == [0] * 4 + [1] * 4 and plans[0].after[4:] == (0, -1.5)
+    assert plans[0].margin < plans[4].margin
+
+
+def test_steps_before_a_pick_count_only_where_every_stance_they_start_from_has_it_in_comfortable_reach(monkeypatch):
+    monkeypatch.setattr(step_task, "reach_per_step", lambda model: 0.05)
+    # In the mapped reach from home, but 0.04 m outside the comfort region: the step brings it inside.
+    assert next(astar(make(block=(0.34, 0.0, 0.55), comfort=0.30))).idle_steps == 0
+    home = torch.tensor(HOME, dtype=torch.float64)
+    # A second stance to start from: beside home, or 0.18 m on, where the block is under the shoulders (inside the
+    # region) and behind the hands' cells (out of the mapped reach).
+    for shift, idle in ((0.02, 1), (0.18, 0)):
+        task = make(table=(0.40, 0.0, 0.55), **IN_REACH)
+        ahead = home.clone()
+        ahead[:, 0] += shift
+        two = steps.CandidateStances.start(torch.stack((home, ahead)))
+        start = step_task._replace(task.initial_node, stances=two, origin=two)
+        pick = follow(task, start, "LeftStep", "LeftMoveFree", "LeftPick")
+        assert pick.idle_steps == idle
+        held = follow(task, pick, "LeftRetractHolding")
+        # The table is in comfortable reach from both landings the pick kept, and a step is taken before the place.
+        assert follow(task, held, "RightStep", "LeftMoveHolding", "LeftPlace").idle_steps == idle  # a place adds none
 
 
 def test_the_margin_averages_every_pick_and_place_not_only_the_last(monkeypatch):

@@ -18,8 +18,10 @@ than it costs, and the feet take turns for as many steps as that holds. The step
 what the longest reach then ahead is worth where they start (:meth:`StepTask.steps_worth`), so the search runs out.
 Every other action costs 0. Plans come out cheapest first; among those,
 the ones with a map answer for every target, then the one with fewer long reaches, then the one whose long reaches
-stretch least, then the one whose picking hands rest nearer their objects, then the one with the largest reach
-margin: the stances its picks and places keep, on average.
+stretch least, then the one whose picking hands rest nearer their objects, then the one with fewer idle steps (steps
+before a pick the robot could already make in comfort from where they start: people fetch what is nearer first,
+Rosenbaum, Gong & Potts 2014), then the one with the largest reach margin: the stances its picks and places keep, on
+average.
 """
 
 from dataclasses import dataclass, field
@@ -63,6 +65,8 @@ class SearchNode(_Node):
     - ``history``: the picks, places and steps so far, by name;
     - ``approach``: per pick, the metres from the picking arm's resting palm, carried to each stance of the origin of
       that pick, to its object, averaged over the origin, summed over the picks;
+    - ``idle_steps``: the steps taken before picks that needed none: per pick whose object every stance of the origin
+      of its steps reaches from inside the comfort region, the steps from that origin to the pick, summed;
     - ``missing_reach``: the hand map had no answer for some pick or place on the path;
     - ``target``, ``answered``, ``count``, ``reach_distance``: the target of the pick or place that led here, whether
       the map had an answer for it (a bool), the number of stances of the set it kept and the metres to the target from
@@ -82,6 +86,7 @@ class SearchNode(_Node):
     origin: CandidateStances | None = None
     history: tuple = ()
     approach: float = 0.0
+    idle_steps: int = 0
     missing_reach: bool = False
     target: TargetRegion | None = None
     answered: bool | None = None
@@ -95,10 +100,10 @@ class SearchNode(_Node):
     @property
     def after(self):
         """What orders nodes of equal cost: no missing map answer first, then fewer long reaches, then the smaller
-        stretch of those, then the nearer hands, then the largest reach margin. An unfinished node carries minus
-        infinity there, so it leaves the queue before a finished plan it ties with, and every plan that ties is found
-        before one of them is handed out."""
-        return (self.missing_reach, self.long_reaches, self.stretch, self.approach, -self.margin)
+        stretch of those, then the nearer hands, then fewer idle steps, then the largest reach margin. An unfinished
+        node carries minus infinity there, so it leaves the queue before a finished plan it ties with, and every plan
+        that ties is found before one of them is handed out (no key before the margin falls along a path)."""
+        return (self.missing_reach, self.long_reaches, self.stretch, self.approach, self.idle_steps, -self.margin)
 
     @property
     def steps_taken(self):
@@ -305,11 +310,14 @@ class StepTask:
         is empty has none. A step is offered while the steps since the last pick or place number fewer than
         :meth:`steps_worth`. A pick or a place charges each stance it keeps the stretch from that stance, and costs
         what the cheapest stance has then been charged. Steps between a pick and its place are ordinary: a path's pick
-        is charged where it stood when it picked, its place where it stands after its later steps."""
+        is charged where it stood when it picked, its place where it stands after its later steps. A pick counts the
+        steps since the last pick or place as idle where every stance they started from (``node.origin``) already
+        reached its object from inside the comfort region."""
         if node.stances is None:
             node = self._built(node)
         if not len(node.stances):
             return
+        since = sum(1 for _ in takewhile(lambda name: name in _FOOT.values(), reversed(node.history)))
         room = None  # whether one more step may follow, worked out at the first step that applies
         for op in sorted(get_valid_ground_operators(node, self.operators, deadline=self.deadline),
                          key=lambda op: op.name):
@@ -317,7 +325,6 @@ class StepTask:
             state = op.apply(node.state)
             if meta.action_type == "step":
                 if room is None:
-                    since = sum(1 for _ in takewhile(lambda name: name in _FOOT.values(), reversed(node.history)))
                     room = since < self.steps_worth(node)
                 if not room:
                     continue
@@ -349,6 +356,12 @@ class StepTask:
                     stretch = float(charges[mask].min())
                     stances = stances.charged(charges[mask])
                 long = stretch > 0.0
+                idle = node.idle_steps
+                if pick and since:
+                    start = node.origin.pairs
+                    outside = outside_distances(start.numpy(), target, comfort)
+                    if outside is not None and (outside <= 0).all() and self.options.allowed(start, target)[0].all():
+                        idle += since
                 g = node.steps_taken + WALKED_PER_LEANED * float(stances.charge.min()) / self.step_m  # cheapest path
                 surface = [op.arg("surface")] if meta.action_type == "place" else []
                 label = ":".join((op.operator.name, name, *surface))
@@ -357,7 +370,7 @@ class StepTask:
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=g, stances=stances,
                     origin=stances, long_reaches=node.long_reaches + long, stretch=node.stretch + stretch,
-                    approach=approach, history=(*node.history, label),
+                    approach=approach, idle_steps=idle, history=(*node.history, label),
                     missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,
                     reach_distance=distance, reach_tests=tests))
             else:
