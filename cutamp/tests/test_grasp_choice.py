@@ -123,9 +123,10 @@ def _one_pick(pool_size):
 
     op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="pick", arm="left")),
                          arg={"obj": "obj", "grasp": "g"}.get)
-    world = SimpleNamespace(q_init=torch.zeros(3), movables=[SimpleNamespace(name="obj")],
+    world = SimpleNamespace(q_init=torch.zeros(6), movables=[SimpleNamespace(name="obj")],
                             get_object_pose=lambda obj: torch.eye(4), tool_from_ee={"tool": torch.eye(4)},
-                            tool_frame_for_arm=lambda arm: "tool")
+                            tool_frame_for_arm=lambda arm: "tool", model=SimpleNamespace(heading_joint=None),
+                            stance_soles=torch.eye(4).expand(2, 4, 4))  # the start is charted on its stance
     pool = GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(pool_size, 1), torch.linspace(0.9, 0.7, pool_size))
     return [([], op)], world, {"g": pool}
 

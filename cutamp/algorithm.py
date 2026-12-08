@@ -32,6 +32,7 @@ from cutamp.motion.motion_solver import play_curobo_motion
 from cutamp.robots import load_container, load_model
 from cutamp.robots.model import RobotModel, load_sweep_volume
 from cutamp.domain.domain import ARM_OPERATORS
+from cutamp.stepping.chart import ROOM, room_postures
 from cutamp.stepping.stance import planar
 from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collision
 from cutamp.task_planning import PlanSkeleton
@@ -230,7 +231,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         predictor = _load_predictor(config, model)
         context = nominal_landing_dynamics(predictor, 1, model.step.lag)
         initial_state = predictor.standing_start(context)
-        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6], heading=0.0)
+        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6], heading=ROOM)  # world.q_init
         q_init = q[0].tolist()
     budget = config.max_loop_dur
     logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, model=model)
@@ -405,7 +406,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
             winning_evidence = row.evidence
             selected = {
                 name: value.detach().cpu().tolist() if torch.is_tensor(value) else value
-                for name, value in row.particle.items()
+                for name, value in room_postures(row.particle, headings=False).items()  # the saved plan's format
             }
             selected_metrics = dict(row.metrics)
             selected_metrics["max_center_distance_m"] = row.max_center_distance_m

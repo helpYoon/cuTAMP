@@ -23,6 +23,7 @@ from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.optimization.loop.rollout import get_conf_to_arm
+from cutamp.stepping.chart import chart_key, to_room
 from cutamp.utils.timer import TorchTimer
 from cutamp.utils.visualizer import Visualizer
 
@@ -69,6 +70,13 @@ def _finite_step(optimizer: Adam, params: List[torch.Tensor]) -> torch.Tensor:
         for p, row, value in zip(graded, rows, saved):
             p.copy_(torch.where(row, value, p))
     return held
+
+
+def archived(particles: dict) -> dict:
+    """The entries of ``particles`` a :class:`_FeasibleArchive` keeps: Adam's variables and, with each posture among
+    them, its chart heading (``chart_key``), which a later refresh may change under it."""
+    moved = [name for name, value in particles.items() if value.requires_grad]
+    return {name: particles[name] for name in (*moved, *(chart_key(m) for m in moved if chart_key(m) in particles))}
 
 
 class _FeasibleArchive:
@@ -274,7 +282,7 @@ def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfyin
 
     # Show last state after rolling out the best particle
     visualizer.set_time_sequence("opt_0", step)
-    q_last = rollout["confs"][best_idx, -1].tolist()
+    q_last = to_room(rollout["confs"][best_idx, -1], rollout["conf_headings"][best_idx, -1]).tolist()
 
     # Configs are the model's full cspace; RerunRobot maps them onto the URDF.
     visualizer.set_joint_positions(q_last)
@@ -310,7 +318,7 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
         arm = conf_to_arm.get(rollout["conf_params"][ts])
         if arm is not None:
             grippers[arm] = hand_closed if rollout["gripper_close"][ts] else hand_open
-        show(rollout["confs"][best_idx, ts])
+        show(to_room(rollout["confs"][best_idx, ts], rollout["conf_headings"][best_idx, ts]))
         visualizer.log_mat4x4("rollout/ee_pose", rollout["world_from_ee"][best_idx, ts].cpu())
         visualizer.log_spheres("rollout/robot_spheres", rollout["robot_spheres"][best_idx, ts].cpu())
         pose_ts = rollout["ts_to_pose_ts"][ts]
@@ -361,7 +369,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     pbar = tqdm(range(num_steps))
     time_exceeded = False
     early_stop = _EarlyStop()
-    archive = _FeasibleArchive({k: v for k, v in particles.items() if v.requires_grad}, *_quality(init_cost_dict))
+    archive = _FeasibleArchive(archived(particles), *_quality(init_cost_dict))
     # The body projects the postures, runs on the arm's rollout and transfers the gradients.
     body = _StepBody(
         particles, plan, cost_reducer, get_satisfying_mask,

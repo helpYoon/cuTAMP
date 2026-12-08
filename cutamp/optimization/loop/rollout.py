@@ -91,7 +91,8 @@ def movable_spheres_fn(world: TAMPWorld, plan_skeleton: PlanSkeleton, op_idx: in
 
 class Rollout(TypedDict):
     num_particles: int
-    confs: torch.Tensor  # [num_particles, *h, d]
+    confs: torch.Tensor  # [num_particles, *h, d], each in its own chart:
+    conf_headings: torch.Tensor  # [num_particles, *h], cutamp.stepping.chart
     conf_params: List[str]
     robot_spheres: torch.Tensor  # [num_particles, *h, n, 4]
     world_from_ee: torch.Tensor  # [num_particles, *h, 4, 4]
@@ -229,6 +230,7 @@ class RolloutFunction:
         return Rollout(
             num_particles=num_particles,
             confs=confs,
+            conf_headings=headings.view(confs.shape[:2]),
             conf_params=self.conf_params,
             robot_spheres=robot_spheres,
             world_from_ee=world_from_ee,

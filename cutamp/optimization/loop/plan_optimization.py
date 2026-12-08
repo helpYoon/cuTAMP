@@ -20,7 +20,7 @@ from cutamp.sampling.plan import sample_particles
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
-from cutamp.stepping.chart import chart_key
+from cutamp.stepping.chart import chart_heading, chart_key, rechart
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
@@ -254,10 +254,11 @@ class PlanOptimization:
         self._first = None
         self.incoming = planar(world.stance_soles).expand(n, -1, -1).clone()
         if self.groups[0][0]:
-            rest = values["left_q0"]
-            qd = self.adapter.planner(observed.tensors[:6], heading=0.0)[1] if observed is not None else torch.zeros_like(rest)
+            rest, heading = values["left_q0"], values[chart_key("left_q0")]
+            qd = (self.adapter.planner(observed.tensors[:6], heading=heading)[1] if observed is not None
+                  else torch.zeros_like(rest))
             self._first = self.adapter.initialize(rest, d, qd, observed=observed, world=world, object_poses=objects,
-                                                  held=held, heading=0.0)
+                                                  held=held, heading=heading)
             self.incoming = self.predictor.model.feet(self._first.state.tensors[:6])[0]
         return self.incoming
 
@@ -289,11 +290,11 @@ class PlanOptimization:
         ok, head, before = torch.ones(n, dtype=torch.bool, device=like.device), None, self.incoming
         for j, (steps, op) in enumerate(self.groups):
             check_deadline(deadline, "step refinement exceeded the planner deadline")
-            seed = particles[self._start_of[j]]  # the posture the robot stands in here: the start, or its landing
+            seed = self._start_of[j]  # the posture the robot stands in here: the start, or its landing
             if steps:
                 passed, before, head = self._run_block(j, particles, head, before, objects[j], held_before[j], slopes)
                 ok &= passed
-                seed = particles[steps[-1].arg("q_land")]
+                seed = steps[-1].arg("q_land")
             self._start_postures(j, particles, before, held_before[j], seed)
         return ok
 
@@ -338,7 +339,8 @@ class PlanOptimization:
 
     def _start_postures(self, j, particles, before, held_before, seed):
         """Block ``j``'s pick or place posture and its retract before the starting projection: the posture the robot
-        stands in there (``seed``), inside the joint limits of the pair ``before`` ``[n, 2, 3]`` it stands on, with
+        stands in there (the particles' ``seed``), written in the chart of the pair ``before`` ``[n, 2, 3]`` it stands
+        on (:func:`~cutamp.stepping.chart.chart_heading`) and inside that pair's joint limits, with
         the other arm at home, or where it holds an object in the posture the block starts from (``held_before``). The
         starting projection (:meth:`project`) then takes the pick's or place's hand to its target. The retract's
         soles are projected onto the pair here, as the next block's hold starts from it."""
@@ -346,12 +348,12 @@ class PlanOptimization:
         arm, name, retract = op.operator.metadata.arm, op.arg("q"), self._retract_of.get(j)
         opposite = "right" if arm == "left" else "left"
         other = getattr(world.model, opposite + "_arm")
-        q = seed.clone()
+        heading = chart_heading(world.model, before).to(particles[seed])
+        q = rechart(particles[seed], particles[chart_key(seed)], heading)
         if opposite in held_before:
             q[:, other] = particles[self._start_of[j]][:, other]
         else:
-            q[:, other] = seed.new_tensor(world.model.home[other])
-        heading = q.new_zeros(len(q))  # heading=0.0
+            q[:, other] = q.new_tensor(world.model.home[other])
         lower, upper = stance_joint_limits(before.to(q), *world.joint_limits.to(q), model=world.model, heading=heading)
         q = q.clamp(lower, upper)
         _write(particles, name, q)
@@ -373,7 +375,8 @@ class PlanOptimization:
         else:
             self.adapter.head = head
             start = self.adapter.initialize(particles[self._start_of[j]].detach(), self._dynamics, world=self.world,
-                                            object_poses=objects, held=held, heading=0.0)
+                                            object_poses=objects, held=held,
+                                            heading=particles[chart_key(self._start_of[j])])
         u = particles[self.command_names[j]]
         n = len(u)
         anchor = before[:, 1 - "LR".index(order[0])]
@@ -395,9 +398,11 @@ class PlanOptimization:
                                               for s in copies.steps))
         for k, step in enumerate(steps):
             landed = prediction.steps[k]
-            q_land = self.adapter.planner(_zero_unless(own, landed.terminal.tensors[:6]), heading=0.0)[0]
+            # The landing, in the chart of the pair it lands on; a diverged row's (zeroed) stays in room coordinates.
+            heading = torch.where(own, chart_heading(self.world.model, landed.achieved), 0).to(u)
+            q_land = self.adapter.planner(_zero_unless(own, landed.terminal.tensors[:6]), heading=heading)[0]
             _write(particles, step.arg("q_land"), q_land)
-            _write(particles, chart_key(step.arg("q_land")), q_land.new_zeros(len(q_land)))  # heading=0.0
+            _write(particles, chart_key(step.arg("q_land")), heading)
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)
         feet = self.predictor.model.feet(start.state.tensors[:6])[0]
@@ -472,6 +477,7 @@ class PlanOptimization:
                     passed, before, head = self._run_block(j, particles, head, before, objects[j], held_before[j],
                                                            slopes)
                     ok &= passed
+                self._rechart(particles, j)
                 # The block's pick or place on its new stance; it ends in the constraint projection. Block by block, so
                 # each call has the particles' own row count: a call of another size would re-size the kinematics
                 # buffers the recorded Adam step replays on, and its guard would refuse the next replay.
@@ -481,6 +487,21 @@ class PlanOptimization:
                     self.project_constraints(particles, (j,))
             self.tests_ok.copy_(ok)  # in place, as the local landing model and the checks' lines are
         self.weights.grow()
+
+    def _rechart(self, particles: dict, j: int) -> None:
+        """Block ``j``'s pick, place and retract postures re-written, in place, in the chart of the stance they stand
+        on now (:func:`~cutamp.stepping.chart.rechart`): the robot does not move. Between refreshes a posture keeps
+        its chart while the commands move its stance a little under it; a row whose stance is not finite keeps its
+        chart."""
+        with torch.no_grad():
+            table = self.stance_table(particles)
+            for name, block in self.block_of.items():
+                if block == j:
+                    old = particles[chart_key(name)]
+                    new = chart_heading(self.world.model, table[name]).to(old)
+                    new = torch.where(new.isfinite(), new, old)
+                    particles[name].copy_(rechart(particles[name], old, new))
+                    old.copy_(new)
 
     def variables(self, particles: dict) -> list[tuple[str, bool]]:
         """``(name, is a posture)`` per particle Adam moves, in the particles' order and then the commands: every

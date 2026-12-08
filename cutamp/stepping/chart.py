@@ -22,10 +22,28 @@ from cutamp.stepping.stance import stance_heading
 ROOM = 0.0
 
 
+_KEY = "@heading"
+
+
 def chart_key(name: str) -> str:
     """The particles' entry that holds posture ``name``'s chart heading ``[n]``, beside the posture itself, so
     whatever snapshots or restores the particles takes it along."""
-    return name + "@heading"
+    return name + _KEY
+
+
+def room_postures(particles: dict, headings: bool = True) -> dict:
+    """A copy of ``particles`` (a candidate's row or the whole batch) with every charted posture in room coordinates
+    and its heading entry 0, or without ``headings`` dropped: what leaves the planner for a reader of room
+    coordinates. The other entries are shared."""
+    out = dict(particles)
+    for key, heading in particles.items():
+        if key.endswith(_KEY):
+            out[key[:-len(_KEY)]] = to_room(particles[key[:-len(_KEY)]], heading)
+            if headings:
+                out[key] = torch.zeros_like(heading)
+            else:
+                del out[key]
+    return out
 
 
 def chart_heading(model, stances: Tensor) -> Tensor:

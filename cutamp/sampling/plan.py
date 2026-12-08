@@ -13,7 +13,8 @@ from cutamp.sampling.grasp_choice import choose_grasps
 from cutamp.sampling.grasps import pick_pools
 from cutamp.sampling.placements import draw_placements
 from cutamp.sampling.steps import draw_step_paths
-from cutamp.stepping.chart import chart_key
+from cutamp.stepping.chart import chart_heading, chart_key, from_room
+from cutamp.stepping.stance import planar
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 
 
@@ -73,11 +74,14 @@ def sample_grasps_and_placements(groups, world, pools, n, orders=None):
     """``(values, objects, wrists, held_before)`` for ``n`` candidates: each pick takes the next of its pool's grasps
     (``<grasp>`` and its index ``<grasp>_idx``), candidate ``i`` the ``i % len(order)``-th of its ``orders[grasp]``
     (pool indices), or, for a pick without one, of the pool in score order; each place draws its placement on its
-    surface (:func:`cutamp.sampling.placements.draw_placements`), and both arms start at the world's posture. The last
+    surface (:func:`cutamp.sampling.placements.draw_placements`), and both arms start at the world's posture, written
+    in the chart of the stance it stands on (:mod:`cutamp.stepping.chart`; ``world.q_init`` is room coordinates). The last
     three are what those values imply (:func:`cutamp.utils.plan_structure.walk_targets`)."""
     like = world.q_init
-    values = {k: like.expand(n, -1).clone() for k in ("left_q0", "right_q0")}
-    values.update({chart_key(k): like.new_zeros(n) for k in ("left_q0", "right_q0")})  # heading=0.0
+    heading = chart_heading(world.model, planar(world.stance_soles)).to(like)
+    start = from_room(like, heading)
+    values = {k: start.expand(n, -1).clone() for k in ("left_q0", "right_q0")}
+    values.update({chart_key(k): heading.expand(n).clone() for k in ("left_q0", "right_q0")})
     turn = torch.arange(n, device=like.device)
 
     def grasp_of(op):

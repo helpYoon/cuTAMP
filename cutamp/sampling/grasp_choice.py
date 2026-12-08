@@ -38,6 +38,7 @@ import torch
 from cutamp.optimization.ik.projection import settled_posture
 from cutamp.optimization.objective.balance import hand_poses
 from cutamp.optimization.objective.posture_cost import posture_cost
+from cutamp.stepping.chart import chart_heading, from_room
 from cutamp.stepping.stance import planar
 from cutamp.utils.common import curobo_pose_error, grasp_7dof_to_mat4x4
 
@@ -53,8 +54,9 @@ class GraspCosts(NamedTuple):
 
 def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     """The :class:`GraspCosts` of each of ``picks``, ``(obj_pose [4, 4], arm, grasps [K, 7])``: an object's pose, the
-    arm picking it and that arm's grasps of it (G in the object frame), from the posture ``q0`` ``[dof]`` on ``stance``
-    ``[2, 3]`` (the soles' x, y, yaw). All picks are solved in one call, because the IK takes the same time for any
+    arm picking it and that arm's grasps of it (G in the object frame), from the posture ``q0`` ``[dof]`` (room
+    coordinates) on ``stance`` ``[2, 3]`` (the soles' x, y, yaw), solved and costed in the stance's chart
+    (:mod:`cutamp.stepping.chart`). All picks are solved in one call, because the IK takes the same time for any
     number of rows (two calls, one per hand, cost about 1.4 s each). The IK takes equal blocks of rows,
     one per arm, so a pick with fewer grasps has its block filled with copies of its last grasp, which are dropped.
 
@@ -70,9 +72,11 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     targets = torch.cat(blocks)
     stances = stance.expand(len(targets), 2, 3)
     # cuRobo's FK takes no stride 0
-    q = settled_posture(world, q0.expand(len(targets), -1).contiguous(), targets, arms, stances, heading=0.0)
-    pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=0.0), targets)
-    cost, reached = posture_cost(q, stances, world.model, heading=0.0), (pos <= tol.pos) & (rot <= tol.rot)
+    heading = chart_heading(world.model, stances).to(q0)
+    q = settled_posture(world, from_room(q0, heading[0]).expand(len(targets), -1).contiguous(), targets, arms, stances,
+                        heading=heading)
+    pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=heading), targets)
+    cost, reached = posture_cost(q, stances, world.model, heading=heading), (pos <= tol.pos) & (rot <= tol.rot)
     return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
             for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]
 

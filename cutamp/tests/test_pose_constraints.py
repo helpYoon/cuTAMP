@@ -50,7 +50,8 @@ def test_the_projection_returns_the_hand_and_the_soles(stepped_call):
     q_feet, jac_feet = pose_constraints.project(plan.world, q0, stance, heading=0.0)                # a retract: soles only
     assert jac_feet.shape == (16, 12, 33)
     met = (on_a_limit(q_feet) & ~on_a_limit(q0)).any(1)
-    assert left(q_feet)[near & ~met].amax() < 1e-4 and left(q_feet)[near].amax() < UNIT_M
+    # .all(), not .amax(): on some stances every near row meets a limit here, and the largest of no rows raises.
+    assert (left(q_feet)[near & ~met] < 1e-4).all() and left(q_feet)[near].amax() < UNIT_M
     with pytest.raises(ValueError):
         pose_constraints.residuals(plan.world, q0, stance, target, heading=0.0)
 

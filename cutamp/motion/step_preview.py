@@ -29,6 +29,7 @@ from cutamp.stepping.step_validation import (
     compatible_boundary,
     validate_step_geometry,
 )
+from cutamp.stepping.chart import room_postures
 from cutamp.stepping.stance import stance_joint_limits
 from cutamp.stepping.step_set import source_urdf
 from cutamp.utils.common import get_world_cfg
@@ -486,7 +487,7 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     ``planners`` is the run's fallback cache, which its tries share (``PredictedSteppedMotion.fallback_planner``)."""
     from cutamp.optimization.loop.plan_result import _evidence
 
-    bindings = dict(row.particle)
+    bindings = room_postures(row.particle)  # the motion stage reads room coordinates
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
         plan, metrics = ms.solve_curobo(skeleton, bindings, motion.world, timer, step_motion=motion, ik_tol=ik_tol)

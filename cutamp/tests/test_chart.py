@@ -351,3 +351,27 @@ def test_leans_are_read_along_the_stance_in_every_heading():
         q[0, roll] -= 0.2   # to the robot's left
         assert float(side_lean(q, stance, t2, heading=heading)) == pytest.approx(
             math.sin(0.2 + t2.home_lean[1]) - math.sin(t2.home_lean[1]), abs=1e-9)
+
+
+@needs_cuda
+def test_room_postures_keep_the_robot_and_zero_the_headings():
+    # What leaves the planner: every charted posture in room coordinates with its heading entry 0, the same robot in
+    # the world; entries without a chart, and the dict it was given, are left alone.
+    from cutamp.robots.curobo import get_kinematics, joint_state
+    from cutamp.stepping.chart import chart_key, room_postures
+
+    kin = get_kinematics(load_model("t2"), unlock_heading=True)
+    q = _random_postures(6).float().to(kin.device_cfg.device)
+    heading = torch.linspace(-3.0, 3.0, 6).to(q)
+    other = torch.eye(4)
+    given = {"q": q, chart_key("q"): heading, "pose": other}
+    out = room_postures(given)
+    assert given["q"] is q and given[chart_key("q")] is heading and out["pose"] is other
+    assert torch.equal(out[chart_key("q")], torch.zeros_like(heading))
+
+    def where(x, h):
+        state = kin.compute_kinematics(joint_state(kin, x, h, locked=None))
+        return state.tool_poses.position.clone(), state.robot_com[..., :3].clone()
+
+    for a, b in zip(where(out["q"], 0.0), where(q, heading)):
+        torch.testing.assert_close(a, b, atol=1e-5, rtol=0)
