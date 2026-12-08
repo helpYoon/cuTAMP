@@ -101,9 +101,11 @@ def test_rerun_robot_t2(tmp_path):
 
 def test_the_saved_plan_carries_the_hand_shapes():
     # The saved plan records, for whoever executes it, each hand's driven finger joints and the open and closed
-    # shapes in their order, beside the plan in the model's 35 joints.
+    # shapes in their order, beside the plan in the heading joint and the model's 35 joints: each segment's frames as
+    # they were planned, in its stance's heading, which the first column holds.
     from curobo.types import JointState
     from cutamp.robots import load_model
+    from cutamp.robots.model import HEADING_JOINT
     from cutamp.utils.plan_processor import raw_motion_plan
 
     model = load_model("t2")
@@ -114,16 +116,20 @@ def test_the_saved_plan_carries_the_hand_shapes():
         return JointState(position=x, velocity=x + 1000, acceleration=x + 2000, joint_names=names)
 
     plan = [{"dt": 0.025, "arm": "left", "op_idx": 1, "phase": "insert", "gripper": "close", "plan": frames(4, 0.0),
-             "held_objs": {}, "head": torch.zeros(4, 2)},
+             "heading": 0.0, "held_objs": {}, "head": torch.zeros(4, 2)},
             {"dt": 0.025, "arm": None, "op_idx": 2, "phase": "retract", "gripper": None, "plan": frames(6, 1e4),
-             "held_objs": {}, "head": torch.ones(6, 2)}]
+             "heading": 1.25, "held_objs": {}, "head": torch.ones(6, 2)}]
     raw = raw_motion_plan(plan, model)
-    assert raw["model"] == "t2_31dof" and raw["joint_names"] == list(model.joint_names)
+    assert raw["model"] == "t2_31dof" and raw["joint_names"] == [HEADING_JOINT, *model.joint_names]
     assert raw["hand_shapes"]["open"] == [1.57, 0.0, 0.35, 0.35, 0.35, 0.35]
     assert raw["hand_shapes"]["closed"] == [1.57, 0.72, 0.81, 0.81, 0.81, 0.81]
     assert raw["hand_shapes"]["joint_names"]["left"][0] == "left_thumb_metacarpal_joint"
     cols = [names.index(n) for n in model.joint_names]
-    np.testing.assert_array_equal(raw["segments"][1]["position"], plan[1]["plan"].position[0][:, cols].numpy())
+    for seg, entry in zip(raw["segments"], plan):
+        np.testing.assert_array_equal(seg["position"][:, 0], np.float32(entry["heading"]))
+        for key in ("position", "velocity", "acceleration"):
+            np.testing.assert_array_equal(seg[key][:, 1:], getattr(entry["plan"], key)[0][:, cols].numpy())
+        assert not seg["velocity"][:, 0].any() and not seg["acceleration"][:, 0].any()
 
 
 def _left_pick(env):
@@ -134,15 +140,15 @@ def _left_pick(env):
 
 def _arm_segments(world, plan):
     """Yields ``(k, entry, q, pos, rot)`` per arm segment of ``plan``: its index and entry, its confs ``q`` ``[T, dof]``
-    and each sole's pose error ``[T, 2]`` (m, rad) against the stance it stands on, which is the world's start stance
+    (in the entry's heading, as every segment is read here) and each sole's pose error ``[T, 2]`` (m, rad) against the stance it stands on, which is the world's start stance
     until a step, and after one the soles where the step ended, put flat on the floor (z 0, their heading kept). A
     step's own segments (an entry with ``"step"``) are the step model's motion, which the motion stage's step checks
     passed: they are not yielded."""
     from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
 
-    def soles(q):
-        state = fk_state(world, q, heading=0.0)
+    def soles(q, heading):
+        state = fk_state(world, q, heading=heading)
         return torch.stack([state.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix()
                             for f in world.model.sole_frames], dim=1)  # [T, 2, 4, 4]
 
@@ -150,14 +156,14 @@ def _arm_segments(world, plan):
     for k, entry in enumerate(plan):
         q = ms._model_frames(world, entry["plan"]).position
         if "step" in entry:
-            end = soles(q[-1:])[0]
+            end = soles(q[-1:], entry["heading"])[0]
             yaw = torch.atan2(end[:, 1, 0], end[:, 0, 0])
             stance = torch.eye(4, dtype=end.dtype, device=end.device).repeat(2, 1, 1)
             stance[:, :2, :2] = torch.stack((torch.stack((yaw.cos(), -yaw.sin()), -1),
                                              torch.stack((yaw.sin(), yaw.cos()), -1)), -2)
             stance[:, :2, 3] = end[:, :2, 3]
             continue
-        at = soles(q)
+        at = soles(q, entry["heading"])
         yield (k, entry, q, *curobo_pose_error(at, stance.expand_as(at)))
 
 
@@ -199,24 +205,22 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 
     lean = metrics["forward_lean_rad"]
     assert min(lean) >= -GN_LEAN_BACK, [round(math.degrees(x), 1) for x in lean]
-    # The plan is in room coordinates: read on the planner's own world, at heading 0. The motion stage's limits are
-    # those of the stance the step reached, along its heading.
-    from cutamp.stepping.chart import from_room
-
+    # Each arm segment is in the heading of the stance it stands on: read on the planner's own world at that
+    # heading. The motion stage's limits are those of the stance the step reached, along its heading.
     motion = seen["motion"]
     world = motion.neutral_world
     torques = world.segment_torques
     lower, upper = motion.world.kinematics.get_joint_limits().position
     for k, entry, q, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
-        own = from_room(q, motion.heading)
-        assert bool(((own >= lower - 1e-6) & (own <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
-        excess = (torques(entry["plan"], heading=0.0).abs() - torques.effort).amax(0)
+        assert entry["heading"] == motion.heading
+        assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
+        excess = (torques(entry["plan"], heading=entry["heading"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
         if entry["phase"] in ("insert", "lift", "back_out"):  # still on its line from its first frame to its conf
-            palm = hand_poses(world, q, entry["arm"], heading=0.0)[:, :3, 3]
+            palm = hand_poses(world, q, entry["arm"], heading=entry["heading"])[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])
 
 
@@ -252,20 +256,21 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
     assert {p.split(":")[1] for p in picks} == {"block2", "block3"}, picks       # the two blocks between them
     assert sum("Place" in op for op in skeleton) == 2 and len(plan) == 16
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    world = seen["motion"].neutral_world  # the plan is in room coordinates: read on the planner's own world
+    world = seen["motion"].neutral_world  # each segment is read on the planner's own world, at its own heading
     torques = world.segment_torques
     # Every arm segment: both soles planted, every torque within its effort, every speed within its limit.
     for k, entry, _, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
-        excess = (torques(entry["plan"], heading=0.0).abs() - torques.effort).amax(0)
+        excess = (torques(entry["plan"], heading=entry["heading"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
     with open(tmp_path / "t2_blocks" / "motion_plan.pkl", "rb") as f:
         raw = pickle.load(f)
-    assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 35, 16)
+    assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 36, 16)
     assert raw["hand_shapes"]["closed"] == list(CLOSED_CLAMP)
     for seg in raw["segments"]:  # each straight segment still on its line from its first frame to its conf
         if seg["phase"] in ("insert", "lift", "back_out"):
-            palm = hand_poses(world, torch.as_tensor(seg["position"], device=world.device), seg["arm"], heading=0.0)[:, :3, 3]
+            q = torch.as_tensor(seg["position"], device=world.device)
+            palm = hand_poses(world, q[:, 1:], seg["arm"], heading=float(q[0, 0]))[:, :3, 3]
             ms.check_line(palm, palm[0], palm[-1])

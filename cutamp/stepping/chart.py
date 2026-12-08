@@ -5,7 +5,8 @@ roll, yaw) are the trunk's pose in the world frame turned by the posture's *char
 ``world_from_trunk = Rz(heading) [x, y, z; Ry(pitch) Rx(roll) Rz(yaw)]``. The planner keeps each posture in the chart
 of the stance it stands on (:func:`chart_heading`), so the posture cost's weights, the IK's step sharing and the base
 limits lie along the robot's own forward and sideways whichever way it faces. Heading 0 is the world frame itself
-("room coordinates"), which the step model, the saved plan and the viewer read. A robot without the joint (the T1)
+("room coordinates"), which the step model, a run's recorded postures and the viewer read; a motion plan's arm
+segments leave in their stance's chart, the heading saved beside them. A robot without the joint (the T1)
 has every chart heading 0. This module owns the conversion; all of it is torch, batched over leading dimensions.
 """
 

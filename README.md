@@ -276,7 +276,9 @@ support's centre, then fewer steps, then the lower preference cost.
    segment its arm, its action's index, its phase (`approach`, `insert`, `lift`, `back_out`, `retract`, or a step's
    `model_preparation`, `model_step_L` or `model_step_R`) and the gripper event at its end, with positions,
    velocities and accelerations in the model's joint order; and each hand's finger joints with their open and
-   closed values (`hand_shapes`). The run's records go to `<experiment_root>/<experiment_id>/`: `config.yml`,
+   closed values (`hand_shapes`). On the T2 the heading joint comes first: each segment's frames are in the heading
+   of the stance the robot stands on, held in that column, so the base's pitch, roll and yaw stay smooth on a deep
+   bow whichever way the stance faces; the robot's own chain gives the world pose of a row. The run's records go to `<experiment_root>/<experiment_id>/`: `config.yml`,
    `tamp_env.yml`, `overall_metrics.json`, `timer_metrics.json` and, when a plan is found, `model_evidence.json`.
 
 ## The human posture cost

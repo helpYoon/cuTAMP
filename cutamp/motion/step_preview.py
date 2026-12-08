@@ -142,8 +142,8 @@ class PredictedSteppedMotion:
     ``heading`` is the chart (:mod:`cutamp.stepping.chart`) the arm motions of the stance the robot stands on are
     planned, checked and handed between segments in: that stance's heading, which ``world``'s kinematics and the
     cuRobo fallback's lock their heading joint at (the start's from the first; a stepped stance's from
-    ``configure_stance``). The steps between are the step model's, in room coordinates; so is the joined trajectory
-    that leaves (``motion_solver.solve_curobo``)."""
+    ``configure_stance``). The steps between are the step model's, in room coordinates; each arm segment of the
+    joined trajectory leaves in this heading, named beside it (``motion_solver.solve_curobo``)."""
 
     direct_dt = MOTION_INTERPOLATION_DT
 

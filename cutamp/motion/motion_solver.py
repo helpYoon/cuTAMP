@@ -52,7 +52,6 @@ from cutamp.motion.approach import LINE_BACKTRACK, LINE_END_TOL, LINE_TOL
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.robots import get_motion_planner
 from cutamp.robots.curobo import joint_state, strip_heading
-from cutamp.robots.model import HEADING_JOINT
 from cutamp.stepping.chart import ROOM, charted, from_room, to_room
 from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.utils.common import (
@@ -353,34 +352,6 @@ def _select_idle_arm_route(path, names, dt, collides):
     return path, "curobo_collision_avoidance"
 
 
-def _room_plan(world: TAMPWorld, plan: JointState, heading: float, first) -> JointState:
-    """``plan`` (an arm segment, its frames in the chart of ``heading``) in room coordinates, as the joined trajectory
-    leaves the planner: the base's six joints converted, positions, velocities and accelerations
-    (:func:`cutamp.stepping.chart.to_room`). ``first`` is the room frame the segment before ended on (``[n]``, the
-    model's order) where this one starts exactly there, else None: a frame two segments share is converted once, so
-    they still join to the bit. At heading 0 the plan is returned as it is. The converted plan has no jerk (the gate
-    has read it, in the chart; nothing after does), and the heading joint, where the plan carries it among the joints
-    its planner locked, is 0.
-
-    Room coordinates have a blind spot where the trunk's roll nears 90 degrees (a deep bow on a stance that faces
-    sideways in the world): each frame is still the right pose, but its pitch and yaw can jump by up to a full turn
-    from one frame to the next and their rates are large there (``plan_processor.raw_motion_plan`` says so to the
-    plan's readers)."""
-    if heading == ROOM:
-        return plan
-    dof = plan.position.shape[-1]
-    cols = [list(plan.joint_names).index(j) for j in world.model.joint_names]
-    q, v, a = (x.reshape(-1, dof).clone() for x in (plan.position, plan.velocity, plan.acceleration))
-    q[:, cols], v[:, cols], a[:, cols] = to_room(q[:, cols], heading, v[:, cols], a[:, cols])
-    if first is not None:
-        q[0, cols] = first
-    if HEADING_JOINT in plan.joint_names:
-        q[:, list(plan.joint_names).index(HEADING_JOINT)] = ROOM
-    shape = plan.position.shape  # cuRobo's trajectories have a leading 1
-    return JointState(position=q.reshape(shape), velocity=v.reshape(shape), acceleration=a.reshape(shape),
-                      joint_names=list(plan.joint_names))
-
-
 def _direct_supported_path(start, target, kin, model, dt, *, heading, world=None, stance=None):
     """Try a direct joint-space motion between the exact endpoint states: a minimum-jerk curve whose legs and trunk
     are corrected, by a few damped Gauss-Newton steps, to keep both soles on their goals and the mass centre on the
@@ -589,7 +560,10 @@ def solve_curobo(
     Each stance's arm segments are planned and checked in that stance's chart (``step_motion.heading``, which
     ``world``'s kinematics lock; the particle's postures are read into it, :func:`cutamp.stepping.chart.charted`,
     from the chart the loop left each in, the same to rounding); the steps between are the
-    step model's, in room coordinates. The trajectories returned are all in room coordinates (:func:`_room_plan`).
+    step model's, in room coordinates. Each trajectory is returned as it was planned, with the heading its frames are
+    in beside it (the entry's ``"heading"``; 0, room coordinates, for a step's): in a stance's own heading the trunk's
+    roll stays near 0, where room coordinates lose the pitch and the yaw on a deep bow on a stance that faces
+    sideways in the world (``plan_processor.raw_motion_plan`` saves the heading as the heading joint's column).
     """
 
     with timer.time("curobo_motion_gen_warmup", log_callback=_log.debug):
@@ -613,7 +587,6 @@ def solve_curobo(
 
     accum_plans: List[dict] = []
     gate_stats: List[dict] = []
-    room_last = None  # the last frame of the segment before, in room coordinates ([n], the model's order)
 
     def segment(ground_op, idx, arm, conf, phase, *, disable=None, gripper=None, line=False, direction=None):
         # One segment of ground_op (index idx) from last_js to conf (_plan_arm_to_conf, disabling the obstacle
@@ -624,7 +597,7 @@ def solve_curobo(
         # end ("close" after a pick's insert, "open" after a place's, else None). A straight segment (`line`) plans
         # under _line_motion, along the goal palm's +x or the world `direction`, and FK of its frames checks the palm's
         # line (check_line) from where it starts to the conf's palm. A failure names the op and the phase.
-        nonlocal last_js, room_last
+        nonlocal last_js
         what = f"{ground_op} {phase}"
         step_motion.check_supported_start()
         stance = step_motion.stance
@@ -690,15 +663,10 @@ def solve_curobo(
                     if solved is None:
                         solved = checked(path)
             plan, stats = solved
-            entry = {"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
-                     "motion_source": source}
             gate_stats.append(stats)
-            joins = room_last is not None and torch.equal(_model_frames(world, plan).position[0],
-                                                          last_js.position.reshape(-1))
-            entry.update(plan=_room_plan(world, plan, chart, room_last if joins else None),
-                         held_objs=_held_obj_poses(world, planner, held, plan))
-            accum_plans.append(entry)
-            room_last = _model_frames(world, entry["plan"]).position[-1]
+            accum_plans.append({"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
+                                "motion_source": source, "plan": plan, "heading": chart,
+                                "held_objs": _held_obj_poses(world, planner, held, plan)})
         except RuntimeError as e:
             e.args = (f"{what}: {e}",)  # the same error object, so a gate error keeps its `check`
             raise
@@ -721,10 +689,10 @@ def solve_curobo(
                 standing = JointState.from_position(from_room(plan.position, step_motion.heading),
                                                     joint_names=plan.joint_names)
                 accum_plans.append({"arm": None, "dt": record["dt"], "op_idx": idx, "phase": record["phase"],
-                                    "gripper": None, "plan": plan, "step": record,
+                                    "gripper": None, "plan": plan, "heading": ROOM, "step": record,
                                     "held_objs": _held_obj_poses(world, planner, held, standing)})
             planner.set_support_stance(step_motion.stance)
-            last_js, room_last = step_motion.arriving_state(plan), plan.position[-1]
+            last_js = step_motion.arriving_state(plan)
         elif metadata.is_motion and metadata.action_type is None:
             # MoveFree / MoveHolding — no trajectory; pick/place chain
             # from the previous trajectory's terminal state via last_js.
@@ -803,12 +771,14 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
     rr_robot = visualizer.robot
     grippers = {"left": "open", "right": "open"}  # the viewer's robot's own hand shapes
     rr_robot.set_grippers(**grippers)
-    visualizer.set_joint_positions(_model_frames(world, accum_plans[0]["plan"]).position[0])
+    visualizer.set_joint_positions(to_room(_model_frames(world, accum_plans[0]["plan"]).position[0],
+                                           accum_plans[0]["heading"]))
     for obj in world.movables:
         visualizer.log_mat4x4(f"world/{obj.name}", world.get_object_pose(obj))
 
     # Play back the accumulated trajectories on the visualizer's "curobo" axis, frame by frame, in the model's full
-    # cspace (its joints, the form RerunRobot takes: _model_frames), so Rerun shows the legs and arms animating.
+    # cspace (its joints, the form RerunRobot takes: _model_frames), so Rerun shows the legs and arms animating. The
+    # viewer's robot has no heading joint: each frame is shown as a pose, in room coordinates.
     def _set_gripper(arm_name, closed):
         grippers[arm_name] = "closed" if closed else "open"
         rr_robot.set_grippers(left=grippers["left"], right=grippers["right"])
@@ -817,7 +787,7 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
     for entry in accum_plans:
         plan = entry["plan"]
         dt, traj_arm, held_objs = entry["dt"], entry["arm"], entry["held_objs"]
-        pos = _model_frames(world, plan).position
+        pos = to_room(_model_frames(world, plan).position, entry["heading"])
 
         if traj_arm in ("left", "right"):
             _set_gripper(traj_arm, traj_arm in held_objs)

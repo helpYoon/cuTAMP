@@ -260,58 +260,66 @@ def test_a_stepped_stances_arm_motions_are_planned_in_its_heading(stepped_t2_mot
 @needs_cuda
 @needs_graspgenx
 @pytest.mark.slow
-def test_the_joined_trajectory_is_in_room_coordinates_and_joins_exactly(stepped_t2_motion):
-    # Every segment starts on the frame the one before ended on: to the bit (experiments/physics/export_plan.py
-    # demands it of a plan whose steps come first), except a step's first segment after an arm motion, which the step
-    # model wrote from its own state (one float32 rounding off). Read at heading 0 every arm segment keeps both soles
-    # where the step before it, which the step model wrote in room coordinates, put them: a segment left in a turned
-    # stance's own heading would move them.
+def test_each_arm_segment_leaves_in_its_stances_heading_and_joins_as_a_pose(stepped_t2_motion):
+    # The joined trajectory keeps every arm segment as it was planned, in the heading of the stance it stands on
+    # (entry["heading"]); a step's segments are the step model's, at heading 0. Two segments of one heading join to
+    # the bit; across a change of heading the two frames are one pose (converted, equal to 1e-6); a step's first
+    # segment after an arm motion the step model wrote from its own state (one float32 rounding off). Read at its
+    # heading, every arm segment keeps both soles where the step before it put them.
     import cutamp.motion.motion_solver as ms
-    from cutamp.stepping.chart import ROOM
+    from cutamp.stepping.chart import ROOM, rechart
     from cutamp.utils.common import sole_matrices
 
     world, plan = stepped_t2_motion["motion"].neutral_world, stepped_t2_motion["plan"]
     frames = [ms._model_frames(world, entry["plan"]).position for entry in plan]
+    assert all(entry["heading"] == ROOM for entry in plan if "step" in entry)
     for k, (a, b) in enumerate(zip(frames, frames[1:])):
-        gap = float((a[-1] - b[0]).abs().max())
-        into_a_step = "step" in plan[k + 1] and "step" not in plan[k]
-        assert gap <= 1e-6 if into_a_step else torch.equal(a[-1], b[0]), (k, gap)
+        ha, hb = plan[k]["heading"], plan[k + 1]["heading"]
+        if ha == hb and "step" not in plan[k + 1]:
+            assert torch.equal(a[-1], b[0]), k
+        else:
+            gap = float((rechart(a[-1:].double(), ha, hb) - b[:1].double()).abs().max())
+            assert gap <= 1e-6, (k, gap)
 
-    def soles(q):
-        return sole_matrices(fk_state(world, q, heading=ROOM).tool_poses, world.model.sole_frames, len(q))
+    def soles(q, heading):
+        return sole_matrices(fk_state(world, q, heading=heading).tool_poses, world.model.sole_frames, len(q))
 
-    planted, turned = soles(frames[0][:1])[0], 0.0
+    planted, turned = soles(frames[0][:1], plan[0]["heading"])[0], 0.0
     for k, (entry, q) in enumerate(zip(plan, frames)):
-        at = soles(q)
+        at = soles(q, entry["heading"])
         if "step" in entry:
             planted = at[-1]
             continue
         off = (at[:, :, :3, 3] - planted[:, :3, 3]).norm(dim=-1).max()
         assert off < 0.005, (k, entry["phase"], float(off))
         yaw = torch.atan2(planted[:, 1, 0], planted[:, 0, 0])
-        turned = max(turned, abs(float(yaw.mean())))
+        assert abs(entry["heading"] - float(yaw.mean())) < 1e-3, (k, entry["heading"], float(yaw.mean()))
+        turned = max(turned, abs(entry["heading"]))
     assert turned > math.radians(5)
 
 
-def test_a_curobo_segment_leaves_with_its_heading_joint_at_0():
-    # cuRobo's trajectories also carry the joints its planner locked, the heading joint among them, at the heading
-    # the segment was planned in. In room coordinates that joint is 0: left as it was, a reader of every column would
-    # turn the robot twice.
-    from types import SimpleNamespace
+def test_a_saved_deep_bow_on_a_sideways_stance_has_no_jump():
+    # A bow from 75 to 105 degrees on a stance that faces along the world's y: in the world frame's pitch, roll and
+    # yaw the roll passes 90 degrees and the pitch and yaw jump by about half a turn between two frames. The saved
+    # plan keeps the frames in the stance's heading, where the bow is the pitch alone: the heading in the first
+    # column, the numbers as planned after it, no jump.
+    import numpy as np
 
-    import cutamp.motion.motion_solver as ms
     from cutamp.robots.model import HEADING_JOINT
     from cutamp.stepping.chart import to_room
+    from cutamp.utils.plan_processor import raw_motion_plan
 
-    names = load_model("t2").joint_names
-    world = SimpleNamespace(model=SimpleNamespace(joint_names=names))
-    torch.manual_seed(0)
-    q, v, a = (0.3 * torch.randn(1, 5, len(names) + 2) for _ in range(3))
-    q[..., 0], v[..., 0], a[..., 0] = 1.2, 0.0, 0.0
-    plan = JointState(position=q, velocity=v, acceleration=a, joint_names=[HEADING_JOINT, *names, "head_pitch_joint"])
-    out = ms._room_plan(world, plan, 1.2, None)
-    assert out.position.shape == q.shape and not out.position[..., 0].any()
-    want = to_room(q[0, :, 1:-1], 1.2, v[0, :, 1:-1], a[0, :, 1:-1])
-    for got, x in zip((out.position, out.velocity, out.acceleration), want):
-        assert torch.equal(got[0, :, 1:-1], x)
-    assert torch.equal(out.position[..., -1], q[..., -1])  # the other locked joints as they were
+    model = load_model("t2")
+    names = list(model.joint_names)
+    q = torch.zeros(1, 31, len(names))
+    q[0, :, 3] = torch.linspace(math.radians(75), math.radians(105), 31)
+    entry = {"dt": 0.02, "arm": "left", "op_idx": 0, "phase": "insert", "gripper": "close", "heading": math.pi / 2,
+             "plan": JointState(position=q, velocity=torch.zeros_like(q), acceleration=torch.zeros_like(q),
+                                joint_names=names), "held_objs": {}, "head": torch.zeros(31, 2)}
+    assert float(to_room(q[0].double(), math.pi / 2)[:, 3:6].diff(dim=0).abs().max()) > 1.0  # the blind spot
+    raw = raw_motion_plan([entry], model)
+    saved = raw["segments"][0]["position"]
+    assert raw["joint_names"] == [HEADING_JOINT, *names] and saved.shape == (31, len(names) + 1)
+    np.testing.assert_array_equal(saved[:, 0], np.float32(math.pi / 2))
+    np.testing.assert_array_equal(saved[:, 1:], q[0].numpy())
+    assert float(np.abs(np.diff(saved, axis=0)).max()) < math.radians(1.1)

@@ -62,7 +62,8 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
                             movables=[SimpleNamespace(name="part")], get_object_pose=lambda part: start_pose)
     plan = SimpleNamespace(position=torch.tensor([[1., 2.], [3., 4.]]), velocity=None, acceleration=None,
                            joint_names=["a", "b"])
-    entries = [{"plan": plan, "dt": .02, "arm": None, "held_objs": {"left": ("part", object_path)}, "head": None}]
+    entries = [{"plan": plan, "heading": 0.0, "dt": .02, "arm": None, "held_objs": {"left": ("part", object_path)},
+                "head": None}]
     viewer = Recording()
     ms.play_curobo_motion(world, entries, viewer)
     assert viewer.events == [("curobo", 0.), ("start", [2., 1.]), ("world/part", .5),
