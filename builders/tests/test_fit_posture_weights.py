@@ -266,7 +266,7 @@ def test_the_t2s_deepest_bow_is_peoples_largest_band_median():
     m = load_model("t2")
     record = json.loads(record_file(m).read_text())
     measured = deepest_bow(m, reach_postures(m))
-    assert np.degrees(measured) == pytest.approx(86.7, abs=0.1)  # bands: 85.8, 86.7, 8.6, 10.7, 8.9, 6.4 degrees
+    assert np.degrees(measured) == pytest.approx(90.8, abs=0.1)  # the lowest band's median, over its 20 reaches
     assert m.deepest_bow == record["deepest_bow_rad"] == pytest.approx(measured, abs=1e-6)
 
 

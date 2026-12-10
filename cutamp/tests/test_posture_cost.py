@@ -13,11 +13,11 @@ from cutamp.robots.model import read_human_posture
 
 # The fifteen weights of cutamp/robots/assets/t2_31dof/human_posture.json (the T2's fit to people's postures at their
 # reaches, builders/posture_weights/fit.py --robot t2; its record is human_posture_fit.json beside it).
-T2_W = {"base_x": 291.0580395604671, "base_y": 0.011046310554876345, "base_z": 114.21036484910579,
-        "base_pitch": 4.767387898052473, "base_roll": 2.9841475051064412, "base_yaw": 0.039705067415646854,
-        "waist_yaw": 348.9750205937608, "waist_roll": 1.606792961819778, "waist_pitch": 2.2994863021897207,
-        "hip_pitch": 0.24052183192817428, "hip_roll": 466.00759190747357, "hip_yaw": 0.0006083241107307627,
-        "knee": 0.03270328471200934, "ankle_pitch": 1579.0425309010311, "ankle_roll": 0.0004053480263800364}
+T2_W = {"base_x": 1758.4171757953256, "base_y": 1.038399808502899, "base_z": 247.73693690157884,
+        "base_pitch": 0.4335246943533731, "base_roll": 0.10376831430208536, "base_yaw": 0.4194015338772631,
+        "waist_yaw": 131.2837077791432, "waist_roll": 0.16743961868033058, "waist_pitch": 0.6284270051991401,
+        "hip_pitch": 0.04317562445462381, "hip_roll": 23.44008373581861, "hip_yaw": 0.23776126877379403,
+        "knee": 0.023239639431932385, "ankle_pitch": 0.035769467375457435, "ankle_roll": 251.7255373326237}
 T2_FILE = load_model("t2").cfg_path.parent / "human_posture.json"
 # The five weights of cutamp/robots/assets/t1_29dof/human_posture.json (the T1's fit to the BONES-SEED curve,
 # builders/posture_weights/fit.py --robot t1; its record is human_posture_fit.json beside it).
