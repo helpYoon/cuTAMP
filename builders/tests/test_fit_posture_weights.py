@@ -352,3 +352,72 @@ def test_the_t2_reach_file_has_twenty_reaches_a_band_and_a_spread():
     assert people["candidates"] == 1891
     assert people["spread_joints"] == [m.joint_names[i] for i in compared_joints(m)]
     assert len(people["spread"]) == len(people["spread_joints"]) and all(s > 0 for s in people["spread"])
+
+
+def test_the_weight_penalty_is_zero_at_all_ones_and_grows_with_the_log():
+    from builders.posture_weights.fit import WEIGHT_PENALTY, weight_penalty
+
+    assert WEIGHT_PENALTY == 0.1
+    assert weight_penalty(np.zeros((1, 15)))[0] == 0
+    x = np.zeros((2, 15))
+    x[0], x[1, 0] = np.log(10.0), np.log(10.0)  # every weight 10; one weight 10
+    assert weight_penalty(x) == pytest.approx([0.1 * np.log(10.0) ** 2, 0.1 * np.log(10.0) ** 2 / 15])
+
+
+def two_reaches(m):
+    """``(people, q)``: the T2's first two reaches as a reach file with a spread of 1, and a posture set that differs
+    from each by 0.1 m of base height (compared joint 2)."""
+    from builders.posture_weights.fit import compared_joints, reach_postures
+
+    people = reach_postures(m)
+    people = dict(people, reaches=people["reaches"][:2], spread=[1.0] * len(compared_joints(m)))
+    q = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64)
+    q[:, 2] += 0.1
+    return people, q
+
+
+def test_the_joint_misfit_divides_by_the_files_spread():
+    from builders.posture_weights.fit import joint_misfits
+
+    m = load_model("t2")
+    people, q = two_reaches(m)
+    miss = torch.zeros(2, dtype=torch.float64)
+    one = joint_misfits(q, miss, people, m)[0]
+    assert one == pytest.approx(0.01)  # (0.1 / 1) squared, the same at both reaches
+    assert joint_misfits(q, miss, dict(people, spread=[2.0] * len(people["spread"])), m)[0] == pytest.approx(one / 4)
+
+
+@pytest.mark.parametrize("case", ["missing", "zero", "short"])
+def test_a_reach_file_without_a_usable_spread_is_refused(case):
+    from builders.posture_weights.fit import joint_misfits
+
+    m = load_model("t2")
+    people, q = two_reaches(m)
+    if case == "missing":
+        del people["spread"]
+    elif case == "zero":
+        people["spread"] = [0.0] + people["spread"][1:]
+    else:
+        people["spread"] = people["spread"][1:]
+    with pytest.raises(ValueError, match="spread"):
+        joint_misfits(q, torch.zeros(2, dtype=torch.float64), people, m)
+
+
+@pytest.mark.parametrize("robot, penalized", [("t1", False), ("t2", True)])
+def test_only_the_joint_data_fit_is_penalized(monkeypatch, robot, penalized):
+    # The search's values at every weight e (log-weight 1): the T1's nine-bin misfits as they are, the T2's joint
+    # misfits plus the penalty (0.1 x the mean squared log-weight, 0.1 here).
+    from builders.posture_weights import fit as F
+
+    seen = {}
+
+    def search(evaluate, x0, **kwargs):
+        seen["values"] = evaluate(np.ones((3, len(x0))))
+        return x0, 0.0, 3
+
+    monkeypatch.setattr(F, "cma_es", search)
+    monkeypatch.setattr(F, "tables", lambda world, model, sets: [(None, 1.0 + i) for i in range(len(sets))])
+    monkeypatch.setattr(F, "settle_reaches", lambda world, model, sets, people: (sets, None, None))
+    monkeypatch.setattr(F, "joint_misfits", lambda sets, pos, people, model: 1.0 + np.arange(len(sets)))
+    F.fit(None, load_model(robot))
+    assert seen["values"] == pytest.approx(np.array([1.0, 2.0, 3.0]) + (0.1 if penalized else 0.0))

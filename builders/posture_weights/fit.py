@@ -12,7 +12,8 @@ people (:func:`loss`): CMA-ES, each generation's weight sets settled in one batc
 with people's own postures at their reaches (``t2_human_reach_postures.json``, :func:`reach_postures`: the T2's, from
 bfm_wm's retargeted BONES-SEED clips; the file records its sources) is fitted to those instead: each reach's full hand
 pose settled from standing in the ground scene (:func:`settle_reaches`), its base, waist and leg joints compared with
-the person's (:func:`joint_misfits`); its record adds that misfit and a per-band table (:func:`band_table`). The cut
+the person's (:func:`joint_misfits`), with a penalty on extreme weights (:func:`weight_penalty`); its record adds
+that misfit and a per-band table (:func:`band_table`). The cut
 is bin 7's posture cost (1.3 to 1.5 arm lengths, the farthest reach people make short of a full stretch) for either.
 A fit writes its weights into the robot's ``human_posture.json`` (which the IK reads and the step set's fingerprint
 hashes); every run writes its record, the cut, the misfit and the table, into
@@ -370,18 +371,24 @@ def compared_joints(model: RobotModel) -> list:
 def joint_misfits(q, pos, people: dict, model: RobotModel) -> np.ndarray:
     """``[sets]``: each weight set's misfit to ``people``'s postures (:func:`settle_reaches`' ``q`` and hand miss
     ``pos``): over :func:`compared_joints`, each one's difference from the person's (the base yaw wrapped) over its
-    standard deviation across the M people, squared and summed, plus (hand miss / 1 cm) squared; the mean over the
-    reaches. A set with a non-finite posture scores infinity. A coordinate people never move (no spread) is a
-    ``ValueError`` naming it."""
+    spread, squared and summed, plus (hand miss / 1 cm) squared; the mean over the reaches. The spread is the reach
+    file's ``spread``: each compared joint's standard deviation over ALL the candidate reaches the file's were drawn
+    from, so the misfit's units do not depend on which reaches were drawn. A set with a non-finite posture scores
+    infinity. A file without a spread, with one of another length, or with a joint that never moves (no spread) is
+    a ``ValueError``."""
     from cutamp.optimization.objective.posture_cost import posture_offset
 
     qh = torch.tensor([r["q"] for r in people["reaches"]], dtype=torch.float64, device=q.device)
     cols = compared_joints(model)
-    m, spread = len(qh), qh[:, cols].std(0)
+    m = len(qh)
+    if len(people.get("spread", ())) != len(cols):
+        raise ValueError(f"the reach file's spread has {len(people.get('spread', ()))} entries for {len(cols)} "
+                         "compared joints: the joint-data misfit divides each joint's difference by its spread")
+    spread = torch.tensor(people["spread"], dtype=torch.float64, device=q.device)
     still = [model.joint_names[c] for c, s in zip(cols, spread.tolist()) if not s > 0]
     if still:
-        raise ValueError(f"people's postures do not vary in {', '.join(still)} over their {m} reaches: the joint-data "
-                         "misfit divides each coordinate's difference by its spread")
+        raise ValueError(f"the reach file's spread is not positive in {', '.join(still)}: the joint-data misfit "
+                         "divides each joint's difference by its spread")
     d = posture_offset(q, qh.repeat(len(q) // m, 1), model)[:, cols]
     per = ((d / spread) ** 2).sum(-1) + (pos.double() / MISS_SCALE) ** 2
     values = per.view(-1, m).mean(1)
@@ -481,11 +488,23 @@ def cma_es(evaluate, x0, sigma: float, popsize: int, max_evals: int, xtol: float
 #: generations. This script's choices, not derived.
 POPULATION, MAX_EVALS = 64, 4096
 #: The joint-data fit's budget (a robot with people's postures at its reaches, the T2): 128 generations of 64 weight
-#: sets, about 7 minutes at 3.2 s a generation. Its ftol stop rarely fires (a generation's best is noisier than
-#: 0.05), so the budget is its practical end. The reason is the what-if's misfit curve: 72.6 at all ones; the best
-#: 20.57 at generation 10, 19.39 at 64, 18.84 at 100, 18.70 at 200, 18.63 at 302. After 100 generations it has all but
-#: about 0.2 of what it reaches at 302. A choice, not derived; the nine-bin fit keeps MAX_EVALS.
+#: sets, about 18 minutes at 8.6 s a generation for 120 reaches (a generation's time grows with the reaches). Its
+#: ftol stop rarely fires (a generation's best is noisier than 0.05), so the budget is its practical end. The reason
+#: is the misfit curve of an earlier fit on 48 reaches: 72.6 at all ones; the best 20.57 at generation 10, 19.39 at
+#: 64, 18.84 at 100, 18.70 at 200, 18.63 at 302. After 100 generations it has all but about 0.2 of what it reaches at
+#: 302. A choice, not derived; the nine-bin fit keeps MAX_EVALS.
 JOINT_MAX_EVALS = 128 * POPULATION
+#: The joint-data fit's penalty on extreme weights: this times the mean squared natural log of the weights, added to
+#: the misfit the search minimises (0 at all ones). People's reaches leave several weights undetermined: without a
+#: penalty the leg weights run to 1e-7 and the IK no longer settles (plans 19% slower on the benchmark, 2026-12-10).
+#: Chosen among 0.01, 0.03, 0.1 and 0.3 by the misfit on 120 floor reaches of clips the fit never saw: 38.9, 36.5,
+#: 37.7, 60.3. 0.1 is the strongest that costs nothing there. A measured choice, not derived.
+WEIGHT_PENALTY = 0.1
+
+
+def weight_penalty(x) -> np.ndarray:
+    """``[sets]``: :data:`WEIGHT_PENALTY` times the mean squared log-weight of each row of ``x`` ``[sets, n]``."""
+    return WEIGHT_PENALTY * (np.asarray(x) ** 2).mean(1)
 
 
 def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = POPULATION) -> dict:
@@ -495,7 +514,8 @@ def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = P
     :data:`MAX_EVALS`, or :data:`JOINT_MAX_EVALS` for the joint-data fit). The start, the step and the 0.05 are the
     what-if's settings, not derived. For a robot with people's postures at their reaches (:func:`reach_postures`, the
     T2), the misfit to them (:func:`settle_reaches`, :func:`joint_misfits`; ``world`` must be the ground scene, which
-    ``settle_reaches`` checks), and the search also ends when its generations' best misfits over the last
+    ``settle_reaches`` checks) plus the penalty on extreme weights (:func:`weight_penalty`), and the search also ends
+    when its generations' best misfits over the last
     ``10 + ceil(30 n / popsize)`` generations lie within 0.05 (``cma_es``'s ``ftol``; the fit's own 0.05 again, a
     choice); for one without (the T1), the nine-bin misfit (:func:`tables`, :func:`loss`; ``world``
     :func:`reach_world`)."""
@@ -509,7 +529,7 @@ def fit(world, model: RobotModel, max_evals: int | None = None, popsize: int = P
         if people is None:
             values = np.array([misfit for _, misfit in tables(world, model, sets)])
         else:
-            values = joint_misfits(*settle_reaches(world, model, sets, people)[:2], people, model)
+            values = joint_misfits(*settle_reaches(world, model, sets, people)[:2], people, model) + weight_penalty(x)
         generations.append(float(np.nanmin(values)))
         print(f"generation {len(generations):3d}: best {generations[-1]:8.3f}, so far {min(generations):8.3f}, median "
               f"{float(np.nanmedian(values)):8.3f} ({time.perf_counter() - t0:.1f} s for {len(x)} weight sets)",
