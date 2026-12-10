@@ -206,7 +206,7 @@ def test_trajopts_balance_cost_pushes_where_the_t2s_transfers_rocked_back():
 
 @needs_cuda
 @needs_graspgenx
-def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, monkeypatch):
+def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(t2_world, monkeypatch):
     from cutamp.optimization.ik import projection
     from cutamp.optimization.ik.projection import gn_project_balanced
     from cutamp.optimization.objective.balance import (
@@ -224,16 +224,16 @@ def test_the_t2_stands_balanced_at_home_and_the_ik_leaves_its_lean(t2_world, mon
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")
     assert penalty.item() <= COM_TOL
-    # The left hand's own home pose: already reached, so every move the IK makes is a preference's. No level pulls the
-    # trunk toward vertical, where the 0.05 rad back would be pulled out: the side lean is measured from home's lean and
-    # the last level pulls every joint toward home. Home's CoM sits 14.5 mm behind the support's centre; the centring
-    # takes it there, sharing the move among the joints by their weights, 6 mrad of it in the trunk's bend. So the
-    # pitch stays nearer home's lean than upright.
+    # The left hand's own home pose: already reached, so every move the IK makes is a preference's. Home's CoM sits
+    # 14.5 mm behind the support's centre; the centring takes it there, sharing the move among the joints by their
+    # weights. With the weights people's reaches give, bending the trunk is far cheaper than shifting the pelvis
+    # (0.43 against 1758), so the trunk's bend does the centring: the 0.05 rad back lean straightens to 0.002 rad,
+    # between home's lean and upright, never past upright.
     ip = _col(m, "base_j_pitch")
     out = gn_project_balanced(w, q, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)
     pitch = out[0, ip].item()
     print(f"T2 home to the left hand's home pose: base pitch {pitch:.6f} rad (home {m.home_lean[0]:.2f})")
-    assert abs(pitch - m.home_lean[0]) < abs(pitch)
+    assert m.home_lean[0] < pitch <= 0.0
     # The last level pulls the pitch to home's lean: with the centring (the only move it shares) patched out, from
     # home's lean and from upright the pitch ends on home's lean within 0.005 rad (-0.0500 and -0.0486; -0.0036 from
     # upright with the last level zeroed).
