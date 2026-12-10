@@ -59,9 +59,9 @@ def test_t2_stored_weights_reproduce_the_stored_table():
 @needs_cuda
 def test_the_refreshes_bow_the_t2_less_at_a_saved_floor_pick():
     # The pick of a saved T2 plan (two_steps_floor_transfer, seed 2: rerun_view/out/m3), its stance and the
-    # left hand's pose, the trunk bowed 97 degrees in that plan. The same 16 starts and the same staged lead, then the
+    # left hand's pose, the trunk bowed 97 degrees in that plan (on the weights of its day). The same 16 starts and the same staged lead, then the
     # refreshes with the last preference off (the least human posture cost) and as the planner runs them: median bow
-    # 118 -> 98 degrees.
+    # 106 -> 90 degrees.
     from cutamp.optimization.ik.projection import (
         GN_ITERS,
         GN_START_ITERS,

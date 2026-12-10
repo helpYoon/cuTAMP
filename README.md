@@ -300,7 +300,7 @@ uses:
 Each robot's weights are in `human_posture.json` beside its cuRobo YAML; the arms weigh 1. The T2 has one weight per
 base coordinate, per waist joint and per mirrored pair of leg joints, fitted to people's own postures at their reaches
 ([`builders/posture_weights/t2_human_reach_postures.json`](builders/posture_weights/t2_human_reach_postures.json)).
-The T1 has five groups (trunk turn, trunk bend, trunk shift, waist turn, legs), fitted to the human reach curve. The fit's record, `human_posture_fit.json`, holds the cut (T2 25.61, T1 19.55), the misfit,
+The T1 has five groups (trunk turn, trunk bend, trunk shift, waist turn, legs), fitted to the human reach curve. The fit's record, `human_posture_fit.json`, holds the cut (T2 6.29, T1 19.55), the misfit,
 a table of the robot's postures against people's, the shoulders and arm length the comfort region is built from, and
 the sha1 of the weights it was measured on. Where the record is missing or was measured on other weights, the model
 still loads, but any use of the cut fails with a message naming the repair (`RobotModel.require_cut`).

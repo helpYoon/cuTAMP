@@ -384,6 +384,10 @@ def joint_misfits(q, pos, people: dict, model: RobotModel) -> np.ndarray:
     if len(people.get("spread", ())) != len(cols):
         raise ValueError(f"the reach file's spread has {len(people.get('spread', ()))} entries for {len(cols)} "
                          "compared joints: the joint-data misfit divides each joint's difference by its spread")
+    names = [model.joint_names[c] for c in cols]
+    if people.get("spread_joints") != names:
+        raise ValueError("the reach file's spread_joints are not the model's compared joints in order: the "
+                         "joint-data misfit divides each joint's difference by its spread")
     spread = torch.tensor(people["spread"], dtype=torch.float64, device=q.device)
     still = [model.joint_names[c] for c, s in zip(cols, spread.tolist()) if not s > 0]
     if still:

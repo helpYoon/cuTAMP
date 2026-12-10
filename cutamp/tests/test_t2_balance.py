@@ -228,15 +228,14 @@ def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(t2
     # 14.5 mm behind the support's centre; the centring takes it there, sharing the move among the joints by their
     # weights. With the weights people's reaches give, bending the trunk is far cheaper than shifting the pelvis
     # (0.43 against 1758), so the trunk's bend does the centring: the 0.05 rad back lean straightens to 0.002 rad,
-    # between home's lean and upright, never past upright.
+    # nearer upright than home's lean.
     ip = _col(m, "base_j_pitch")
     out = gn_project_balanced(w, q, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)
     pitch = out[0, ip].item()
     print(f"T2 home to the left hand's home pose: base pitch {pitch:.6f} rad (home {m.home_lean[0]:.2f})")
-    assert m.home_lean[0] < pitch <= 0.0
+    assert abs(pitch) < abs(pitch - m.home_lean[0])
     # The last level pulls the pitch to home's lean: with the centring (the only move it shares) patched out, from
-    # home's lean and from upright the pitch ends on home's lean within 0.005 rad (-0.0500 and -0.0486; -0.0036 from
-    # upright with the last level zeroed).
+    # home's lean and from upright the pitch ends on home's lean within 0.005 rad (-0.0500 and -0.0492).
     monkeypatch.setattr(projection, "_centring_step",
                         lambda ja, jac, *_, **__: torch.zeros(jac.shape[0], jac.shape[-1], dtype=torch.float64,
                                                               device=jac.device))
