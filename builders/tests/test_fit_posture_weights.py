@@ -337,3 +337,18 @@ def test_a_reformatted_weights_file_keeps_its_record(tmp_path, monkeypatch, robo
     m = model_from(monkeypatch, robot, folder)
     assert m.posture_cut == m.require_cut() == json.loads(record.read_text())["cut"]
 
+
+
+def test_the_t2_reach_file_has_twenty_reaches_a_band_and_a_spread():
+    # People's reaches the T2's fit compares with: 20 per hand-height band, and each compared joint's spread over
+    # all the candidate reaches, which the misfit divides by (joint_misfits).
+    from collections import Counter
+
+    from builders.posture_weights.fit import compared_joints, reach_postures
+
+    m = load_model("t2")
+    people = reach_postures(m)
+    assert Counter(r["band"] for r in people["reaches"]) == {band: 20 for band in range(6)}
+    assert people["candidates"] == 1891
+    assert people["spread_joints"] == [m.joint_names[i] for i in compared_joints(m)]
+    assert len(people["spread"]) == len(people["spread_joints"]) and all(s > 0 for s in people["spread"])
