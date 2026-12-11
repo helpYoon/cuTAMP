@@ -388,7 +388,8 @@ def get_motion_planner(
                                      initial_soles, model, heading=heading)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
-    # The same barrier on the exact ZMP, on the CoM cost's stance buffers, so set_support_stance moves both.
+    # The same barrier on the exact ZMP, plus its pull toward the stance's centroid at every depth, on the CoM cost's
+    # stance buffers, so set_support_stance moves both.
     support = list(planner.trajopt_solver.tool_frames).index(model.support.link)
     zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=rollout_device_cfg),
                                     initial_soles, model, support, planner.trajopt_solver.joint_names,

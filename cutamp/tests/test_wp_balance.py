@@ -34,7 +34,7 @@ def _model(robot):
     return load_model(robot)
 
 
-def _frames(model, dtype, device, stance="level", batch=4, horizon=25, seed=0):
+def _frames(model, dtype, device, stance="level", batch=4, horizon=25, seed=0, spread=0.004):
     """A trajopt state of ``[batch, horizon]`` frames, its tensors leaves that require a gradient. The last row's
     frames are balanced on ``stance``: the mass centre and the ZMP within millimetres of its centroid."""
     from cutamp.motion.floor_wrench import base_axes
@@ -68,7 +68,7 @@ def _frames(model, dtype, device, stance="level", batch=4, horizon=25, seed=0):
     # ZMP is chosen (its moment about the origin, moved to the pelvis, on the base's turning axes).
     centre = physical_support_centroid(torch.tensor(STANCES[stance], dtype=torch.float64), model.sole_box)
     com[-1, :, :2] = centre + 0.004 * rand(horizon, 2)
-    zmp = centre + 0.004 * rand(horizon, 2)
+    zmp = centre + spread * rand(horizon, 2)
     position[-1, :, SUPPORT_TOOL] = 0.0
     quaternion[-1, :, SUPPORT_TOOL] = level
     force = torch.stack([10.0 * rand(horizon), 10.0 * rand(horizon), fz[-1].clamp_min(100.0)], -1)
@@ -181,6 +181,29 @@ def test_each_kernels_value_and_gradient_are_the_references(robot, stance):
     # A frame on the region's edge is 0 in one and a rounding step past it in the other, so a few micrometres are let
     # through; past that, measured, the kernels and the float32 reference are both at most 9e-6 of the value off.
     torch.testing.assert_close(value.double().cpu(), exact_value, rtol=1e-4, atol=2e-6)
+
+
+@pytest.mark.parametrize("robot", ["t1", "t2"])
+def test_the_zmp_cost_pulls_inward_deeper_than_the_barriers_band(robot):
+    # The trajectory's ZMP cost grows from the stance's centroid to the side: a ZMP nearer the side than the centroid
+    # costs, and its frame is pushed back, however deep inside the region it still is. The barrier alone is zero
+    # deeper than its band, which let cuRobo's arm motions swing the ZMP out to the band (median 16 mm nearer the side
+    # than either end posture on the 18 optimized segments of the T2 benchmark at seed 1).
+    from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, functional_region_bounds
+    from cutamp.robots.model import hip_height_percent
+
+    model = _model(robot)
+    state, leaves = _frames(model, torch.float64, "cpu", "level", spread=0.02)
+    _, zmp = _costs(model, "level", torch.float64, "cpu")
+    bounds = functional_region_bounds(zmp.sides, hip_height_percent(model, state.joint_state.position))
+    centroid_depth = torch.where(bounds.isfinite(), bounds - zmp.sides[2], math.inf).amin(-1)[-1]
+    outside = zmp.outside(state)[-1]  # the balanced row
+    deep = (outside < -COM_INSIDE_MARGIN) & (outside > -centroid_depth + 1e-3)
+    assert int(deep.sum()) >= 5  # the frames exercise it
+    cost = zmp.forward_reference(state)[-1, :, 0]
+    assert bool((cost[deep] > 0).all())
+    (slope,) = torch.autograd.grad(cost[deep].sum(), leaves[1])
+    assert bool(slope[-1][deep].any(-1).all())  # each such frame's base torques carry a slope
 
 
 @pytest.mark.parametrize("robot", ["t1", "t2"])

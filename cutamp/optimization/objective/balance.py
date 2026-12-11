@@ -11,7 +11,8 @@ Two regions of the two soles where they stand (``soles``: left then right, (x, y
   the reported margins read it, each posture or frame at its own hip height.
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
-inside the region, so an optimizer steers away from the edge instead of bouncing off it.
+inside the region, so an optimizer steers away from the edge instead of bouncing off it. Trajopt's ZMP cost adds a pull
+toward the stance's centroid that is not zero anywhere nearer the side than the centroid (``ZMP_CENTRE_PULL``).
 
 Requires the runtime kinematics built with ``compute_com=True`` so ``robot_com`` is populated;
 ``floor_wrench.install_floor_wrench`` turns ``Kinematics.compute_com`` on in trajopt's transitions.
@@ -144,10 +145,20 @@ ZMP_FZ_FLOOR = 1.0
 choice, not a balance limit: a standing robot's is its weight (hundreds of newtons), and below it the cost only has to
 read the frame as outside, which it does at any positive divisor."""
 
+ZMP_CENTRE_PULL = 0.1
+"""The share of the ZMP cost's weight on its pull toward the stance's centroid
+(:meth:`ZmpOverAchievedStanceCost.forward_reference`). A tuning choice, not a balance limit. Of the shares tried, on
+the T2 benchmark (19 scenes at seed 1, the same 19 plans at each; 18 of their 147 arm segments are cuRobo's) cuRobo's
+motions brought the ZMP a median 15.6 mm nearer the side than either end posture without the pull, 8.5 mm at 0.1 and
+6.4 mm at 1.0, and their shallowest frame lay 4.5, 11.1 and 23.0 mm inside the region; no motion was lost or lengthened
+at either. The T1's reach from home to the floor (test_t1_motion.py's, 8 goals) planned to 2 goals without the pull,
+2 at 0.1 and none at 0.3 or 1.0 (why is not traced), so the share is 0.1."""
+
 
 class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     """cuRobo trajopt cost on the exact ZMP over the region :class:`ComOverAchievedStanceCost` holds the CoM to (the
-    stance's functional stability region, each frame at its own hip height), by the same barrier. The ZMP is
+    stance's functional stability region, each frame at its own hip height), by the same barrier plus a pull toward
+    the stance's centroid that acts at every depth (:meth:`forward_reference`). The ZMP is
     :func:`com_zmp_in_support`'s, the multibody one: the floor's wrench is RNEA's first-pass base wrench
     (``state.free_joint_torque``, kept with its gradient by ``_curobo_internals.set_external_wrench_fn``), its moment
     taken about the support frame (tool ``support_tool`` of trajopt's FK), and the ZMP is ``(-M_y, M_x) / F_z`` on that
@@ -201,6 +212,20 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         room = torch.where(finite, bounds - origin @ normals.T, 0.0)  # 0, not inf, keeps the slope finite
         g = torch.where(finite, p @ normals.T - room * fz, -math.inf)
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
+
+    def forward_reference(self, state):
+        """``[B, H, 1]``: the cost in plain PyTorch: the barrier (:func:`com_barrier`) plus, ``ZMP_CENTRE_PULL`` times,
+        the square of the metres the ZMP lies nearer the side than the stance's centroid does at the frame's hip
+        height. The barrier alone is zero deeper than its band, so a motion's ZMP was free to swing out to the band;
+        this term grows from the centroid's depth to the side and past it, so the ZMP is pulled inward wherever it
+        is."""
+        from cutamp.robots.model import hip_height_percent
+
+        outside = self.outside(state)
+        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, state.joint_state.position))
+        centroid_depth = torch.where(bounds.isfinite(), bounds - self.sides[2], math.inf).amin(-1)
+        pull = (outside + centroid_depth).clamp_min(0).square()
+        return (com_barrier(outside) + ZMP_CENTRE_PULL * pull).unsqueeze(-1) * self._weight
 
     def _kernel(self, state, buffers):
         from cutamp.motion.wp_balance import zmp_cost
