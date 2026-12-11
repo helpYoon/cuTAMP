@@ -314,6 +314,9 @@ class LandingPredictor:
         for parameter in self.model.parameters():
             parameter.requires_grad_(False)
         self.metadata = json.loads(metadata["landing.json"])
+        #: The model takes a command on a fresh state (zero clock, never ticked), with no settling first: its
+        #: controller was trained to be commanded on the first tick after another mode held the posture.
+        self.first_tick_command = bool(self.metadata.get("first_tick_command", False))
         if self.metadata["format"] not in (2, 3):
             raise ValueError(f"Incompatible landing bundle (format {self.metadata['format']}): {bundle}")
         self.__dict__.update(controller_facts(self.metadata))
@@ -375,8 +378,11 @@ class LandingPredictor:
     def _step(self, initial, side, command, hold_ticks):
         physical = initial.tensors
         before = self.model.feet(physical[:6])[0]
-        if not ((physical[-1][:, 0] > 0.5) & (physical[-1][:, 2:4] == 0).all(-1)).all():
-            raise ValueError("A landing must be issued from an initialized HOLD")
+        clock = physical[-1]
+        ready = (clock[:, 0] > 0.5) | bool(self.first_tick_command)  # a fresh state too, for a model trained for it
+        if not (ready & (clock[:, 2:4] == 0).all(-1)).all():
+            raise ValueError("A landing must be issued from an initialized HOLD"
+                             + (" or a fresh state" if self.first_tick_command else ""))
         reference = intended_pair(before, side, command)
         issue = torch.cat((torch.ones_like(command[:, :1]), torch.full_like(command[:, :1], side), command), dim=-1)
         state = self.model(physical, issue, initial.dynamics)

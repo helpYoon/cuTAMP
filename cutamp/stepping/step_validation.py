@@ -121,13 +121,20 @@ class StepStateAdapter:
             self.predictor.context_scale) * dynamics
 
     @prediction_precision()
-    def initialize(self, q, dynamics, qd=None, *, heading, observed=None, world=None, object_poses=None, held=None):
+    def initialize(self, q, dynamics, qd=None, *, heading, observed=None, world=None, object_poses=None, held=None,
+                   after_motion=False):
         """Issue state for one block of steps, from the postures ``q`` (and rates ``qd``) written in the chart of
         ``heading`` (:meth:`physical`); caller must honor the per-row compatibility mask.
 
         An observed state contains its ten raw observations, two previous actions
         (newest first) and the controller's live clock and anchors. When unobserved,
         a synthetic history is advanced for 50 deployed HOLD ticks from the incoming planner state.
+
+        ``after_motion``: the block follows an arm motion, which the controller's tracking mode ended holding ``q``.
+        A step model that takes a command on its first tick (``predictor.first_tick_command``) is then issued its
+        step at ``q`` itself: the state is fresh (:meth:`LandingPredictor.hold_start`), there are no 50 ticks, no
+        preparation and none of its checks, and the planner's own checks of the posture ``q`` stand for the start.
+        Any other model stands its 50 ticks as without the flag.
 
         Every row is checked for its command state (``state.tensors[8]``), zero joint-encoder offsets in ``dynamics``,
         an observation history that matches the state and joints inside the URDF's hard limits. Without a preparation
@@ -144,7 +151,10 @@ class StepStateAdapter:
         physical = self.physical(q, qd, heading=heading)
         preparation = None
         diagnostics = {}
-        if observed is None:
+        at_once = observed is None and after_motion and self.predictor.first_tick_command
+        if at_once:
+            state = LandingState(self.predictor.hold_start(physical), dynamics, "fresh_after_motion")
+        elif observed is None:
             full = self.predictor.hold_start(physical)
             initial = LandingState(full, dynamics, "synthetic_hold_issue")
             ticks = torch.full((len(q),), 50, dtype=torch.long, device=q.device)
@@ -202,17 +212,17 @@ class StepStateAdapter:
         phase = state.tensors[8]
         # The exported tick's observation feedback assumes unbiased joint encoders.
         applicable = (dynamics[..., self.predictor.context_slices["joint_offset"]] == 0).all(-1)
+        ready = ((phase[:, 0] > 0.5) | at_once) & (phase[:, 2:4] == 0).all(-1)  # HOLD, or fresh for a step at once
         usable = (
             compatible_boundary(diagnostics)
             & (diagnostics["sole_xy_m"] <= 0.005)
             & (diagnostics["sole_yaw_rad"] <= 0.05)
-            & (phase[:, 0] > 0.5)
-            & (phase[:, 2:4] == 0).all(-1)
+            & ready
             & applicable
         )
         if preparation is not None:
             geom = validate_step_geometry(world, self, preparation, object_poses=object_poses, held=held)
-            usable = geom["valid"] & applicable & (phase[:, 0] > 0.5) & (phase[:, 2:4] == 0).all(-1)
+            usable = geom["valid"] & applicable & ready
         usable &= synchronized & (diagnostics["joint_hard_limit_rad"] <= 1.0e-6)
         return StepStart(state, usable, preparation)
 

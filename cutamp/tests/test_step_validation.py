@@ -40,6 +40,55 @@ def test_the_adapter_round_trips_a_t2_posture(t2_predictor):
 
 
 @needs_cuda
+@torch.no_grad()
+def test_a_start_after_a_motion_is_the_planned_posture(t2_predictor):
+    """A step that follows an arm motion is issued from the planned posture itself: the T2's step model takes a command
+    on its first tick (``first_tick_command``), so the start has no preparation, its state is fresh and its body is
+    the incoming posture exactly; and a step predicted from it runs."""
+    from cutamp.robots.t2 import load_t2
+    from cutamp.stepping.landing_predictor import nominal_landing_dynamics
+
+    model = load_t2()
+    adapter = StepStateAdapter(t2_predictor, model)
+    q = torch.tensor(model.home, dtype=torch.float32, device="cuda").repeat(2, 1)
+    arm = [model.joint_names.index(n) for n in ("left_shoulder_pitch_joint", "left_elbow_pitch_joint")]
+    q[1, arm] += 0.3  # a posture away from home, as a retract is
+    d = nominal_landing_dynamics(t2_predictor, 2, model.step.lag)
+    start = adapter.initialize(q, d, heading=0.0, after_motion=True)
+    assert start.preparation is None and start.compatible.all()
+    assert start.state.history_source == "fresh_after_motion" and not start.state.tensors[8].any()
+    got, rate = adapter.planner(start.state.tensors[:6], heading=0.0)
+    torch.testing.assert_close(got, q, atol=1e-6, rtol=0)
+    assert not rate.any()
+    assert start.state.tensors[6][1].abs().max() > 0  # previous actions: the action that holds the posture
+    step = t2_predictor.rollout(start.state, "L", d.new_tensor([[[0.15, 0.22, 0.0]]]).repeat(2, 1, 1)).steps[0]
+    lo, hi = t2_predictor.clock_range
+    assert ((step.clock >= lo) & (step.clock <= hi)).all()
+    # the plan's saved record of such a step: no preparation, and it names how the step started
+    from cutamp.stepping.step_validation import model_step_record
+
+    record = model_step_record(adapter, start.state, step, d.new_tensor([[0.15, 0.22, 0.0]]).repeat(2, 1), row=1,
+                               preparation=start.preparation)
+    assert "preparation" not in record and record["history_source"] == "fresh_after_motion"
+
+
+@needs_cuda
+@torch.no_grad()
+def test_a_first_start_still_stands_50_ticks(t2_predictor):
+    """Without ``after_motion`` (a plan's first block: the robot stands, nothing was tracked before), the start is the
+    posture held for 50 predicted ticks, as before."""
+    from cutamp.robots.t2 import load_t2
+    from cutamp.stepping.landing_predictor import nominal_landing_dynamics
+
+    model = load_t2()
+    adapter = StepStateAdapter(t2_predictor, model)
+    q = torch.tensor(model.home, dtype=torch.float32, device="cuda")[None]
+    start = adapter.initialize(q, nominal_landing_dynamics(t2_predictor, 1, model.step.lag), heading=0.0)
+    assert start.state.history_source == "synthetic_retract_50_hold"
+    assert (start.state.tensors[8][:, 0] == 1).all() and not start.state.tensors[8][:, 2:4].any()
+
+
+@needs_cuda
 def test_the_adapter_refuses_a_model_of_another_robot(t2_predictor):
     """The T2's controller cannot drive the T1's model: the controller's joints the T1 lacks are not its head joints."""
     with pytest.raises(ValueError, match="not its head joints"):
@@ -156,6 +205,17 @@ def test_checked_hold_prepares_actual_home_without_instantaneous_pose_reset(roll
     torch.testing.assert_close(q[:, -1], t)
     torch.testing.assert_close(qd[:, -1], v)
     assert not torch.allclose(t, world.q_init[None], atol=1.0e-4)
+
+
+@needs_cuda
+def test_a_model_without_a_first_tick_command_stands_before_every_step(rollout_scene):
+    """The T1's step model settles before it takes a command, so a T1 step after an arm motion keeps its 50-tick stand
+    and that stand's checks."""
+    predictor, adapter, world, context, _, _ = rollout_scene
+    assert not predictor.metadata.get("first_tick_command", False)
+    start = adapter.initialize(world.q_init[None], context, world=world, heading=0.0, after_motion=True)
+    assert start.state.history_source == "synthetic_supported_hold_50"
+    assert start.preparation.steps[0].valid_ticks.sum().item() == 51 and start.compatible.all()
 
 
 @needs_cuda

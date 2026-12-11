@@ -374,9 +374,11 @@ class PlanOptimization:
             start = self._first
         else:
             self.adapter.head = head
+            # a later block follows an arm motion (a retract) or an earlier block's landing posture: the tracking
+            # mode held that posture, and a model that takes a command at once steps from it with no stand before
             start = self.adapter.initialize(particles[self._start_of[j]].detach(), self._dynamics, world=self.world,
                                             object_poses=objects, held=held,
-                                            heading=particles[chart_key(self._start_of[j])])
+                                            heading=particles[chart_key(self._start_of[j])], after_motion=True)
         u = particles[self.command_names[j]]
         n = len(u)
         anchor = before[:, 1 - "LR".index(order[0])]

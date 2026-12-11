@@ -105,6 +105,29 @@ def test_every_posture_is_stored_in_the_heading_of_its_stance(stepped_t2):
 
 @needs_cuda
 @needs_graspgenx
+def test_a_block_after_an_arm_motion_starts_its_step_at_the_planned_posture(stepped_t2):
+    # The T2's step model takes a command on its first tick, so the left step before the second pick is issued from
+    # the posture the plan stands in there (the retract after the first place), with no predicted stand before it and
+    # so no preparation; the plan's first block, where the robot simply stands, keeps its 50-tick stand.
+    plan = make_plan(stepped_t2)
+    p = plan.particles
+    assert plan.last[0][3] is not None and plan.last[0][3].steps[0].valid_ticks[0].sum().item() == 51
+    later = [j for j, (steps, _) in enumerate(plan.groups) if steps and j > 0]
+    assert later
+    for j in later:
+        state, _, prediction, preparation = plan.last[j]
+        assert preparation is None and state.history_source == "fresh_after_motion"
+        assert not state.tensors[8].any()  # a fresh clock: the step is taken on the first tick
+        name = plan._start_of[j]
+        got = plan.adapter.planner(state.tensors[:6], heading=p[chart_key(name)])[0]
+        torch.testing.assert_close(got, p[name].detach().to(got), atol=1e-5, rtol=0)
+        lo, hi = plan.predictor.clock_range
+        own = _finite_rows(prediction.steps[0].terminal.tensors[:6])
+        assert own.any() and ((prediction.steps[0].clock[own] >= lo) & (prediction.steps[0].clock[own] <= hi)).all()
+
+
+@needs_cuda
+@needs_graspgenx
 def test_a_rechart_does_not_move_the_robot(stepped_t2):
     # The first block's stance turns (its step's commanded yaw moves 0.1 rad): its postures take the new heading and
     # stay where they were, hands, soles and mass centre.
