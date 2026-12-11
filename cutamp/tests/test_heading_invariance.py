@@ -346,3 +346,18 @@ def test_a_saved_deep_bow_on_a_sideways_stance_has_no_jump():
     np.testing.assert_array_equal(saved[:, 0], np.float32(math.pi / 2))
     np.testing.assert_array_equal(saved[:, 1:], q[0].numpy())
     assert float(np.abs(np.diff(saved, axis=0)).max()) < math.radians(1.1)
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.slow
+def test_a_step_after_an_arm_motion_has_no_stand_segment(stepped_t2_motion):
+    # Through the motion stage: the T2 steps at once from the posture an arm motion ended in, so the left step before
+    # the second pick is the step model's swing alone, straight after the retract's segment, and the only stand in the
+    # plan (model_preparation) is the one before the plan's first step. That each segment starts where the one before
+    # it ended is test_each_arm_segment_leaves_in_its_stances_heading_and_joins_as_a_pose's.
+    phases = [entry["phase"] for entry in stepped_t2_motion["plan"]]
+    assert [k for k, phase in enumerate(phases) if phase == "model_preparation"] == [0], phases
+    after_arm = [k for k, phase in enumerate(phases)
+                 if k and phase.startswith("model_step_") and not phases[k - 1].startswith("model_")]
+    assert after_arm and all(phases[k - 1] == "retract" for k in after_arm), phases
