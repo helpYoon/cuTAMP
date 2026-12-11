@@ -38,9 +38,9 @@ SIDES = ("left", "right")
 #: Toes-in stays at the box's 20 degrees: past it the stance is pigeon-toed, and allowed to 50 the sweep scenes
 #: planned no sooner (two seeds each).
 T2_STEP = StepFacts(
-    # builders/step_model/export.py --robot t2, of the checkpoint all_s1_landC/ckpt_004000.pt
-    # (models/t2_landing/README.md)
-    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-all-s1-landC.pt",
+    # builders/step_model/export.py --robot t2, of the checkpoint land_now_s1/ckpt_004000.pt
+    # (models/t2_landing/README.md); it takes a command on its first tick
+    bundle=Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-land-now-s1.pt",
     step_set=T2_31DOF_DIR / "step_set.npz",  # python -m builders.step_set.step_set --robot t2
     step_region=T2_31DOF_DIR / "step_region.npz",  # python -m builders.step_set.step_region --robot t2
     # python -m builders.reach_map.reach_map build --robot t2 --map <this file> (without --map it writes under data/)

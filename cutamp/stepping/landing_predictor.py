@@ -42,7 +42,7 @@ def controller_facts(metadata):
     (bfm_wm's evaluation context, raw units); ``clock_range`` (control ticks); ``standing`` (trunk height m, pitch
     rad); ``action_scale`` (rad per action unit, one per joint of the bundle's ``joint_names``: a joint's target is
     its home angle plus the scale times the action), or None for a bundle whose export did not record it (every
-    format-2 bundle, and the format-3 models/t2_landing/landing-all-s1-landC.pt)."""
+    format-2 bundle)."""
     facts = metadata if metadata["format"] == 3 else FORMAT_2
     context = facts["context"]
     center, scale, raw = tuple(context["center"]), tuple(context["scale"]), tuple(facts["nominal_raw"])

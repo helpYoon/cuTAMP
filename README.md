@@ -338,7 +338,7 @@ frame at the home mid-sole on the floor, in which the floor's push and the ZMP a
 | Hand tool frames        | `left_grasp_link`, `right_grasp_link`                               | `left_base_link`, `right_base_link`                                 |
 | Hand for GraspGenX      | one description per hand; grasps must close the thumb's pad and a finger's pad on the object | one description shared by both hands               |
 | Joint limits            | bfm_wm's soft limits                                                | cut to the envelope its step controller is trained on ([`route_a_start.yml`](cutamp/robots/assets/envelopes/route_a_start.yml): the waist range, and the ankle pitch capped at home) |
-| Step model              | `models/t2_landing/landing-all-s1-landC.pt`                         | `models/t1_landing/landing-seed3.pt`                                |
+| Step model              | `models/t2_landing/landing-land-now-s1.pt`                         | `models/t1_landing/landing-seed3.pt`                                |
 | Step range              | x within ±0.43 m, y 0.12 to 0.58 m, yaw −20° to 100°, travel 0.05 to 0.80 m | x within ±0.33 m, y 0.14 to 0.48 m, yaw −20° to 50°, travel 0.05 to 0.60 m |
 | Meshes                  | not in this repository (below)                                      | in this repository                                                  |
 

@@ -139,7 +139,10 @@ class Model:
         pi.load_state_dict(ck["pi"])
         self.wm.load_state_dict(ck["wm"])
         self.wm.eval().requires_grad_(False).to(device)
-        self.cfg = dataclasses.replace(landing.LandingCfg(), **spec.landing)  # as MDP.enable_landing
+        # as MDP.enable_landing; reach_prob as utils/export_landing.py reads it: a checkpoint trained with held-reach
+        # starts (--land_reach) takes a command on its first tick
+        self.cfg = dataclasses.replace(landing.LandingCfg(), **spec.landing,
+                                       reach_prob=float(args.get("land_reach", 0.0)))
         assert self.cfg.derived == args.get("land_derived", True), "the encoder's derived inputs differ from training's"
         clip = constant(root / "utils/velocity_rig.py", "ACTION_CLIP")  # training's action clamp
         self.policy = LandNet(pi, self.kin, [0, 1], self.q0, self.cfg, clip).eval().requires_grad_(False).to(device)

@@ -60,7 +60,7 @@ def test_the_t2_carries_its_stepping_facts():
     from cutamp.robots.t2 import T2_31DOF_DIR
     f, root = load_t2().step, Path(__file__).resolve().parents[2]
     assert isinstance(f, StepFacts)
-    assert f.bundle == root / "models" / "t2_landing" / "landing-all-s1-landC.pt"
+    assert f.bundle == root / "models" / "t2_landing" / "landing-land-now-s1.pt"
     assert (f.step_set, f.reach_map) == (T2_31DOF_DIR / "step_set.npz", T2_31DOF_DIR / "t2-nominal-hand-map.npz")
     assert (f.x_max, f.y_range, f.travel, f.sole_gap, f.lag) == (0.43, (0.12, 0.58), (0.05, 0.80), 0.02, 2)
     assert f.yaw_range == (math.radians(-20.0), math.radians(100.0))

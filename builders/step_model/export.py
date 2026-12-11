@@ -9,7 +9,8 @@ The archive contains the frozen networks, sole FK, the deployed clock, the contr
 sole) and provenance. cuTAMP loads it without importing the training repository or a simulator. It is written only
 after its checks pass: the sole FK against MuJoCo's (a robot whose FK is read from its MuJoCo model), the standing
 start's soles level and down, the traced tick against the eager one on a second batch shape, and the clock of a
-0.30 m forward step against the robot's clock rule. Its debug records (source line maps, which hold local paths)
+0.30 m forward step against the robot's clock rule, and that the same step commanded on a fresh state is taken exactly
+when the checkpoint was trained for it. Its debug records (source line maps, which hold local paths)
 are left out.
 """
 
@@ -41,10 +42,10 @@ class Robot:
 
 ROBOTS = {
     # The checkpoint was trained in a copy of bfm_wm (models/t2_landing/README.md); put it at this path to re-export.
-    "t2": Robot("robot.t2_measured", "logs/all_s1_landC/ckpt_004000.pt",
-                "b7b216d946fb10dc4eb36b565a5439fe0acbd718410397c0aec424ed05d55ecb",
+    "t2": Robot("robot.t2_measured", "logs/land_now_s1/ckpt_004000.pt",
+                "ee51f3db7565181717357f37295d0e920f187724d9f2351e746aacf77d59c596",
                 ("robot/t2.py", "robot/t2_measured.py", "robot/t1.py", "assets/t2/t2_description/mjcf/t2.xml"),
-                "models/t2_landing/landing-all-s1-landC.pt"),
+                "models/t2_landing/landing-land-now-s1.pt"),
 }
 
 
@@ -179,6 +180,18 @@ def export(robot_name, bfm_root, output):
     print(f"a 0.30 m forward step is given {clock} ticks; the rule gives {rule}")
     assert clock == rule, "the deployed clock is not the robot's"
 
+    # A checkpoint trained with held-reach starts takes the same step on a fresh state (zero clock, never ticked),
+    # with no SETTLE; any other leaves it: its first tick is a reset's
+    fresh = model.reset(1)
+    pose = traced.feet(fresh[:6])[0]
+    cur = model.landing.relative(pose[:, 0], pose[:, 1])
+    issue = torch.cat((cmd.new_tensor([[1.0, 0.0]]), cur + cur.new_tensor([0.30, 0.0, 0.0])), -1)
+    first = traced(fresh, issue, ctx[:1])[-1][0]
+    taken = bool(first[2] > 0) and bool(first[3] == 0)
+    print(f"a 0.30 m forward step commanded on a fresh state: {'taken' if taken else 'not taken'} "
+          f"(steps_left {int(first[2])}, settle_left {int(first[3])})")
+    assert taken == (cfg.reach_prob > 0), "the first tick does not follow the checkpoint's training"
+
     metadata = {
         "format": 3,
         "robot": robot_name,
@@ -193,6 +206,8 @@ def export(robot_name, bfm_root, output):
                     "slices": {name: [s.start, s.stop] for name, s in model.layout.slices.items()}},
         "nominal_raw": nominal_raw(model),
         "clock_range": list(cfg.clock_range),
+        # trained with held-reach starts (bfm_wm --land_reach): a command on a fresh state is taken on that tick
+        "first_tick_command": cfg.reach_prob > 0,
         "standing": model.standing,
         "sole": list(model.spec.sole),
         "export_torch": str(torch.__version__),

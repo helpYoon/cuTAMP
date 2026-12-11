@@ -287,3 +287,19 @@ def test_command_grid_directional_derivative_on_smooth_clocks(side, predictor):
     smooth = (lc == clock) & (hc == clock)
     assert smooth.sum() >= 2
     torch.testing.assert_close((jac[:, 0] * v).sum(1)[smooth], ((hi - lo) / 0.0014)[smooth], rtol=0.035, atol=0.015)
+
+
+@needs_cuda
+@torch.no_grad()
+def test_the_t2_bundle_takes_a_command_on_a_fresh_state(t2):
+    """The T2's step model was trained to be commanded on its first tick after another mode (bfm_wm --land_reach): a
+    step issued on a fresh state (zero clock, never ticked) is taken on that tick, with no SETTLE before it."""
+    assert t2.metadata["first_tick_command"] is True
+    state = t2.hold_start(t2.standing_pose(2))
+    assert not state[-1].any()  # fresh: never ticked
+    now = t2.model.feet(state[:6])[0]
+    right = now[:, 1] - now[:, 0]  # the right sole from the left one (the standing pair is level and unturned)
+    issue = torch.cat((now.new_tensor([[1.0, 1.0]]).expand(2, -1), right + right.new_tensor([0.20, 0.0, 0.0])), -1)
+    after = t2.model(state, issue, nominal_landing_dynamics(t2, 2, T2_LAG))[-1]
+    assert (after[:, 0] == 1).all() and (after[:, 1] == 1).all()
+    assert (after[:, 2] > 0).all() and (after[:, 3] == 0).all()  # steps_left, settle_left
