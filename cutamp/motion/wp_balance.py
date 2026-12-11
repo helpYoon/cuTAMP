@@ -447,6 +447,7 @@ def zmp_cost_kernel(
     tool_position: wp.array(dtype=wp.vec3),
     tool_quaternion: wp.array(dtype=wp.vec4),
     weight: wp.array(dtype=wp.float32),
+    ends_depth: wp.array(dtype=wp.float32),
     normals: wp.array(dtype=wp.vec2),
     bounds: wp.array(dtype=wp.float32),
     at_centre: wp.array(dtype=wp.float32),
@@ -460,7 +461,7 @@ def zmp_cost_kernel(
     support: wp.int32,
     margin: wp.float32,
     inside_weight: wp.float32,
-    centre_pull: wp.float32,
+    pull: wp.float32,
     fz_floor: wp.float32,
     dof: wp.int32,
     n_tools: wp.int32,
@@ -474,8 +475,8 @@ def zmp_cost_kernel(
     """One frame per thread: how far the exact ZMP lies past the stance's functional region at the frame's hip height
     (``balance.ZmpOverAchievedStanceCost.outside``: the floor's wrench from the base joints' first-pass torques, its
     moment about the support frame, each side's ``g = n . F_z (zmp - o) - (b - n . o) F_z``, the largest over
-    ``max(F_z, fz_floor)``), its cost (the barrier plus ``centre_pull`` times the square of the metres the ZMP lies
-    nearer the side than the stance's centroid does), and the cost's gradient in the base joints' positions and torques, the
+    ``max(F_z, fz_floor)``), its cost (the barrier plus ``pull`` times the square of the metres the ZMP lies nearer
+    the side than ``ends_depth[0]``, the depth of the plan's shallower end posture), and the cost's gradient in the base joints' positions and torques, the
     joints the hip height reads, and the support frame's pose."""
     f = wp.tid()
     row = f * dof
@@ -502,15 +503,10 @@ def zmp_cost_kernel(
     normal = wp.vec2(0.0, 0.0)
     room = wp.float32(0.0)
     d_bound = wp.float32(0.0)
-    centroid_depth = wp.float32(wp.inf)  # the centroid's depth inside the region at this hip height, and its slope
-    d_centroid = wp.float32(0.0)
     unknown = wp.isnan(fz)
     for k in range(normals.shape[0]):
         bound, d = side_bound(k, limits, d_limits, bounds, at_centre, reach, front, to_side, to_back)
         if wp.isfinite(bound):
-            if bound - at_centre[k] < centroid_depth:
-                centroid_depth = bound - at_centre[k]
-                d_centroid = d
             side_room = bound - wp.dot(normals[k], origin_xy)
             past = wp.dot(normals[k], p) - side_room * fz
             if wp.isnan(past):
@@ -525,11 +521,10 @@ def zmp_cost_kernel(
     if unknown:
         outside = wp.nan
     cost, slope = barrier(outside, margin, inside_weight)
-    pulled = wp.float32(0.0)  # the pull's slope: zero deeper than the centroid
-    if wp.isfinite(centroid_depth) and outside + centroid_depth > 0.0:
-        cost += centre_pull * (outside + centroid_depth) * (outside + centroid_depth)
-        pulled = 2.0 * centre_pull * (outside + centroid_depth)
-        slope += pulled
+    nearer = outside + ends_depth[0]  # metres nearer the side than the plan's shallower end posture
+    if nearer > 0.0:
+        cost += pull * nearer * nearer
+        slope += 2.0 * pull * nearer
     out_cost[f] = weight[0] * cost
     out_outside[f] = outside
 
@@ -541,12 +536,12 @@ def zmp_cost_kernel(
     g_pitch = wp.float32(0.0)
     g_roll = wp.float32(0.0)
     g_percent = wp.float32(0.0)
-    g = weight[0] * slope / over  # the cost's slope in the largest g; zero deeper than the centroid
+    g = weight[0] * slope / over  # the cost's slope in the largest g; zero as deep as the shallower end posture
     if g != 0.0 and not unknown:
         g_fz = -g * room
         if fz >= fz_floor:  # the divisor's slope, kept on the floor itself as torch's clamp_min does
             g_fz -= g * outside
-        g_percent = -g * fz * d_bound + weight[0] * pulled * d_centroid
+        g_percent = -g * fz * d_bound
         # p = R[:2, :2] flat, flat = (-local_y, local_x), local = R^T about_origin, fz = (R^T force)_z
         g_flat = wp.vec2(from_support[0, 0] * normal[0] + from_support[1, 0] * normal[1],
                          from_support[0, 1] * normal[0] + from_support[1, 1] * normal[1]) * g
@@ -758,16 +753,16 @@ class _ComCost(torch.autograd.Function):
 
 class _ZmpCost(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, position, tau, tool_position, tool_quaternion, weight, out_cost, out_outside, sides, hip, base,
-                support, scratch):
-        from cutamp.optimization.objective.balance import (COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT, ZMP_CENTRE_PULL,
-                                                           ZMP_FZ_FLOOR)
+    def forward(ctx, position, tau, tool_position, tool_quaternion, weight, ends_depth, out_cost, out_outside, sides,
+                hip, base, support, scratch):
+        from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT, ZMP_FZ_FLOOR, ZMP_PULL
 
         batch, horizon, dof = position.shape
         _launch(zmp_cost_kernel, batch * horizon,
                 [_array(position), _array(tau), _array(tool_position, wp.vec3), _array(tool_quaternion, wp.vec4),
-                 _array(weight), *_sides(sides), hip, _table(), base, support, COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT,
-                 ZMP_CENTRE_PULL, ZMP_FZ_FLOOR, dof, tool_position.shape[2], _array(out_cost), _array(out_outside),
+                 _array(weight), _array(ends_depth), *_sides(sides), hip, _table(), base, support, COM_INSIDE_MARGIN,
+                 COM_INSIDE_WEIGHT, ZMP_PULL, ZMP_FZ_FLOOR, dof, tool_position.shape[2], _array(out_cost),
+                 _array(out_outside),
                  _array(scratch.g_position), _array(scratch.g_tau), _array(scratch.g_tool_position, wp.vec3),
                  _array(scratch.g_tool_quaternion, wp.vec4)], position)
         _called(ctx, scratch)
@@ -778,13 +773,13 @@ class _ZmpCost(torch.autograd.Function):
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad_cost, grad_outside):
         if grad_cost is None:
-            return (None,) * 12
+            return (None,) * 13
         s = _latest(ctx)
         per_tool = grad_cost.unsqueeze(-1)
         scaled = ((grad_cost, s.g_position), (grad_cost, s.g_tau), (per_tool, s.g_tool_position),
                   (per_tool, s.g_tool_quaternion))
         return (*(c * g if needed else None for (c, g), needed in zip(scaled, ctx.needs_input_grad)),
-                *((None,) * 8))
+                *((None,) * 9))
 
 
 def com_cost(com: torch.Tensor, position: torch.Tensor, weight: torch.Tensor, sides, hip: Hip, store: dict):
@@ -799,13 +794,15 @@ def com_cost(com: torch.Tensor, position: torch.Tensor, weight: torch.Tensor, si
 
 
 def zmp_cost(position: torch.Tensor, tau: torch.Tensor, tool_position: torch.Tensor, tool_quaternion: torch.Tensor,
-             weight: torch.Tensor, sides, hip: Hip, base: Sequence[int], support: int, store: dict):
+             weight: torch.Tensor, ends_depth: torch.Tensor, sides, hip: Hip, base: Sequence[int], support: int,
+             store: dict):
     """:func:`com_cost` on the exact ZMP: the floor's wrench from the ``base`` joints' columns of the first-pass
-    torques ``tau``, its moment about tool ``support`` of the tool poses."""
+    torques ``tau``, its moment about tool ``support`` of the tool poses; plus the pull that starts ``ends_depth``
+    ``[1]`` metres inside the region (``balance.ZmpOverAchievedStanceCost.forward_reference``)."""
     batch, horizon, dof = position.shape
     tools = tool_position.shape[2]
     s = _scratch(store, ("zmp", batch, horizon), position, cost=(batch, horizon, 1), outside=(batch, horizon),
                  g_position=(batch, horizon, dof), g_tau=(batch, horizon, dof),
                  g_tool_position=(batch, horizon, tools, 3), g_tool_quaternion=(batch, horizon, tools, 4))
-    return _ZmpCost.apply(position, tau, tool_position, tool_quaternion, weight, s.cost, s.outside, sides, hip,
-                          ivec6(*base), support, s)
+    return _ZmpCost.apply(position, tau, tool_position, tool_quaternion, weight, ends_depth, s.cost, s.outside, sides,
+                          hip, ivec6(*base), support, s)

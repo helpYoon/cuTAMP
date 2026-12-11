@@ -12,7 +12,7 @@ Two regions of the two soles where they stand (``soles``: left then right, (x, y
 
 The constraint and the trajopt cost share one barrier (:func:`com_barrier`): zero more than ``COM_INSIDE_MARGIN``
 inside the region, so an optimizer steers away from the edge instead of bouncing off it. Trajopt's ZMP cost adds a pull
-toward the stance's centroid that is not zero anywhere nearer the side than the centroid (``ZMP_CENTRE_PULL``).
+that is not zero anywhere nearer the side than the plan's shallower end posture stands (``ZMP_PULL``).
 
 Requires the runtime kinematics built with ``compute_com=True`` so ``robot_com`` is populated;
 ``floor_wrench.install_floor_wrench`` turns ``Kinematics.compute_com`` on in trajopt's transitions.
@@ -145,20 +145,23 @@ ZMP_FZ_FLOOR = 1.0
 choice, not a balance limit: a standing robot's is its weight (hundreds of newtons), and below it the cost only has to
 read the frame as outside, which it does at any positive divisor."""
 
-ZMP_CENTRE_PULL = 0.1
-"""The share of the ZMP cost's weight on its pull toward the stance's centroid
-(:meth:`ZmpOverAchievedStanceCost.forward_reference`). A tuning choice, not a balance limit. Of the shares tried, on
-the T2 benchmark (19 scenes at seed 1, the same 19 plans at each; 18 of their 147 arm segments are cuRobo's) cuRobo's
-motions brought the ZMP a median 15.6 mm nearer the side than either end posture without the pull, 8.5 mm at 0.1 and
-6.4 mm at 1.0, and their shallowest frame lay 4.5, 11.1 and 23.0 mm inside the region; no motion was lost or lengthened
-at either. The T1's reach from home to the floor (test_t1_motion.py's, 8 goals) planned to 2 goals without the pull,
-2 at 0.1 and none at 0.3 or 1.0 (why is not traced), so the share is 0.1."""
+ZMP_PULL = 1.0
+"""The share of the ZMP cost's weight on its pull (:meth:`ZmpOverAchievedStanceCost.forward_reference`): 1, the
+barrier's own weight. On the T2 benchmark at seed 1 (19 scenes, the same 19 plans; 18 of their 147 arm segments are
+cuRobo's) the ZMP of cuRobo's motions came a median 7.9 mm and at most 15.8 mm nearer the side than either end
+posture, and their shallowest frame lay 28.3 mm inside the region; under the pull this replaced (0.1 of the weight,
+measured from the stance's centroid) 11.8, 41.2 and 3.2 mm, between the same postures. Measured from the centroid the
+pull could not be stronger: at 0.3 and at 1.0 the T1's reach from home to the floor (test_t1_motion.py's, 8 goals whose
+mass centre stands 1 to 17 mm inside) planned to none. Every frame near such a goal paid, so the optimizer reached it
+late and braked harder, and the ZMP left the region in the last fifth of each motion. Measured from the shallower end
+that reach plans to 4 of the 8, against 2 with no pull."""
 
 
 class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     """cuRobo trajopt cost on the exact ZMP over the region :class:`ComOverAchievedStanceCost` holds the CoM to (the
-    stance's functional stability region, each frame at its own hip height), by the same barrier plus a pull toward
-    the stance's centroid that acts at every depth (:meth:`forward_reference`). The ZMP is
+    stance's functional stability region, each frame at its own hip height), by the same barrier plus a pull that
+    acts wherever the ZMP is nearer the side than the plan's shallower end posture stands (:meth:`forward_reference`,
+    :meth:`set_ends`). The ZMP is
     :func:`com_zmp_in_support`'s, the multibody one: the floor's wrench is RNEA's first-pass base wrench
     (``state.free_joint_torque``, kept with its gradient by ``_curobo_internals.set_external_wrench_fn``), its moment
     taken about the support frame (tool ``support_tool`` of trajopt's FK), and the ZMP is ``(-M_y, M_x) / F_z`` on that
@@ -175,6 +178,25 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
                              f"{model.base} and the hip height by the model's order")
         super().__init__(cfg, initial_soles, model, heading=heading)
         self.support = support_tool
+        self.ends_depth = self.sides[0].new_zeros(1)  # metres, :meth:`set_ends`; 0 until a plan gives its ends
+
+    @torch.no_grad()
+    def set_ends(self, kin, ends: torch.Tensor):
+        """Before a plan between the two postures ``ends`` ``[2, dof]`` (the model's joint order): the pull starts at
+        the depth of the shallower one's mass centre inside the region, in metres (negative outside), each at its own
+        hip height. ``kin`` is a kinematics in trajopt's chart that gives the mass centre (the planner's)."""
+        from types import SimpleNamespace
+
+        from curobo.types import JointState
+
+        ends = ends.to(self.sides[0]).reshape(2, -1).contiguous()
+        com = kin.compute_kinematics(JointState.from_position(ends)).robot_com.reshape(1, 2, 4)
+        state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com),
+                                joint_state=SimpleNamespace(position=ends.reshape(1, 2, -1)))
+        # By the CoM cost's kernel, as one batch of two frames (its own buffers: no rollout has that shape). An already
+        # captured cuRobo CUDA graph reads this same tensor address.
+        outside = ComOverAchievedStanceCost._kernel(self, state, self._buffers)[1]
+        self.ends_depth.copy_(-outside.amax().reshape(1))
 
     def _floor(self, state):
         """``(origin [B, H, 2], p [B, H, 2], fz [B, H, 1])``: the support frame's origin in the chart, ``F_z (zmp -
@@ -214,24 +236,23 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
         return g.amax(-1) / fz[..., 0].clamp_min(ZMP_FZ_FLOOR)
 
     def forward_reference(self, state):
-        """``[B, H, 1]``: the cost in plain PyTorch: the barrier (:func:`com_barrier`) plus, ``ZMP_CENTRE_PULL`` times,
-        the square of the metres the ZMP lies nearer the side than the stance's centroid does at the frame's hip
-        height. The barrier alone is zero deeper than its band, so a motion's ZMP was free to swing out to the band;
-        this term grows from the centroid's depth to the side and past it, so the ZMP is pulled inward wherever it
-        is."""
-        from cutamp.robots.model import hip_height_percent
-
+        """``[B, H, 1]``: the cost in plain PyTorch: the barrier (:func:`com_barrier`) plus, ``ZMP_PULL`` times, the
+        square of the metres the ZMP lies nearer the side than the plan's shallower end posture stands
+        (``ends_depth``, :meth:`set_ends`). The barrier alone is zero deeper than its band, so a motion's ZMP was free
+        to swing out to the band; this term grows from that end's depth to the side and past it. Both end postures
+        stand at least that deep, and the region is convex, so a motion needs no frame nearer the side: the term
+        prices only what the motion adds. Standing at either end is free, so nothing is gained by reaching a shallow
+        goal late (a pull measured from the stance's centre paid for every frame near such a goal: the optimizer
+        reached it late, braked harder, and the ZMP left the region at the end)."""
         outside = self.outside(state)
-        bounds = functional_region_bounds(self.sides, hip_height_percent(self.model, state.joint_state.position))
-        centroid_depth = torch.where(bounds.isfinite(), bounds - self.sides[2], math.inf).amin(-1)
-        pull = (outside + centroid_depth).clamp_min(0).square()
-        return (com_barrier(outside) + ZMP_CENTRE_PULL * pull).unsqueeze(-1) * self._weight
+        pull = (outside + self.ends_depth).clamp_min(0).square()
+        return (com_barrier(outside) + ZMP_PULL * pull).unsqueeze(-1) * self._weight
 
     def _kernel(self, state, buffers):
         from cutamp.motion.wp_balance import zmp_cost
 
         q, (position, quaternion) = state.joint_state.position, self._tools(state)
-        return zmp_cost(q, state.free_joint_torque, position, quaternion, self._weight, self.sides,
+        return zmp_cost(q, state.free_joint_torque, position, quaternion, self._weight, self.ends_depth, self.sides,
                         self._hip, range(q.shape[-1])[self.model.base], self.support, buffers)
 
     def violation_reference(self, state) -> torch.Tensor:

@@ -388,14 +388,24 @@ def get_motion_planner(
                                      initial_soles, model, heading=heading)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
-    # The same barrier on the exact ZMP, plus its pull toward the stance's centroid at every depth, on the CoM cost's
-    # stance buffers, so set_support_stance moves both.
+    # The same barrier on the exact ZMP, plus its pull wherever the ZMP is nearer the side than the plan's shallower
+    # end posture, on the CoM cost's stance buffers, so set_support_stance moves both.
     support = list(planner.trajopt_solver.tool_frames).index(model.support.link)
     zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=rollout_device_cfg),
                                     initial_soles, model, support, planner.trajopt_solver.joint_names,
                                     heading=heading)
     zmp.sides = cost.sides
     add_extra_cost(planner, "zmp_polygon", zmp)
+    # Every cspace plan gives the ZMP cost its two end postures first: where its pull starts (zmp.set_ends).
+    plan_cspace, names = planner.plan_cspace, list(model.joint_names)
+
+    def plan_between(goal, start, *args, **kwargs):
+        zmp.set_ends(planner.kinematics, torch.cat([
+            js.position.reshape(-1, len(js.joint_names))[:1, [list(js.joint_names).index(j) for j in names]]
+            for js in (start, goal)]))
+        return plan_cspace(goal, start, *args, **kwargs)
+
+    planner.plan_cspace, planner.zmp_ends_depth = plan_between, zmp.ends_depth
     # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.
     add_success_constraint(planner, "functional_balance", zmp.violation)
     time_moving_starts(planner)

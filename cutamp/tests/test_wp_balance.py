@@ -103,6 +103,7 @@ def _costs(model, stance, dtype, device, heading=0.0):
     com = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=dc), soles, model, heading=heading)
     zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=dc), soles, model,
                                     SUPPORT_TOOL, model.joint_names, heading=heading)
+    zmp.ends_depth.fill_(0.04)  # a plan whose shallower end posture stands 40 mm inside the region
     return com, zmp
 
 
@@ -184,26 +185,28 @@ def test_each_kernels_value_and_gradient_are_the_references(robot, stance):
 
 
 @pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_zmp_cost_pulls_inward_deeper_than_the_barriers_band(robot):
-    # The trajectory's ZMP cost grows from the stance's centroid to the side: a ZMP nearer the side than the centroid
-    # costs, and its frame is pushed back, however deep inside the region it still is. The barrier alone is zero
-    # deeper than its band, which let cuRobo's arm motions swing the ZMP out to the band (median 16 mm nearer the side
-    # than either end posture on the 18 optimized segments of the T2 benchmark at seed 1).
-    from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, functional_region_bounds
-    from cutamp.robots.model import hip_height_percent
+def test_the_zmp_cost_pulls_inward_to_the_shallower_end_postures_depth(robot):
+    # The trajectory's ZMP cost grows from the depth of the plan's shallower end posture (``ends_depth``, 40 mm in
+    # ``_costs``) to the side: a ZMP nearer the side than that end costs, and its frame is pushed back, however deep
+    # inside the region it still is. A ZMP as deep as that end costs nothing, so standing at either end posture is
+    # free. Before a plan gives its ends (0) the pull starts at the side. The barrier alone is zero deeper than its
+    # band, which let cuRobo's arm motions swing the ZMP out to the band (median 16 mm nearer the side than either
+    # end posture on the 18 optimized segments of the T2 benchmark at seed 1).
+    from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN
 
     model = _model(robot)
     state, leaves = _frames(model, torch.float64, "cpu", "level", spread=0.02)
     _, zmp = _costs(model, "level", torch.float64, "cpu")
-    bounds = functional_region_bounds(zmp.sides, hip_height_percent(model, state.joint_state.position))
-    centroid_depth = torch.where(bounds.isfinite(), bounds - zmp.sides[2], math.inf).amin(-1)[-1]
     outside = zmp.outside(state)[-1]  # the balanced row
-    deep = (outside < -COM_INSIDE_MARGIN) & (outside > -centroid_depth + 1e-3)
-    assert int(deep.sum()) >= 5  # the frames exercise it
+    between = (outside < -COM_INSIDE_MARGIN) & (outside > -0.04 + 1e-3)
+    deeper = outside < -0.04
+    assert int(between.sum()) >= 5 and int(deeper.sum()) >= 1  # the frames exercise it
     cost = zmp.forward_reference(state)[-1, :, 0]
-    assert bool((cost[deep] > 0).all())
-    (slope,) = torch.autograd.grad(cost[deep].sum(), leaves[1])
-    assert bool(slope[-1][deep].any(-1).all())  # each such frame's base torques carry a slope
+    assert bool((cost[between] > 0).all()) and bool((cost[deeper] == 0).all())
+    (slope,) = torch.autograd.grad(cost[between].sum(), leaves[1])
+    assert bool(slope[-1][between].any(-1).all())  # each such frame's base torques carry a slope
+    zmp.ends_depth.fill_(0.0)
+    assert bool((zmp.forward_reference(state)[-1, :, 0][between] == 0).all())
 
 
 @pytest.mark.parametrize("robot", ["t1", "t2"])

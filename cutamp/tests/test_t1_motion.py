@@ -142,6 +142,27 @@ def _plan_reach(world, real_plan, planner):
 
 
 @needs_cuda
+def test_a_plans_zmp_pull_starts_at_its_shallower_end_postures_depth(real_world, real_plan, planner):
+    # Every plan_cspace call gives trajopt's ZMP cost its two end postures first: the pull's reference is the depth of
+    # the shallower one's mass centre inside the functional stability region (here the reach's goal: home stands
+    # deeper). Measured from the stance's centre instead, the pull paid for every frame near a shallow goal, so the
+    # optimizer reached it late and braked harder, and the ZMP left the region in the last fifth of the motion: this
+    # reach then planned to none of its 8 goals at the barrier's own weight.
+    from curobo.types import JointState
+    from cutamp.motion.motion_solver import _model_frames
+    from cutamp.optimization.objective.balance import functional_margins
+    from cutamp.stepping.stance import planar
+
+    plan = planner.kinematics.get_active_js(_plan_reach(real_world, real_plan, planner).get_interpolated_plan())
+    q = _model_frames(real_world, plan).position[[0, -1]]
+    ends = JointState(position=q, velocity=torch.zeros_like(q), acceleration=torch.zeros_like(q),
+                      joint_names=list(real_world.model.joint_names))
+    com, _ = functional_margins(real_world, ends, planar(real_world.stance_soles), heading=0.0)
+    assert float(com[1]) < float(com[0])
+    assert float(planner.zmp_ends_depth) == pytest.approx(float(com.min()), abs=2e-4)
+
+
+@needs_cuda
 def test_segment_torques_equal_trajopt_s(real_world, real_plan, planner):
     # The gate re-runs cuRobo's own two passes: on a planned home -> reach segment, SegmentTorques equals the torque
     # every trajopt transition computes, the cost's and the metrics'.
