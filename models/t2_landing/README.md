@@ -46,14 +46,16 @@ library stances with 0 falls, the stance kept on 98.2%, 94.9% arrived, median er
 10 s hold test of commanded stances was not run on it.
 
 A step commanded on the first tick, 2,048 robots started on held reach frames, by the start's
-largest joint distance from the default pose: nearest third (8 to 72 deg) no fall, median error
-3.9 cm; middle third (72 to 106 deg) 8 falls, 13.6 cm; farthest third (106 to 171 deg) 34 falls,
-15.4 cm. From 48 retract postures of this planner (one scene): no fall, 2.7 to 4.8 cm, and the
+largest joint distance from the default pose: nearest third (5 to 72 deg) no fall, median error
+4.0 cm; middle third (72 to 106 deg) 9 falls, 14.4 cm; farthest third (106 to 171 deg) 36 falls,
+15.4 cm (bfm_wm `tracked-stand` after its review fix: no start on a clip's last frame, which had
+counted 31 of the 2,048 robots as landed with no error). From 48 retract postures of this planner (one scene): no fall, 2.7 to 4.8 cm, and the
 world model's predicted landing 2.6 to 3.0 cm from the simulator's. The file before this one
 (`landing-all-s1-landC.pt`, checkpoint `b7b216d9...`, in this repository's history; it settled for
 25 ticks before any command) measured 1.13 cm and 0.44 deg from the default stance, and when given
 the same first-tick commands in the simulator 2.1 to 3.6 cm from those retracts and 6.5 / 13.0 /
-14.3 cm from held reaches: the retraining gained only near the default pose.
+14.3 cm from held reaches (512 robots, scored before that fix): the retraining gained only near the
+default pose.
 
 To export again, put the checkpoint at `<bfm_wm>/logs/land_now_s1/ckpt_004000.pt`, with
 `<bfm_wm>` on the branch that trained it.
