@@ -367,7 +367,16 @@ def functional_margins(world, frames, stance, *, heading):
     return margin(com), torch.where(pushes, margin(torch.where(pushes[:, None], zmp, 0.0)), -math.inf)
 
 
-def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
+DIRECT_ZMP_SWING = 0.006
+"""Metres a direct path's ZMP may come nearer the region's side than the mass centre of its shallower end posture
+(:func:`least_balanced_time_scale`'s ``swing``): what trajopt's ZMP cost leaves on the same moves. The 86 short hand
+moves (insert, lift, back-out) of the T2 benchmark at seed 1, planned by cuRobo under ``ZMP_PULL``, came at most
+5.7 mm nearer (median 2.0); as direct paths in their 0.5 s, up to 21.5 mm. A direct path has no cost to trade its
+duration against, and with both ends as deep as each other no duration brings the swing to zero (user, 2026-12-11:
+"Match curobo")."""
+
+
+def least_balanced_time_scale(world, frames, stance, *, heading, swing: float | None = None) -> float:
     """The least factor ``s >= 1`` by which ``frames``' duration must grow, the same path at the same points, for
     every frame's exact ZMP to lie inside the functional stability region of ``stance`` at its hip height, in closed
     form (``frames``, ``stance`` as for :func:`functional_margins`): 1.0 when it already does, inf when no ``s`` does
@@ -377,7 +386,11 @@ def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
     with it the floor's wrench (``SegmentTorques.floor``), is ``w0 + (w1 - w0) u`` at ``u = 1 / s^2``: ``w1`` at the
     frames' own timing, ``w0`` standing still. Each region side's ``n . zmp <= b``, times ``F_z > 0``, is linear in the
     wrench, so in ``u``, and so is ``F_z > 0`` itself; the largest ``u <= 1`` meeting every one is the answer. The
-    frames are judged where they are: a path built at another duration samples other points of it."""
+    frames are judged where they are: a path built at another duration samples other points of it.
+
+    Given ``swing`` (metres), every frame's ZMP must also lie no more than ``swing`` nearer a side than the standing
+    ZMP (the mass centre) of the shallower of the first and last frames does: each side is moved inward by that depth
+    less ``swing`` (never outward), which keeps the rows linear in ``u``."""
     from curobo.types import JointState
 
     from cutamp.robots.model import hip_height_percent
@@ -398,6 +411,12 @@ def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
         return torch.cat([torch.where(bounds.isfinite(), side, -1.0), -F[:, 2:]], -1)
 
     g0, g1 = rows(F0, M0), rows(F1, M1)
+    if swing is not None:
+        past = torch.where(bounds.isfinite(), g0[:, :-1] / F0[:, 2:].double(), -math.inf)  # metres past each side
+        ends = -past[[0, -1]].amax()  # the shallower end's standing depth
+        inward = (ends - swing).clamp(min=0.0)
+        g0[:, :-1] += torch.where(bounds.isfinite(), inward * F0[:, 2:].double(), 0.0)
+        g1[:, :-1] += torch.where(bounds.isfinite(), inward * F1[:, 2:].double(), 0.0)
     if bool((g0 > 0).any()):
         return math.inf
     u = torch.where(g1 > 0, -g0 / (g1 - g0), 1.0).clamp(max=1.0)  # g1 > 0 >= g0: the root of g0 + (g1 - g0) u

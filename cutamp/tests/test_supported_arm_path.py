@@ -57,19 +57,35 @@ def test_a_direct_path_takes_the_time_its_zmp_needs(real_world):
 
 @needs_cuda
 def test_a_direct_path_inside_at_its_speed_limit_keeps_its_duration_and_frames(real_world):
-    # The left arm 0.7 rad down from home, from rest: inside the region at the speed-limit duration, so the balance
-    # rule leaves every frame as it was, bit for bit.
+    # The left arm 0.15 rad down from home, from rest: at the speed-limit duration its ZMP stays within
+    # DIRECT_ZMP_SWING of its ends' depth, so the balance rule leaves every frame as it was, bit for bit.
     from cutamp.motion.motion_solver import _supported_segment_gate
 
     stance = _home_stance(real_world)
     home = torch.tensor(T1.home)
     end = home.clone()
-    end[T1.left_arm.start] -= 0.7
+    end[T1.left_arm.start] -= 0.15
     plain = _from_rest(real_world, home, end)
     _supported_segment_gate(real_world, plain, stance)  # or raises
     kept = _from_rest(real_world, home, end, world=real_world, stance=stance)
     for field in ("position", "velocity", "acceleration", "jerk"):
         assert torch.equal(getattr(kept, field), getattr(plain, field)), field
+
+
+@needs_cuda
+def test_a_direct_path_takes_the_time_that_keeps_its_zmp_near_its_ends_depth(real_world):
+    # The back-out again. Its end postures' mass centres stand 51 and 42 mm inside the region; the least duration that
+    # only keeps the ZMP inside (the stretch without ``swing``) still lets it come within 3 mm of the side. With the
+    # stance the path takes longer, and its ZMP comes no more than DIRECT_ZMP_SWING nearer the side than the shallower
+    # end's mass centre, and no less than that either: the path is no longer than the rule needs.
+    from cutamp.motion import motion_solver as ms
+    from cutamp.optimization.objective.balance import DIRECT_ZMP_SWING, functional_margins
+
+    stance = _home_stance(real_world)
+    path = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world, stance=stance)
+    com, zmp = functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)
+    swing = float(com[[0, -1]].min() - zmp.min())
+    assert DIRECT_ZMP_SWING - 0.001 < swing <= DIRECT_ZMP_SWING + 0.0003
 
 
 @needs_cuda
@@ -90,15 +106,18 @@ def test_a_short_direct_path_takes_the_time_its_jerk_limit_needs(real_world):
 @needs_cuda
 def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
     # The closed form's least duration for the back-out, against the same curve built at every frame count from the
-    # speed-limit one up and judged by the gate's measure (every frame's ZMP inside the functional region): the least
-    # count that passes agrees to one frame.
+    # speed-limit one up and judged by the rule's own measure (every frame's ZMP no more than DIRECT_ZMP_SWING nearer
+    # the region's side than the mass centre of the shallower end posture, and inside the region): the least count
+    # that passes agrees to one frame.
     from cutamp.motion import motion_solver as ms
-    from cutamp.optimization.objective.balance import functional_margins, least_balanced_time_scale
+    from cutamp.optimization.objective.balance import (DIRECT_ZMP_SWING, functional_margins,
+                                                       least_balanced_time_scale)
 
     stance = _home_stance(real_world)
     fast = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET)
     count = len(fast.position)
-    scale = least_balanced_time_scale(real_world, ms._model_frames(real_world, fast), stance, heading=0.0)
+    scale = least_balanced_time_scale(real_world, ms._model_frames(real_world, fast), stance, heading=0.0,
+                                      swing=DIRECT_ZMP_SWING)
     closed = len(_from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world,
                             stance=stance).position)
     assert 1.0 < scale < math.inf and closed == 1 + math.ceil(scale * (count - 1))
@@ -107,7 +126,8 @@ def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
 
     def inside(n):
         path = ms._direct_curve(js, target, real_world.kinematics_jac, T1, MOTION_INTERPOLATION_DT, n, 0.0)
-        return bool(functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)[1].min() >= 0)
+        com, zmp = functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)
+        return bool(zmp.min() >= max(0.0, float(com[[0, -1]].min()) - DIRECT_ZMP_SWING))
 
     least = next(n for n in range(count, 4 * count) if inside(n))
     assert abs(closed - least) <= 1, (closed, least)

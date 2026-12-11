@@ -361,11 +361,12 @@ def _direct_supported_path(start, target, kin, model, dt, *, heading, world=None
     Its duration is the speed-limit one: unit peak joint speed and, from rest, every joint inside ``kin``'s jerk
     limit, at least 0.5 s, rounded up to the frame grid. Given
     ``world`` and the segment's ``stance``, it is the larger of that and the least duration at which every frame's ZMP
-    is inside the functional stability region at its hip height, in closed form from the speed-limit path's frames
+    is inside the functional stability region at its hip height and no more than ``balance.DIRECT_ZMP_SWING`` nearer
+    its side than the shallower end posture's mass centre, in closed form from the speed-limit path's frames
     (``balance.least_balanced_time_scale``), rounded up to the frame grid: the same curve, corrected the same way,
     sampled on more frames. A path already inside comes out unchanged; one whose mass centre leaves the region is not
     stretched, since no duration helps. The balance gate still checks the path, and a path it fails goes to cuRobo."""
-    from cutamp.optimization.objective.balance import least_balanced_time_scale
+    from cutamp.optimization.objective.balance import DIRECT_ZMP_SWING, least_balanced_time_scale
 
     q0 = start.position.reshape(-1)
     # Unit peak joint speed for the proposal, and each joint's jerk limit: a rest-to-rest minimum-jerk curve over d rad
@@ -378,7 +379,8 @@ def _direct_supported_path(start, target, kin, model, dt, *, heading, world=None
     path = _direct_curve(start, target, kin, model, dt, count, heading)
     if world is None:
         return path
-    scale = least_balanced_time_scale(world, _model_frames(world, path), stance, heading=heading)
+    scale = least_balanced_time_scale(world, _model_frames(world, path), stance, heading=heading,
+                                      swing=DIRECT_ZMP_SWING)
     if not 1.0 < scale < math.inf:
         return path
     return _direct_curve(start, target, kin, model, dt, 1 + math.ceil(scale * (count - 1)), heading)
