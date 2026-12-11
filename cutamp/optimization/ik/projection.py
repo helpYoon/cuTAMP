@@ -578,7 +578,8 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     (:func:`collision_penetration`) and its Jacobian: level 1 drives a row in collision to ``-GN_COLL_MARGIN``.
     A row out of collision has a zero gradient there, so its row stays off for the call's step: the next
     iteration catches a step that ends in contact.
-    ``upright`` holds the base's pitch and roll columns and ``heading`` ``[N]`` each row's stance heading: the
+    ``upright`` holds the base's pitch and roll columns (``None``, which needs ``standing`` ``None`` too: no level 3,
+    so level 4 is the only preference) and ``heading`` ``[N]`` each row's stance heading: the
     preferences are a plan's, in the order of its rank: level 3 the side lean across that heading
     (:func:`_side_lean_row`, measured from ``lean_home``, home's base pitch and roll, the model's ``home_lean``) and
     level 4 the CoM toward the centre, below it. Level 5, below both, is the least human posture cost
@@ -708,11 +709,14 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
             # side lean's null space too.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
             q12 = q + _scaled_step(q, dq1, dq2, lower, upper)
-            lean3, aim3 = _side_lean_row(q12, upright, free3, heading, home=lean_home)
-            dq3 = cols(_null_space_step(ja * f3c, cols((jac * f3c).to(f64)), cols(lean3), aim3)).to(jac.dtype)
+            if upright is None:  # level 4 alone (:func:`gn_project_balanced`'s ``com_goal``): no side lean above it
+                dq3, lean4 = torch.zeros_like(dq), None
+            else:
+                lean3, aim3 = _side_lean_row(q12, upright, free3, heading, home=lean_home)
+                dq3 = cols(_null_space_step(ja * f3c, cols((jac * f3c).to(f64)), cols(lean3), aim3)).to(jac.dtype)
+                lean4 = cols(_side_lean_row(q12, upright, free4, heading, home=lean_home)[0])
             dq4 = cols(_centring_step(ja * f4c, cols((jac * f4c).to(f64)), cols((jac_com * f4c).to(f64)),
-                                      com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1),
-                                      extra=cols(_side_lean_row(q12, upright, free4, heading, home=lean_home)[0])))
+                                      com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1), extra=lean4))
             dq4 = dq4.to(jac.dtype)
             # Level 5, the last preference, from where levels 1-4 leave the row, in the null space of the side lean and
             # the CoM rows too. Without ``standing``, no level 5. With ``upright_last`` the trunk's bow and turn toward
@@ -821,6 +825,7 @@ def gn_project_balanced(
     weights: torch.Tensor | None = None,
     upright_last: bool = False,
     preferences: bool = True,
+    com_goal: torch.Tensor | None = None,
     *,
     heading: torch.Tensor,
 ) -> torch.Tensor:
@@ -857,6 +862,11 @@ def gn_project_balanced(
        the CoM past a side, or the trunk past its limit, that levels 1-2 left it inside, takes the levels above alone
        (an FK of each step's end, every iteration, tests the contact): the collision row is blind outside contact, so
        a preference would take a conf back into a contact the row had just cleared.
+
+    ``com_goal`` ``[N, 2]`` (world x, y) gives the call one preference in place of those three, whatever
+    ``preferences`` says: level 4 alone, the CoM toward that place rather than the support's centre, below balance and
+    the hand as it always is, and under the same tests (the motion stage's pre and post postures keep the pick or
+    place posture's CoM with it, :meth:`~cutamp.motion.step_preview.PredictedSteppedMotion.approach`).
 
     No lower level changes the active or frozen sets of the levels above it, and the last iteration's level 2 closes
     the hand's second-order drift from their last step. An unreachable target therefore returns the closest balanced
@@ -902,6 +912,9 @@ def gn_project_balanced(
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
         lower, upper = stance_joint_limits(stances, lower, upper, model=world.model, heading=chart)
         centroid = physical_support_centroid(stances, world.model.sole_box)
+        hold = com_goal is not None
+        if hold:  # the place level 4 pulls the CoM toward; the planes are read about it too
+            centroid = com_goal.to(centroid)
         scale, standing = posture_scale(world.model, q.device), standing_posture(world.model, stances, heading=chart)
         if weights is not None:
             scale = weights.to(device=q.device, dtype=torch.float64).rsqrt()
@@ -954,11 +967,12 @@ def gn_project_balanced(
             # iteration: a lower level's second-order drift moves the hand (about 3 mm per 0.3 rad step on noisy
             # self-contact confs, measured on the centring level), which the next iteration's level 2 closes and the
             # last would leave.
-            centre = collision and preferences and it < iters - 1
+            centre = collision and (preferences or hold) and it < iters - 1
             step, step3, step12 = balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
-                                                region, coll=coll, centre=centre, upright=upright, heading=heading,
-                                                lean_home=world.model.home_lean, scale=scale, standing=standing,
-                                                model=world.model, upright_last=upright_last)
+                                                region, coll=coll, centre=centre, upright=None if hold else upright,
+                                                heading=heading, lean_home=world.model.home_lean, scale=scale,
+                                                standing=None if hold else standing, model=world.model,
+                                                upright_last=upright_last and not hold)
             if centre:
                 # Levels 3 to 5 never take a row into contact: where levels 1-3's step ends in contact, levels 1-2's
                 # alone, and where only the full step (levels 1-5) does, levels 1-3's. Each test is its own FK, read

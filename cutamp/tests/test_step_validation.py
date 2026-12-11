@@ -430,6 +430,14 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
         world.collision_fn = scene
 
 
+def _mass_centre(world, posture):
+    """``[1, 2]``: the mass centre (x, y) of one posture in the chart of heading 0."""
+    from cutamp.optimization.objective.balance import fk_state
+
+    state = fk_state(world, posture.reshape(1, -1), world.kinematics_jac, heading=0.0)
+    return state.robot_com.reshape(-1, 4)[:, :2].clone()
+
+
 def _approach_case(rollout_scene, object_along_hand=0.20):
     """A pick or place posture on a landing, as the approach test above makes it, with a real object: block2, its
     frame turned as the world's, ``object_along_hand`` m from the wrist along the hand's approach (0.20 m is past the
@@ -507,9 +515,29 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
             targets = torch.stack(approach_targets(wrist, kind))
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
             was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,
-                                      preferences=False, heading=0.0).to(q)
+                                      preferences=False, com_goal=_mass_centre(world, q).expand(2, -1),
+                                      heading=0.0).to(q)
             was = pose_constraints.project(world, was, stances, targets, "left", heading=0.0)[0]
             torch.testing.assert_close(torch.stack((pre, post)), was, atol=1e-6, rtol=0)
+    finally:
+        rollout_scene[2].get_object_pose = get_pose
+
+
+@needs_cuda
+def test_approach_postures_keep_the_pick_or_place_postures_mass_centre(rollout_scene):
+    """The pre and post postures stand with the mass centre (x, y) where the pick or place posture has it, so the
+    short straight hand moves between them (0.5 s for 5 cm) do not move the body's mass. Left free, the solve that
+    shares the hand's 5 cm among the joints moved it a median 8 mm on the T2 benchmark's 80 such moves, and starting
+    and stopping that within the move swung the ZMP up to 30 mm nearer the region's side than either end posture."""
+    from cutamp.domain.domain import LeftPick, LeftPlace
+
+    get_pose = rollout_scene[2].get_object_pose
+    try:
+        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        for op in (LeftPick, LeftPlace):
+            pre, post, _, _ = motion.approach(*make(op), tol)
+            for posture in (pre, post):
+                torch.testing.assert_close(_mass_centre(world, posture), _mass_centre(world, q), atol=0.0005, rtol=0)
     finally:
         rollout_scene[2].get_object_pose = get_pose
 

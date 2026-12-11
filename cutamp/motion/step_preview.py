@@ -210,9 +210,12 @@ class PredictedSteppedMotion:
         hand to each of the two approach targets (:func:`~cutamp.motion.approach.approach_targets`), balance and feet
         first, and the constraint projection closes the hand and the feet
         (:func:`~cutamp.optimization.ik.pose_constraints.project`). Its collision row is on (the static scene and the
-        robot itself: cuRobo cannot plan to a posture in contact), its preferences off, so only the projection's levels
-        1 and 2 run here, each on the model's human posture weights; the preference levels, the posture's last among
-        them, never do.
+        robot itself: cuRobo cannot plan to a posture in contact), and its one preference is the mass centre (x, y)
+        toward where ``particle[q]`` has it (the projection's ``com_goal``), on the model's human posture weights as
+        levels 1 and 2 are; the side lean's and the posture's levels never run. The straight segments between these
+        postures take about 0.5 s, and a mass centre that starts and stops within one throws the ZMP past both its
+        ends: left free here it moved a median 8 mm on the T2 benchmark's 80 such segments, and their ZMP came up
+        to 30 mm nearer the region's side than either end posture.
 
         A posture left in contact gets its target moved: the hand's spheres are rigid with the target, so no posture
         clears them, and :func:`~cutamp.motion.approach.clear_shift` translates them at that target out of the static
@@ -237,11 +240,14 @@ class PredictedSteppedMotion:
         hand = hand_poses(self.world, q, arm, heading=self.heading)[0]
         default = torch.stack(approach_targets(hand, kind))
         world, stances = self.neutral_world, self.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
+        # The posture's mass centre (x, y), which the two postures keep where the hand and balance leave it free.
+        com = fk_state(world, q, world.kinematics_jac, heading=self.heading).robot_com.reshape(-1, 4)[:, :2].clone()
+        com = com.expand(2, -1)
 
         def solve(targets):
             """The two postures on ``targets`` and whether each is in contact."""
             linked = gn_project_balanced(world, q.expand(2, -1), targets, arm, stances, iters=APPROACH_ITERS,
-                                         preferences=False, heading=self.heading).to(q)
+                                         preferences=False, com_goal=com, heading=self.heading).to(q)
             linked = pose_constraints.project(world, linked, stances, targets, arm, heading=self.heading)[0]
             # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
             miss = pose_constraints.residuals(world, linked, stances, targets, arm,
