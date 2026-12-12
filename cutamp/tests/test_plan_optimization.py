@@ -1065,7 +1065,8 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
 def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
     # The cost's NoLeanBack row is each particle's worst backward lean past GN_LEAN_BACK over its postures, and the
     # checker fails a particle on it: a pick posture tipped 20 degrees back fails, and no other particle's row moves.
-    # The posture is tipped after the rollout, whose constraint projection brings it back inside the limit.
+    # The posture is tipped after the rollout, whose constraint projection would bring it back. Some of the plan's own
+    # starting candidates are past the limit too (3 of 16 here): the checker fails exactly those.
     import math
 
     from cutamp.optimization.ik.projection import GN_LEAN_BACK
@@ -1086,7 +1087,7 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
         want = (-forward_lean(q, stances, model, heading=0.0) - GN_LEAN_BACK).clamp_min(0).amax(1)
     row = cost["NoLeanBack"]["values"]["lean_back"]
     torch.testing.assert_close(row, want.to(row))
-    assert float(row[0]) > math.radians(5) and torch.equal(row[1:], before[1:]) and not bool(before[4:].any())
+    assert float(row[0]) > math.radians(5) and torch.equal(row[1:], before[1:]) and bool((before[1:] <= 0).any())
     mask = stepped_call["checker"].get_full_mask(cost)["NoLeanBack"]["lean_back"]
     assert not bool(mask[0]) and torch.equal(mask[1:], before[1:] <= 0)
 
@@ -1166,7 +1167,7 @@ def test_a_robot_without_a_region_has_a_zero_comfort_term(stepped_call, monkeypa
 
 @needs_cuda
 def test_the_cost_at_start_weights_leaves_comfort_out(stepped_call, monkeypatch):
-    # The loop's clock before any valid plan reads this total: feet creeping toward comfort are no progress to a plan.
+    # The loop's clock before any valid plan reads this total: the comfort term is no part of it.
     from dataclasses import replace
 
     plan = make_plan(stepped_call)

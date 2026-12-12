@@ -144,8 +144,8 @@ def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
     left-swing commands ``[STANCE_DRAWS, 3]`` over the robot's step range (``facts``, the robot's
     :class:`~cutamp.robots.model.StepFacts`): x and y uniform, and the yaw, the angle between the two feet after the
     step, as people's feet point at a reach (the draw's uniform number read off :data:`FOOT_ANGLE_QUANTILES`, cut to
-    the robot's yaw range; uniform over that range a quarter of the landings stood toes in, people's 1%), and ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's
-    pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
+    the robot's yaw range; uniform over that range a quarter of the landings stood toes in, people's 1%), and
+    ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
     g = torch.Generator().manual_seed(int(np.random.SeedSequence([seed, index]).generate_state(1, np.uint64)[0]))
     lo = torch.tensor([-facts.x_max, facts.y_range[0], facts.yaw_range[0]], dtype=torch.float64)
     hi = torch.tensor([facts.x_max, facts.y_range[1], facts.yaw_range[1]], dtype=torch.float64)
@@ -154,7 +154,8 @@ def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
     # The yaw: people's distribution cut to the robot's range, so no draw piles up on a bound.
     levels, angles = np.linspace(0.0, 1.0, len(FOOT_ANGLE_QUANTILES)), FOOT_ANGLE_QUANTILES.numpy()
     low, high = np.interp([float(lo[2]), float(hi[2])], angles, levels)
-    commands[:, 2] = torch.as_tensor(np.interp(low + u[:, 2].numpy() * (high - low), levels, angles)).clamp(lo[2], hi[2])
+    yaw = np.interp(low + u[:, 2].numpy() * (high - low), levels, angles)
+    commands[:, 2] = torch.as_tensor(yaw).clamp(lo[2], hi[2])
     return commands, torch.rand(STANCE_DRAWS, generator=g, dtype=torch.float64)
 
 
