@@ -1064,8 +1064,8 @@ def test_the_starting_projection_leaves_hand_and_feet_in_place(stepped_call):
 @needs_cuda
 def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
     # The cost's NoLeanBack row is each particle's worst backward lean past GN_LEAN_BACK over its postures, and the
-    # checker fails a particle on it: a pick posture tipped 20 degrees back fails, the plan's own postures pass. The
-    # posture is tipped after the rollout, whose constraint projection brings it back inside the limit.
+    # checker fails a particle on it: a pick posture tipped 20 degrees back fails, and no other particle's row moves.
+    # The posture is tipped after the rollout, whose constraint projection brings it back inside the limit.
     import math
 
     from cutamp.optimization.ik.projection import GN_LEAN_BACK
@@ -1078,6 +1078,7 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
         rollout = plan.rollout(p)
         name = rollout["conf_params"][0]
         table = plan.stance_table(p)
+        before = plan(rollout, p)["NoLeanBack"]["values"]["lean_back"].clone()
         p[name][0, pitch] -= forward_lean(p[name][:1], table[name][:1], model, heading=0.0)[0] + math.radians(20)
         cost = plan(rollout, p)
         q = torch.stack([p[n] for n in rollout["conf_params"]], 1)
@@ -1085,9 +1086,9 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_call):
         want = (-forward_lean(q, stances, model, heading=0.0) - GN_LEAN_BACK).clamp_min(0).amax(1)
     row = cost["NoLeanBack"]["values"]["lean_back"]
     torch.testing.assert_close(row, want.to(row))
-    assert float(row[0]) > math.radians(5) and not bool(row[1:].any())
+    assert float(row[0]) > math.radians(5) and torch.equal(row[1:], before[1:]) and not bool(before[4:].any())
     mask = stepped_call["checker"].get_full_mask(cost)["NoLeanBack"]["lean_back"]
-    assert not bool(mask[0]) and bool(mask[1:].all())
+    assert not bool(mask[0]) and torch.equal(mask[1:], before[1:] <= 0)
 
 
 # ---- The comfort preference: hand targets inside the comfort region (cutamp.task_planning.comfort) ------------------
@@ -1171,9 +1172,10 @@ def test_the_cost_at_start_weights_leaves_comfort_out(stepped_call, monkeypatch)
     plan = make_plan(stepped_call)
     p = plan.particles
     with torch.no_grad():
-        soft = plan(plan.rollout(p), p)["soft"]
+        rollout = plan.rollout(p)  # one rollout for both: a posture's projection may itself read the comfort region
+        soft = plan(rollout, p)["soft"]
         assert soft["values"]["comfort"].max() > 1
         bare = replace(plan.world.model, comfort=None)
         monkeypatch.setattr(type(plan.world), "model", property(lambda self: bare))
-        want = plan(plan.rollout(p), p)["soft"]["cost_at_start_weights"]
+        want = plan(rollout, p)["soft"]["cost_at_start_weights"]
     torch.testing.assert_close(soft["cost_at_start_weights"], want, rtol=1e-6, atol=1e-4)

@@ -86,11 +86,12 @@ def test_a_steps_foot_angle_is_drawn_as_peoples_feet_point():
     assert torch.equal(step_draws(11, 3, wide)[0], commands)
 
 
-def test_a_narrow_range_holds_the_foot_angle_on_its_bounds():
+def test_a_narrow_range_cuts_peoples_foot_angles_without_piling_them_on_a_bound():
     assert STEP.yaw_range[1] < float(steps.FOOT_ANGLE_QUANTILES[-1])  # the T1's range ends inside people's spread
     yaw = step_draws(11, 3, STEP)[0][:, 2]
-    assert float(yaw.max()) == STEP.yaw_range[1] and float(yaw.min()) >= STEP.yaw_range[0]
-    assert abs(degrees(float(yaw.median())) - 24.5) < 2.0  # the bound moves the far draws only
+    assert (yaw >= STEP.yaw_range[0]).all() and (yaw <= STEP.yaw_range[1]).all()
+    assert float((yaw == STEP.yaw_range[1]).double().mean()) < 0.001  # cut, not clamped: none sits on the bound
+    assert 20.0 < degrees(float(yaw.median())) < 24.5  # people's median, a little lower for the angles cut off
 
 
 def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
