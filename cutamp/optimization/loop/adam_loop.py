@@ -205,9 +205,9 @@ class _EarlyStop:
     """The Adam loop's early-stop bookkeeping.
 
     Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
-    ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock: the
-    motion stage tries a plan's valid rows lowest score first (``PlanRow.order``: score, then human cost, rank and
-    joint effort), so neither the count of valid particles nor the loss changes which it tries first. Once that plan
+    ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock:
+    neither the count of valid particles nor the loss says a better plan was found. (The motion stage's own order of a
+    plan's valid rows puts the human posture cost before the score, ``PlanRow.order``.) Once that plan
     has rank 0, no unit of side lean or off centre left, the loop ends at once: it does not wait for the forward lean,
     the last preference, to fall further. A plan of rank 0 that is not the best one, such as a centred fold, ends
     nothing.

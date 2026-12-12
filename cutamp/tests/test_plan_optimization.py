@@ -264,16 +264,15 @@ def _tried_in_order(metrics):
     return tried, rows
 
 
-def test_valid_rows_go_to_arm_motion_by_score_then_human_cost_then_rank_then_effort():
-    # Rows (human_cost, score, rank, effort): A (5.0, 0.1, 0, 1.0), B (2.0, 0.9, 1, 1.0), C (2.0, 0.9, 0, 3.0),
-    # D (1.0, 0.9, 5, 1.0). By score, then human cost, then rank: A, D, C, B.
-    # Score, rank, effort gives A, C, B, D; rank, human cost, effort gives C, A, B, D; human cost, rank, effort gives
-    # D, C, B, A.
-    rows = [(5.0, 0.1, 0.0, 1.0), (2.0, 0.9, 1.0, 1.0), (2.0, 0.9, 0.0, 3.0), (1.0, 0.9, 5.0, 1.0)]
+def test_valid_rows_go_to_arm_motion_by_human_cost_then_score_then_rank_then_effort():
+    # Rows (human_cost, score, rank, effort): A (5.0, 0.1, 0, 1.0), B (2.0, 0.5, 1, 1.0), C (2.0, 0.9, 0, 3.0),
+    # D (1.0, 0.9, 5, 1.0). By human cost, then score: D, B, C, A.
+    # Score, then human cost gives A, B, D, C; human cost, then rank gives D, C, B, A.
+    rows = [(5.0, 0.1, 0.0, 1.0), (2.0, 0.5, 1.0, 1.0), (2.0, 0.9, 0.0, 3.0), (1.0, 0.9, 5.0, 1.0)]
     tried, built = _tried_in_order([{"human_cost": cost, "score": score, "rank": rank, "joint_effort": effort}
                                     for cost, score, rank, effort in rows])
-    assert tried == [0, 3, 2, 1]  # A, D, C, B
-    assert built[0].order == (0.1, 5.0, 0.0, 1.0)
+    assert tried == [3, 1, 2, 0]  # D, B, C, A
+    assert built[0].order == (5.0, 0.1, 0.0, 1.0)
 
 
 def test_a_deep_fold_does_not_go_first_on_better_centring():

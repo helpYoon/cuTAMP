@@ -248,8 +248,9 @@ support's centre, then fewer steps, then the lower preference cost.
 
 4. **Motion generation** (§III-E; [`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
-   - Valid particles are tried in order (`PlanRow.order`): the score, then the human posture cost of the worst pick
-     or place posture, then whole units of side lean and then of off-centre distance, then the worst joint effort.
+   - Valid particles are tried in order (`PlanRow.order`): the human posture cost of the worst pick or place
+     posture, then the score, then whole units of side lean and then of off-centre distance, then the worst joint
+     effort.
      Up to 10 are tried (`step_preview.MOTION_PLAN_TRIES`).
    - The steps are the step model's predicted motion. Each pick and place is three segments: an approach to a pre
      posture, a straight insert to the optimized posture, and a straight lift (pick) or back-out (place) to a post

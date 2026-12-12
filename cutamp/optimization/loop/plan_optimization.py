@@ -684,8 +684,8 @@ class PlanOptimization:
         (:func:`joint_effort`) and comfort (the metres each pick and place's hand target is outside the comfort region
         of its stance, :func:`cutamp.task_planning.comfort.outside`, summed, in ``UNIT_M``; ``outside`` has them per
         pick and place and ``comfort`` their whole units); beside them, detached, each particle's ``score`` (:func:`plan_score`: its worst side
-        lean, off centre and forward lean, the first key of the order a plan's valid rows are tried in,
-        ``PlanRow.order``), its ``rank`` (:func:`plan_rank`), its worst ``effort`` and ``cost_at_start_weights``, the
+        lean, off centre and forward lean, the stop rule's measure and the second key of the order a plan's valid rows
+        are tried in, ``PlanRow.order``), its ``rank`` (:func:`plan_rank`), its worst ``effort`` and ``cost_at_start_weights``, the
         total with every requirement at its starting weight and the check lines at weight 1, which the stop rule's
         countdown reads before any particle is valid. Every requirement row carries its weight per particle
         (:class:`RequirementWeights`); the hand and feet rows weigh zero: they are held, not costs, and the checker

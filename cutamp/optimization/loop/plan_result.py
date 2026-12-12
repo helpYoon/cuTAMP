@@ -36,9 +36,10 @@ class PlanRow:
 
     @property
     def order(self) -> tuple[float, float, float, float]:
-        """The arm-motion check's order of valid rows, smaller first: score, human_cost, rank, joint_effort. The
-        summed score (``plan_score``) comes first: it keeps a deep fold from winning on centring."""
-        return self.metrics["score"], self.metrics["human_cost"], self.metrics["rank"], self.metrics["joint_effort"]
+        """The arm-motion check's order of valid rows, smaller first: human_cost, score, rank, joint_effort. The
+        human posture cost of the row's worst pick or place comes first: a stance is judged as part of the posture
+        that works on it, and a centred row may stand and bend as people do not."""
+        return self.metrics["human_cost"], self.metrics["score"], self.metrics["rank"], self.metrics["joint_effort"]
 
 
 @dataclass
