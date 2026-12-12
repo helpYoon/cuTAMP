@@ -1,6 +1,6 @@
 """The step region: the step commands the learned step model accepts from standing.
 
-The plan search and the sampler draw step commands over the robot's step range (``model.step``); the step
+The plan search and the sampler draw step commands uniformly over the robot's step range (``model.step``); the step
 model rejects part of that range. The region is where it accepts, found once per robot
 (``builders/step_set/step_region.py``) and stored on the cells of the step set's grid (:mod:`cutamp.stepping.step_set`)
 that lie inside the step range: for each swinging foot, whether a one-step plan to that cell, from the standing start on

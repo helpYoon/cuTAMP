@@ -170,7 +170,7 @@ support's centre, then fewer steps, then the lower preference cost.
      comfort, and steps where a step takes off more stretch than it costs. The steps before a pick or place are
      capped at what the longest reach ahead is worth, so the search ends.
    - Each search node carries the candidate stances the steps so far could have produced. A step draws 8,192 commands
-     over the robot's step range (the angle between the feet as people's feet point at a reach), from the run's seed, and keeps the legal landings: inside the legs' step
+     uniformly over the robot's step range, from the run's seed, and keeps the legal landings: inside the legs' step
      bound and travel range, inside the step region, and with the landed sole clear of the scene
      ([`cutamp/sampling/steps.py`](cutamp/sampling/steps.py)).
    - A pick or place keeps the stances from which the hand reach map reaches its target: the reachability tests answer

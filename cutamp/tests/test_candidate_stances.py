@@ -1,8 +1,7 @@
 """Candidate stances: the sole pairs a plan's steps could have produced, drawn by the plan search and handed to the
 sampler."""
 
-import dataclasses
-from math import cos, degrees, pi, radians, sin
+from math import cos, pi, sin
 from types import SimpleNamespace
 
 import numpy as np
@@ -63,35 +62,6 @@ def test_a_steps_draws_follow_the_seed_and_the_steps_number_alone():
     assert not torch.equal(step_draws(12, 3, STEP)[0], commands)
     torch.manual_seed(7)
     assert torch.equal(torch.rand(4), after)
-
-
-def test_a_steps_foot_angle_is_drawn_as_peoples_feet_point():
-    """The angle between the feet follows people's quantiles inside the robot's range; x and y stay uniform."""
-    wide = dataclasses.replace(STEP, yaw_range=(radians(-20.0), radians(100.0)))
-    commands, _ = step_draws(11, 3, wide)
-    g = torch.Generator().manual_seed(int(np.random.SeedSequence([11, 3]).generate_state(1, np.uint64)[0]))
-    u = torch.rand(STANCE_DRAWS, 3, generator=g, dtype=F64)
-    lo = torch.tensor([-wide.x_max, wide.y_range[0]], dtype=F64)
-    hi = torch.tensor([wide.x_max, wide.y_range[1]], dtype=F64)
-    assert torch.equal(commands[:, :2], lo + u[:, :2] * (hi - lo))  # x and y: to the bit as before
-    q = steps.FOOT_ANGLE_QUANTILES
-    assert q.shape == (101,) and q.dtype == F64 and (q[1:] >= q[:-1]).all()
-    yaw = commands[:, 2]
-    assert (yaw >= wide.yaw_range[0]).all() and (yaw <= wide.yaw_range[1]).all()
-    assert abs(degrees(float(yaw.median())) - 24.5) < 2.0
-    assert float((yaw < 0).double().mean()) < 0.03  # people's toes point in in about 1% of reaches
-    assert float((yaw > radians(60.0)).double().mean()) < 0.10  # and are over 60 degrees apart in about 6%
-    order = torch.argsort(u[:, 2])
-    assert (yaw[order][1:] >= yaw[order][:-1]).all()  # the same random number, read off the quantiles
-    assert torch.equal(step_draws(11, 3, wide)[0], commands)
-
-
-def test_a_narrow_range_cuts_peoples_foot_angles_without_piling_them_on_a_bound():
-    assert STEP.yaw_range[1] < float(steps.FOOT_ANGLE_QUANTILES[-1])  # the T1's range ends inside people's spread
-    yaw = step_draws(11, 3, STEP)[0][:, 2]
-    assert (yaw >= STEP.yaw_range[0]).all() and (yaw <= STEP.yaw_range[1]).all()
-    assert float((yaw == STEP.yaw_range[1]).double().mean()) < 0.001  # cut, not clamped: none sits on the bound
-    assert 20.0 < degrees(float(yaw.median())) < 24.5  # people's median, a little lower for the angles cut off
 
 
 def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
