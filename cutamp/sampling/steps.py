@@ -1,10 +1,13 @@
 """Candidate stances and the particles' starting step commands (paper §III-A). A set of candidate stances holds the
 sole pairs a plan's steps could have produced, each with the path of commands that gave it: legal landings drawn
-uniformly over the robot's step range, by the run's seed and the step's number alone (:func:`stepped`). The plan search
+over the robot's step range, their foot angle as people's feet point (:func:`step_draws`), by the run's seed and the
+step's number alone (:func:`stepped`). The plan search
 builds them node by node and hands the chosen plan's set to the sampler, which gives each particle one of its surviving
 paths in turn (:func:`draw_step_paths`)."""
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -89,6 +92,12 @@ class NoStartingPath(ValueError):
 
 # The draws a step makes, of which its set keeps the legal ones: 128 candidates times 64 paths.
 STANCE_DRAWS = 8192
+#: The angle between people's two feet at the moment of a reach, toes out positive: its quantiles at 0, 1 ... 100%,
+#: in radians (``builders/posture_weights/human_foot_angle.json``: 3,472 BONES-SEED reaches, both soles down; median
+#: 24.5 degrees, toes in in 1%).
+FOOT_ANGLE_QUANTILES = torch.tensor(json.loads(
+    (Path(__file__).resolve().parents[2] / "builders/posture_weights/human_foot_angle.json").read_text()
+)["quantiles_rad"], dtype=torch.float64)
 
 
 @dataclass(frozen=True)
@@ -132,13 +141,18 @@ class CandidateStances:
 
 def step_draws(seed: int, index: int, facts) -> tuple[Tensor, Tensor]:
     """The numbers of step number ``index`` of the run seeded ``seed``, a function of the two alone for one robot:
-    left-swing commands ``[STANCE_DRAWS, 3]`` uniform over the robot's step range (``facts``, the robot's
-    :class:`~cutamp.robots.model.StepFacts`), and ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's
+    left-swing commands ``[STANCE_DRAWS, 3]`` over the robot's step range (``facts``, the robot's
+    :class:`~cutamp.robots.model.StepFacts`): x and y uniform, and the yaw, the angle between the two feet after the
+    step, as people's feet point at a reach (the draw's uniform number read off :data:`FOOT_ANGLE_QUANTILES`, kept
+    inside the robot's yaw range; uniform over that range a quarter of the landings stood toes in, people's 1%), and ``[STANCE_DRAWS]`` numbers uniform in [0, 1) that choose each draw's
     pair. Float64 on the CPU, from a generator of their own, never torch's global one."""
     g = torch.Generator().manual_seed(int(np.random.SeedSequence([seed, index]).generate_state(1, np.uint64)[0]))
     lo = torch.tensor([-facts.x_max, facts.y_range[0], facts.yaw_range[0]], dtype=torch.float64)
     hi = torch.tensor([facts.x_max, facts.y_range[1], facts.yaw_range[1]], dtype=torch.float64)
-    commands = lo + torch.rand(STANCE_DRAWS, 3, generator=g, dtype=torch.float64) * (hi - lo)
+    u = torch.rand(STANCE_DRAWS, 3, generator=g, dtype=torch.float64)
+    commands = lo + u * (hi - lo)
+    levels = np.linspace(0.0, 1.0, len(FOOT_ANGLE_QUANTILES))
+    commands[:, 2] = torch.as_tensor(np.interp(u[:, 2].numpy(), levels, FOOT_ANGLE_QUANTILES.numpy())).clamp(lo[2], hi[2])
     return commands, torch.rand(STANCE_DRAWS, generator=g, dtype=torch.float64)
 
 
