@@ -36,7 +36,7 @@ def raw_motion_plan(curobo_plan: List[Dict[str, Any]], model: "RobotModel") -> D
                 "position": [T, n],                  # float32, in joint_names order
                 "velocity": [T, n],
                 "acceleration": [T, n],
-                "head": [T, 2],                      # the two head angles: a step's as predicted, else held
+                "head": [T, 2],                      # the head's angles: a step's as predicted, else held (head_series)
                 "motion_source": str,                # an arm motion's only: what made it ("curobo", ...)
                 # Step entries carry their source, the frozen policy and learned dynamics model.
                 # A swing record also carries its foot, command, landing errors and hold ticks.

@@ -434,10 +434,6 @@ class PredictedSteppedMotion:
 
     def check_supported_start(self):
         check_deadline(self.deadline, "step refinement exceeded the planner deadline")
-        if self.last_state is not None:
-            rates = self.last_state.tensors[5][0, self.adapter.columns]
-            if not (rates.abs() <= 0.05).all():
-                raise ValueError("Predicted head velocity cannot join supported motion")
 
     def _segment(self, trace, arrival, phase, **details):
         """The step model's ``trace`` as a segment, in room coordinates as the model wrote it, once it is checked to
@@ -458,6 +454,7 @@ class PredictedSteppedMotion:
             dt=CONTROL_DT,
             source="frozen_policy_world_model",
             head=trace[4][0, :, self.adapter.columns].detach(),
+            head_velocity=trace[5][0, :, self.adapter.columns].detach(),
             **details,
         )
 
@@ -521,6 +518,46 @@ class PredictedSteppedMotion:
 
 
 @torch.no_grad()
+def head_stop(angle, rate, acceleration, count, dt, *, max_acceleration, max_jerk):
+    """The head's two angles ``[count, 2]`` over an arm segment of ``count`` frames ``dt`` s apart that starts as a
+    step ends: from ``angle`` at ``rate`` and ``acceleration`` (``[2]`` each: the step's last frame) to rest at
+    ``angle`` again, where the arm motions hold the head (``configure_stance``'s lock), then held. The stop is the
+    shortest minimum-jerk one (``motion_solver._quintic_segment``) whose frames keep ``max_acceleration`` and
+    ``max_jerk``. Raises ``ValueError`` where the segment ends before the head rests."""
+    if not (rate.any() or acceleration.any()):
+        return angle.expand(count, -1)
+    rest = torch.zeros_like(rate)
+    for frames in range(2, count + 1):
+        stop, _, acc, jerk = ms._quintic_segment(angle, angle, rate, rest, acceleration, rest, frames, dt)
+        if acc.abs().max() <= max_acceleration and jerk.abs().max() <= max_jerk:
+            return torch.cat((stop, angle.expand(count - frames, -1)))
+    raise ValueError("Predicted head velocity cannot come to rest within the arm motion")
+
+
+def head_series(plan, world):
+    """Give each entry of ``plan`` its ``head``, the two head angles of its frames ``[T, 2]``: a step's as the step
+    model predicted them (taken out of its record, with their speeds), and an arm segment's held where the last step
+    left them, zero before any step. The head still moves as a step ends, so the arm segment after a step first
+    brings it to rest (:func:`head_stop`) within the acceleration and jerk cuRobo holds the joints of an arm motion
+    to, the tightest of them. Raises ``ValueError`` where that segment is too short for the stop."""
+    # ponytail: the stop swings the head past the step's last angle by under a fifth of its speed times its length
+    # (0.4 deg at 0.156 rad/s) and is not checked against the head joints' range; clamp if a head ever ends a step
+    # at its limit.
+    limits = world.robot_container.kinematics.get_joint_limits()
+    head = rate = acceleration = world.q_init.new_zeros(2)
+    for entry in plan:
+        if "step" in entry:
+            series, rates = entry["step"].pop("head"), entry["step"].pop("head_velocity")
+            head, rate, acceleration = series[-1], rates[-1], (rates[-1] - rates[-2]) / CONTROL_DT
+        else:
+            count = entry["plan"].position.reshape(-1, entry["plan"].position.shape[-1]).shape[0]
+            series = head_stop(head, rate, acceleration, count, entry["dt"],
+                               max_acceleration=float(limits.acceleration[1].min()),
+                               max_jerk=float(limits.jerk[1].min()))
+            rate = acceleration = torch.zeros_like(head)
+        entry["head"] = series
+
+
 def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline, planners):
     """Return and label a model-only preview after actual handoff, geometry and supported motion checks.
     ``planners`` is the run's fallback cache, which its tries share (``PredictedSteppedMotion.fallback_planner``)."""
@@ -530,6 +567,7 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
         plan, metrics = ms.solve_curobo(skeleton, bindings, motion.world, timer, step_motion=motion, ik_tol=ik_tol)
+        head_series(plan, world)
     except (ValueError, RuntimeError, TimeoutError) as exc:
         return None, {"motion_validation": "rejected", "reason": str(exc)}
     # The postures are the loop's, so their balance is the one its last refresh measured.
@@ -550,14 +588,6 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
                 for s in pred.steps
             ]
         connected.append(block)
-    head = world.q_init.new_zeros(2)
-    for entry in plan:
-        if "step" in entry:
-            series = entry["step"].pop("head")
-            head = series[-1]
-        else:
-            series = head.expand(entry["plan"].position.reshape(-1, entry["plan"].position.shape[-1]).shape[0], -1)
-        entry["head"] = series
     row.particle.update(bindings)
     row.evidence = _evidence(motion.adapter, motion.replayed)
     return plan, {

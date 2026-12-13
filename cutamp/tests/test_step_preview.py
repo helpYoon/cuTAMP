@@ -78,3 +78,78 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     (rows,) = criteria
     assert sorted(rows) == ["left", "right"]
     assert all(torch.equal(getattr(rows[f], n), getattr(held, n)) for f in rows for n in held.tensor_field_names())
+
+
+def test_a_head_still_moving_as_a_step_ends_comes_to_rest_where_the_step_left_it():
+    # 0.107 rad/s: the head's speed as a step ended in the held-out plan (families/C01, seed 3) whose most comfortable
+    # row the former 0.05 rad/s limit refused. A minimum-jerk stop from speed v back to its start in T s peaks in
+    # jerk at 36 v / T^2, at its start, so under 100 rad/s^3 the shortest one takes 6 sqrt(v / 100) s: 0.1963 s.
+    from cutamp.motion.step_preview import head_stop
+
+    angle, rate = torch.tensor([0.02, -0.01]).double(), torch.tensor([-0.107, -0.030]).double()
+    dt = 0.001
+    series = head_stop(angle, rate, torch.zeros(2).double(), 1001, dt, max_acceleration=15.0, max_jerk=100.0)
+    assert series.shape == (1001, 2)
+    velocity = series.diff(dim=0) / dt
+    acceleration = velocity.diff(dim=0) / dt
+    assert torch.equal(series[0], angle)
+    torch.testing.assert_close(velocity[0], rate, atol=1e-4, rtol=0)  # it leaves at the step's speed
+    assert (series[100] != angle).all() and torch.equal(series[197:], angle.expand(804, -1))  # at rest from 0.197 s
+    assert acceleration.abs().max() <= 15.0 and (acceleration.diff(dim=0) / dt).abs().max() <= 100.0 * (1 + 1e-6)
+
+
+def test_a_heads_stop_starts_at_the_acceleration_the_step_ended_with():
+    from cutamp.motion.step_preview import head_stop
+
+    angle, rate, accel = torch.zeros(2).double(), torch.tensor([-0.107, 0.0]).double(), torch.tensor([-1.0, 0.0]).double()
+    series = head_stop(angle, rate, accel, 1001, 0.001, max_acceleration=15.0, max_jerk=100.0)
+    start = series[:3].diff(dim=0).diff(dim=0)[0] / 0.001**2
+    torch.testing.assert_close(start, accel, atol=0.3, rtol=0)  # 100 rad/s^3 over the three frames: 0.2 rad/s^2
+    assert torch.equal(series[-1], angle)
+
+
+def test_a_head_that_cannot_rest_within_the_arm_segment_refuses_the_row():
+    from cutamp.motion.step_preview import head_stop
+
+    rate, zero = torch.tensor([-0.107, -0.030]).double(), torch.zeros(2).double()
+    with pytest.raises(ValueError, match="head"):  # 4 frames: 0.075 s of the 0.196 s the stop takes
+        head_stop(zero, rate, zero, 4, 0.025, max_acceleration=15.0, max_jerk=100.0)
+    assert torch.equal(head_stop(zero + 0.3, zero, zero, 1, 0.025, max_acceleration=15.0, max_jerk=100.0),
+                       torch.full((1, 2), 0.3, dtype=torch.float64))  # a head at rest is held, over any segment
+
+
+def test_a_moving_head_does_not_refuse_the_arm_motion():
+    # The head's speed as a step ends is no test of the row: the arm segment that follows brings the head to rest
+    # (head_series).
+    from cutamp.motion import step_preview
+
+    preview = object.__new__(step_preview.PredictedSteppedMotion)
+    preview.deadline, preview.adapter = None, SimpleNamespace(columns=[0, 1])
+    preview.last_state = SimpleNamespace(tensors=(None,) * 5 + (torch.tensor([[-0.107, -0.030, 0.0]]),))
+    preview.check_supported_start()
+
+
+def test_the_arm_segment_after_a_step_carries_the_heads_stop_and_the_others_hold_the_head():
+    from cutamp.motion.step_preview import CONTROL_DT, head_series
+
+    angles = torch.tensor([[0.022, -0.0094], [0.02, -0.01]]).double()
+    rates = torch.tensor([[-0.087, -0.030], [-0.107, -0.030]]).double()  # the yaw joint ends at -1 rad/s^2
+    limits = SimpleNamespace(acceleration=torch.tensor([[-15.0] * 3, [15.0, 20.0, 15.0]]),
+                             jerk=torch.tensor([[-100.0] * 3, [100.0, 100.0, 300.0]]))
+    world = SimpleNamespace(q_init=torch.zeros(3).double(), robot_container=SimpleNamespace(
+        kinematics=SimpleNamespace(get_joint_limits=lambda: limits)))
+
+    def arm(frames, dt):
+        return {"plan": SimpleNamespace(position=torch.zeros(frames, 3)), "dt": dt}
+
+    step = {"plan": None, "dt": CONTROL_DT, "step": {"head": angles, "head_velocity": rates, "foot": "L"}}
+    plan = [arm(5, 0.025), step, arm(1001, 0.001), arm(6, 0.025)]
+    head_series(plan, world)
+    assert torch.equal(plan[0]["head"], torch.zeros(5, 2).double())  # before any step: held at zero
+    assert plan[1]["head"] is angles and plan[1]["step"] == {"foot": "L"}  # the step's own, as predicted
+    after = plan[2]["head"]
+    assert after.shape == (1001, 2) and torch.equal(after[0], angles[-1]) and torch.equal(after[-1], angles[-1])
+    torch.testing.assert_close(after[:2].diff(dim=0)[0] / 0.001, rates[-1], atol=1e-3, rtol=0)
+    torch.testing.assert_close(after[:3, 0].diff().diff()[0] / 0.001**2, torch.tensor(-1.0).double(), atol=0.3, rtol=0)
+    assert (after[100] != angles[-1]).all() and torch.equal(after[300:], angles[-1].expand(701, -1))  # the tightest jerk
+    assert torch.equal(plan[3]["head"], angles[-1].expand(6, -1))  # at rest: held where the step left it

@@ -361,3 +361,18 @@ def test_a_step_after_an_arm_motion_has_no_stand_segment(stepped_t2_motion):
     after_arm = [k for k, phase in enumerate(phases)
                  if k and phase.startswith("model_step_") and not phases[k - 1].startswith("model_")]
     assert after_arm and all(phases[k - 1] == "retract" for k in after_arm), phases
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.slow
+def test_the_head_comes_to_rest_in_the_arm_segment_after_a_step(stepped_t2_motion):
+    # Through the motion stage: the head still moves as a step ends, and the arm segment after it brings the head to
+    # rest at the angle the step left it at, where the arm motions were planned and checked.
+    plan = stepped_t2_motion["plan"]
+    after = [k for k in range(1, len(plan)) if "step" in plan[k - 1] and "step" not in plan[k]]
+    assert after
+    for k in after:
+        left, head = plan[k - 1]["head"][-1], plan[k]["head"]
+        assert torch.equal(head[0], left) and torch.equal(head[-1], left)
+    assert any((plan[k]["head"] != plan[k]["head"][0]).any() for k in after)
