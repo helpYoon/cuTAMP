@@ -197,6 +197,14 @@ def test_the_preferences_in_the_loss(stepped_call):
     torch.testing.assert_close(soft["values"]["joint_effort"], effort.sum(1).to(soft["values"]["joint_effort"]))
     torch.testing.assert_close(soft["rank"], plan_rank(lean.abs().asin().amax(1), distance.amax(1)).to(soft["rank"]))
     torch.testing.assert_close(soft["effort"], effort.amax(1).to(soft["effort"]))
+    # The human posture cost the record of valid plans compares by: the worst of the pick and place postures', each
+    # on its own stance, as the rows the motion stage is handed report it.
+    human = torch.stack(list(plan.human_costs(p, table).values()), 1)
+    assert human.shape == (len(p["left_q0"]), 2) and (human > 0).all()
+    torch.testing.assert_close(soft["human"], human.amax(1).to(soft["human"]))
+    rows = final_rows(plan, p, stepped_call["reducer"], stepped_call["checker"]).rows
+    assert rows and all(row.metrics["human_cost"] == pytest.approx(float(soft["human"][row.index]), rel=1e-6)
+                        for row in rows)
 
 
 @needs_cuda

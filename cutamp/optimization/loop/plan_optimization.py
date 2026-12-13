@@ -20,6 +20,7 @@ from cutamp.sampling.plan import sample_particles
 from cutamp.utils.plan_structure import action_groups, command_names, foot_orders, walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.utils.placement import project_supported_placement
+from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.stepping.chart import chart_heading, chart_key, rechart
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, rel_pose, stance_joint_limits
 from cutamp.stepping.step_bound import planner_step_bound, travel
@@ -535,6 +536,12 @@ class PlanOptimization:
         poses = {name: pose for name, (pose, _) in self.cost_function._movables.items()}
         return targets_of_values(self.groups, self.world, self.pools, particles, project=False, poses=poses)[1]
 
+    def human_costs(self, particles: dict, table: dict) -> dict[str, torch.Tensor]:
+        """Each pick and place posture's human posture cost ``[n]`` on its own stance of ``table``
+        (:meth:`stance_table`), by posture name."""
+        return {name: posture_cost(particles[name], table[name], self.world.model, heading=particles[chart_key(name)])
+                for name in self.block_of if self._holds_hand(name)}
+
     def _holds_hand(self, name):
         """Whether posture ``name`` is a pick or place (held on its hand target and its soles), not a retract."""
         return name == self.groups[self.block_of[name]][1].arg("q")
@@ -725,6 +732,9 @@ class PlanOptimization:
         cost[NoLeanBack.type] = {"type": "constraint",
                                  "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
+        # The worst pick or place posture's human posture cost: the first key the loop's record of valid plans
+        # compares by (adam_loop._quality) and the motion stage orders a plan's rows by.
+        soft["human"] = torch.stack(list(self.human_costs(particles, table).values()), 1).detach().amax(1)
         # The comfort preference: each pick and place's hand target against the comfort region of its stance, metres
         # outside it. A soft value like the others: no requirement and no check reads it.
         region = self.world.model.comfort

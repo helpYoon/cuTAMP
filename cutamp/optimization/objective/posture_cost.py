@@ -28,6 +28,13 @@ def posture_scale(model: RobotModel, device) -> torch.Tensor:
 
 
 @lru_cache(maxsize=8)
+def _home(model: RobotModel, device) -> torch.Tensor:
+    """``[dof]`` float64 on ``device``: the model's home. Cached like :func:`posture_scale`, so a repeat call copies
+    nothing from the host: the Adam loop's recorded step reads the cost, and a recording refuses such a copy."""
+    return torch.tensor(model.home, dtype=torch.float64, device=device)
+
+
+@lru_cache(maxsize=8)
 def _home_mid_x(model: RobotModel) -> float:
     return float(load_yaml(str(model.cfg_path))["cutamp"]["home_mid_sole"][0])
 
@@ -46,7 +53,7 @@ def standing_posture(model: RobotModel, stances: torch.Tensor, *, heading) -> to
     1.7e-5 rad of home's turned up axis, its yaw within 6.3e-4 rad of the turned pose's (measured)."""
     stances = stances.to(torch.float64)
     names = model.joint_names
-    home = torch.tensor(model.home, dtype=torch.float64, device=stances.device)
+    home = _home(model, stances.device)
     ix, iy, iz, ip, ir, iw = (names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw"))
     mid_x = _home_mid_x(model)
     seen = into_chart(torch.cat((stances[..., :2].mean(1), stance_heading(stances[..., 2])[:, None]), -1), heading)

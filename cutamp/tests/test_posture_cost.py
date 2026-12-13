@@ -135,6 +135,24 @@ def test_cost_by_hand():
     assert posture_cost(q, stance, m, heading=0.0).item() == pytest.approx(want, rel=1e-12)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_the_cost_can_be_recorded_in_a_cuda_graph():
+    # The Adam loop's recorded step reads the cost (its record of valid plans): after a first call, a call copies
+    # nothing from the host to the device, which a recording refuses.
+    from cutamp.optimization.objective.posture_cost import posture_cost
+    m = load_model("t2")
+    stance = home_stance(m)[0].cuda()
+    q, heading = torch.tensor([m.home], dtype=F64, device="cuda"), torch.zeros(1, dtype=F64, device="cuda")
+    q[0, m.right_arm.start] += 0.2
+    assert posture_cost(q, stance, m, heading=heading).item() == pytest.approx(0.04, rel=1e-12)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = posture_cost(q, stance, m, heading=heading)
+    q[0, m.right_arm.start] += 0.1
+    graph.replay()
+    assert out.item() == pytest.approx(0.09, rel=1e-12)
+
+
 def test_a_turn_across_pi_costs_its_short_way():
     from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
     m = load_model("t2")

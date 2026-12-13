@@ -81,15 +81,15 @@ def archived(particles: dict) -> dict:
 
 class _FeasibleArchive:
     """Keep each particle's best complete feasible state across the Adam steps, by ``keys`` compared in order, smaller
-    first (:func:`_quality`'s): ``score`` is the first key."""
+    first (:func:`_quality`'s): the human posture cost is the first key, as in the order the motion stage tries a
+    plan's valid rows in (``PlanRow.order``). Beside it ``reached``, the smallest ``keys[1:]`` (score, rank, effort)
+    any valid state of each particle has had, which the early stop reads (:meth:`best`): the state they belong to
+    need not be the one on record."""
 
     def __init__(self, particles, *keys):
         self.keys = [torch.full_like(key, float("inf")) for key in keys]
+        self.reached = [key.clone() for key in self.keys[1:]]
         self.state = {name: value.detach().clone() for name, value in particles.items()}
-
-    @property
-    def score(self):
-        return self.keys[0]
 
     @staticmethod
     def _before(a, b):
@@ -100,9 +100,10 @@ class _FeasibleArchive:
         return before
 
     def best(self) -> list[float]:
-        """The keys of the best particle on record, in order; all infinite while no particle has been valid."""
+        """The score, rank and effort of the best valid state any particle has had (``reached``), in order; all
+        infinite while no particle has been valid."""
         best, tied = [], torch.ones_like(self.keys[0], dtype=torch.bool)
-        for key in self.keys:
+        for key in self.reached:
             value = key.masked_fill(~tied, float("inf"))
             best.append(value.min())
             tied = tied & (value == best[-1])
@@ -110,6 +111,9 @@ class _FeasibleArchive:
 
     @torch.no_grad()
     def observe(self, particles, feasible, *keys):
+        lower = feasible & self._before(keys[1:], self.reached)
+        for saved, key in zip(self.reached, keys[1:]):
+            saved.copy_(torch.where(lower, key, saved))
         better = feasible & self._before(keys, self.keys)
         for saved, key in zip(self.keys, keys):
             saved.copy_(torch.where(better, key, saved))
@@ -120,7 +124,7 @@ class _FeasibleArchive:
     @torch.no_grad()
     def restore(self, particles) -> bool:
         """Put every particle with a valid state on record back on it; whether any had one."""
-        recorded = self.score.isfinite()
+        recorded = self.keys[0].isfinite()
         if not recorded.any():
             return False
         for name, saved in self.state.items():
@@ -130,13 +134,13 @@ class _FeasibleArchive:
         return True
 
 
-def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the score
-    (:func:`cutamp.optimization.objective.plan_costs.plan_score`), the rank
-    (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort the plan's cost
-    publishes."""
+def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the human posture
+    cost of the worst pick or place posture, the score (:func:`cutamp.optimization.objective.plan_costs.plan_score`),
+    the rank (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort the plan's cost
+    publishes: the order the motion stage tries a plan's valid rows in (``PlanRow.order``)."""
     soft = cost_dict["soft"]
-    return soft["score"], soft["rank"], soft["effort"]
+    return soft["human"], soft["score"], soft["rank"], soft["effort"]
 
 
 def _best_fixed_row(quality, passing):
@@ -206,11 +210,12 @@ class _EarlyStop:
 
     Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
     ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock:
-    neither the count of valid particles nor the loss says a better plan was found. (The motion stage's own order of a
-    plan's valid rows puts the human posture cost before the score, ``PlanRow.order``.) Once that plan
+    neither the count of valid particles nor the loss says a better plan was found. Once the plan of the lowest score
     has rank 0, no unit of side lean or off centre left, the loop ends at once: it does not wait for the forward lean,
     the last preference, to fall further. A plan of rank 0 that is not the best one, such as a centred fold, ends
-    nothing.
+    nothing. The clock and the end read the scores valid plans have reached (``_FeasibleArchive.reached``); which
+    state of a particle the archive keeps is decided by the human posture cost first, as the motion stage's order of
+    a plan's valid rows is (``PlanRow.order``), so a reached plan's particle may be on record in another state.
     """
 
     # ponytail: calibrated on one blocks trace; revisit if varying-heights traces disagree.

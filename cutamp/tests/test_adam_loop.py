@@ -46,7 +46,7 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
     published = {"at_start": torch.tensor([0.5, float("nan"), 0.25])}
 
     def cost_fn(rollout, particles):
-        soft = {"type": "cost", "values": {"preference": x}, "score": torch.zeros(3),
+        soft = {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3), "score": torch.zeros(3),
                 "rank": torch.zeros(3), "effort": torch.zeros(3)}
         if published["at_start"] is not None:
             soft["cost_at_start_weights"] = published["at_start"]
@@ -68,20 +68,20 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
     x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
 
     def cost_fn(rollout, particles):
-        return {"soft": {"type": "cost", "values": {"preference": x}, "score": torch.zeros(3),
-                         "rank": torch.zeros(3), "effort": x.detach()}}
+        return {"soft": {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3),
+                         "score": torch.zeros(3), "rank": torch.zeros(3), "effort": x.detach()}}
 
-    archive = op._FeasibleArchive({"x": x}, *torch.zeros(3, 3))
+    archive = op._FeasibleArchive({"x": x}, *torch.zeros(4, 3))
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
                         lambda cost: torch.tensor([True, False, True]), params=[x],
                         grad_masks={}, keep_vis=False, archive=archive, judge=torch.tensor(False))
     body()
-    assert archive.score.isinf().all() and archive.keys[-1].isinf().all()   # not judged: nothing is kept
+    assert archive.keys[1].isinf().all() and archive.keys[-1].isinf().all()   # not judged: nothing is kept
     body.judge.fill_(True)
     x.grad = None
     body()
     inf = float("inf")
-    assert archive.score.tolist() == [0.0, inf, 0.0] and archive.keys[-1].tolist() == [1.0, inf, 3.0]
+    assert archive.keys[1].tolist() == [0.0, inf, 0.0] and archive.keys[-1].tolist() == [1.0, inf, 3.0]
 
 
 class FakeSteps:
@@ -148,7 +148,7 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
 
 @needs_cuda
 def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_world, monkeypatch):
-    """The record and the stop rule read the score, rank and effort the plan's cost publishes."""
+    """The record and the stop rule read the human posture cost, score, rank and effort the plan's cost publishes."""
     config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=False,
                   enable_visualizer=False)  # eager: the test reads each call
     plan = zero_step_plan(real_world, **config)
@@ -157,7 +157,7 @@ def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_worl
 
     def cost(rollout, particles):
         out = plan(rollout, particles)
-        published.append(tuple(out["soft"][k] for k in ("score", "rank", "effort")))
+        published.append(tuple(out["soft"][k] for k in ("human", "score", "rank", "effort")))
         return out
 
     steps.cost = cost

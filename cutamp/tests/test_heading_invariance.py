@@ -159,8 +159,9 @@ def test_the_archive_restores_a_posture_with_its_heading(stepped_t2):
     for name, _ in plan.variables(p):
         p[name].requires_grad_(True)
     n = len(p["left_q0"])
-    archive = _FeasibleArchive(archived(p), torch.zeros(n, device=world.device))
-    archive.observe(p, torch.ones(n, dtype=torch.bool, device=world.device), torch.zeros(n, device=world.device))
+    keys = torch.zeros(2, n, device=world.device)  # a human posture cost and a score
+    archive = _FeasibleArchive(archived(p), *keys)
+    archive.observe(p, torch.ones(n, dtype=torch.bool, device=world.device), *keys)
     seen = {name: _where(world, p, name) for name in plan.block_of}
     with torch.no_grad():
         p["step_commands_0"][..., 2] += 0.1

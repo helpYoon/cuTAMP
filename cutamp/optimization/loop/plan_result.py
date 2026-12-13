@@ -12,9 +12,7 @@ from cutamp.domain.constraints import FunctionalStability, KinematicConstraint, 
 from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.judging import all_satisfied
-from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.robots.model import hip_height_percent
-from cutamp.stepping.chart import chart_key
 from cutamp.stepping.step_validation import StepStateAdapter
 
 
@@ -171,10 +169,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]
         # Each pick and place posture's human posture cost on its own stance, after the rollout's constraint projection.
-        stances = plan.stance_table(particles)
-        human = {name: posture_cost(particles[name], stances[name], plan.world.model,
-                                    heading=particles[chart_key(name)]).tolist()
-                 for name in plan.block_of if plan._holds_hand(name)}
+        human = {name: cost.tolist()
+                 for name, cost in plan.human_costs(particles, plan.stance_table(particles)).items()}
     adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []
     # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
