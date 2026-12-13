@@ -27,7 +27,8 @@ def test_plan_arm_to_conf_targets_the_conf():
     class FakePlanner:
         kinematics = SimpleNamespace(joint_names=_NAMES)
 
-        def plan_cspace(self, target_js, last_js, max_attempts):
+        def plan_cspace(self, target_js, last_js, max_attempts, around):
+            calls["around"] = around
             calls["target_js"] = target_js
             calls["last_js"] = last_js
             calls["max_attempts"] = max_attempts
@@ -36,8 +37,10 @@ def test_plan_arm_to_conf_targets_the_conf():
 
     conf = torch.arange(33.0)
     with torch.no_grad():  # as the stepped preview calls it (step_preview.plan_predicted_step_motion)
-        res = ms._plan_arm_to_conf(FakePlanner(), conf, last_js="LAST", disable_obstacle=None, ground_op="OP")
+        res = ms._plan_arm_to_conf(FakePlanner(), conf, last_js="LAST", disable_obstacle=None, ground_op="OP",
+                                   around="CURVE")
     assert res is accepted
+    assert calls["around"] == "CURVE"  # the curve the graph search draws around reaches the planning call
     assert calls["grad"]  # cuRobo's trajopt differentiates its cost and never turns grad on itself
     # planned to the conf, at rest, in the planner's joint order, not to a pose
     target = calls["target_js"]

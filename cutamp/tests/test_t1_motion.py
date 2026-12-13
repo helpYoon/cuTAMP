@@ -117,6 +117,18 @@ def test_trajopt_success_test_leaves_torque_to_the_gate(planner):
         assert float(r.cost_manager.get_cost("cspace").config.weight[4]) > 0.0
 
 
+@needs_cuda
+def test_trajopt_weighs_self_collision_as_scene_collision(planner):
+    # cuRobo divides the self-collision weight of its settings (1e4) by trajopt's 4 interpolation steps each time it
+    # builds a cost manager from them, on the settings object the managers share: the two optimizers ran at 2500 and
+    # 156.25 against 1e5 for the scene, and returned paths with the idle thumb 4 to 8 mm inside the hip's sphere, or
+    # the hand 19 mm inside the knee's, where the same solves at the scene's weight returned clear ones.
+    for r in planner.trajopt_solver.optimizer_rollouts:
+        costs = r.constraint_manager
+        weights = {name: float(costs.get_cost(name)._weight) for name in ("self_collision", "scene_collision")}
+        assert weights == {"self_collision": 1e5, "scene_collision": 1e5}, r.rollout_instance_name
+
+
 def _plan_reach(world, real_plan, planner):
     """A planned home -> reach segment: plan_cspace's result for the first pick conf of ``real_plan`` that plans."""
     from curobo.types import JointState
@@ -410,7 +422,7 @@ def test_a_direct_path_outside_the_functional_region_goes_to_curobo(real_world, 
     from cutamp.motion import motion_solver as ms
     asked, rejected, gate = [], [], ms._supported_segment_gate
 
-    def curobo(planner, conf, last_js, *, disable_obstacle, ground_op):
+    def curobo(planner, conf, last_js, *, disable_obstacle, ground_op, around):
         asked.append(ground_op)
         raise RuntimeError("cuRobo stubbed")
 
@@ -442,10 +454,12 @@ def test_an_idle_arm_swap_that_breaks_balance_keeps_curobos_arm(real_world, plan
     lifted = curobos.clone()
     lifted.position[:, names.index("base_j_z")] += 0.05
     monkeypatch.setattr(ms, "_direct_supported_path", lambda *args, **kwargs: lifted)
-    monkeypatch.setattr(ms, "_plan_arm_to_conf",
-                        lambda *args, **kwargs: SimpleNamespace(get_interpolated_plan=lambda: curobos))
+    around = []
+    monkeypatch.setattr(ms, "_plan_arm_to_conf", lambda *args, **kwargs: around.append(kwargs["around"]) or
+                        SimpleNamespace(get_interpolated_plan=lambda: curobos))
     (entry,), _ = _retract(real_world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
     assert entry["motion_source"] == "curobo"
+    assert len(around) == 1 and around[0] is lifted  # cuRobo's graph search is given the direct path to draw around
     torch.testing.assert_close(entry["plan"].position, curobos.position, rtol=0, atol=0)
 
 

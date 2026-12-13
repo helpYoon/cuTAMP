@@ -307,8 +307,10 @@ def get_motion_planner(
     - turns cuRobo's timeopt off (its RNEA has no floor push; trajopt's own timing is kept) and gives trajopt's first
       solve ``TRAJOPT_INITIAL_ITERS``;
     - times a trajectory that starts while the robot still moves at its own interval (``time_moving_starts``);
+    - weighs trajopt's self-collision cost as its scene-collision cost (``match_self_collision_weight``);
     - seeds the graph-seeded attempts with cuRobo's GPU bidirectional RRT, not its default PRM, and has it draw its
-      samples near the straight line between the two postures, the arms first (``motion/near_line.py``);
+      samples near the curve ``plan_cspace`` is given as ``around`` (a JointState of postures from the start to the
+      goal), else near the straight line between the two postures, the arms first (``motion/near_line.py``);
     - ends a ``plan_cspace`` call with the attempt whose RRT call finds no path: that attempt solves from the
       straight line, the remaining ones are skipped (``skip_pathless_rrt``).
 
@@ -370,6 +372,7 @@ def get_motion_planner(
     from cutamp._curobo_internals import (
         add_extra_cost,
         add_success_constraint,
+        match_self_collision_weight,
         set_rrt_draw,
         skip_pathless_rrt,
         time_moving_starts,
@@ -397,17 +400,20 @@ def get_motion_planner(
     zmp.sides = cost.sides
     add_extra_cost(planner, "zmp_polygon", zmp)
     # Every cspace plan gives the ZMP cost its two end postures first: where its pull starts (zmp.set_ends).
-    plan_cspace, names = planner.plan_cspace, list(model.joint_names)
+    plan_cspace, names, curve = planner.plan_cspace, list(model.joint_names), []
 
-    def plan_between(goal, start, *args, **kwargs):
-        zmp.set_ends(planner.kinematics, torch.cat([
-            js.position.reshape(-1, len(js.joint_names))[:1, [list(js.joint_names).index(j) for j in names]]
-            for js in (start, goal)]))
+    def in_order(js):  # [K, D] postures in the model's joint order
+        return js.position.reshape(-1, len(js.joint_names))[:, [list(js.joint_names).index(j) for j in names]]
+
+    def plan_between(goal, start, *args, around=None, **kwargs):
+        zmp.set_ends(planner.kinematics, torch.cat([in_order(js)[:1] for js in (start, goal)]))
+        curve[:] = [] if around is None else [in_order(around)]  # this call's, so no call draws around another's
         return plan_cspace(goal, start, *args, **kwargs)
 
     planner.plan_cspace, planner.zmp_ends_depth = plan_between, zmp.ends_depth
     # The costs push toward the region on trajopt's own frames; the success test holds every interpolated frame to it.
     add_success_constraint(planner, "functional_balance", zmp.violation)
+    match_self_collision_weight(planner)
     time_moving_starts(planner)
     from cutamp.motion.near_line import near_line_samples, sole_shares
 
@@ -415,7 +421,7 @@ def get_motion_planner(
     lows, highs = rrt.resources.action_bound_lows, rrt.resources.action_bound_highs
     shares = sole_shares(rrt.resources.kinematics, model, lows, highs)
     set_rrt_draw(planner, lambda samples, starts, goals, step: near_line_samples(
-        samples, starts, goals, step, shares, lows, highs, rrt.config.max_iterations))
+        samples, starts, goals, step, shares, lows, highs, rrt.config.max_iterations, *curve))
     skip_pathless_rrt(planner)
     return planner
 

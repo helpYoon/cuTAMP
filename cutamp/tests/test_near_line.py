@@ -42,6 +42,29 @@ def test_samples_follow_the_rule(step):
         assert not torch.allclose(out[..., shares == 1.0], uniform[..., shares == 1.0])
 
 
+@pytest.mark.parametrize("step", [0, 5, 11])
+def test_samples_follow_a_given_curve(step):
+    """With a ``curve`` ``[K, D]`` between the postures the samples spread about it, not about the line: sample =
+    point + a c (uniform - point), the point a fraction u of the way along the curve's rows. A row outside the limits
+    counts as the limit, so every sample still lies inside them."""
+    from cutamp.motion.near_line import near_line_samples
+
+    uniform, starts, goals, shares, lows, highs = _case()
+    w = torch.linspace(0, 1, 9, dtype=torch.float64)[:, None]
+    curve = starts[0] + w * (goals[0] - starts[0]) + 0.3 * torch.sin(torch.pi * w)  # bowed off the line
+    curve[4, 2] = highs[2] + 1.0
+    out = near_line_samples(uniform, starts, goals, step, shares, lows, highs, STEPS, curve)
+    a = min(1.0, (step + 1) / STEPS)
+    x = (uniform[..., 0] - lows[0]) / (highs[0] - lows[0]) * 8
+    k = x.floor().long().clamp(max=7)
+    inside = torch.minimum(torch.maximum(curve, lows), highs)
+    point = inside[k] + (x - k)[..., None] * (inside[k + 1] - inside[k])
+    torch.testing.assert_close(out, point + a * shares * (uniform - point), atol=1e-9, rtol=0)
+    assert (out >= lows - 1e-9).all() and (out <= highs + 1e-9).all()
+    assert ((out - point).abs() <= a * shares * (highs - lows) + 1e-9).all()
+    assert not torch.allclose(out, near_line_samples(uniform, starts, goals, step, shares, lows, highs, STEPS))
+
+
 def test_start_equal_to_goal():
     """The line of a query that goes nowhere is its start: the samples spread about it."""
     from cutamp.motion.near_line import near_line_samples
@@ -109,6 +132,36 @@ def test_planner_draws_near_the_line(t2_planner):
     arm = model.left_arm.start
     assert ((last - home).abs() <= reach + 1e-6).all()
     assert (last[..., arm] - home[..., arm]).abs().max() > 0.25 * (highs - lows)[arm]
+
+
+@needs_cuda
+def test_a_planning_call_draws_around_the_curve_it_is_given(t2_planner):
+    """``plan_cspace(..., around=path)`` has the RRT draw about ``path``'s postures (here home with the left elbow
+    0.4 rad off, toward the middle of its range, where the query's own line is home): a first-step sample is within
+    a twelfth of each joint's reach of that curve. A call without one draws about the line again."""
+    from curobo.types import JointState
+
+    from cutamp.motion.near_line import sole_shares
+
+    model, _, planner = t2_planner
+    rrt, names = planner.graph_planner, list(model.joint_names)
+    lows, highs = rrt.resources.action_bound_lows, rrt.resources.action_bound_highs
+    reach = sole_shares(rrt.resources.kinematics, model, lows, highs) * (highs - lows) / rrt.config.max_iterations
+    home = torch.tensor(model.home, device=lows.device, dtype=lows.dtype)[None]
+    rest = JointState.from_position(home.clone(), joint_names=names)
+    bent = home.repeat(5, 1)
+    elbow = model.left_arm.start + 3
+    bent[:, elbow] += 0.4 * torch.sign((lows + highs)[elbow] / 2 - home[0, elbow])
+    assert reach[elbow] < 0.2  # so a sample near one curve is not near the other
+    try:
+        planner.plan_cspace(rest, rest, max_attempts=1, around=JointState.from_position(bent, joint_names=names))
+        first = rrt._generate_proposal_batch(1, home, home, 0)
+        assert ((first - bent[:1]).abs() <= reach + 1e-6).all()
+        planner.plan_cspace(rest, rest, max_attempts=1)
+        first = rrt._generate_proposal_batch(1, home, home, 0)
+        assert ((first - home).abs() <= reach + 1e-6).all()
+    finally:
+        planner._reset_graph_telemetry()
 
 
 @needs_cuda

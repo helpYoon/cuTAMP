@@ -1,5 +1,4 @@
-"""Where cuRobo's RRT looks for a path between two postures: near the straight line between them, with the arms
-first.
+"""Where cuRobo's RRT looks for a path between two postures: near a curve between them, with the arms first.
 
 cuRobo's RRT draws each sample uniformly over every joint's limits, the trunk and legs included, and joins the two
 postures through one such sample, so its path swings the whole body (soles a median 0.5 to 0.7 m off the stance)
@@ -11,8 +10,14 @@ sample toward the line::
 ``a`` widens the draw from 1 / max_iterations at the RRT's first step to 1 at its last nominal one, so the search
 leaves the line only as far as it has to. ``c_j`` (:func:`sole_shares`) is joint j's share of the uniform spread:
 1 for a joint that moves no sole (the arms), and for the others what moves a sole by the sole's width over the
-joint's whole range, the distance at which a displaced sole can stop overlapping its own stance footprint. The feet
-are still held where they were: by trajopt's sole tracking and the balance gate, not by the RRT.
+joint's whole range, the distance at which a displaced sole can stop overlapping its own stance footprint.
+
+The line is the straight one in joint space unless the planning call gives a curve. On the straight line the trunk
+and leg joints all move in proportion, which holds no sole: a foot dipped 5 to 62 mm under the floor on four
+recorded arm motions, and the RRT's own check refused 21 to 24 of every 24 samples drawn around it for hitting the
+floor. The motion stage gives its direct path (``motion_solver._direct_supported_path``, whose leg and base joints
+hold both soles on the stance): 17 to 24 of 24 first-step samples around it passed. The feet of the returned path
+are still held by trajopt's sole tracking and the balance gate, not by the RRT.
 """
 
 import torch
@@ -24,14 +29,22 @@ from cutamp.utils.common import sole_matrices
 
 def near_line_samples(uniform: torch.Tensor, starts: torch.Tensor, goals: torch.Tensor, step: int,
                       shares: torch.Tensor, lows: torch.Tensor, highs: torch.Tensor,
-                      max_iterations: int) -> torch.Tensor:
+                      max_iterations: int, curve: torch.Tensor | None = None) -> torch.Tensor:
     """cuRobo's ``uniform`` samples ``[B, S, D]`` (inside ``lows``, ``highs`` ``[D]``) of the RRT's growth step
     ``step`` (from 0), pulled toward each lane's own line from ``starts`` to ``goals`` (``[B, D]``) by ``shares``
-    ``[D]``. A sample's point on the line is the fraction of the way its own first coordinate lies between that
-    joint's limits: cuRobo's sample sequence has no spare coordinate, and this keeps it the only random source, so
-    same-seed runs repeat. Every result lies between two points inside the limits, so inside them."""
+    ``[D]``, or, where given, toward ``curve`` (``[K, D]`` postures from the start to the goal, every lane's; a row
+    outside the limits counts as the limit). A sample's point on the line is the fraction of the way its own first
+    coordinate lies between that joint's limits (on the curve, that fraction of the way along its rows): cuRobo's
+    sample sequence has no spare coordinate, and this keeps it the only random source, so same-seed runs repeat.
+    Every result lies between two points inside the limits, so inside them."""
     u = (uniform[..., :1] - lows[0]) / (highs[0] - lows[0])
-    line = starts[:, None] + u * (goals - starts)[:, None]
+    if curve is None:
+        line = starts[:, None] + u * (goals - starts)[:, None]
+    else:
+        curve = torch.minimum(torch.maximum(curve.to(uniform), lows), highs)
+        x = u.squeeze(-1) * (len(curve) - 1)
+        k = x.floor().long().clamp(max=len(curve) - 2)
+        line = torch.lerp(curve[k], curve[k + 1], (x - k)[..., None])
     a = min(1.0, (step + 1) / max_iterations)
     return line + a * shares * (uniform - line)
 

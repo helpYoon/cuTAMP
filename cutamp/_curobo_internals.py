@@ -67,7 +67,8 @@ _PINNED_SOURCES = {
     # counted through the extension steps, and the uniform batch it hands on, [B, S, D] inside the joint limits
     # (set_rrt_draw); the seed request plan_cspace makes once a try from its second on, skipping a try whose request
     # returns None, which appends one record per RRT call, the record's success meaning a path on any lane, and the
-    # reset that starts each planning call with a new list of those records (skip_pathless_rrt).
+    # reset that starts each planning call with a new list of those records (skip_pathless_rrt); the constraint
+    # manager's two costs by name, the self-collision weight divided in place (match_self_collision_weight).
     "curobo._src.robot.parser.parser_urdf:UrdfRobotParser.get_link_parameters": "7da2bd10430b",
     "curobo._src.util.cuda_graph_util:GraphExecutor._initialize_cuda_graph": "613616213d47",
     "curobo._src.util.cuda_graph_util:GraphExecutor.reset": "ca8f3e8198aa",
@@ -88,6 +89,7 @@ _PINNED_SOURCES = {
     "curobo._src.solver.solver_trajopt:TrajOptSolver.get_all_rollout_instances": "284a926d8db7",
     "curobo._src.solver.solver_core:SolverCore.get_all_rollout_instances": "87a2594a222f",
     "curobo._src.rollout.cost_manager.cost_manager_robot:RobotCostManager.compute_costs": "06ce73fe202f",
+    "curobo._src.rollout.cost_manager.cost_manager_robot:RobotCostManager.initialize_from_config": "ec3eec69c8a9",
     "curobo._src.rollout.rollout_robot:RobotRollout._compute_costs_and_constraints_metrics_impl": "3d118af0e36e",
     "curobo._src.rollout.metrics:CostsAndConstraints.get_feasible": "8cdb036e3dde",
     "curobo._src.solver.processor_trajopt_result:TorchTrajOptResultProcessor._process_candidate_metrics": "1f27e7bc8857",
@@ -212,6 +214,22 @@ def time_moving_starts(planner) -> None:
 
     fitter.fit = from_rest
     solver._process_optimization_result = at_own_boundary
+
+
+def match_self_collision_weight(planner) -> None:
+    """Give trajopt's self-collision cost its scene-collision weight on every optimizer of the MotionPlanner
+    ``planner``: a robot link is as solid as a table.
+
+    cuRobo's settings say 1e4 for the robot's own links and 1e5 for the scene (``lbfgs_bspline_trajopt.yml``), and
+    ``RobotCostManager.initialize_from_config`` divides the first by trajopt's interpolation steps (4) in place, on
+    the settings object every manager built from it shares: the two optimizers hold 2500 and 156.25. There the
+    optimum trades a few millimetres of overlap for a smoother path: on three recorded arm motions it left the idle
+    thumb 4 to 8 mm inside the hip's sphere, or the hand 19 mm inside the knee's, and the success test refused them.
+    Replays of those solves with one weight on both optimizers: none planned at 2500, one at 1e4, two at 2.5e4, all
+    three at 1e5, at the first attempt. The success test's own managers judge overlap at any weight and stay."""
+    for rollout in planner.trajopt_solver.optimizer_rollouts:
+        manager = rollout.constraint_manager
+        manager.get_cost("self_collision")._weight.copy_(manager.get_cost("scene_collision")._weight)
 
 
 def set_rrt_draw(planner, draw: Callable) -> None:

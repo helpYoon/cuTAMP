@@ -74,13 +74,16 @@ def _plan_arm_to_conf(
     *,
     disable_obstacle: Optional[str],
     ground_op,
+    around: Optional[JointState] = None,
 ):
     """Plan a collision-free trajectory whose TERMINAL is the COM-safe particle
     conf ``conf`` (``[n]``, in the planner's joint order), via ``plan_cspace`` — so the executed
     arrival equals the hard-COM-checked conf instead of a free Cartesian
     redundancy solution. Pick, place and retract all plan here. ``disable_obstacle`` (if
     given, else None) is temporarily removed from the world during planning, so terminal
-    gripper-block / held-block-surface contact isn't rejected. Returns the
+    gripper-block / held-block-surface contact isn't rejected. ``around`` (postures from ``last_js`` to the conf, the
+    segment's direct path) is the curve the planner's graph search draws its samples around
+    (``cutamp.motion.near_line``), the straight joint-space line where None. Returns the
     cuRobo result; raises ``RuntimeError`` if it fails.
 
     One call: plan_cspace makes up to 20 attempts (cuRobo's default; all but the first graph-seeded, each with one
@@ -92,7 +95,7 @@ def _plan_arm_to_conf(
     # _disabled_world_obstacle no-ops on name=None. cuRobo's trajopt differentiates its cost with autograd and never
     # turns grad on itself; the stepped preview calls this under no_grad (step_preview.plan_predicted_step_motion).
     with _disabled_world_obstacle(planner, disable_obstacle), torch.enable_grad():
-        result = planner.plan_cspace(target_js, last_js, max_attempts=20)
+        result = planner.plan_cspace(target_js, last_js, max_attempts=20, around=around)
     # cuRobo's success: converged and feasible over the optimized and the interpolated trajectory (timeopt off, as
     # get_motion_planner sets it); torque is left to the balance gate. Trust it alone: ``cspace_error`` is never set,
     # and the last waypoint is pinned to the goal, so neither shows a mid-path violation.
@@ -640,7 +643,7 @@ def solve_curobo(
                           else contextlib.nullcontext()):
                         with timer.time("curobo_planning"):
                             result = _plan_arm_to_conf(
-                                fallback, conf, last_js, disable_obstacle=disable, ground_op=what,
+                                fallback, conf, last_js, disable_obstacle=disable, ground_op=what, around=path,
                             )
                     # get_interpolated_plan trims the padding that repeats the last pose to the fixed horizon.
                     path = result.get_interpolated_plan()
