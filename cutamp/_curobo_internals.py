@@ -31,6 +31,7 @@ upgrade audit catches them):
   off and keeps trajopt's own timing.
 """
 
+import copy
 import functools
 import hashlib
 import importlib
@@ -108,6 +109,12 @@ _PINNED_SOURCES = {
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._generate_proposal_batch": "45e7337ef284",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._run_growth_steps": "e623d3db40d7",
     "curobo._src.graph_planner.rrt.planner_bi_rrt:BiRRTPlanner._sample_batched": "ccf5ed03dc40",
+    # The sphere-pair table kept per distinct input (_patch_self_collision_table): it reads its arguments alone.
+    "curobo._src.robot.types.self_collision_params:SelfCollisionKinematicsCfg.create_from_link_pairs": "f5bb80e1a9c0",
+    "curobo._src.robot.types.self_collision_params:SelfCollisionKinematicsCfg"
+    ".compute_sphere_pair_distance_with_link_pair_ignores": "8deb12b76adf",
+    "curobo._src.robot.types.self_collision_params:SelfCollisionKinematicsCfg"
+    ".create_from_sphere_pair_distances": "e6ecd56d6a2b",
 }
 
 _KERNEL_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "cutamp", "nvrtc")
@@ -480,6 +487,36 @@ def _patch_kernel_disk_cache() -> None:
     cuda.core.Program = CachedProgram
 
 
+def _patch_self_collision_table() -> None:
+    """Compute cuRobo's sphere-pair table once per distinct input. Every Kinematics build makes it again
+    (``SelfCollisionKinematicsCfg.create_from_link_pairs``: Python loops over the link pairs), 0.34 s on the T2, and it
+    is a function of the collision spheres, the ignored pairs and the padding alone, which a stance does not change:
+    the motion stage's rebuild after each step (``PredictedSteppedMotion.configure_stance``) and each fallback planner
+    built made the same table, 40 times over the 19 benchmark scenes (12.9 s). A build with inputs seen before gets a
+    deep copy, its own tensors."""
+    from curobo._src.robot.types.self_collision_params import SelfCollisionKinematicsCfg
+
+    create = SelfCollisionKinematicsCfg.create_from_link_pairs
+    tables, lock = {}, threading.Lock()  # ponytail: never emptied; one small table per robot and padding
+
+    def kept(collision_link_names, link_name_to_sphere_index, self_collision_link_pair_ignores,
+             self_collision_link_padding, all_link_spheres, link_index_to_sphere_index, device_cfg):
+        args = (collision_link_names, link_name_to_sphere_index, self_collision_link_pair_ignores,
+                self_collision_link_padding, all_link_spheres, link_index_to_sphere_index, device_cfg)
+        key = pickle.dumps((list(collision_link_names), sorted(link_name_to_sphere_index.items()),
+                            sorted((k, list(v)) for k, v in self_collision_link_pair_ignores.items()),
+                            sorted(self_collision_link_padding.items()), str(device_cfg.device), str(device_cfg.dtype),
+                            *((str(t.dtype), tuple(t.shape), t.detach().cpu().numpy().tobytes())
+                              for t in (all_link_spheres, link_index_to_sphere_index))))
+        with lock:
+            if key not in tables:
+                tables[key] = create(*args)
+            return copy.deepcopy(tables[key])
+
+    kept.__wrapped__ = create  # what _check_curobo_sources fingerprints
+    SelfCollisionKinematicsCfg.create_from_link_pairs = staticmethod(kept)
+
+
 def _check_curobo_sources() -> None:
     for path, digest in _PINNED_SOURCES.items():
         module, qualname = path.split(":")
@@ -516,10 +553,11 @@ def _keep_tuned_kernels() -> None:
 
 
 def install_curobo_patches() -> None:
-    """Check the cuRobo sources, then apply the warp-stream, parser and kernel-cache patches and keep the tuned
-    kernels (``import cutamp`` runs it once)."""
+    """Check the cuRobo sources, then apply the warp-stream, parser, kernel-cache and self-collision-table patches and
+    keep the tuned kernels (``import cutamp`` runs it once)."""
     _check_curobo_sources()
     _patch_warp_streams()
     _patch_mass_floor()
     _patch_kernel_disk_cache()
+    _patch_self_collision_table()
     _keep_tuned_kernels()

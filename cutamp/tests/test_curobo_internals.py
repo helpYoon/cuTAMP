@@ -149,3 +149,45 @@ def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
     ask()
     assert asked == [True, True, False, False]
 
+
+
+def test_the_self_collision_table_is_computed_once_per_distinct_input(monkeypatch):
+    """cuRobo's sphere-pair table is a function of the spheres, the ignored pairs and the padding alone, and every
+    stance's kinematics has the same: a build with inputs seen before computes nothing and gets its own equal copy;
+    a changed input computes anew."""
+    import dataclasses
+
+    from curobo._src.robot.types.self_collision_params import SelfCollisionKinematicsCfg as Table
+    from curobo.types import DeviceCfg
+
+    computed = []
+    compute = Table.compute_sphere_pair_distance_with_link_pair_ignores
+    monkeypatch.setattr(Table, "compute_sphere_pair_distance_with_link_pair_ignores",
+                        staticmethod(lambda *a, **k: (computed.append(1), compute(*a, **k))[1]))
+    spheres = torch.tensor([[0., 0., 0., .05], [.1, 0., 0., .05], [.3, 0., 0., .04], [.6, 0., 0., .03217]])
+
+    def build(spheres, ignores={"a": ["b"]}):
+        return Table.create_from_link_pairs(
+            collision_link_names=["a", "b", "c"], link_name_to_sphere_index={"a": 0, "b": 1, "c": 2},
+            self_collision_link_pair_ignores=ignores, self_collision_link_padding={"c": 0.01},
+            all_link_spheres=spheres, link_index_to_sphere_index=torch.tensor([0, 0, 1, 2], dtype=torch.int16),
+            device_cfg=DeviceCfg(device="cpu"))
+
+    def tensors(table):
+        return {f.name: getattr(table, f.name) for f in dataclasses.fields(table)
+                if isinstance(getattr(table, f.name), torch.Tensor)}
+
+    first = build(spheres)
+    assert len(computed) == 1 and "collision_pairs" in tensors(first)
+    again = build(spheres.clone())
+    assert len(computed) == 1  # the same inputs: nothing computed
+    assert all(torch.equal(value, tensors(again)[name]) for name, value in tensors(first).items())
+    assert again.num_spheres == first.num_spheres
+    again.collision_pairs.fill_(0)  # a copy of its own: writing to it reaches no other build
+    assert all(torch.equal(value, tensors(build(spheres))[name]) for name, value in tensors(first).items())
+    # Without the ignored pair the table has the pairs of links a and b too.
+    assert len(build(spheres, ignores={}).collision_pairs) > len(first.collision_pairs) and len(computed) == 2
+    wider = spheres.clone()
+    wider[2, 3] = 0.3
+    build(wider)
+    assert len(computed) == 3
