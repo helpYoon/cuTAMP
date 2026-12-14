@@ -15,21 +15,11 @@ from typing import Literal, Optional, Sequence
 
 @dataclass(frozen=True)
 class OperatorMetadata:
-    """Metadata for operators that determines their behavior in the TAMP pipeline.
-    
-    Attributes:
-        is_actionable: Whether this operator creates action parameters (grasps, placements)
-                       that require IK solving. True for Pick, Place operators.
-        is_motion: Whether this operator represents a motion between configurations
-                   (MoveFree, MoveHolding, Retract*).
-        arm: Which arm this operator uses ("left", "right", or None: the steps).
-        action_type: The type of action: "pick", "place", "step" (LeftStep, RightStep),
-                     "retract" (Retract*), or None (plain MoveFree/MoveHolding).
-    """
-    is_actionable: bool = False
-    is_motion: bool = False
-    arm: Optional[Literal["left", "right"]] = None
-    action_type: Optional[Literal["pick", "place", "retract", "step"]] = None
+    """How an operator behaves in the TAMP pipeline."""
+    is_actionable: bool = False  # whether it creates action parameters (grasps, placements) that need IK
+    is_motion: bool = False  # whether it is a motion between configurations
+    arm: Optional[Literal["left", "right"]] = None  # the arm it uses, None for a step
+    action_type: Optional[Literal["pick", "place", "retract", "step"]] = None  # its kind, None for a plain move
 
 
 @dataclass(frozen=True)
@@ -46,16 +36,16 @@ class Parameter:
 
 @dataclass(frozen=True)
 class Fluent:
-    """Represents a predicate with typed parameters."""
+    """A predicate with typed parameters."""
 
     name: str
     parameters: Sequence[Parameter] = field(default_factory=list)
 
-    # A unique bookkeeping fact can bind an action without telling search states apart (step_task._search_key).
+    # whether its facts tell search states apart, False for a fact that only records a unique binding
     tells_states_apart: bool = True
 
     def __call__(self, *parameters: Parameter) -> "Fluent":
-        """Create a new Fluent with the given parameters. Makes sure the types match."""
+        """A copy of this fluent with ``parameters``, whose types must match."""
         if len(parameters) != len(self.parameters):
             raise ValueError(f"Expected {len(self.parameters)} parameters, got {len(parameters)}")
 
@@ -66,7 +56,7 @@ class Fluent:
         return Fluent(self.name, parameters, self.tells_states_apart)
 
     def ground(self, *values: str) -> "Atom":
-        """Ground a fluent by providing values for its parameters. We're only assume boolean atoms."""
+        """The atom of this fluent with ``values`` for its parameters."""
         if not values:
             if self.parameters:
                 raise ValueError(f"Expected {len(self.parameters)} values, got 0")
@@ -87,14 +77,13 @@ class Fluent:
 
 @dataclass(frozen=True)
 class Atom:
-    """Represents a fluent with concrete values (no variables)."""
+    """A fluent with concrete values."""
 
     fluent: Fluent
     values: Sequence[str] = field(default_factory=list)
 
     def __post_init__(self):
-        # Cache the identity key (fluent name + values) so __hash__/__eq__ don't rebuild
-        # the repr string on every call. object.__setattr__ because the dataclass is frozen.
+        # the identity key (fluent name, values) that hashing and equality use
         object.__setattr__(self, "_key", (self.fluent.name, tuple(self.values)))
 
     @property
@@ -106,7 +95,6 @@ class Atom:
         return f"{self.name}({val_str})"
 
     def __hash__(self) -> int:
-        # Atom identity is defined by its fluent name + values
         return hash(self._key)
 
     def __eq__(self, other):
@@ -120,7 +108,7 @@ State = frozenset[Atom]
 
 
 def _ground_fluents(fluents: Sequence[Fluent], substitutions: dict[str, str]) -> set[Atom]:
-    """Helper method to ground a sequence of fluents with given substitutions."""
+    """The atoms of ``fluents`` with their parameter names replaced by ``substitutions``."""
     ground_atoms = set()
     for fluent in fluents:
         param_names = [param.name for param in fluent.parameters]
@@ -131,7 +119,7 @@ def _ground_fluents(fluents: Sequence[Fluent], substitutions: dict[str, str]) ->
 
 @dataclass(frozen=True)
 class Operator:
-    """Represents a lifted (parameterized) planning operator."""
+    """A lifted (parameterized) planning operator."""
 
     name: str
     parameters: Sequence[Parameter] = field(default_factory=list)
@@ -140,13 +128,11 @@ class Operator:
     del_effects: Sequence[Fluent] = field(default_factory=list)
     metadata: OperatorMetadata = field(default_factory=OperatorMetadata)
 
-    # Names bound by the preconditions (the stance), not among the action's positional arguments. Grounding needs a
-    # value for each; the ground operator keeps them as its ``context``.
+    # names the preconditions bind that are not positional parameters, kept as the ground operator's context
     context: tuple[str, ...] = field(default=(), kw_only=True)
 
     def ground(self, substitutions: dict[str, str]) -> "GroundOperator":
-        """Ground this operator using the given values for the parameters."""
-        # Order substitutions by parameter name
+        """This operator grounded with ``substitutions`` for its parameter and context names."""
         values = [substitutions[param.name] for param in self.parameters]
         context = {name: substitutions[name] for name in self.context}
         ground_name = f"{self.name}({', '.join(values)})"
@@ -170,7 +156,7 @@ class Operator:
 
 @dataclass(frozen=True)
 class GroundOperator:
-    """Represents a ground (fully instantiated) planning operator."""
+    """A ground (fully instantiated) planning operator."""
 
     name: str
     values: Sequence[str]
@@ -179,10 +165,10 @@ class GroundOperator:
     add_effects: set[Atom]
     del_effects: set[Atom]
 
-    context: dict[str, str] = field(default_factory=dict, kw_only=True)
+    context: dict[str, str] = field(default_factory=dict, kw_only=True)  # the values of the operator's context names
 
     def arg(self, name: str) -> str:
-        """Look up a positional argument or a precondition-bound stance reference by name."""
+        """The value of the positional argument or context name ``name``."""
         if name in self.context:
             return self.context[name]
         for parameter, value in zip(self.operator.parameters, self.values):
@@ -191,8 +177,7 @@ class GroundOperator:
         raise KeyError(f"{self.operator.name} has no argument {name!r}")
 
     def apply(self, state: State) -> State:
-        """Apply this ground operator to a state."""
-        # Make sure preconditions are satisfied
+        """The state after this operator acts on ``state``, whose preconditions must hold."""
         if not self.preconditions.issubset(state):
             raise ValueError(f"Not all preconditions are satisfied for {self.name}")
 

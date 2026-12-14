@@ -9,21 +9,13 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""
-The TAMP domain of a two-armed humanoid that steps (both robots plan on it).
-
-This domain uses generic parameter names (q, q_start, q_end, traj) instead of
-arm-prefixed names (left_q, right_q). The arm information is encoded in the
-fluent/operator names (LeftAt vs RightAt, LeftPick vs RightPick), not in the
-parameter names, so the planner reads either arm's actions by the same names (``GroundOperator.arg``).
-One factory builds each arm's fluents and one its operators, so the two sides stay mirror images.
-"""
+"""The TAMP domain of a two-armed humanoid that steps: its fluents, operators and initial state."""
 
 from typing import Sequence
 
 from cutamp.task_planning import Fluent, Operator, OperatorMetadata, Parameter, State
 
-# Types
+# Parameter types
 Conf = "conf"
 Traj = "traj"
 Pose = "pose"
@@ -34,9 +26,8 @@ Surface = "surface"
 Sole = "sole"
 
 
-# Fluents (aka predicates)
 def _arm_fluents(arm: str) -> dict[str, Fluent]:
-    """One arm's fluents, named <Arm><key> (LeftAt, RightAt, LeftHandEmpty, ...)."""
+    """Return one arm's fluents by key, each named <Arm><key>."""
     s = arm.capitalize()
     return {
         "At": Fluent(f"{s}At", [Parameter("q", Conf)]),
@@ -45,8 +36,7 @@ def _arm_fluents(arm: str) -> dict[str, Fluent]:
         "JustMoved": Fluent(f"{s}JustMoved"),
         "JustPicked": Fluent(f"{s}JustPicked"),
         "JustPlaced": Fluent(f"{s}JustPlaced"),
-        # Deliberately redundant with *HoldingWithGrasp: these are the grasp-free goal predicates
-        # reachable from env YAML goals (which can name an object but not a grasp literal).
+        # The grasp-free twin of HoldingWithGrasp, for scene goals, which cannot name a grasp.
         "Holding": Fluent(f"{s}Holding", [Parameter("obj", Movable)]),
         "HoldingWithGrasp": Fluent(f"{s}HoldingWithGrasp", [Parameter("obj", Movable), Parameter("grasp", Grasp)]),
     }
@@ -66,7 +56,7 @@ LeftFootFresh = Fluent("LeftFootFresh")
 RightFootFresh = Fluent("RightFootFresh")
 StandingAt = Fluent("StandingAt", [Parameter("q", Conf)], tells_states_apart=False)
 
-# LeftAt, RightAt, LeftHandEmpty, RightHandEmpty, ..., then the arm-free fluents
+# Every fluent, each arm fluent left then right, then the arm-free ones.
 FLUENTS = [f for pair in zip(_LEFT.values(), _RIGHT.values()) for f in pair] + [
     IsMovable,
     IsSurface,
@@ -80,7 +70,7 @@ FLUENTS = [f for pair in zip(_LEFT.values(), _RIGHT.values()) for f in pair] + [
 ]
 
 
-# Parameters - generic names, arm info comes from fluent/operator context
+# The operators' parameters, named without an arm.
 q = Parameter("q", Conf)
 q_start = Parameter("q_start", Conf)
 q_end = Parameter("q_end", Conf)
@@ -103,17 +93,14 @@ sole_planted = Parameter("sole_planted", Sole)
 sole_to = Parameter("sole_to", Sole)
 q_left_at = Parameter("q_left_at", Conf)
 q_right_at = Parameter("q_right_at", Conf)
-_STANCE = [LeftSoleAt(sole_l), RightSoleAt(sole_r), StandingAt(q_stand)]
+# The stance literals every arm operator requires, and their parameter names.
+_STANCE =[LeftSoleAt(sole_l), RightSoleAt(sole_r), StandingAt(q_stand)]
 _STANCE_NAMES = (sole_l.name, sole_r.name, q_stand.name)
 
 
 def _arm_operators(arm: str) -> list[Operator]:
-    """One arm's six operators, named <Arm><op>: MoveFree, MoveHolding, Pick, Place, RetractHolding, RetractFree.
-
-    They use only this arm's fluents (LeftAt, LeftHandEmpty, ...), except that a move needs and clears both arms'
-    CanMove, so the arms never interleave: the other arm waits until this arm's retract, after its pick or place, gives
-    CanMove back to both. metadata.arm records the arm.
-    """
+    """Return one arm's six operators, whose moves take both arms' CanMove until the retract so the arms never
+    interleave."""
     me, other = _ARM_FLUENTS[arm], _ARM_FLUENTS["right" if arm == "left" else "left"]
     s = arm.capitalize()
     at, empty, can_move, other_can_move = me["At"], me["HandEmpty"], me["CanMove"], other["CanMove"]
@@ -156,8 +143,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         context=_STANCE_NAMES,
         metadata=OperatorMetadata(is_actionable=True, action_type="place", arm=arm),
     )
-    # Retracts move the arm back towards home after a pick or place; the optimizer's soft costs pick the closest
-    # collision-free configuration to home.
+    # Retracts move the arm back towards home after a pick or place.
     retract_holding = Operator(
         f"{s}RetractHolding",
         [obj, grasp, q_start, traj, q_retract],
@@ -193,13 +179,8 @@ ARM_OPERATORS = [
 
 
 def _step_operator(foot: str) -> Operator:
-    """<Foot>Step: the ``foot`` sole moves from ``sole_from`` to ``sole_to`` while the other stays at
-    ``sole_planted``, and the robot goes from ``q_stand`` to ``q_land``, which stands on the landed stance.
-
-    Both hands' arms must be free to move (both CanMove: no arm is between its move and its retract), and the foot must
-    be fresh (<Foot>FootFresh): it has not stepped since the last pick or place, or the other foot has stepped since it
-    did. So the feet take turns: L, LR, LRL and so on. A step moves the whole robot, so both arms' "at"
-    literals (``q_left_at``, ``q_right_at``) move to ``q_land`` with it: the next move starts on the landed stance."""
+    """Return the <Foot>Step operator, which moves ``foot``'s sole while the other stays planted, with both arms free
+    and the feet taking turns."""
     mine, other = (LeftSoleAt, RightSoleAt) if foot == "left" else (RightSoleAt, LeftSoleAt)
     fresh, other_fresh = (LeftFootFresh, RightFootFresh) if foot == "left" else (RightFootFresh, LeftFootFresh)
     left_at, right_at = _LEFT["At"], _RIGHT["At"]
@@ -215,17 +196,13 @@ def _step_operator(foot: str) -> Operator:
 
 
 LeftStep, RightStep = _step_operator("left"), _step_operator("right")
-#: The plan search adds these to the arm operators (task_planning.step_task.StepTask).
+#: The step operators, which the plan search adds to the arm operators.
 STEP_OPERATORS = [LeftStep, RightStep]
 
 
 def get_initial_state(movables: Sequence[str] = (), surfaces: Sequence[str] = ()) -> State:
-    """Ground the initial state of the TAMP domain.
-    
-    Note: left_q0 and right_q0 are the left and right arms' starting configurations, each the whole robot's initial
-    posture; left_q0 is also the standing posture (StandingAt).
-    The fluent (LeftAt vs RightAt) determines which arm the configuration belongs to.
-    """
+    """Return the ground initial state for ``movables`` and ``surfaces``, with the arms at ``left_q0`` and
+    ``right_q0`` and the robot standing at ``left_q0``."""
     initial_state = {
         _LEFT["At"].ground("left_q0"),
         _RIGHT["At"].ground("right_q0"),

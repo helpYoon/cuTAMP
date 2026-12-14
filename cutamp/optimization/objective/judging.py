@@ -9,8 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""How a cost dict is judged: the weighted sum Adam descends (:class:`CostReducer`) and the pass or fail of its
-requirements (:class:`ConstraintChecker`), each from a table of numbers by requirement type and name."""
+"""How a cost dict is judged: the weighted sum Adam descends and the pass or fail of its requirements."""
 
 import functools
 import logging
@@ -25,9 +24,8 @@ _log = logging.getLogger(__name__)
 
 
 def _lookup(table: dict, kind: str, name: str):
-    """The entry of ``table`` (``(kind, name)`` -> number) for ``name``: its own, else that of the longest
-    ``*suffix`` key the name ends with, else the kind's ``default``; ``None`` where the table has none. The suffix and
-    the default let requirements whose names depend on the plan (a surface's, a posture's) share one number."""
+    """``table``'s entry for ``(kind, name)``, else for the longest ``*suffix`` the name ends with, else the kind's
+    ``default``, else ``None``."""
     direct = table.get((kind, name))
     if direct is not None:
         return direct
@@ -38,10 +36,10 @@ def _lookup(table: dict, kind: str, name: str):
 
 
 class CostReducer:
-    """Reduces the cost dictionary to a single cost per particle by applying a weighted sum of costs."""
+    """Reduces a cost dict to one weighted-sum cost per particle."""
 
     def __init__(self, cost_config: Dict[str, Dict[str, float]]):
-        # Flatten the nested config for fast lookup
+        # (cost type, name) -> multiplier.
         self.cost_to_multiplier = {
             (cost_type, name): multiplier
             for cost_type, costs in cost_config.items()
@@ -49,13 +47,13 @@ class CostReducer:
         }
 
     def _get_multiplier(self, cost_type: str, name: str) -> Optional[float]:
-        """``name``'s multiplier (:func:`_lookup`); ``None`` means no multiplier: the value passes through."""
+        """``name``'s multiplier (:func:`_lookup`), or ``None`` to pass the value through unweighted."""
         return _lookup(self.cost_to_multiplier, cost_type, name)
 
     def get_cost(self, cost_dict: Dict[str, dict], consider_types: Set[str]) -> torch.Tensor:
-        """Returns total cost per particle by taking weighted sum of considered cost types."""
+        """The weighted sum per particle of the entries whose type is in ``consider_types``."""
         cost = None
-        for cost_type, entry in cost_dict.items():
+        for entry in cost_dict.values():
             if entry["type"] not in consider_types:
                 continue
 
@@ -63,15 +61,8 @@ class CostReducer:
             for name, values in entry["values"].items():
                 if name in weights:
                     values = values * weights[name]
-                    if values.ndim == 2:
-                        values = values.sum(dim=1)
-                    cost = values if cost is None else cost + values
-                    continue
                 if values.ndim == 2:
                     values = values.sum(dim=1)  # Sum over time
-                multiplier = self._get_multiplier(cost_type, name)
-                if multiplier is not None:
-                    values = values * multiplier
                 cost = values if cost is None else cost + values
         return cost
 
@@ -79,18 +70,16 @@ class CostReducer:
         """Reduce only the soft costs."""
         return self.get_cost(cost_dict, consider_types={"cost"})
 
-    def __call__(
-        self, cost_dict: Dict[str, dict], consider_types: Set[str] = frozenset(("constraint", "cost"))
-    ) -> torch.Tensor:
+    def __call__(self, cost_dict: Dict[str, dict]) -> torch.Tensor:
         """Sum both soft and hard costs."""
-        return self.get_cost(cost_dict, consider_types=consider_types)
+        return self.get_cost(cost_dict, consider_types={"constraint", "cost"})
 
 
 class ConstraintChecker:
     """Checks the constraints in a cost dict against the desired tolerances."""
 
     def __init__(self, constraint_config: Dict[str, Dict[str, float]]):
-        # Map from (constraint_type, name) to tolerance for quicker indexing
+        # (constraint type, name) -> tolerance.
         self.constraint_to_tol = {}
         for constraint_type, constraint_info in constraint_config.items():
             for name, tol in constraint_info.items():
@@ -109,10 +98,9 @@ class ConstraintChecker:
         return 0.0
 
     def get_full_mask(self, cost_dict: Dict[str, dict]) -> Dict[str, Dict[str, torch.Tensor]]:
-        """Get the "full" mask that maps the constraints to the satisfying masks."""
+        """Per constraint type and name, the mask of the particles within tolerance."""
         mask_dict = {}
         for cost_type, cost_info in cost_dict.items():
-            # Ignore non-constraints
             if cost_info["type"] != "constraint":
                 continue
 
@@ -122,21 +110,19 @@ class ConstraintChecker:
         return mask_dict
 
     def get_mask(self, cost_dict: Dict[str, dict]) -> torch.Tensor:
-        """The particles that satisfy every constraint (:func:`all_satisfied` of :meth:`get_full_mask`)."""
+        """The particles that satisfy every constraint."""
         return all_satisfied(self.get_full_mask(cost_dict))
 
 
 def all_satisfied(mask_dict: dict[str, dict[str, torch.Tensor]]) -> torch.Tensor:
-    """``[n]``: the particles that satisfy every mask of ``mask_dict`` (:meth:`ConstraintChecker.get_full_mask`), a
-    time series at every step."""
+    """``[n]``: the particles that satisfy every mask of ``mask_dict``, a time series at every step."""
     masks = [m.all(dim=1) if m.ndim == 2 else m for d in mask_dict.values() for m in d.values()]
     assert masks, "No constraints found in cost dict"
     return functools.reduce(operator.and_, masks)
 
 
 class IKTol(NamedTuple):
-    """The constraint checker's tolerances an IK conf must meet: the hand's and the soles' pose errors
-    (KinematicConstraint)."""
+    """The checker's tolerances on the hand's and the soles' pose errors that an IK conf must meet."""
     pos: float
     rot: float
     sole_pos: float
@@ -146,3 +132,12 @@ class IKTol(NamedTuple):
     def from_checker(cls, checker: ConstraintChecker) -> "IKTol":
         kc = KinematicConstraint.type
         return cls(*(checker.get_tol(kc, n) for n in ("pos_err", "rot_err", "sole_pos_err", "sole_rot_err")))
+
+    def met(self, pos, rot):
+        """Elementwise whether the hand's position and rotation errors are within ``pos`` and ``rot``, NaN failing."""
+        return (pos <= self.pos) & (rot <= self.rot)
+
+    def soles_met(self, pos, rot):
+        """Elementwise whether a sole's position and rotation errors are within ``sole_pos`` and ``sole_rot``, NaN
+        failing."""
+        return (pos <= self.sole_pos) & (rot <= self.sole_rot)

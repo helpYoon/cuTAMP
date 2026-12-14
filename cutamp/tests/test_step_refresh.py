@@ -1,11 +1,8 @@
-import os
-from pathlib import Path
-
 import pytest
 import torch
 
-from cutamp.robots.t1 import T1
-from cutamp.stepping.landing_predictor import LandingPredictor
+from cutamp.robots.t2 import T2_STEP
+from cutamp.stepping.landing_predictor import LandingPredictor, nominal_landing_dynamics
 from cutamp.stepping.stance import rel_pose
 from cutamp.optimization.loop.step_refresh import PERTURBATION, refresh_block
 from cutamp.tests.conftest import needs_cuda
@@ -14,20 +11,17 @@ COMMANDS = [[[0.12, 0.21, 0.0], [0.10, -0.21, 0.0]], [[0.24, 0.21, 0.0], [0.06, 
 
 
 def landed(refresh):
-    """``[n, s, 2, 3]``: the sole pair after each step of ``refresh``'s own rows."""
+    """Returns the ``[n, s, 2, 3]`` sole pairs after each step of ``refresh``'s own rows."""
     return torch.stack([step.achieved for step in refresh.prediction.steps], 1)
 
 
 @pytest.fixture(scope="module")
 def predictor():
-    return LandingPredictor(Path(os.environ.get("CUTAMP_LANDING_BUNDLE", T1.step.bundle)), use_cuda_graph=True)
+    return LandingPredictor(T2_STEP.bundle, use_cuda_graph=True)
 
 
 def standing(predictor, n):
-    context = torch.zeros(n, 38, device="cuda")
-    context[:, 0] = 0.25 / 0.45
-    context[:, -5:] = -1.0
-    start = predictor.standing_start(context)
+    start = predictor.standing_start(nominal_landing_dynamics(predictor, n, T2_STEP.lag))
     return start, predictor.model.feet(start.tensors[:6])[0]
 
 
@@ -35,7 +29,7 @@ def standing(predictor, n):
 def test_first_rows_are_the_particles_own_rollout(predictor):
     start, feet = standing(predictor, 2)
     u = torch.tensor(COMMANDS, device="cuda")
-    r = refresh_block(predictor, start, "LR", u, feet[:, 1])  # "LR" swings the left foot first: the right sole stays
+    r = refresh_block(predictor, start, "LR", u, feet[:, 1])  # "LR" swings the left foot first, so the right sole stays
     with torch.no_grad():
         plain = predictor.rollout(start, "LR", u)
     for k in range(2):
@@ -52,7 +46,7 @@ def test_slope_matches_the_backward_pass(predictor):
     start, feet = standing(predictor, 2)
     u = torch.tensor(COMMANDS, device="cuda")
     r = refresh_block(predictor, start, "LR", u, feet[:, 1])
-    assert not r.ticks_changed.any()  # if this fails, move the offending command number by 5 mm
+    assert not r.ticks_changed.any()
     w = u.clone().requires_grad_()
     out = predictor.rollout(start, "LR", w)
     for sole in range(2):
@@ -89,7 +83,7 @@ def test_a_perturbation_that_changes_a_tick_count_is_not_used(predictor):
 @needs_cuda
 def test_every_copy_of_the_rollout_is_kept(predictor):
     start, feet = standing(predictor, 2)
-    u = torch.tensor(COMMANDS, device="cuda")                     # two particles, two steps: seven copies each
+    u = torch.tensor(COMMANDS, device="cuda")                     # two particles of two steps, seven copies each
     r = refresh_block(predictor, start, "LR", u, feet[:, 1])
     assert r.copy_commands.shape == (14, 2, 3) and len(r.copies.steps[0].achieved) == 14
     assert torch.equal(r.copy_commands[:2], u)

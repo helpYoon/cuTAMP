@@ -1,32 +1,29 @@
-"""State conversion and checked handoffs for the trained landing controllers (the T1's, and the T2's adapter)."""
+"""State conversion and checked handoffs for the trained landing controller."""
 
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import roma
 import torch
 
-from cutamp.robots.t1 import T1
+from cutamp.robots import load_t2
+from cutamp.stepping.landing_predictor import nominal_landing_dynamics
 from cutamp.stepping.step_validation import StepStateAdapter
-from cutamp.tests.conftest import landing_predictor, needs_cuda
-
-T2_BUNDLE = Path(__file__).resolve().parents[2] / "models" / "t2_landing" / "landing-land-now-s1.pt"
+from cutamp.tests.conftest import landing_predictor, needs_cuda, physical_support_margin
 
 
 @pytest.fixture(scope="module")
-def t2_predictor():
-    return landing_predictor(T2_BUNDLE)
+def predictor():
+    return landing_predictor()
 
 
 @needs_cuda
-def test_the_adapter_round_trips_a_t2_posture(t2_predictor):
-    """The T2's planner coordinates go to the controller's state and come back: its home (pitched back 0.05 rad) and a
-    random posture inside its joint limits on a moved base, both moving."""
-    from cutamp.robots.t2 import load_t2
+def test_the_adapter_round_trips_a_posture(predictor):
+    """Planner coordinates round-trip through the controller's state for home and a random moving posture."""
     from cutamp.stepping.step_set import hard_joint_limits
 
     model = load_t2()
-    adapter = StepStateAdapter(t2_predictor, model)
+    adapter = StepStateAdapter(predictor, model)
     g = torch.Generator().manual_seed(0)
     lo, hi = torch.tensor([hard_joint_limits(model)[n] for n in model.joint_names[6:]], dtype=torch.float64).T
     q = torch.tensor(model.home, dtype=torch.float64).repeat(2, 1)
@@ -42,75 +39,65 @@ def test_the_adapter_round_trips_a_t2_posture(t2_predictor):
 
 @needs_cuda
 @torch.no_grad()
-def test_a_start_after_a_motion_is_the_planned_posture(t2_predictor):
-    """A step that follows an arm motion is issued from the planned posture itself: the T2's step model takes a command
-    on its first tick (``first_tick_command``), so the start has no preparation, its state is fresh and its body is
-    the incoming posture exactly; and a step predicted from it runs."""
-    from cutamp.robots.t2 import load_t2
-    from cutamp.stepping.landing_predictor import nominal_landing_dynamics
-
+def test_a_start_after_a_motion_is_the_planned_posture(predictor, world):
+    """A step after an arm motion starts from the planned posture itself, with no preparation, and runs."""
     model = load_t2()
-    adapter = StepStateAdapter(t2_predictor, model)
+    adapter = StepStateAdapter(predictor, model)
     q = torch.tensor(model.home, dtype=torch.float32, device="cuda").repeat(2, 1)
     arm = [model.joint_names.index(n) for n in ("left_shoulder_pitch_joint", "left_elbow_pitch_joint")]
     q[1, arm] += 0.3  # a posture away from home, as a retract is
-    d = nominal_landing_dynamics(t2_predictor, 2, model.step.lag)
-    start = adapter.initialize(q, d, heading=0.0, after_motion=True)
+    d = nominal_landing_dynamics(predictor, 2, model.step.lag)
+    start = adapter.initialize(q, d, heading=0.0, world=world, after_motion=True)
     assert start.preparation is None and start.compatible.all()
     assert start.state.history_source == "fresh_after_motion" and not start.state.tensors[8].any()
     got, rate = adapter.planner(start.state.tensors[:6], heading=0.0)
     torch.testing.assert_close(got, q, atol=1e-6, rtol=0)
     assert not rate.any()
-    assert start.state.tensors[6][1].abs().max() > 0  # previous actions: the action that holds the posture
-    step = t2_predictor.rollout(start.state, "L", d.new_tensor([[[0.15, 0.22, 0.0]]]).repeat(2, 1, 1)).steps[0]
-    lo, hi = t2_predictor.clock_range
+    assert start.state.tensors[6][1].abs().max() > 0  # the previous action holds the posture
+    step = predictor.rollout(start.state, "L", d.new_tensor([[[0.15, 0.22, 0.0]]]).repeat(2, 1, 1)).steps[0]
+    lo, hi = predictor.clock_range
     assert ((step.clock >= lo) & (step.clock <= hi)).all()
-    # the plan's saved record of such a step: no preparation, and it names how the step started
+    # The plan's saved record of such a step has no preparation and names how the step started.
     from cutamp.stepping.step_validation import model_step_record
 
-    record = model_step_record(adapter, start.state, step, d.new_tensor([[0.15, 0.22, 0.0]]).repeat(2, 1), row=1,
+    record = model_step_record(adapter, start.state, step, d.new_tensor([[0.15, 0.22, 0.0]]).repeat(2, 1),
                                preparation=start.preparation)
     assert "preparation" not in record and record["history_source"] == "fresh_after_motion"
 
 
 @needs_cuda
 @torch.no_grad()
-def test_a_first_start_still_stands_50_ticks(t2_predictor):
-    """Without ``after_motion`` (a plan's first block: the robot stands, nothing was tracked before), the start is the
-    posture held for 50 predicted ticks, as before."""
-    from cutamp.robots.t2 import load_t2
-    from cutamp.stepping.landing_predictor import nominal_landing_dynamics
-
+def test_a_first_start_still_stands_50_ticks(predictor, world):
+    """Without ``after_motion``, the start is the posture held for 50 predicted ticks."""
     model = load_t2()
-    adapter = StepStateAdapter(t2_predictor, model)
+    adapter = StepStateAdapter(predictor, model)
     q = torch.tensor(model.home, dtype=torch.float32, device="cuda")[None]
-    start = adapter.initialize(q, nominal_landing_dynamics(t2_predictor, 1, model.step.lag), heading=0.0)
-    assert start.state.history_source == "synthetic_retract_50_hold"
+    start = adapter.initialize(q, nominal_landing_dynamics(predictor, 1, model.step.lag), heading=0.0, world=world)
+    assert start.state.history_source == "synthetic_supported_hold_50"
     assert (start.state.tensors[8][:, 0] == 1).all() and not start.state.tensors[8][:, 2:4].any()
 
 
-@needs_cuda
-def test_the_adapter_refuses_a_model_of_another_robot(t2_predictor):
-    """The T2's controller cannot drive the T1's model: the controller's joints the T1 lacks are not its head joints."""
+def test_the_adapter_refuses_a_controller_with_a_joint_the_model_lacks_besides_its_head():
+    model = load_t2()
+    meta = {"joint_names": [*model.head_joints, "an_extra_joint", *model.joint_names[6:]]}
     with pytest.raises(ValueError, match="not its head joints"):
-        StepStateAdapter(t2_predictor, T1)
+        StepStateAdapter(SimpleNamespace(metadata=meta), model)
 
 
 def test_named_state_and_noncommuting_angular_velocity():
-    from types import SimpleNamespace
-
-    meta = {"joint_names": ["AAHead_yaw", "Head_pitch", *reversed(T1.joint_names[6:])]}
-    adapter = StepStateAdapter(SimpleNamespace(metadata=meta), T1)
-    q = torch.tensor(T1.home).double().repeat(3, 1)
+    model = load_t2()
+    meta = {"joint_names": [*model.head_joints, *reversed(model.joint_names[6:])]}
+    adapter = StepStateAdapter(SimpleNamespace(metadata=meta), model)
+    q = torch.tensor(model.home).double().repeat(3, 1)
     q[1:, :6] += torch.tensor([0.03, -0.04, 0.01, 0.19, -0.33, 0.52])
     q[1, 10] += 0.1
     q[2, 16] -= 0.12
-    v = torch.linspace(-0.06, 0.09, 33).double().expand_as(q)
+    v = torch.linspace(-0.06, 0.09, len(model.joint_names)).double().expand_as(q)
     physical = adapter.physical(q, v, heading=0.0)
     restored, restored_v = adapter.planner(physical, heading=0.0)
     torch.testing.assert_close(restored, q)
     torch.testing.assert_close(restored_v, v)
-    assert physical[4].shape == (3, 29) and torch.count_nonzero(physical[4][..., :2]) == 0
+    assert physical[4].shape == (3, 31) and torch.count_nonzero(physical[4][..., adapter.columns]) == 0
     eps = 1e-6
     rot = physical[1]
     drdt = (adapter.physical(q + eps * v, heading=0.0)[1] - adapter.physical(q - eps * v, heading=0.0)[1]) / (2 * eps)
@@ -124,71 +111,64 @@ def test_named_state_and_noncommuting_angular_velocity():
 
 
 @needs_cuda
-def test_source_sole_frames_and_observed_handoffs():
+def test_source_sole_frames_and_observed_handoffs(world):
     from curobo.types import DeviceCfg, JointState
 
     from cutamp.robots.curobo import get_kinematics
 
-    pred = landing_predictor()
-    adapter = StepStateAdapter(pred, T1)
-    q = torch.tensor(T1.home, device="cuda").repeat(3, 1)
+    model, pred = load_t2(), landing_predictor()
+    adapter = StepStateAdapter(pred, model)
+    q = torch.tensor(model.home, device="cuda").repeat(3, 1)
     q[1:, :6] += q.new_tensor([0.07, 0.04, -0.02, 0.11, 0.09, 0.19])
-    q[1, 6] += 0.23
-    q[2, 21] -= 0.10
-    fk = get_kinematics(T1, DeviceCfg()).compute_kinematics(JointState.from_position(q))
+    q[1, model.joint_names.index("left_shoulder_pitch_joint")] += 0.23
+    q[2, model.joint_names.index("left_hip_pitch_joint")] -= 0.10
+    fk = get_kinematics(model, DeviceCfg()).compute_kinematics(JointState.from_position(q))
     T = torch.stack(
         [
             fk.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-            for f in T1.sole_frames
+            for f in model.sole_frames
         ],
         dim=1,
     )
     sole = torch.stack((T[..., 0, 3], T[..., 1, 3], torch.atan2(T[..., 1, 0], T[..., 0, 0])), -1)
     torch.testing.assert_close(pred.model.feet(adapter.physical(q, heading=0.0))[0], sole, atol=0.00006, rtol=0)
-    ctx = q.new_zeros(3, 38)
+    ctx = nominal_landing_dynamics(pred, 3, model.step.lag)
     state = pred.standing_start(ctx)
     start_q, start_qd = adapter.planner(state.tensors[:6], heading=0.0)
-    same = adapter.initialize(start_q, ctx, start_qd, observed=state, heading=0.0)
+    same = adapter.initialize(start_q, ctx, start_qd, observed=state, heading=0.0, world=world)
     assert same.state is state and same.compatible.all()
     wrong = start_q.clone()
     wrong[1, 0] += 0.1
-    wrong[2, 9] += 0.2
-    assert adapter.initialize(wrong, ctx, start_qd, observed=state, heading=0.0).compatible.tolist() == [True, False, False]
+    wrong[2, model.joint_names.index("left_elbow_yaw_joint")] += 0.2
+    wrong_start = adapter.initialize(wrong, ctx, start_qd, observed=state, heading=0.0, world=world)
+    assert wrong_start.compatible.tolist() == [True, False, False]
     drifting = start_qd.clone()
     drifting[0, 0] += 0.25
-    assert not adapter.initialize(start_q, ctx, drifting, observed=state, heading=0.0).compatible[0]
+    assert not adapter.initialize(start_q, ctx, drifting, observed=state, heading=0.0, world=world).compatible[0]
 
     # The measured head is present in the controller state and history, even though cuRobo locks it.
     from dataclasses import replace
 
     raw = [x.clone() for x in state.tensors]
-    head = adapter.names.index("Head_pitch")
+    head = adapter.names.index("head_pitch_joint")
     raw[4][1, head] = 1.5
     raw[7][1, -1, head] = raw[4][1, head] - pred.model.home_joints.reshape(-1)[head]
     measured = replace(state, tensors=tuple(raw))
-    assert adapter.initialize(start_q, ctx, start_qd, observed=measured, heading=0.0).compatible.tolist() == [True, False, True]
+    assert adapter.initialize(start_q, ctx, start_qd, observed=measured, heading=0.0,
+                              world=world).compatible.tolist() == [True, False, True]
+
+
+#: Where block2 sits 18 mm into the leading edge of the left sole that rollout_scene's command lands.
+LEADING_EDGE = (0.321, 0.100, 0.024)
 
 
 @pytest.fixture(scope="module")
-def rollout_scene():
-    from curobo.types import DeviceCfg
-
-    from cutamp.problem.tamp_world import TAMPWorld
-    from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_container
-
-    predictor = landing_predictor()
-    dc = DeviceCfg()
-    q = dc.to_device(T1.home)
-    world = TAMPWorld(
-        load_env(str(Path(get_env_dir()) / "blocks.yml")), dc, load_container(T1, dc), q, grasps={}
-    )
-    adapter = StepStateAdapter(predictor, T1)
-    context = q.new_zeros(1, 38)
-    context[:, 0] = 0.25 / 0.45
-    context[:, -5:] = -1
+def rollout_scene(world, predictor):
+    """Returns ``(predictor, adapter, world, context, standing start, a left step's command)`` on the module's world."""
+    adapter = StepStateAdapter(predictor, world.model)
+    context = nominal_landing_dynamics(predictor, 1, world.model.step.lag)
     supplied = predictor.standing_start(context)
-    command = q.new_tensor([[[0.12, 0.21, 0]]])
+    command = context.new_tensor([[[0.12, 0.21, 0.0]]])
     return predictor, adapter, world, context, supplied, command
 
 
@@ -209,20 +189,9 @@ def test_checked_hold_prepares_actual_home_without_instantaneous_pose_reset(roll
 
 
 @needs_cuda
-def test_a_model_without_a_first_tick_command_stands_before_every_step(rollout_scene):
-    """The T1's step model settles before it takes a command, so a T1 step after an arm motion keeps its 50-tick stand
-    and that stand's checks."""
-    predictor, adapter, world, context, _, _ = rollout_scene
-    assert not predictor.metadata.get("first_tick_command", False)
-    start = adapter.initialize(world.q_init[None], context, world=world, heading=0.0, after_motion=True)
-    assert start.state.history_source == "synthetic_supported_hold_50"
-    assert start.preparation.steps[0].valid_ticks.sum().item() == 51 and start.compatible.all()
-
-
-@needs_cuda
 @torch.no_grad()
 def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
-    """A hold's ``tracking_ok`` (contact and drift) still decides the hold."""
+    """A hold's ``tracking_ok`` decides whether its geometry passes."""
     from dataclasses import replace
 
     from cutamp.stepping.step_validation import validate_step_geometry
@@ -233,15 +202,13 @@ def test_a_hold_whose_feet_do_not_stay_fails_its_geometry(rollout_scene):
     assert hold.side == "HOLD" and hold.tracking_ok.all()
     assert validate_step_geometry(world, adapter, preparation)["valid"].all()
     drifted = replace(preparation, steps=(replace(hold, tracking_ok=torch.zeros_like(hold.tracking_ok)),))
-    assert drifted.tracking_ok.all() and not validate_step_geometry(world, adapter, drifted)["valid"].any()
+    assert not validate_step_geometry(world, adapter, drifted)["valid"].any()
 
 
 @needs_cuda
 @torch.no_grad()
 def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
-    """A hold's mass centre is checked against its stance's functional stability region at each tick's hip height:
-    the same hold on soles 8.5 cm further ahead leaves its mass centre more than 2 cm inside the soles' outline, but
-    behind the region, and fails."""
+    """A hold whose mass centre lies inside the soles but behind the functional region fails."""
     from dataclasses import replace
 
     from cutamp.optimization.objective.balance import (
@@ -249,7 +216,6 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
         functional_region_planes,
         margin_from_support_planes,
     )
-    from cutamp.tests.test_physical_support_margin import physical_support_margin
     from cutamp.robots.model import hip_height_percent
     from cutamp.stepping.step_validation import validate_step_geometry
 
@@ -257,7 +223,7 @@ def test_a_hold_keeps_its_mass_centre_in_the_functional_region(rollout_scene):
     preparation = adapter.initialize(world.q_init[None], context, world=world, heading=0.0).preparation
     hold = preparation.steps[0]
     ahead = hold.sole_trace.clone()
-    ahead[..., 0] += 0.085
+    ahead[..., 0] += 0.065
     q = adapter.planner(hold.trajectory, heading=0.0)[0][0]
     com = fk_state(world, q, heading=0.0).robot_com[..., :2].reshape(-1, 2)
     stance = ahead[0, 0].expand(len(q), 2, 3)
@@ -275,13 +241,13 @@ def test_swing_geometry_clearance(rollout_scene):
     p, adapter, world, _, start, command = rollout_scene
     result = p.rollout(start, "L", command)
     assert validate_step_geometry(world, adapter, result)["valid"].all()
-    # The previously distant movable now intersects the leading edge of the swing foot.
+    # A movable moved into the swing foot's leading edge fails the step.
     pose = torch.eye(4, device=command.device)
-    pose[:3, 3] = command.new_tensor([0.273, 0.094, 0.024])
+    pose[:3, 3] = command.new_tensor(LEADING_EDGE)
     fixed = {"block2": pose}
     checked = validate_step_geometry(world, adapter, result, object_poses=fixed)
     assert not checked["valid"].any() and checked["penetration"]["left_sole_link_block2"] > 0
-    # A carried block grazes a foreign arm/body; the exemption applies to its holding hand only.
+    # A carried block's contact exemption covers only its holding hand.
     body_at_trunk = pose.clone()
     body_at_trunk[:3, 3] = 0
     held = {"left": ("block2", body_at_trunk)}
@@ -290,8 +256,7 @@ def test_swing_geometry_clearance(rollout_scene):
 
 
 def test_a_box_gap_takes_a_row_of_second_boxes_each_with_its_own_size():
-    """One call gives the gap of a box to each of a row of boxes, each with its own half extents: what a call for
-    each gives."""
+    """One box-gap call over a row of boxes, each with its own size, equals a call per box."""
     from cutamp.stepping.step_validation import obb_gap
 
     torch.manual_seed(0)
@@ -310,8 +275,7 @@ def test_a_box_gap_takes_a_row_of_second_boxes_each_with_its_own_size():
 
 @needs_cuda
 def test_the_feet_meet_every_object_in_one_box_test(rollout_scene, monkeypatch):
-    """However many objects the scene has, a step's ticks take two box tests: both feet against every object, and
-    one foot against the other."""
+    """A step's ticks take two box tests however many objects the scene has."""
     import cutamp.stepping.step_validation as validation
 
     p, adapter, world, _, start, command = rollout_scene
@@ -330,7 +294,7 @@ def test_a_check_at_its_own_peak_ticks_gives_the_same_clearances(rollout_scene):
     p, adapter, world, _, start, command = rollout_scene
     result = p.rollout(start, "L", command)
     pose = torch.eye(4, device=command.device)
-    pose[:3, 3] = command.new_tensor([0.273, 0.094, 0.024])       # the swing foot's leading edge meets this block
+    pose[:3, 3] = command.new_tensor(LEADING_EDGE)       # the swing foot's leading edge meets this block
     scene = {"block2": pose}
     full = validate_step_geometry(world, adapter, result, object_poses=scene)
     ticks = full["peak_ticks"]                                    # per step, [rows, checks]: each check's worst tick
@@ -353,7 +317,7 @@ def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
     from cutamp.stepping.step_validation import validate_step_geometry
 
     def select(value, indices):
-        """Select complete particles, including their physical traces and policy histories."""
+        """Returns ``value`` with only the particles at ``indices``, traces and histories included."""
         if torch.is_tensor(value):
             return value.index_select(0, indices)
         if is_dataclass(value):
@@ -366,14 +330,14 @@ def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
     trace = predictor.rollout(start, "L", command)
     clear = world.get_object_pose("block2")
     blocked = clear.clone()
-    blocked[:3, 3] = command.new_tensor([0.273, 0.094, 0.024])
+    blocked[:3, 3] = command.new_tensor(LEADING_EDGE)
     poses = torch.stack((clear, blocked))
     expected = [
         validate_step_geometry(world, adapter, trace, object_poses={"block2": pose})
         for pose in poses
     ]
     assert expected[0]["valid"].item() and not expected[1]["valid"].item()
-    # More than 2048 frames, with the chunk boundary inside a particle trajectory.
+    # 21 x 121 frames span more than one chunk, with a chunk boundary inside a particle's trajectory.
     rows = torch.arange(21, device=command.device) % 2
     repeated = select(trace, torch.zeros_like(rows))
     actual = validate_step_geometry(world, adapter, repeated, object_poses={"block2": poses[rows]})
@@ -385,8 +349,6 @@ def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
 
 @needs_cuda
 def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scene):
-    from types import SimpleNamespace
-
     from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
     _, _, world, _, _, _ = rollout_scene
@@ -408,8 +370,7 @@ def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scen
 
 @needs_cuda
 def test_clear_shift_lifts_a_ball_out_of_the_real_floor(rollout_scene):
-    """cuRobo's sign and gradient on a real scene: a ball 3 mm into the blocks scene's floor (top at z = 0), a metre
-    from the goal pad, moves straight up until it is the margin clear."""
+    """A ball 3 mm into the scene's floor moves straight up until it is the margin clear."""
     from cutamp.motion.approach import clear_shift
 
     world = rollout_scene[2]
@@ -429,15 +390,16 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     from cutamp.optimization.objective.judging import IKTol
     from cutamp.motion.step_preview import PredictedSteppedMotion
     from cutamp.domain.domain import LeftPick, LeftPlace
+    from cutamp.stepping.chart import chart_key
     from cutamp.utils.common import mat4x4_to_grasp_7dof
 
     predictor, adapter, world, _, start, command = rollout_scene
     with torch.no_grad():
         step = predictor.rollout(start, "L", command).steps[0]
-    motion = object.__new__(PredictedSteppedMotion)  # the state approach reads: no deadline, no step taken yet
+    motion = object.__new__(PredictedSteppedMotion)  # a bare motion with no deadline and no step taken yet
     motion.world = motion.neutral_world = world
     motion.deadline = motion.last_state = None
-    # The loop's last refresh leaves the pick or place posture on the landing; the motion stage takes it as it is.
+    # The pick or place posture already stands on the landing.
     motion.stance, motion.heading = step.achieved[0].clone(), 0.0
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
     tool = world.tool_from_ee[world.tool_frame_for_arm("left")]
@@ -447,15 +409,14 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     for op in (LeftPick, LeftPlace):
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | stance)
         posture = q[0].clone()
-        particle = {"q": posture, "grasp": grasp.clone(), "placement": q.new_zeros(4)}
+        particle = {"q": posture, chart_key("q"): q.new_zeros(()), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
         pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
             soles = predictor.model.feet(adapter.physical(pose[None], heading=0.0))[0][0]
             torch.testing.assert_close(soles, motion.stance, atol=0.002, rtol=0)
         torch.testing.assert_close(particle["grasp"], grasp)
-    # A pre or post posture in contact that no move of its target clears (a depth with no gradient) fails here: the
-    # motion stage accepts no frame in contact.
+    # A pre or post posture in contact that no target move clears fails.
     scene = world.collision_fn
     try:
         world.collision_fn = lambda spheres: scene(spheres) + 1.0
@@ -466,7 +427,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
 
 
 def _mass_centre(world, posture):
-    """``[1, 2]``: the mass centre (x, y) of one posture in the chart of heading 0."""
+    """Returns the ``[1, 2]`` mass centre (x, y) of one posture at heading 0."""
     from cutamp.optimization.objective.balance import fk_state
 
     state = fk_state(world, posture.reshape(1, -1), world.kinematics_jac, heading=0.0)
@@ -474,15 +435,12 @@ def _mass_centre(world, posture):
 
 
 def _approach_case(rollout_scene, object_along_hand=0.20):
-    """A pick or place posture on a landing, as the approach test above makes it, with a real object: block2, its
-    frame turned as the world's, ``object_along_hand`` m from the wrist along the hand's approach (0.20 m is past the
-    fingertips, clear of the open hand and the floor). Returns ``(motion, world, q, wrist, tol, make)``:
-    ``make(op) -> (action, particle)``. The fixture's hand points 29 degrees off straight down, so its pre and post
-    targets are both 5 cm back along the hand. ``world.get_object_pose`` raises: the approach must take the object's
-    pose from the hand and the grasp."""
+    """Returns ``(motion, world, q, wrist, tol, make)`` for a pick or place on a landing, block2 held
+    ``object_along_hand`` m along the hand."""
     from cutamp.motion.step_preview import PredictedSteppedMotion
     from cutamp.optimization.objective.balance import hand_poses
     from cutamp.optimization.objective.judging import IKTol
+    from cutamp.stepping.chart import chart_key
     from cutamp.utils.common import mat4x4_to_grasp_7dof
 
     predictor, adapter, world, _, start, command = rollout_scene
@@ -493,6 +451,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
     motion.deadline = motion.last_state = None
     motion.stance, motion.heading = step.achieved[0].clone(), 0.0
     q = adapter.planner(step.terminal.tensors[:6], heading=0.0)[0]
+    q[0, world.model.joint_names.index("left_wrist_roll_joint")] += 0.38  # from 47 to 29 degrees off straight down
     wrist = hand_poses(world, q, "left", heading=0.0)[0]
     world_from_obj = torch.eye(4).to(wrist)
     world_from_obj[:3, 3] = wrist[:3, 3] + object_along_hand * wrist[:3, 0]
@@ -502,7 +461,8 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
 
     def make(op):
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | names)
-        return action, {"q": q[0].clone(), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
+        return action, {"q": q[0].clone(), chart_key("q"): q.new_zeros(()), "grasp": grasp.clone(),
+                        "placement": q.new_zeros(4)}
 
     def no_world_pose(name):
         raise AssertionError("the approach read the object's pose from the world")
@@ -512,8 +472,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
 
 
 def _box(frame, lo, hi):
-    """A made-up obstacle's depth function: the box from corner ``lo`` to corner ``hi`` (3 floats each) in the frame
-    of pose ``frame`` ``[4, 4]``, fixed in the world; a sphere's depth is its radius less its centre's distance."""
+    """Returns the sphere depth function of a box from corner ``lo`` to ``hi`` in the frame ``frame``."""
     lo, hi = frame.new_tensor(lo), frame.new_tensor(hi)
     centre, half = (lo + hi) / 2, (hi - lo) / 2
 
@@ -526,10 +485,8 @@ def _box(frame, lo, hi):
 
 
 def _box_by_the_hand(wrist):
-    """A box given in the grasp hand's frame (x the approach): x -115 to -75 mm, y 58 to 130 mm, z -60 to 60 mm. It
-    sits beside the forearm, 11 mm clear of the hand at the grasp; 5 cm back along the hand, the back of the hand is
-    10 mm inside its near face."""
-    return _box(wrist, [-0.115, 0.058, -0.06], [-0.075, 0.13, 0.06])
+    """Returns a box beside the fingers, clear of the hand at the grasp but not 5 cm back along the hand."""
+    return _box(wrist, [-0.07, 0.058, -0.06], [-0.005, 0.13, 0.06])
 
 
 @needs_cuda
@@ -546,11 +503,11 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
         for op, kind in ((LeftPick, "pick"), (LeftPlace, "place")):
             pre, post, insert, leave = motion.approach(*make(op), tol)
             assert (insert, leave) == line_directions(wrist, kind) == (None, None)
-            # The unguided solve: the same targets, the same two calls.
+            # The unguided solve with the same targets and calls.
             targets = torch.stack(approach_targets(wrist, kind))
             stances = motion.stance.reshape(1, 2, 3).expand(2, -1, -1).to(q)
             was = gn_project_balanced(world, q.expand(2, -1), targets, "left", stances, iters=APPROACH_ITERS,
-                                      preferences=False, com_goal=_mass_centre(world, q).expand(2, -1),
+                                      com_goal=_mass_centre(world, q).expand(2, -1),
                                       heading=0.0).to(q)
             was = pose_constraints.project(world, was, stances, targets, "left", heading=0.0)[0]
             torch.testing.assert_close(torch.stack((pre, post)), was, atol=1e-6, rtol=0)
@@ -560,15 +517,12 @@ def test_approach_keeps_todays_postures_and_lines_where_nothing_is_in_contact(ro
 
 @needs_cuda
 def test_approach_postures_keep_the_pick_or_place_postures_mass_centre(rollout_scene):
-    """The pre and post postures stand with the mass centre (x, y) where the pick or place posture has it, so the
-    short straight hand moves between them (0.5 s for 5 cm) do not move the body's mass. Left free, the solve that
-    shares the hand's 5 cm among the joints moved it a median 8 mm on the T2 benchmark's 80 such moves, and starting
-    and stopping that within the move swung the ZMP up to 30 mm nearer the region's side than either end posture."""
+    """The pre and post postures keep the pick or place posture's mass centre (x, y)."""
     from cutamp.domain.domain import LeftPick, LeftPlace
 
     get_pose = rollout_scene[2].get_object_pose
     try:
-        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        motion, world, q, _, tol, make = _approach_case(rollout_scene)
         for op in (LeftPick, LeftPlace):
             pre, post, _, _ = motion.approach(*make(op), tol)
             for posture in (pre, post):
@@ -580,10 +534,9 @@ def test_approach_postures_keep_the_pick_or_place_postures_mass_centre(rollout_s
 @needs_cuda
 def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
     import cutamp.motion.approach as approach_module
-    from curobo.types import JointState
     from cutamp.domain.domain import LeftPick, LeftPlace
     from cutamp.optimization.ik.projection import collision_penetration
-    from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.optimization.objective.balance import fk_state, hand_poses
 
     world = rollout_scene[2]
     scene, get_pose, shift_fn = world.collision_fn, world.get_object_pose, approach_module.clear_shift
@@ -594,7 +547,7 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
         return shift_fn(collision_fn, spheres, margin)
 
     try:
-        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        motion, world, _, wrist, tol, make = _approach_case(rollout_scene)
         box = _box_by_the_hand(wrist)
         world.collision_fn = lambda spheres: scene(spheres) + box(spheres)
         approach_module.clear_shift = counted
@@ -602,13 +555,12 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
         for op, carried in ((LeftPick, (False, True)), (LeftPlace, (True, False))):
             counts.clear()
             pre, post, insert, leave = motion.approach(*make(op), tol)
-            # Both poses are moved; the one that carries the object is shifted with the object's spheres.
+            # Both poses move, and the carrying one is shifted with the object's spheres.
             assert counts == [hand_n + obj_n * c for c in carried]
             postures = torch.stack((pre, post))
-            spheres = world.kinematics.compute_kinematics(JointState.from_position(postures.contiguous())).robot_spheres
+            spheres = fk_state(world, postures.contiguous(), heading=0.0).robot_spheres
             assert (collision_penetration(world, spheres) == 0).all()
-            # The box pushes the hand sideways, away from its near face (the hand's -y), by its 10 mm depth and
-            # the 5 mm margin; each segment's line is the solved pose's own, 17 degrees off the hand's axis.
+            # The box pushes each pose sideways off its near face, and each line is the solved pose's own.
             palms = hand_poses(world, postures, "left", heading=0.0)[:, :3, 3]
             for k, direction in enumerate((insert, leave)):
                 moved = palms[k] - (wrist[:3, 3] - 0.05 * wrist[:3, 0])
@@ -625,11 +577,7 @@ def test_approach_moves_poses_a_box_blocks_clear_of_it(rollout_scene):
 
 @needs_cuda
 def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_spheres(rollout_scene):
-    """A pick's pre and post targets are the same pose here (5 cm back along the hand), and the box by the hand
-    blocks both. The object is 0.30 m along the hand, and a plate lies across the hand's axis between the fingertips
-    and it (made up: 0.13 to 0.23 m along the hand, 6 cm to each side): 27 mm clear of the object at the grasp, and
-    23 mm into it 5 cm back. Only the post pose carries the object, so only it is also pushed back along the hand,
-    by those 23 mm and the 5 mm margin."""
+    """Only the pose that carries the object is pushed back along the hand to clear a plate the object would hit."""
     from cutamp.domain.domain import LeftPick
     from cutamp.optimization.objective.balance import hand_poses
     from cutamp.utils.common import transform_spheres
@@ -637,12 +585,12 @@ def test_approach_shifts_the_pose_that_carries_the_object_for_the_objects_sphere
     world = rollout_scene[2]
     scene, get_pose = world.collision_fn, world.get_object_pose
     try:
-        motion, world, q, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.30)
-        box, plate = _box_by_the_hand(wrist), _box(wrist, [0.13, -0.06, -0.06], [0.23, 0.06, 0.06])
+        motion, world, _, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.30)
+        box, plate = _box_by_the_hand(wrist), _box(wrist, [0.134, -0.06, -0.06], [0.234, 0.06, 0.06])
         world.collision_fn = lambda spheres: scene(spheres) + box(spheres) + plate(spheres)
         pre, post, _, _ = motion.approach(*make(LeftPick), tol)
         palms = hand_poses(world, torch.stack((pre, post)), "left", heading=0.0)[:, :3, 3]
-        # The empty hand's pose moves for the box alone; the carrying pose also comes 28 mm back toward the grasp.
+        # The carrying pose also comes back toward the grasp.
         along = float((palms[1] - palms[0]) @ wrist[:3, 0])
         lines = (palms - wrist[:3, 3]).norm(dim=-1)  # each straight segment's length
         assert 0.023 < along < 0.033 and 0.020 < lines[0] - lines[1] < 0.035
@@ -664,25 +612,25 @@ def test_approach_fails_named_where_guiding_cannot_help(rollout_scene):
     world = rollout_scene[2]
     scene, get_pose, shift_fn = world.collision_fn, world.get_object_pose, approach_module.clear_shift
     try:
-        motion, world, q, wrist, tol, make = _approach_case(rollout_scene)
+        motion, world, _, wrist, tol, make = _approach_case(rollout_scene)
         box = _box_by_the_hand(wrist)
         world.collision_fn = lambda spheres: scene(spheres) + box(spheres)
         # The moved pose is out of the arm's reach.
         approach_module.clear_shift = lambda fn, spheres, margin: spheres.new_tensor([0.0, 0.0, 1.5])
         with pytest.raises(ValueError, match="cannot reach"):
             motion.approach(*make(LeftPick), tol)
-        # The moved pose is the grasp pose itself: no line is left.
+        # The moved pose is the grasp pose itself, leaving no line.
         approach_module.clear_shift = lambda fn, spheres, margin: 0.05 * wrist[:3, 0]
         with pytest.raises(ValueError, match="no line"):
             motion.approach(*make(LeftPick), tol)
-        # The line that carries the object runs more sideways than up: the shift, then 8 cm forward.
-        forward = wrist.new_tensor([1.0, 0.0, 0.0])
-        approach_module.clear_shift = lambda fn, spheres, margin: shift_fn(fn, spheres, margin) + 0.08 * forward
+        # The carrying line runs more sideways than up.
+        back = wrist.new_tensor([-1.0, 0.0, 0.0])
+        approach_module.clear_shift = lambda fn, spheres, margin: shift_fn(fn, spheres, margin) + 0.08 * back
         with pytest.raises(ValueError, match="drag the carried object"):
             motion.approach(*make(LeftPick), tol)
-        # The object sits in the open hand's way: at the wrist.
+        # The object sits at the wrist, in the open hand's way.
         approach_module.clear_shift = shift_fn
-        motion, world, q, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.0)
+        motion, world, _, wrist, tol, make = _approach_case(rollout_scene, object_along_hand=0.0)
         with pytest.raises(ValueError, match="open hand meets the object"):
             motion.approach(*make(LeftPick), tol)
     finally:

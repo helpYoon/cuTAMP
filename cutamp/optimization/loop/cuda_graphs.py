@@ -1,6 +1,4 @@
-"""Capture and replay of the Adam loop's CUDA graphs (on by default; ``--no_cuda_graphs`` turns them off), after
-cuRobo's ``GraphExecutor`` (``curobo/_src/util/cuda_graph_util.py``). A graph bakes in every device address it
-touches, so :class:`CapturedGraph` checks before each replay that none has moved."""
+"""Capture and guarded replay of the Adam loop's CUDA graphs."""
 
 import weakref
 from functools import lru_cache
@@ -17,8 +15,8 @@ def side_stream() -> torch.cuda.Stream:
 
 
 def graph_ptrs(tensors: Iterable[Optional[torch.Tensor]], kins: Iterable[Kinematics]) -> tuple:
-    """A graph's guard tuple: each tensor's ``data_ptr()`` (0 for ``None``), then each Kinematics' batch,
-    horizon and buffer pointers, which change when it is resized."""
+    """A graph's guard tuple: each tensor's address, or 0 for ``None``, then each Kinematics' batch, horizon and
+    buffer addresses."""
     def ptr(t: Optional[torch.Tensor]) -> int:
         return 0 if t is None else t.data_ptr()
 
@@ -29,16 +27,7 @@ def graph_ptrs(tensors: Iterable[Optional[torch.Tensor]], kins: Iterable[Kinemat
 
 
 class CapturedGraph:
-    """A captured graph and its guard: ``outputs`` are the static tensors ``body`` returned in the capture,
-    which every replay rewrites in place; ``ptrs`` reads the guard tuple (:func:`graph_ptrs`).
-
-    The capture goes into its own private pool, after three ``warmup`` calls on :func:`side_stream` that fill
-    lazy caches, compile kernels and size buffers (``warmup`` must leave no state the capture would bake in).
-    ``"global"`` mode fails the capture on another thread's unsafe CUDA call. A failed capture leaves the side
-    stream current, so the constructor restores the caller's and raises; there is no eager fallback: the
-    failure leaves torch's CUDA RNG unusable until a capture succeeds and the caching allocator in capture
-    mode until the process exits.
-    """
+    """A CUDA graph captured from ``body`` after three warm-ups, with its static ``outputs`` and an address guard."""
 
     def __init__(self, name: str, body: Callable[[], Any], warmup: Callable[[], None], ptrs: Callable[[], tuple]):
         side = side_stream()
@@ -59,7 +48,7 @@ class CapturedGraph:
         self.name, self.body, self.ptrs, self.captured_ptrs = name, body, ptrs, ptrs()
 
     def replay(self) -> None:
-        """Replay on the current stream once the guard holds: a moved address would touch freed memory."""
+        """Replay the graph on the current stream, raising if a guarded address moved since the capture."""
         now = self.ptrs()
         if now != self.captured_ptrs:
             moved = [i for i, (a, b) in enumerate(zip(now, self.captured_ptrs)) if a != b]
@@ -68,8 +57,7 @@ class CapturedGraph:
         self.cuda_graph.replay()
 
     def release(self) -> None:
-        """Drop the graph, its outputs, ``body`` and ``ptrs``. Its pool returns to the device at the next
-        ``empty_cache()``, once no static output or graph-owned ``.grad`` still holds a block of it."""
+        """Drop the graph, its outputs, ``body`` and ``ptrs`` so its memory pool can be freed."""
         graph = weakref.ref(self.cuda_graph)
         self.cuda_graph = self.outputs = self.body = self.ptrs = None
         assert graph() is None, f"{self.name}: its CUDAGraph outlived release()"

@@ -1,5 +1,4 @@
-"""The inputs and outputs of a plan's optimization, and the judging of its final candidates into rows
-(:func:`final_rows`)."""
+"""A plan optimization's result rows and the final judging of its particles into them."""
 
 from __future__ import annotations
 
@@ -34,9 +33,7 @@ class PlanRow:
 
     @property
     def order(self) -> tuple[float, float, float, float]:
-        """The arm-motion check's order of valid rows, smaller first: human_cost, score, rank, joint_effort. The
-        human posture cost of the row's worst pick or place comes first: a stance is judged as part of the posture
-        that works on it, and a centred row may stand and bend as people do not."""
+        """The key the arm-motion check tries valid rows in, smaller first: human cost, score, rank, joint effort."""
         return self.metrics["human_cost"], self.metrics["score"], self.metrics["rank"], self.metrics["joint_effort"]
 
 
@@ -84,9 +81,7 @@ def _evidence(adapter, predictions):
 
 
 def _endpoints(plan, masks, n):
-    """``[n, blocks]`` bool: each pick or place's requirements met, as the stepped route attributes them, with
-    the balance row, the retract sole rows on their block, each ``block{j}_`` command row on block ``j`` and the refresh
-    tests and the lean-back limit on every block."""
+    """``[n, blocks]`` bool: whether each pick or place meets the requirements counted on its block."""
     ep = torch.ones(n, len(plan.groups), dtype=torch.bool, device=plan.incoming.device)
     retracts = plan.cost_function.retract_info
     for key, value in masks[KinematicConstraint.type].items():
@@ -126,8 +121,7 @@ def _endpoints(plan, masks, n):
 
 
 def _block_records(plan, particles, i):
-    """Per pick or place, row ``i``: its order as the proposal wrote it, its commands, and from the last refresh
-    the pair it stands on and its final landing errors (a block without steps stands on the pair before it)."""
+    """Per pick or place, row ``i``'s step order, commands, the pair it stands on and its final landing errors."""
     records, before = [], plan.incoming[i]
     for j, order in enumerate(plan.orders):
         record = {"order": order or "none", "commands": []}
@@ -143,13 +137,8 @@ def _block_records(plan, particles, i):
 
 
 def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
-    """The rows ``plan`` (a ``PlanOptimization``) hands to the motion stage, after the loop's last refresh: one
-    evaluation without a gradient, one :class:`PlanRow` per particle the checker passes, its report with the side
-    lean, joint effort and human posture cost of each pick and place and its place among valid rows
-    (:attr:`PlanRow.order`). ``human_costs``: per pick and place posture (those of ``plan.block_of`` that hold the hand
-    on a target), its :func:`~cutamp.optimization.objective.posture_cost.posture_cost` on its own stance
-    (``plan.stance_table``); ``human_cost``: their maximum. Each row's ``motion_inputs`` is the adapter and the row's
-    saved refresh, for the motion stage; it stays out of ``diagnostics``."""
+    """Judge ``plan``'s particles after the last refresh into a :class:`PlanResult` of passing rows with their reports,
+    or the failure reasons when none passes."""
     n = len(particles["left_q0"])
     sole_box = plan.world.model.sole_box
     with torch.no_grad():
@@ -158,22 +147,20 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         masks = checker.get_full_mask(costs)
         passed = all_satisfied(masks)
         soft = reducer.soft_costs(costs)
-        published = costs["soft"]  # the cost's per-posture values (PlanOptimization.__call__)
-        at_start = published["cost_at_start_weights"]  # the weights grow; reported at their start
+        published = costs["soft"]  # the cost's per-posture values
+        at_start = published["cost_at_start_weights"]  # the total cost at the starting weights
         ep = _endpoints(plan, masks, n)
-        # Each posture's mass centre inside its stance's functional stability region, at its own hip height.
-        q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
+        # Each posture's CoM margin inside its stance's functional stability region.
         margin = margin_from_support_planes(rollout["com_xy"], *functional_region_planes(
-            published["stances"], sole_box, hip_height_percent(plan.world.model, q)))
+            published["stances"], sole_box, hip_height_percent(plan.world.model, rollout["confs"])))
         center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]
-        # Each pick and place posture's human posture cost on its own stance, after the rollout's constraint projection.
-        human = {name: cost.tolist()
-                 for name, cost in plan.human_costs(particles, plan.stance_table(particles)).items()}
+        # Each pick and place posture's human posture cost on its own stance.
+        human = {name: cost.tolist() for name, cost in published["human_costs"].items()}
     adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []
-    # One copy of each of the last refresh's tensors to the host; each row's slice is cut there, not on the device.
+    # The last refresh's tensors, copied to the host once and sliced per row there.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}
     for i in torch.where(passed)[0].tolist():
         particle = {key: value[i].detach().clone() for key, value in particles.items()}
@@ -191,7 +178,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             human_cost=max(human_costs.values()),
             rank=float(rank[i]),
             score=float(published["score"][i]),
-            outside_m=published["outside"][i].tolist(),  # per pick and place: the hand target outside the comfort region
+            outside_m=published["outside"][i].tolist(),  # per pick and place, metres outside the comfort region
             comfort=float(published["comfort"][i]),
             cost=float(at_start[i]),
             gaps=_block_records(plan, particles, i),
@@ -211,7 +198,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
     best = int((ep.sum(1) * -1e6 + at_start.nan_to_num(1e6)).argmin())
     failures = [f"{kind}.{key}" for kind, items in masks.items() for key, mask in items.items()
                 if not mask[best].all()]
-    # How many particles fail each requirement, the requirements every particle meets left out.
+    # How many particles fail each requirement.
     counts = {f"{kind}.{key}": int((~mask.reshape(n, -1).all(1)).sum()) for kind, items in masks.items()
               for key, mask in items.items()}
     return PlanResult(rows, ep, "unresolved", "no particle met all applicable constraints",

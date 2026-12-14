@@ -1,5 +1,4 @@
-"""The frozen bfm_wm step controller and world model, and the sole FK, of one robot, as builders/step_model/export.py
-exports them for cuTAMP. Imported with bfm_wm's Python. Distances are in meters, angles in radians."""
+"""The frozen bfm_wm step controller, world model and sole FK of one robot, as export.py exports them for cuTAMP."""
 
 import ast
 import dataclasses
@@ -18,7 +17,7 @@ def sha(path):
 
 
 def constant(path, name):
-    """The literal value assigned to ``name`` at the top of the Python file ``path``, read without importing it."""
+    """Return the literal assigned to ``name`` at the top of the Python file ``path``, read without importing it."""
     tree = ast.parse(path.read_text())
     return next(
         ast.literal_eval(n.value)
@@ -28,8 +27,7 @@ def constant(path, name):
 
 
 class FootFK:
-    """Both foot links in bfm_wm joint order. ``chains``: per leg (left, right), the bodies from the trunk down to the
-    foot link, each as (joint index, offset in its parent, fixed rotation in its parent, joint axis)."""
+    """Forward kinematics of both foot links from the trunk, in bfm_wm joint order."""
 
     def __init__(self, chains, device, rotations):
         self.rotations = rotations
@@ -38,14 +36,12 @@ class FootFK:
             torch.tensor(np.array([[b[k] for b in c] for c in chains]), dtype=torch.float32, device=device)
             for k in (1, 2, 3)
         ]
-        # The bodies whose fixed rotation is not the identity in either leg; the others skip the product.
+        # the bodies whose fixed rotation is not the identity in either leg
         self.turned = [i for i in range(len(chains[0])) if not all(np.array_equal(c[i][2], np.eye(3)) for c in chains)]
 
     @classmethod
     def from_mjcf(cls, path, names, feet, device, rotations):
-        """From the MuJoCo model the simulator ran: per body from the floating root down to each of ``feet``, its
-        position and fixed rotation (``body_quat``) in its parent and its one hinge's axis. A hinge anchored away from
-        its body's origin is refused (this FK turns each body about its origin)."""
+        """Build the FK from the MuJoCo model at ``path``, from the floating root down to each of ``feet``."""
         import mujoco
 
         m = mujoco.MjModel.from_xml_path(str(path))
@@ -81,16 +77,13 @@ class FootFK:
 
 
 def pitch_rotation(pitch, device):
-    """R = Ry(pitch), the identity at 0; as cuTAMP's LandingPredictor builds the standing start."""
-    if not pitch:
-        return torch.eye(3, device=device)
+    """Return the rotation about y by ``pitch``."""
     c, s = math.cos(pitch), math.sin(pitch)
     return torch.tensor([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], device=device)
 
 
 class Model:
-    """The checkpoint's step controller (bfm_wm's LandNet) and world model on the robot spec ``spec_module`` (a module
-    of bfm_wm's ``robot`` package), with the sole FK of the spec's MuJoCo model, the one the simulator ran."""
+    """The checkpoint's step controller and world model on the robot spec ``spec_module``, with its MuJoCo sole FK."""
 
     def __init__(self, root, spec_module, checkpoint, device):
         sys.path.insert(0, str(root))
@@ -104,7 +97,7 @@ class Model:
         from utils.export_landing import LandNet
 
         spec = importlib.import_module(spec_module).SPEC
-        landing.use_robot(spec)  # the module's sole box starts as the T1's: set before anything reads it
+        landing.use_robot(spec)  # sets the module's sole box before anything reads it
         ck = torch.load(checkpoint, weights_only=True, map_location="cpu")
         args = ck["args"]
         if args["robot"] != spec.name:
@@ -112,13 +105,12 @@ class Model:
         check_robot_numbers(spec, args.get("robot_numbers"))
         self.spec, self.device, self.landing, self.rotations = spec, device, landing, rotations
         self.hist = args["hist"]
-        self.training_window = args["wm_window"]
         self.q0 = torch.tensor(spec.default_joint_pos_list(), dtype=torch.float32, device=device)
         J = spec.num_joints
         names = list(spec.joint_names)
         self.kin = FootFK.from_mjcf(spec.mjcf_path, names, spec.feet, device, rotations)
         self.layout = XiLayout(spec, "cpu")
-        # The start: robot_cfg's initial height, and its rotation, a turn about y alone (wxyz)
+        # the start's height and pitch, from robot_cfg's initial state
         init = spec.robot_cfg().init_state
         w, x, y, z = init.rot
         assert x == 0 and z == 0, f"{spec.name}'s start rotation {init.rot} is not a pitch"
@@ -139,8 +131,7 @@ class Model:
         pi.load_state_dict(ck["pi"])
         self.wm.load_state_dict(ck["wm"])
         self.wm.eval().requires_grad_(False).to(device)
-        # as MDP.enable_landing; reach_prob as utils/export_landing.py reads it: a checkpoint trained with held-reach
-        # starts (--land_reach) takes a command on its first tick
+        # the landing config as MDP.enable_landing sets it, with reach_prob from training's --land_reach
         self.cfg = dataclasses.replace(landing.LandingCfg(), **spec.landing,
                                        reach_prob=float(args.get("land_reach", 0.0)))
         assert self.cfg.derived == args.get("land_derived", True), "the encoder's derived inputs differ from training's"
@@ -157,8 +148,7 @@ class Model:
         return self.landing.soles(*self.kin.forward(*physical))["pose"]
 
     def reset(self, count):
-        """``count`` robots at the spec's start (its height and pitch, the default joints, at rest) with a fresh
-        history and a zero clock."""
+        """Return ``count`` robots at rest at the spec's start, with a fresh history and a zero clock."""
         def zero(*shape):
             return torch.zeros(*shape, device=self.device)
 

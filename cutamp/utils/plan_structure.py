@@ -1,5 +1,4 @@
-"""A plan skeleton's structure, and where its values put the objects and the hands. Sampling and optimization both
-read a skeleton this way."""
+"""Reading a plan skeleton's actions and where its values put the objects and the hands."""
 
 import torch
 
@@ -7,7 +6,7 @@ from cutamp.utils.common import action_4dof_to_mat4x4, grasp_7dof_to_mat4x4
 
 
 def action_groups(skeleton):
-    """``[(steps, action)]``: each pick or place of ``skeleton``, in order, with the steps that come before it."""
+    """Return ``[(steps, action)]``: each pick or place of ``skeleton``, in order, with the steps before it."""
     steps, groups = [], []
     for op in skeleton:
         kind = op.operator.metadata.action_type
@@ -21,24 +20,20 @@ def action_groups(skeleton):
     return groups
 
 
-def foot_orders(orders):
-    """The plan search's foot order per group, with ``""`` for a group without steps (the search writes ``none``)."""
-    return tuple("" if order == "none" else order for order in orders)
+def obj_from_tool(world, arm, obj_from_grasp):
+    """Return ``arm``'s tool frame ``[..., 4, 4]`` in the object's frame for its grasps ``obj_from_grasp``."""
+    return obj_from_grasp @ world.tool_from_ee[world.tool_frame_for_arm(arm)]
 
 
-def command_names(groups):
-    """``{j: name}``: the parameter name of the step commands of each group ``j`` that has steps."""
-    return {j: f"step_commands_{j}" for j, (steps, _) in enumerate(groups) if steps}
+def held_object_pose(world, arm, world_from_tool, grasp_from_obj):
+    """Return the world pose ``[..., 4, 4]`` of the object ``arm`` holds by ``grasp_from_obj``, its tool at
+    ``world_from_tool``."""
+    return world_from_tool @ torch.inverse(world.tool_from_ee[world.tool_frame_for_arm(arm)]) @ grasp_from_obj
 
 
 def walk_targets(groups, world, n, grasp_of, placement_of, poses=None):
-    """``(objects, wrists, held_before)``, one entry per pick or place of ``groups``: where every movable is then
-    (name -> ``[n, 4, 4]``), the hand's target ``[n, 4, 4]``, and what each hand holds before it (arm -> (name, the
-    hand in the object's frame)).
-
-    ``grasp_of(action)`` gives the action's grasp ``[n, 7]`` and ``placement_of(action, grasp)`` a place's placement
-    ``[n, 4]`` (``grasp`` as ``[n, 4, 4]``); they are called once per action, in order. ``poses``: the movables' world
-    poses by name, kept on the device (a recording cannot copy them from the host)."""
+    """Return ``(objects, wrists, held_before)`` per pick or place of ``groups``: the movables' poses, the hand's
+    target and what each hand holds before it."""
     poses = poses or {obj.name: world.get_object_pose(obj) for obj in world.movables}
     objects = {name: pose.expand(n, -1, -1) for name, pose in poses.items()}
     snapshots, wrists, held, held_before = [], [], {}, []
@@ -49,10 +44,10 @@ def walk_targets(groups, world, n, grasp_of, placement_of, poses=None):
         g = grasp_7dof_to_mat4x4(grasp_of(op))
         if op.operator.metadata.action_type == "place":
             objects[obj] = action_4dof_to_mat4x4(placement_of(op, g))
-        tool = g @ world.tool_from_ee[world.tool_frame_for_arm(arm)]
+        tool = obj_from_tool(world, arm, g)
         wrists.append(objects[obj] @ tool)
         if op.operator.metadata.action_type == "pick":
-            held[arm] = (obj, torch.linalg.inv_ex(tool)[0])  # inv without its wait on the device for the check
+            held[arm] = (obj, torch.linalg.inv_ex(tool)[0])  # inv_ex skips inv's device sync for its error check
         else:
             held.pop(arm)
     return snapshots, wrists, held_before

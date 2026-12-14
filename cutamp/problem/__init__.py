@@ -9,4 +9,6 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-from .utils import TAMPEnvironment, load_env
+from .utils import TAMPEnvironment
+
+__all__ = ["TAMPEnvironment"]

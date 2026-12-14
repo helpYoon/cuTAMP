@@ -1,6 +1,4 @@
-"""One refresh of a block of steps (paper §III-B b): the learned dynamics model and controller run on every particle's
-commands, and the slope of the landings with respect to the commands, the landing Jacobian D (Eq. 6), is measured by
-finite differences on perturbed rows of the same call. :class:`LocalLandingModel` is Eq. 7."""
+"""A block of steps refreshed on the learned dynamics model, with its landings' slope in the commands."""
 
 from dataclasses import dataclass, fields, is_dataclass
 
@@ -16,8 +14,7 @@ from cutamp.stepping.landing_predictor import (
     prediction_precision,
 )
 from cutamp.stepping.stance import UNIT_M, abs_pose, rel_pose
-from cutamp.stepping.step_bound import planner_step_bound, travel
-from cutamp.stepping.step_set import rho
+from cutamp.stepping.step_bound import planner_step_bound, step_excess
 
 PERTURBATION = 1.0e-3  # m and rad: the distance over which the slope is measured
 
@@ -25,17 +22,16 @@ PERTURBATION = 1.0e-3  # m and rad: the distance over which the slope is measure
 @dataclass
 class BlockRefresh:
     prediction: LandingPrediction  # the n particles' own rows, with their traces
-    relative: Tensor       # [n, s, 2, 3] the sole pair after each step (world x, y, yaw; the last one at the end of
-                           # the settling hold) in the frame of `anchor`
+    relative: Tensor       # [n, s, 2, 3] the sole pair after each step in the frame of `anchor`
     slope: Tensor          # [n, s, 2, 3, 3 * s] change of `relative` per unit of each command number
-    commands: Tensor       # [n, s, 3] the commands it ran at (a detached copy)
+    commands: Tensor       # [n, s, 3] a detached copy of the commands it ran at
     ticks_changed: Tensor  # [n, 3 * s] bool: perturbing that coordinate changed some step's tick count
     copies: LandingPrediction  # all (1 + 3 s) n rows of the rollout: the particles' own, then one set per perturbation
     copy_commands: Tensor      # [(1 + 3 s) n, s, 3] the commands each row of `copies` ran at
 
 
 def _each(value, fn):
-    """``fn`` on every tensor of ``value``, through dataclasses and tuples; strings and ``None`` pass through."""
+    """``value`` with ``fn`` applied to every tensor inside it, through dataclasses and tuples."""
     if torch.is_tensor(value):
         return fn(value)
     if is_dataclass(value):
@@ -46,7 +42,7 @@ def _each(value, fn):
 
 
 def _first(value, n):
-    """``value`` cut to its first ``n`` rows (:func:`_each`)."""
+    """``value`` cut to its first ``n`` rows."""
     return _each(value, lambda x: x[:n].clone())
 
 
@@ -66,17 +62,8 @@ def _slope(relative, rows):
 
 def refresh_block(predictor, start: LandingState, order: str, commands: Tensor, anchor: Tensor,
                   previous_slope: Tensor | None = None, *, perturb: bool = True) -> BlockRefresh:
-    """Run a block's steps from ``start`` on every particle's commands, values only, and measure their slope.
-
-    One call of ``predictor.rollout``, with its default settling hold, on ``1 + 3 s`` rows per particle: the commands as
-    they are, then each command number plus PERTURBATION. ``anchor`` ``[n, 3]`` is the sole that stays planted in the
-    block's first step. A landing jumps where a step's tick count changes, so where a perturbation changed one the slope
-    entry is ``previous_slope``'s, or with none the slope of a landing exactly as commanded from the start's own feet.
-    Every row of the call is kept in ``copies``, for the checks that read their own slope from the copies.
-
-    Without ``perturb`` the call runs the particles' own rows only: the values, with ``previous_slope`` (required) kept
-    as the slope and no tick count changed. For a refresh after which no command moves.
-    """
+    """Run a block's steps from ``start`` on every particle's commands and, with ``perturb``, measure the landings'
+    slope by finite differences."""
     with torch.no_grad(), prediction_precision():
         u = commands.detach().clone()
         n, s = u.shape[:2]
@@ -114,17 +101,15 @@ def refresh_block(predictor, start: LandingState, order: str, commands: Tensor, 
 
 @dataclass
 class LocalLandingModel:
-    """The local landing model (Eq. 7): every block's landings between two refreshes, the relative pose at the
-    refresh plus the slope times the commands' movement, placed on the sole that stays planted in the block's first
-    step (the anchor frame A_g)."""
-    orders: tuple[str, ...]          # per pick or place: the feet that step, in turns ("L", "RL" ...; "" for none)
+    """Each block's landings between refreshes: the refreshed relative pose plus the slope times the commands' change,
+    placed on the block's anchor sole."""
+    orders: tuple[str, ...]          # per pick or place, the feet that step in turn, "" for none
     relative: list[Tensor | None]    # per block [n, s, 2, 3]
     slope: list[Tensor | None]       # per block [n, s, 2, 3, 3 * s]
     at: list[Tensor | None]          # per block [n, s, 3]
 
     def set(self, block: int, refresh: BlockRefresh) -> None:
-        """Block ``block``'s landings as ``refresh`` measured them, written into the tensors this local landing model
-        holds once it holds them: a recorded Adam step reads them at their addresses."""
+        """Write ``refresh``'s landings for ``block``, in place once its tensors exist."""
         for kept, new in ((self.relative, refresh.relative), (self.slope, refresh.slope), (self.at, refresh.commands)):
             if kept[block] is None:
                 kept[block] = new.clone()
@@ -132,9 +117,8 @@ class LocalLandingModel:
                 kept[block].copy_(new)
 
     def stances(self, incoming: Tensor, commands: list[Tensor | None]) -> tuple[list[Tensor | None], list[Tensor]]:
-        """``(after_steps, final)``: ``after_steps[j]`` ``[n, s, 2, 3]`` is the world pair after each step of block
-        ``j`` (``None`` where it takes no step); ``final[j]`` ``[n, 2, 3]`` is the pair pick or place ``j`` stands on.
-        Differentiable in every block's commands and in ``incoming``."""
+        """``(after_steps, final)``: the world pair after each step of every block, and the pair each pick or place
+        stands on."""
         after, final, before = [], [], incoming
         for j, order in enumerate(self.orders):
             if not order:
@@ -152,28 +136,27 @@ class LocalLandingModel:
         return after, final
 
 
+def step_rows(model, before: Tensor, c: Tensor, side: int, achieved: Tensor) -> dict[str, Tensor]:
+    """One step's legality rows, each its excess over its threshold per ``UNIT_M``."""
+    short, past, bound = step_excess(model, before, c, side)
+    foot_left = torch.full((len(c),), side == 0, device=c.device)
+    landed = planner_step_bound(model, c.device, c.dtype).g(rel_pose(achieved[:, 1 - side], achieved[:, side]),
+                                                            foot_left)
+    return {"min_travel": short / UNIT_M, "max_travel": past / UNIT_M, "command_bound": bound / UNIT_M,
+            "achieved_bound": landed / UNIT_M}
+
+
 def command_rows(orders, incoming: Tensor, commands: list[Tensor | None], after_steps: list[Tensor | None],
                  model) -> dict[str, Tensor]:
-    """The commands' cost rows for ``model``'s robot: per block ``j`` and step ``k`` (1-based) ``block{j}_step{k}_``
-    ``min_travel``, ``max_travel``, ``command_bound`` and ``achieved_bound``. Each is the positive part of the row of
-    the same name in :func:`cutamp.optimization.loop.plan_optimization.landing_constraint_rows`, so 0 where the
-    requirement is met; the landed pairs come from ``after_steps``, a step's reference from the intended pair on the
-    pair before it."""
+    """The commands' cost rows ``block{j}_step{k}_*``: the positive part of each step's :func:`step_rows`."""
     rows, before = {}, incoming
     for j, order in enumerate(orders):
         if not order:
             continue
         u, landed = commands[j], after_steps[j]
-        bounds, (lo, hi), r = planner_step_bound(model, u.device, u.dtype), model.step.travel, rho(model)
         for k, foot in enumerate(order):
-            name, side = f"block{j}_step{k + 1}_", "LR".index(foot)
-            c = u[:, k]
-            foot_left = torch.full((len(c),), side == 0, device=c.device)
-            t = travel(rel_pose(before[:, 1 - side], before[:, side]), c, r)
             achieved = landed[:, k]
-            rows[name + "min_travel"] = (lo - t) / UNIT_M
-            rows[name + "max_travel"] = (t - hi) / UNIT_M
-            rows[name + "command_bound"] = bounds.g(c, foot_left) / UNIT_M
-            rows[name + "achieved_bound"] = bounds.g(rel_pose(achieved[:, 1 - side], achieved[:, side]), foot_left) / UNIT_M
+            for key, value in step_rows(model, before, u[:, k], "LR".index(foot), achieved).items():
+                rows[f"block{j}_step{k + 1}_{key}"] = value
             before = achieved
     return {key: value.clamp_min(0) for key, value in rows.items()}

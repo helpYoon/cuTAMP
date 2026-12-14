@@ -1,32 +1,27 @@
-"""``cuda_graphs``: the Adam step captured as G_step and replayed: on by default, the CLI flags that reach a run,
-the guard that refuses a replay once a buffer it reads moved, and runs that end early, on a plan without steps
-(:func:`~cutamp.tests.conftest.zero_step_plan`). Each replay against its eager twin is test_plan_optimization's."""
+"""Tests of the Adam step captured as a CUDA graph: its CLI flags, its guard and runs that end early."""
 
 import sys
 
 import pytest
 import torch
 
-from cutamp.tests.conftest import (
-    needs_cuda, run_optimizer,
-    zero_step_plan,
-)
+from cutamp.tests.conftest import needs_cuda, run_optimizer, zero_step_plan
 
 
 def test_cli_defaults_on(monkeypatch):
-    # The graphs are on by default; --no_cuda_graphs turns them off.
+    """CUDA graphs and the motion plan are on by default and their CLI flags turn them off."""
     import cutamp.scripts.run_cutamp as rc
     seen = []
     monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append(config))
-    for argv, graphs in (([], True), (["--no_cuda_graphs"], False)):
+    for argv, graphs, motion in (([], True, True), (["--no_cuda_graphs"], False, True),
+                                 (["--no-motion_plan"], True, False)):
         monkeypatch.setattr(sys, "argv", ["run_cutamp", *argv])
         rc.entrypoint()
-        assert seen[-1].cuda_graphs == graphs, argv
+        assert (seen[-1].cuda_graphs, seen[-1].curobo_plan) == (graphs, motion), argv
 
 
 def test_cli_reaches_cutamp_demo(monkeypatch):
-    # The flags a motion-planning run passes: n, the motion plan, no visualizer, an experiment id and an automatically
-    # named saved plan all reach cutamp_demo.
+    """A motion-planning run's CLI flags all reach cutamp_demo."""
     import cutamp.scripts.run_cutamp as rc
     seen = []
     monkeypatch.setattr(rc, "cutamp_demo", lambda env, config, **kw: seen.append((config, kw)))
@@ -42,9 +37,9 @@ def test_cli_reaches_cutamp_demo(monkeypatch):
 def test_guard_trips_on_resize():
     from curobo.types import JointState
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph, graph_ptrs
-    from cutamp.robots.t1 import T1
+    from cutamp.robots import load_t2
     from cutamp.robots.curobo import get_kinematics
-    kin = get_kinematics(T1)
+    kin = get_kinematics(load_t2())
     q = (0.1 * torch.randn(4, len(kin.joint_names), device="cuda")).requires_grad_()
 
     def body():  # square(): cuRobo's FK backward needs a contiguous grad, and sum()'s is expanded
@@ -68,18 +63,18 @@ def test_guard_trips_on_resize():
 
 
 def _graph_plan(world, **kw):
-    """The blocks scene's plan without steps on ``world``, at 64 particles, recorded, with no early stop."""
+    """Return the blocks scene's stepless plan on ``world`` with CUDA graphs on and no early stop."""
     return zero_step_plan(world, **{**dict(early_stop_patience=0, cuda_graphs=True, enable_visualizer=False), **kw})
 
 
 @needs_cuda
-def test_short_and_early_stopped_calls(real_world, monkeypatch):
+def test_short_and_early_stopped_calls(world, monkeypatch):
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
     released, orig = [], CapturedGraph.release
     monkeypatch.setattr(CapturedGraph, "release", lambda self: released.append(self.name) or orig(self))
 
     def run(**kw):
-        plan = _graph_plan(real_world, **kw)
+        plan = _graph_plan(world, **kw)
         return (*run_optimizer(plan, plan.config), plan.particles)
     m, _, _ = run(num_opt_steps=3)                                     # ends before refresh #1
     assert released == ["G_step"]

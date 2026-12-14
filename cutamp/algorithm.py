@@ -9,15 +9,14 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""The planner's outer loop (paper §III): the plan search proposes skeletons, the sampler draws their particles, the
-joint refinement optimizes them and motion generation connects them."""
+"""The planner's outer loop, which searches plans, optimizes each and checks its arm motions."""
 
 import atexit
 import gc
 import logging
 from threading import local
 from time import monotonic
-from typing import List, Optional, Sequence
+from typing import List, Optional
 
 import torch
 from curobo.types import DeviceCfg
@@ -29,7 +28,7 @@ from cutamp.problem.utils import TAMPEnvironment
 from cutamp.utils.experiment_logger import ExperimentLogger
 from cutamp.sampling.grasps import GRASP_PROPOSALS, grasp_sets, start_sampler_load, wait_for_sampler_load
 from cutamp.motion.motion_solver import play_curobo_motion
-from cutamp.robots import load_container, load_model
+from cutamp.robots import load_container, load_t2
 from cutamp.robots.model import RobotModel, load_sweep_volume
 from cutamp.domain.domain import ARM_OPERATORS
 from cutamp.stepping.chart import ROOM, room_postures
@@ -41,19 +40,16 @@ from cutamp.utils.timer import TorchTimer
 from cutamp.utils.visualizer import RerunVisualizer, Visualizer
 
 _log = logging.getLogger(__name__)
-# setup_cutamp freezes the heap. Unfrozen at exit, the interpreter's collection before module teardown frees what frozen
-# garbage still holds: a MotionPlanner, whose __del__ raises ImportError ("Exception ignored") once teardown has begun.
+# Unfreeze the heap at exit so frozen garbage is freed before module teardown.
 atexit.register(gc.unfreeze)
 
 
-def ungrasped(world: TAMPWorld, plan_skeleton: PlanSkeleton, *, arms: Optional[Sequence[str]] = None) -> list:
-    """The objects ``plan_skeleton`` picks that have no grasps in ``world.grasps`` yet under ``(object, the pick's
-    arm)``, each once, in plan order. A sampler runs for the parameters of a skeleton, so a movable that no skeleton
-    picks never gets grasps. ``arms``: only the picks made with one of these arms (None: every pick)."""
+def ungrasped(world: TAMPWorld, plan_skeleton: PlanSkeleton, arm: str) -> list:
+    """Return the objects ``plan_skeleton`` picks with ``arm`` that have no grasps yet, once each in plan order."""
     names = {}
     for op in plan_skeleton:
         meta = op.operator.metadata
-        if meta.action_type != "pick" or (arms is not None and meta.arm not in arms):
+        if meta.action_type != "pick" or meta.arm != arm:
             continue
         name = op.values[0]
         if (name, meta.arm) not in world.grasps:
@@ -69,31 +65,23 @@ def setup_cutamp(
     experiment_id: str,
     model: RobotModel,
 ):
-    """The run's experiment logger, visualizer, timer and planning world, on ``model``, the robot's planning model,
-    starting at ``q_init`` (None: the model's home)."""
-    # cuRobo runs a full gc.collect() before every CUDA graph capture (cuda_graph_util.py:197), 11-27 per problem, and
-    # each walks the whole heap: 2.2-2.6 s per problem. Frozen here, once the world is built, and once a skeleton's
-    # grasps are made (run_cutamp; GraspGenX's import and grasps are most of the heap), those collections skip it.
-    # Frozen objects are still freed by refcount, but frozen garbage, and what it holds, waits for the next problem's
-    # unfreeze below or for the one at exit (atexit, above).
+    """Return the run's experiment logger, visualizer, timer and world on ``model``, starting at ``q_init`` or home."""
+    # Freeze the heap so the gc.collect() cuRobo runs before each CUDA graph capture skips it.
     gc.unfreeze()
     gc.collect()
     gc.freeze()
 
-    # The experiment logger (the caller validated the config)
     exp_logger = ExperimentLogger(name=experiment_id, config=config)
     exp_logger.save_env(env)
 
-    # Loading robot can be done offline, so doesn't count towards timing
     device_cfg = DeviceCfg()
     robot_container = load_container(model, device_cfg=device_cfg)
 
-    # Single-MotionPlanner: q_init is a single full-DOF vector of the model's cspace.
     if q_init is None:
         q_init = model.home
     q_init = device_cfg.to_device(q_init)
 
-    # Load TAMP world. It starts with no grasps: run_cutamp makes them for the objects a skeleton picks.
+    # The world starts with no grasps, which run_cutamp makes for each skeleton.
     timer = TorchTimer()
     with timer.time("load_tamp_world", log_callback=_log.info):
         world = TAMPWorld(
@@ -101,14 +89,12 @@ def setup_cutamp(
             device_cfg=device_cfg,
             robot=robot_container,
             q_init=q_init,
-            grasps={},
             cuda_graphs=config.cuda_graphs,
         )
         check_tamp_world_not_in_collision(world)
     gc.collect()
-    gc.freeze()  # the world too, before the first graph capture
+    gc.freeze()  # freeze the world too, before the first graph capture
 
-    # Setup visualizer (doesn't count towards timing)
     visualizer = (
         RerunVisualizer(q_init, application_id=env.name, recording_id=experiment_id, model=model)
         if config.enable_visualizer
@@ -126,17 +112,12 @@ def run_cutamp(
     *,
     experiment_id: str,
 ):
-    """Return the highest-ranked feasible motion from the first successful skeleton.
-
-    Keyframe-only searches can compare feasible solutions across skeletons.
-    """
-    # The run's seed, which the plan search draws its steps' landings by. Read once, here, and carried as a value, so
-    # the search and the sampler use the same number whatever touches torch's generator in between.
+    """Plan for ``env`` and return the winning motion, its plan's accepted row count and the run's metrics."""
+    # The run's seed, read once so the plan search and the sampler share it.
     seed = torch.initial_seed()
     preload = config.curobo_plan
     if preload:
-        # Only sampler construction overlaps world setup and search. Grasp generation itself
-        # changes process-wide CUDA settings and runs synchronously for the selected objects.
+        # Load the grasp sampler in the background during world setup and search.
         start_sampler_load()
     raised = True
     try:
@@ -147,29 +128,19 @@ def run_cutamp(
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
         try:
-            free_cublas_workspaces()  # frees nothing once a fallback planner is kept (step_preview.run_planners)
+            free_cublas_workspaces()  # frees nothing while a captured graph is alive
         except Exception:
             if not raised:
                 raise
-            # After a sticky CUDA error the clear's synchronize raises too: the run's own error is the one to surface.
+            # The run's own error is the one to surface, so this one is only logged.
             _log.warning("Freeing cuBLAS workspaces failed after the run raised", exc_info=True)
 
 
 def free_cublas_workspaces() -> bool:
-    """Free torch's cuBLAS workspaces, and return True, when no captured CUDA graph is alive; else leave them and
-    return False.
-
-    torch keeps an 8.125 MiB workspace for each CUDA stream a matrix multiply has run on, until the process ends, and
-    cuRobo records each CUDA graph on a new stream from torch's pool (``GraphExecutor._initialize_cuda_graph``), so
-    each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last. A captured graph bakes in the
-    workspace of the stream it was captured on, so any live one keeps them all: the cuRobo fallback planner a worker
-    keeps between plans (``cutamp.motion.step_preview.run_planners``) does, and the workspaces then stop at one for
-    each of torch's 32 pooled streams and each of the two threads that multiply on them, 520 MiB. The heap is
-    unfrozen and collected first: ``setup_cutamp`` freezes it, and the scan does not see frozen objects; the next
-    setup freezes it again."""
+    """Free torch's cuBLAS workspaces and return True if no captured CUDA graph is alive, else return False."""
     gc.unfreeze()
     gc.collect()
-    # type(), not isinstance: isinstance reads __class__, which warns on torch.distributed.reduce_op.
+    # type() avoids isinstance's __class__ read, which warns on torch.distributed.reduce_op.
     if any(issubclass(type(obj), torch._C._CUDAGraph) for obj in gc.get_objects()):
         return False
     torch.cuda.synchronize()
@@ -177,12 +148,11 @@ def free_cublas_workspaces() -> bool:
     return True
 
 
-_PREDICTOR_CACHE = local()  # A captured graph's mutable replay buffers belong to its worker.
+_PREDICTOR_CACHE = local()  # each worker thread's landing predictor, since its graph's buffers are its own
 
 
 def _load_predictor(config, model):
-    """The landing predictor of ``model``'s step model (``model.step.bundle``). With CUDA graphs a worker keeps one,
-    keyed by the bundle's path and version and the stream: another robot's bundle replaces it, never shares it."""
+    """Return ``model``'s landing predictor, cached per worker and stream when CUDA graphs are on."""
     from cutamp.stepping.landing_predictor import LandingPredictor
 
     path = model.step.bundle
@@ -204,8 +174,7 @@ def _load_predictor(config, model):
 def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_state, predictor, timer, visualizer,
                           deadline,
                           lift_cut=False):
-    """A proposed plan through the optimization and, with ``curobo_plan``, the arm-motion check on its valid rows.
-    ``lift_cut``: the try with the cut lifted (:func:`cutamp.sampling.grasp_choice.deal`)."""
+    """Optimize a proposed plan and, with ``curobo_plan``, check the arm motions of its valid rows."""
     from cutamp.optimization.loop.plan_optimization import optimize_plan
     from cutamp.motion.step_preview import check_arm_motion
 
@@ -218,20 +187,21 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_
 
 
 def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
+    """Search and refine plans, and return the winning motion, its plan's accepted row count and the metrics."""
     start = monotonic()
     from cutamp.optimization.loop.plan_result import PlanResult, furthest_endpoint
 
     validate_tamp_config(config)
-    model = load_model(config.robot)  # the world is built on it; T1's search tests hand the planner a bare world
+    model = load_t2()
     initial_state, q_init, predictor = None, None, None
-    if getattr(env, "robot_start", "home") == "synthetic_standing":
+    if env.robot_start == "synthetic_standing":
         from cutamp.stepping.landing_predictor import nominal_landing_dynamics
         from cutamp.stepping.step_validation import StepStateAdapter
 
         predictor = _load_predictor(config, model)
         context = nominal_landing_dynamics(predictor, 1, model.step.lag)
         initial_state = predictor.standing_start(context)
-        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6], heading=ROOM)  # world.q_init
+        q, _ = StepStateAdapter(predictor, model).planner(initial_state.tensors[:6], heading=ROOM)  # the start posture
         q_init = q[0].tolist()
     budget = config.max_loop_dur
     logger, visualizer, timer, world = setup_cutamp(env, config, q_init, experiment_id=experiment_id, model=model)
@@ -276,37 +246,29 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     unavailable = None
 
     def make_grasps(skeleton):
-        # One grasp_sets call per distinct hand description (model.sweep_volume) among the arms that pick: the T1's
-        # arms share one, the T2's hands have one each. Each call's sets and counts are kept under (object, arm) for
-        # every arm that shares its description.
+        # Make each hand's grasps for the objects it picks and has none of.
         made = False
         try:
-            for path in dict.fromkeys(model.sweep_volume.values()):
-                arms = [arm for arm, description in model.sweep_volume.items() if description == path]
-                objs = ungrasped(world, skeleton, arms=arms)
+            for arm, path in model.sweep_volume.items():
+                objs = ungrasped(world, skeleton, arm)
                 if not objs:
                     continue
                 counts = {}
                 with timer.time("generate_grasps"):
                     sets = grasp_sets(objs, world.device, max_grasps=GRASP_PROPOSALS, counts=counts,
                                       sweep_volume=load_sweep_volume(path))
-                    world.grasps.update({(name, arm): s for name, s in sets.items() for arm in arms})
-                metrics["grasp_proposals_by_object"].update(
-                    {f"{name}:{arm}": c for name, c in counts.items() for arm in arms})
+                    world.grasps.update({(name, arm): s for name, s in sets.items()})
+                metrics["grasp_proposals_by_object"].update({f"{name}:{arm}": c for name, c in counts.items()})
                 metrics["grasp_generation_calls"] += 1
                 made = True
         finally:
-            # No background CUDA work when the selected solve captures graphs; a caller may have already started a
-            # process-wide preload.
+            # No background CUDA work may run while the solve captures graphs.
             wait_for_sampler_load()
         if made:
             gc.collect()
             gc.freeze()
 
-    # The cut is lifted last: natural grasp, then step, then awkward grasp. A plan tried
-    # with the cut that gave no accepted row, where a costed pick reached grasps the cut left out, is held; only when
-    # the search has run out with no plan accepted and the deadline not passed is each held plan tried once more, in
-    # the order held, with the cut lifted (sampling.grasp_choice.deal). It is not a second search.
+    # Plans retried with the grasp cut lifted if the search ends with no plan accepted.
     held = []
 
     def tries():
@@ -332,14 +294,14 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
             "step_count": proposal.step_count,
             "rank_seconds": monotonic() - rank_start,
             "arm_approach_m": proposal.arm_approach_m,
-            "map_reaches": list(proposal.reach),  # per pick and place: False without a map answer
-            "reach_pairs": list(proposal.pairs),  # per pick and place: the stances of the search's set it kept
-            "reach_distance_m": list(proposal.reach_m),  # None without a target box or a comfort region
+            "map_reaches": list(proposal.reach),  # per pick and place, False without a map answer
+            "reach_pairs": list(proposal.pairs),  # per pick and place, the stances the search kept
+            "reach_distance_m": list(proposal.reach_m),  # None without a target box
             "long_reaches": proposal.long_reaches,  # the picks and places beyond the comfort region
             "cut_lifted": lift_cut,
         }
         metrics["step_attempts"].append(attempt)
-        # Every plan, with or without steps, runs the stepped route, which needs the landing model.
+        # Every plan needs the landing model.
         if predictor is None and unavailable is None:
             try:
                 predictor = _load_predictor(config, model)
@@ -396,7 +358,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
                     best_model.metrics, row_index=best_model.index, soft_cost=best_model.soft_cost
                 )
             continue
-        row = min(accepted, key=lambda r: r.order)  # within a task plan
+        row = min(accepted, key=lambda r: r.order)  # the best accepted row of this plan
         key = plan_key(row, proposal.step_count)
         if incumbent is None or key < incumbent:
             if incumbent is None:
@@ -406,11 +368,11 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
             winning_evidence = row.evidence
             selected = {
                 name: value.detach().cpu().tolist() if torch.is_tensor(value) else value
-                for name, value in room_postures(row.particle, headings=False).items()  # the saved plan's format
+                for name, value in room_postures(row.particle).items()  # the saved plan's format
             }
             selected_metrics = dict(row.metrics)
             selected_metrics["max_center_distance_m"] = row.max_center_distance_m
-            # Under curobo_plan an accepted row's motion is the model-predicted one (step_preview).
+            # With curobo_plan an accepted row's motion is the model-predicted one.
             status = "model_predicted_motion" if config.curobo_plan else result.status
             selected_metrics.update(
                 found_solution=True,
@@ -419,7 +381,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
                 best_soft_cost=row.soft_cost,
                 num_satisfying_final=len(accepted),
                 gap_schedule=list(proposal.orders),
-                # Each costed pick's grasp choice (sampling.grasp_choice.choose_grasps), from the plan's stats.
+                # each costed pick's grasp choice
                 grasp_choice=result.diagnostics.get("adam", {}).get("grasp_choice", {}),
                 total_steps=proposal.step_count,
                 final_plan_skeleton=attempt["skeleton"],
@@ -441,11 +403,8 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     ):
         metrics["status"] = "unavailable"
     metrics["search_elapsed_s"] = search_end - start
-    # Each (object, arm)'s grasps: given, over the score gate, kept by the hand's spheres, kept in the end
-    # (TAMPWorld.grasp_counts), where the world has them (T1's search tests hand the planner a bare world).
-    grasp_counts = getattr(world, "grasp_counts", None)
-    if grasp_counts:
-        metrics["grasp_candidates"] = {f"{obj}:{arm}": list(n) for (obj, arm), n in grasp_counts.items()}
+    if world.grasp_counts:  # each (object, arm)'s grasp counts
+        metrics["grasp_candidates"] = {f"{obj}:{arm}": list(n) for (obj, arm), n in world.grasp_counts.items()}
     metrics["elapsed_s"] = monotonic() - start
     logger.log_dict("overall_metrics", metrics)
     logger.log_dict("timer_metrics", timer.get_summaries())

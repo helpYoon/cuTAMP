@@ -1,11 +1,9 @@
-"""Unit tests for cuRobo workarounds in _curobo_internals.py."""
+"""Tests of the cuRobo workarounds in ``_curobo_internals``."""
 import torch
 
 
 def test_patches_are_installed_and_the_guard_names_a_changed_function(monkeypatch):
-    """``import cutamp`` installed the patches: a URDF link with no inertial weighs nothing (test_robot_com.py checks
-    the values), and one ``wp.Stream`` serves every launch on a CUDA stream. The source guard rejects a cuRobo whose
-    pinned functions differ from v0.9.0's, naming the function."""
+    """``import cutamp`` installs the patches, and the source guard names a pinned function that changed."""
     import pytest
     import warp as wp
     from curobo._src.robot.parser.parser_urdf import UrdfRobotParser
@@ -24,10 +22,7 @@ def test_patches_are_installed_and_the_guard_names_a_changed_function(monkeypatc
 
 
 def test_kernel_disk_cache_reuses_a_cubin_until_an_input_changes(tmp_path, monkeypatch):
-    """A second compile of the same kernel loads the stored cubin and leaves its file alone; an edited header or a
-    changed flag compiles afresh under a new key. An entry whose kernel doesn't load is compiled again and replaced, a
-    header edited after the process took its digest isn't stored, and an unreadable file under an include path
-    compiles uncached. The loaded cubin runs."""
+    """The kernel disk cache reuses a stored cubin until a header or flag changes and recompiles a bad entry."""
     import pickle
 
     import cuda.core
@@ -64,12 +59,12 @@ def test_kernel_disk_cache_reuses_a_cubin_until_an_input_changes(tmp_path, monke
     compile_scale(3.0)
     compile_scale(2.0, ftz=True)
     assert len(entries()) == 3  # the header and every flag are in the key
-    entry.write_bytes(pickle.dumps((b"not a cubin", {})))  # unpickles; only loading its kernel fails
+    entry.write_bytes(pickle.dumps((b"not a cubin", {})))  # unpickles, but its kernel fails to load
     compile_scale(2.0)
     assert len(entries()) == 3 and entry.stat().st_ino != inode  # compiled again and replaced
     compile_scale(4.0, fresh_digest=False, fma=False)  # the header changed under the process's digest of it
     assert len(entries()) == 3
-    (inc / ".#scale.cuh").symlink_to(tmp_path / "gone")  # an editor's lock file: a dangling link
+    (inc / ".#scale.cuh").symlink_to(tmp_path / "gone")  # an editor's lock file, a dangling link
     compile_scale(5.0)
     assert len(entries()) == 3
 
@@ -82,8 +77,7 @@ def test_kernel_disk_cache_reuses_a_cubin_until_an_input_changes(tmp_path, monke
 
 
 def test_reset_planner_skips_an_optimizer_with_no_captured_iterations():
-    """An eager optimizer (no CUDA graphs) has no ``_opt_iters`` executor: reset_planner still resets the seeds and
-    drops the carried iteration state, and resets the executor where one exists."""
+    """reset_planner resets the seeds and carried state, and the captured executor only where one exists."""
     from types import SimpleNamespace
 
     import cutamp._curobo_internals as ci
@@ -122,9 +116,7 @@ def test_set_rrt_draw_wraps_the_rrts_own_draw():
 
 
 def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
-    """After an RRT call with no path on any lane, the same planning call's later seed requests return None without a
-    search, which plan_cspace takes as a try to skip; the pathless call's own seeds still go to its try; calls that
-    find a path are asked each time; a new planning call (a cleared record) asks again."""
+    """After a pathless RRT call, the same planning call's later seed requests return None until the record clears."""
     from types import SimpleNamespace
 
     from cutamp._curobo_internals import skip_pathless_rrt
@@ -142,19 +134,17 @@ def test_skip_pathless_rrt_skips_the_tries_after_a_call_with_no_path():
     ask = lambda: planner._get_graph_seed_trajectories(None, goals)
     assert torch.equal(ask(), goals + 1) and torch.equal(ask(), goals + 2)
     found[0] = False
-    assert torch.equal(ask(), goals + 3)  # the pathless call's own seeds: its try still solves from them
+    assert torch.equal(ask(), goals + 3)  # the pathless call's own seeds still reach its try
     assert ask() is None and ask() is None
     assert asked == [True, True, False]
-    planner._last_graph_call_telemetry = []  # cuRobo's _reset_graph_telemetry, at the start of a planning call
+    planner._last_graph_call_telemetry = []  # as cuRobo's _reset_graph_telemetry does at a planning call's start
     ask()
     assert asked == [True, True, False, False]
 
 
 
 def test_the_self_collision_table_is_computed_once_per_distinct_input(monkeypatch):
-    """cuRobo's sphere-pair table is a function of the spheres, the ignored pairs and the padding alone, and every
-    stance's kinematics has the same: a build with inputs seen before computes nothing and gets its own equal copy;
-    a changed input computes anew."""
+    """A sphere-pair table is computed once per distinct input, and each build gets its own equal copy."""
     import dataclasses
 
     from curobo._src.robot.types.self_collision_params import SelfCollisionKinematicsCfg as Table

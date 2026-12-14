@@ -16,18 +16,16 @@ name = "cuTAMP"
 version = "0.0.1"
 description = "cuTAMP"
 readme = "README.md"
-requires-python = "==3.12.*"  # GraspGenX needs 3.11 or 3.12; 3.12 is the Jetson Thor system Python (JetPack 7)
+requires-python = "==3.12.*"  # the Jetson Thor's system Python, which GraspGenX supports
 keywords = ["robotics"]
 authors = []
 classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
-# The pinned versions are the ones cuTAMP 7238816's plans were accepted on: bump them together and re-check plans.
+# The pinned versions are the ones the plans were checked on.
 dependencies = [
-    # GraspGenX (the GraspGenX/ submodule) shares this env. Its serve extra is needed in-process: from_sweep_volume imports
-    # graspgenx.serving, which loads zmq and msgpack. Its base install has no x86-only package (usd-core and
-    # scene-synthesizer are optional extras there), so it installs on aarch64 (Jetson) too.
+    # GraspGenX's serve extra, which from_sweep_volume imports in-process.
     "graspgenx[serve]",
     "nvidia-curobo[cu12]",
     "rerun-sdk==0.27.3",
@@ -42,16 +40,14 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest==9.0.2",  # 9.2's monkeypatch undo deletes torch's allow_tf32 instead of restoring it
-    "pytest-xdist",  # the suite's files in three processes: about 4 minutes where one process takes over 10
+    "pytest-xdist",  # runs the suite's files in three processes
     "ruff",
 ]
 
 [tool.uv]
 environments = ["sys_platform == 'linux'"]
 constraint-dependencies = ["cuda-bindings==12.9.6", "cuda-core==0.7.0", "cuda-pathfinder==1.5.4"]  # cuRobo's kernel compile and launch
-# GraspGenX pins numpy and trimesh older than cuTAMP's; rerun-sdk needs numpy >= 2. Everything runs on cuTAMP's
-# accepted versions. An override replaces every requirement on that name, markers and extras included: trimesh keeps
-# the [easy] extras yourdfpy asks for.
+# cuTAMP's numpy and trimesh replace GraspGenX's older pins, with the trimesh extras yourdfpy asks for.
 override-dependencies = [
     "numpy==2.2.6",
     "trimesh[easy]==4.10.1",
@@ -68,16 +64,11 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [tool.pytest.ini_options]
-# A bare `pytest` must not collect the submodules' own tests: GraspGenX's tests import graspgenx, and its first import
-# clones about 2 GB of unpinned Hugging Face repos unless GRASPGENX_CHECKPOINT_DIR and GRASPGENX_GRIPPER_CFG_DIR both
-# point at existing folders.
+# Only cuTAMP's own tests, not the submodules'.
 testpaths = ["cutamp/tests", "builders/tests"]
-# The whole suite must take 5 minutes or less (the user's limit). Most of its time is real planner runs, so a bare
-# `pytest` runs the test files in three processes at once (pytest-xdist; a file's tests stay in one process, with its
-# module's world): 766 tests in 2 min 53 s on an RTX 4090. `-n 0` runs in this process, for a debugger or one file.
+# Run the test files in three processes, each file's tests in one process.
 addopts = "-n 3 --dist loadfile"
-# The tests that take 12 s or more each. A run for one change leaves them out with `-m "not slow"`; a bare `pytest`,
-# the run before a merge, still runs every test.
+# The marker for slow tests, which a per-change run leaves out with `-m "not slow"`.
 markers = ["slow: takes 12 s or more; left out of a per-change run by -m \"not slow\""]
 
 [tool.ruff]

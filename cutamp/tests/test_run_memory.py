@@ -1,12 +1,4 @@
-"""GPU memory across planning runs in one process. torch keeps a cuBLAS workspace (8.125 MiB) for each CUDA stream a
-matrix multiply has run on, until the process ends, and cuRobo records each CUDA graph on a new stream from torch's
-pool, so each T2 plan of blocks at 0.75 m kept 33-49 MiB more than the last. A run's end frees them when
-no captured graph is alive (``cutamp.algorithm.free_cublas_workspaces``).
-
-Since the cuRobo fallback planner is kept between plans (``cutamp.motion.step_preview.run_planners``) its graphs stay
-alive and nothing is freed. The workspaces then stop growing on their own: torch's pool has 32 streams, and a thread
-that multiplies on one gets one workspace for it. Two threads do (the caller's, and autograd's for the backward), so
-at most 2 x 32 x 8.125 = 520 MiB in a process."""
+"""Tests of GPU memory across planning runs in one process."""
 
 import gc
 import subprocess
@@ -18,7 +10,7 @@ import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
-#: A choice: an eighth of one cuBLAS workspace (8.125 MiB), the unit the growth came in.
+#: The allowed memory growth between plans, an eighth of one cuBLAS workspace.
 TOLERANCE_BYTES = 2**20
 
 _THREE_PLANS = """
@@ -33,28 +25,10 @@ from cutamp.algorithm import run_cutamp
 import pytest
 
 from cutamp.config import TAMPConfiguration, validate_tamp_config
-from cutamp.domain.domain import FLUENTS
-from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.tests.conftest import first_schedules, only_schedule
-from cutamp.tests.t2_scene import t2_blocks_env
+from cutamp.tests.conftest import (blocks_env, default_checker, default_reducer, first_schedules, left_pick,
+                                   only_schedule)
 
 from cutamp.motion import motion_solver as ms
-
-T1_FOLDERS = ("/t1_29dof/", "/t1_description/", "/t1_landing/")
-t1_files = []
-
-
-def record(event, args):
-    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
-        path = os.fsdecode(args[0])
-        if any(folder in path for folder in T1_FOLDERS):
-            t1_files.append(path)
-
-
-sys.addaudithook(record)  # after the imports, which read the T1's files: every file the runs open is seen
-jit_load = torch.jit.load
-torch.jit.load = lambda f, *args, **kwargs: (record("open", (f,)), jit_load(f, *args, **kwargs))[1]
 
 # Every stream of torch's pool gets its cuBLAS workspaces first, this thread's and autograd's (twice round, the
 # pool's counter is shared), so what the plans are compared on is what a plan keeps beyond them.
@@ -68,17 +42,15 @@ for _ in range(64):
 del a, b, side
 builds, build = [], ms.build_motion_planner
 ms.build_motion_planner = lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs)
-config = TAMPConfiguration(robot="t2", num_particles=16, num_opt_steps=20, curobo_plan=True,
+config = TAMPConfiguration(num_particles=16, num_opt_steps=20, curobo_plan=True,
                            enable_visualizer=False, experiment_root=sys.argv[1])
 validate_tamp_config(config)
 only_schedule(pytest.MonkeyPatch(), ("none",), "left")  # the standing pick: a stance a step reaches gets its own planner
 first_schedules(pytest.MonkeyPatch(), 1)
 for k in range(3):
-    env = t2_blocks_env()
-    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
+    env = left_pick(blocks_env())
     torch.manual_seed(1)
-    plan, _, _ = run_cutamp(env, config, CostReducer(default_constraint_to_mult.copy()),
-                            ConstraintChecker(default_constraint_to_tol.copy()), experiment_id=f"t2_{k}")
+    plan, _, _ = run_cutamp(env, config, default_reducer(), default_checker(), experiment_id=f"t2_{k}")
     assert plan is not None
     del plan, env
     gc.collect()
@@ -86,7 +58,6 @@ for k in range(3):
     print("ALLOCATED", torch.cuda.memory_allocated(), flush=True)
 print("BUILDS", len(builds), flush=True)
 assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutamp.__file__
-print("T1_FILES", len(t1_files), t1_files[:3], flush=True)
 """
 
 
@@ -94,10 +65,7 @@ print("T1_FILES", len(t1_files), t1_files[:3], flush=True)
 @needs_graspgenx
 @pytest.mark.slow
 def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
-    """Three T2 plans of a left-hand pick of a block from the 0.75 m table (the search's first plan that takes no
-    step, 16 candidates), in a fresh process whose pooled streams all have their workspace. Each finds a plan; they share
-    one cuRobo fallback planner, built by the first; the memory allocated after the third equals the second's, within
-    ``TOLERANCE_BYTES``; and the run opens no T1 file."""
+    """Three plans in a fresh process share one fallback planner, and the third allocates no more than the second."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
                          check=False,  # a failure's stderr goes into the assertion's message
                          cwd=Path(__file__).resolve().parents[2])
@@ -105,13 +73,12 @@ def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
     allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
     lines = run.stdout.splitlines()
-    assert "BUILDS 1" in lines and "T1_FILES 0 []" in lines, run.stdout[-500:]
+    assert "BUILDS 1" in lines, run.stdout[-500:]
 
 
 @needs_cuda
 def test_the_workspaces_stay_while_a_captured_graph_lives():
-    """A graph captured on a stream bakes in that stream's cuBLAS workspace: while one is alive nothing is freed, and
-    it still replays right."""
+    """While a captured graph is alive, the workspace clear frees nothing and the graph still replays right."""
     from cutamp.algorithm import free_cublas_workspaces
 
     a, b = torch.randn(64, 3, 3, device="cuda"), torch.randn(64, 3, 1, device="cuda")
@@ -125,7 +92,7 @@ def test_the_workspaces_stay_while_a_captured_graph_lives():
         out = a @ b
     torch.cuda.synchronize()
     gc.unfreeze()
-    gc.collect()  # the clear collects first: an earlier test's garbage must not count as freed
+    gc.collect()  # collects an earlier test's garbage so it does not count as freed
     before = torch.cuda.memory_allocated()
     assert free_cublas_workspaces() is False
     assert torch.cuda.memory_allocated() == before
@@ -135,8 +102,7 @@ def test_the_workspaces_stay_while_a_captured_graph_lives():
 
 
 def test_a_failed_run_raises_its_own_error_when_the_clear_fails(monkeypatch):
-    """The end-of-run clear runs in a ``finally`` and synchronises the GPU, which raises after a sticky CUDA error: a
-    run that raised surfaces its own error, and a run that returned surfaces the clear's."""
+    """When the end-of-run clear fails, a run that raised surfaces its own error and a run that returned the clear's."""
     from types import SimpleNamespace
 
     import cutamp.algorithm as alg
@@ -159,8 +125,7 @@ def test_a_failed_run_raises_its_own_error_when_the_clear_fails(monkeypatch):
 
 @needs_cuda
 def test_the_graph_scan_warns_nothing():
-    """The scan for a live graph reads each object's type: an ``isinstance`` reads ``__class__``, which on
-    ``torch.distributed.reduce_op`` raises a FutureWarning at every run's end."""
+    """The scan for a live CUDA graph raises no warning."""
     import warnings
 
     import torch.distributed  # noqa: F401  (puts reduce_op on the heap)

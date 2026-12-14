@@ -17,16 +17,14 @@ PlanSkeleton = List[GroundOperator]
 
 
 class _TypeName:
-    """Non-data descriptor so ``SomeClass.type`` and ``instance.type`` both return the class
-    name. Replaces chained ``@classmethod @property``, which was removed in CPython 3.13."""
+    """A descriptor whose value is the owner class's name, on the class and on its instances."""
 
     def __get__(self, obj, owner):
         return owner.__name__
 
 
 class Constraint:
-    """A kind of constraint: its class name (``type``) keys its rows in the cost dict, the checker's tolerances and
-    the reducer's weights."""
+    """A kind of constraint, whose class name ``type`` keys its cost rows, tolerances and weights."""
 
     type = _TypeName()
 

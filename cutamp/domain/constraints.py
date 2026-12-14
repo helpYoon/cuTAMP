@@ -29,25 +29,20 @@ class StablePlacement(Constraint):
 
 
 class FunctionalStability(Constraint):
-    """At every posture: the projected CoM inside the functional stability region, the hull of the two soles with
-    each side pulled toward its centre to the human limit for the posture's hip height and that side's direction
-    (Sugama et al., 2020; ``cutamp.optimization.objective.balance.functional_region_planes``)."""
+    """At every posture, the projected CoM inside the functional stability region of the two soles."""
 
 
 class StepCommand(Constraint):
-    """A step's command is legal: the swing travel in the controller's range and the landing inside the step bound
-    (``cutamp.optimization.loop.step_refresh.command_rows``)."""
+    """A step's command is legal, with the swing travel in the controller's range and the landing inside the step
+    bound."""
 
 
 
 class StepTests(Constraint):
-    """The step the learned dynamics model predicts passes its tests: it lands, the landing posture is supported on the
-    pair of soles it reaches, and the soles clear each other and the scene on the way
-    (``cutamp.stepping.step_validation``; read at each refresh, pass or fail per particle)."""
+    """The step the learned dynamics model predicts lands supported, with the soles clear of each other and the
+    scene."""
 
 
 
 class NoLeanBack(Constraint):
-    """At every posture: the trunk leans back no further than the limit the IK projection holds
-    (``cutamp.optimization.ik.projection.GN_LEAN_BACK``, from human reaches; the lean is
-    ``cutamp.optimization.objective.plan_costs.forward_lean``). Read by the checker, nothing added to the loss."""
+    """At every posture, the trunk leans back no further than the IK projection's limit ``GN_LEAN_BACK``."""

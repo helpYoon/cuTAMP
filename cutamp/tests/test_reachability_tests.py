@@ -1,31 +1,15 @@
-"""What the plan search asks about a stance: whether the hand-reach map reaches a target, and how far."""
+"""Tests of what the plan search asks about a stance: whether a hand reaches a target, and how far."""
 
 import numpy as np
 import pytest
 
+from cutamp.robots import load_t2
 from cutamp.robots.model import ComfortReach
-from cutamp.robots.t1 import T1
 from cutamp.task_planning import reachability_tests
-from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, yaw_rotation, canonical_stance
+from cutamp.task_planning.reachability import _box_gaps_rows, yaw_rotation, canonical_stance
 from cutamp.task_planning.reachability_tests import (ReachabilityTests, TargetRegion, load_reachability_tests,
                                                      outside_distances, reach_distance)
-
-HOME = ((0.0, 0.10, 0.0), (0.0, -0.10, 0.0))
-
-
-def atlas(points=((0.005, 0.005, 0.505),), arm="left"):
-    m = ReachMap(0.01, {"home_soles": HOME, "sole_box_m": [0.20, 0.08], "foot_height_m": 0.04366})
-    m.add_stance(
-        HOME,
-        [
-            {
-                "arm": arm,
-                "posture": "crouch",
-                "points": points,
-            }
-        ],
-    )
-    return m
+from cutamp.tests.conftest import HOME_SOLES as HOME, arm_alone, atlas
 
 
 def target(x, **kwargs):
@@ -77,25 +61,24 @@ def test_scene_pick_and_place_geometry_use_each_pose_once():
     assert TargetRegion.place("left", obj, SimpleNamespace(dims=(1, 1, 0.02), pose=[0, 0, 0.5, *tilt])).center is None
 
 
-def random_pairs(n, seed):
-    """[n, 2, 3] stances within about 0.5 m of the test targets; the right sole 0.15-0.45 m to the left's right."""
+def random_pairs(n, seed, spread=1.0):
+    """Returns ``[n, 2, 3]`` random stances within about ``spread / 2`` m of the test targets."""
     rng = np.random.default_rng(seed)
     yaw = rng.uniform(-np.pi, np.pi, n)
-    left = np.c_[rng.uniform(-0.05, 0.95, n), rng.uniform(-0.5, 0.5, n), yaw]
+    left = np.c_[rng.uniform(-0.05, spread - 0.05, n), rng.uniform(-spread / 2, spread / 2, n), yaw]
     width = rng.uniform(0.15, 0.45, n)
     right = np.c_[left[:, :2] + width[:, None] * np.c_[np.sin(yaw), -np.cos(yaw)], yaw + rng.uniform(-0.6, 0.6, n)]
     return np.stack((left, right), axis=1)
 
 
 def nearest(index, center, half, yaw):
-    """The hand index's gap to a box, by a nearest-cell seed and a bounded search: the reference for ``reaches``."""
+    """Returns the hand index's gap to a box by a bounded search around the nearest cell."""
     if index.tree is None:
         return None
     half_cell = index.voxel / 2
     _, seed = index.tree.query(center)
     (upper,) = _box_gaps_rows(index.tree.data[seed : seed + 1] - center, half, half_cell, np.full(1, yaw))
-    # Triangular inequality about the two centers. Cells outside this ball
-    # cannot improve on the initially found cell-to-box distance.
+    # Only cells within ``radius`` of the box centre can beat the first cell's gap.
     gap = upper
     if upper > 1e-12:
         radius = np.linalg.norm(half) + np.sqrt(3) * half_cell + upper + 1e-12
@@ -110,11 +93,11 @@ def nearest(index, center, half, yaw):
     TargetRegion("right", (0.45, -0.15, 0.03), (0.45, 0.45, 0.05)),                   # a 45 x 45 cm place surface
 ])
 def test_reaches_matches_the_hand_index(target):
-    search, _ = load_reachability_tests(T1)
-    soles = random_pairs(2000, seed=0)  # [2000, 2, 3]: right sole 0.15-0.45 m to the right of the left, turns within 0.6 rad
+    search, _ = load_reachability_tests(load_t2())
+    soles = random_pairs(2000, seed=0, spread=2.0)  # [2000, 2, 3]
     center, half = np.asarray(target.center), tuple(np.asarray(target.size) / 2)
     expected = []
-    for feet in soles:  # the task planner's own per-stance test, ReachabilityTests.reaches
+    for feet in soles:  # the brute-force reference per stance
         _, frame = canonical_stance(feet)
         local = (*((center[:2] - frame[:2]) @ yaw_rotation(-frame[2])), center[2])
         gap = nearest(search.hands[target.arm], local, half, target.yaw - frame[2])
@@ -122,15 +105,13 @@ def test_reaches_matches_the_hand_index(target):
     got = search.reaches(soles, target)
     assert got.dtype == bool and got.shape == (2000,)
     assert np.array_equal(got, np.array(expected))
-    assert 0 < got.sum() < 2000  # both outcomes occur; widen or narrow random_pairs' spread if not
+    assert 0 < got.sum() < 2000  # both outcomes occur
 
 
 def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch):
-    # The first cell tried is the one deepest in the box's own proportions. The one nearest the box's middle is often
-    # above a flat pad, and each such stance then tests every cell around the pad: hundreds of them.
     tested, real = [], reachability_tests._box_gaps_rows
     monkeypatch.setattr(reachability_tests, "_box_gaps_rows", lambda *a: tested.append(len(a[0])) or real(*a))
-    search, _ = load_reachability_tests(T1)
+    search, _ = load_reachability_tests(load_t2())
     pad = TargetRegion("left", (0.55, 0.0, 0.035), (0.45, 0.45, 0.05))
     reached = search.reaches(random_pairs(2000, seed=0), pad)
     assert reached.any() and sum(tested) < 5 * len(reached), sum(tested) / len(reached)
@@ -139,23 +120,23 @@ def test_a_wide_flat_target_is_answered_with_a_few_cells_per_stance(monkeypatch)
 def test_allowed_is_the_maps_reach_where_it_answers():
     search = ReachabilityTests(atlas(points=[(0.3, 0.005, 0.555)]))
     box = TargetRegion("left", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1))
-    pairs = np.array([HOME, [[0.5, 0.1, 0.0], [0.5, -0.1, 0.0]]])  # the second stands 0.5 m ahead: out of reach
+    pairs = np.array([HOME, [[0.5, 0.1, 0.0], [0.5, -0.1, 0.0]]])  # the second stance is 0.5 m ahead, out of reach
     mask, answered = search.allowed(pairs, box)
     assert answered and mask.tolist() == [True, False] == search.reaches(pairs, box).tolist()
     mask, answered = search.allowed(pairs, TargetRegion("right", (0.3, 0.0, 0.55), (0.1, 0.1, 0.1)))
-    assert not answered and mask.all()  # no map for the right hand: no answer, every pair passes
+    assert not answered and mask.all()  # the right hand has no map, so every pair passes
     mask, answered = search.allowed(pairs, TargetRegion("left", None, None))
-    assert not answered and mask.all()  # unknown bounds: no answer
+    assert not answered and mask.all()  # a target with unknown bounds gets no answer
 
 
 # ---- How far a pick or place reaches --------------------------------------------------------------------------------
 
 def stances_at(*xs):
-    """``HOME`` moved forward by each of ``xs`` metres: ``[k, 2, 3]``."""
+    """Returns ``HOME`` moved forward by each of ``xs`` metres, as ``[k, 2, 3]``."""
     return np.array(HOME) + np.array([[[x, 0.0, 0.0]] for x in xs])
 
 
-REGION = ComfortReach({"left": (0.0, 0.0, 1.0), "right": (0.0, 0.0, 1.0)}, 0.5)  # shoulders over the stance's middle
+REGION = arm_alone({"left": (0.0, 0.0, 1.0), "right": (0.0, 0.0, 1.0)}, 0.5)  # shoulders over the stance's middle
 
 
 def test_a_place_may_use_any_spot_its_object_fits_on():
@@ -165,7 +146,7 @@ def test_a_place_may_use_any_spot_its_object_fits_on():
         return SimpleNamespace(dims=dims, pose=(0.5, 0.0, 0.0, 1, 0, 0, 0))
 
     pad = box(0.45, 0.30, 0.02)
-    assert TargetRegion.place("left", box(0.10, 0.04, 0.2), pad).spots == pytest.approx((0.205, 0.13))  # any yaw: 0.02
+    assert TargetRegion.place("left", box(0.10, 0.04, 0.2), pad).spots == pytest.approx((0.205, 0.13))
     assert TargetRegion.place("left", box(0.50, 0.50, 0.2), pad).spots == (0.0, 0.0)
     assert TargetRegion.pick("left", pad).spots == (0.0, 0.0)
 
@@ -182,10 +163,9 @@ def test_the_distance_goes_to_the_nearest_spot():
 
 
 def test_the_distance_starts_at_the_acting_shoulder_of_a_turned_stance():
-    quarter = np.pi / 2  # soles 0.2 m apart about (1, 2), facing +y: the left sole is on -x
+    quarter = np.pi / 2  # a stance about (1, 2) facing +y, with its left sole on -x
     pair = np.array([[[0.9, 2.0, quarter], [1.1, 2.0, quarter]]])
-    region = ComfortReach({"left": (0.05, 0.10, 1.0), "right": (0.05, -0.10, 1.0)}, 0.5)
-    # 0.05 ahead is +y; the left shoulder is 0.10 to the left, at (0.9, 2.05), the right one at (1.1, 2.05).
+    region = arm_alone({"left": (0.05, 0.10, 1.0), "right": (0.05, -0.10, 1.0)}, 0.5)
     for arm, shoulder in (("left", (0.9, 2.05)), ("right", (1.1, 2.05))):
         goal = TargetRegion(arm, (0.8, 2.4, 0.5), (0.1, 0.1, 0.1))
         got = reach_distance(pair, goal, np.array([True]), region)
@@ -198,17 +178,17 @@ def test_the_distance_is_from_the_nearest_stance_that_reaches():
     assert reach_distance(pairs, goal, np.array([False, False, True]), REGION) == pytest.approx(0.5)
 
 
-def test_without_a_region_a_box_or_a_stance_a_reach_has_no_distance():
+def test_without_a_box_or_a_stance_a_reach_has_no_distance():
     pairs, goal = stances_at(0.3, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))
     every, none = np.array([True, True]), np.array([False, False])
-    for args in ((goal, every, None), (TargetRegion("left", None, None), every, REGION), (goal, none, REGION)):
+    for args in ((TargetRegion("left", None, None), every, REGION), (goal, none, REGION)):
         assert reach_distance(pairs, *args) is None
 
 
-# ---- The charge: how far outside the comfort region (cutamp.task_planning.comfort) ----------------------------------
+# ---- How far a target lies outside the comfort region ---------------------------------------------------------------
 
 LOW = ComfortReach({"left": (0.0, 0.1, 1.0), "right": (0.0, -0.1, 1.0)}, 0.5, ankle_x=-0.04, low_top=0.62,
-                   spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)))
+                   spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)), turn=0.0)
 
 
 def point(x, y, z=1.0, arm="left", **box):
@@ -219,22 +199,22 @@ def test_a_target_behind_the_stance_is_outside_by_its_distance_to_the_front():
     behind, ahead = point(-0.3, 0.05), point(0.3, 0.2)
     assert outside_distances(stances_at(0.0, 0.1), behind, LOW) == pytest.approx([0.3, 0.4], abs=1e-5)
     assert outside_distances(stances_at(0.0), ahead, LOW).tolist() == [0.0]
-    # The reach distance is still to the shoulder: both targets are inside the sphere.
+    # The reach distance is still measured to the shoulder.
     assert reach_distance(stances_at(0.0), behind, np.array([True]), LOW) == pytest.approx(np.hypot(0.3, 0.05))
-    assert reach_distance(stances_at(0.0), behind, np.array([True]), LOW) < LOW.allowance("left", 1.0)
+    assert reach_distance(stances_at(0.0), behind, np.array([True]), LOW) < LOW.radius
 
 
 def test_the_charge_is_measured_in_the_frame_of_a_turned_stance():
-    quarter = np.pi / 2  # soles 0.2 m apart about (1, 2), facing +y: ahead is +y, the left side is -x
+    quarter = np.pi / 2  # a stance about (1, 2) facing +y, with its left side on -x
     pair = np.array([[[0.9, 2.0, quarter], [1.1, 2.0, quarter]]])
     assert outside_distances(pair, point(0.8, 2.3), LOW).tolist() == [0.0]  # 0.3 ahead, 0.2 to the left
     assert outside_distances(pair, point(0.95, 1.8), LOW) == pytest.approx([0.2], abs=1e-5)  # 0.2 behind
-    assert outside_distances(pair, point(1.15, 2.2, arm="left"), LOW) == pytest.approx([0.15], abs=1e-5)  # the right's
+    assert outside_distances(pair, point(1.15, 2.2, arm="left"), LOW) == pytest.approx([0.15], abs=1e-5)  # right's side
     assert outside_distances(pair, point(1.15, 2.2, arm="right"), LOW).tolist() == [0.0]
 
 
 def test_a_low_target_is_measured_to_the_low_spot():
-    low = point(0.0, 0.1, z=0.10)  # under the left shoulder; the spot is 0.10 m about (0.36, 0.12)
+    low = point(0.0, 0.1, z=0.10)  # under the left shoulder, near the 0.10 m low spot about (0.36, 0.12)
     gap = np.hypot(0.36, 0.02)
     assert reach_distance(stances_at(0.0), low, np.array([True]), LOW) == pytest.approx(gap)
     assert outside_distances(stances_at(0.0, 0.3), low, LOW) == pytest.approx([gap - 0.10, np.hypot(0.66, 0.02) - 0.10],
@@ -243,7 +223,7 @@ def test_a_low_target_is_measured_to_the_low_spot():
 
 
 def test_the_charge_is_zero_for_a_box_that_reaches_into_the_region():
-    # A surface whose spots run from 0.6 to 1.0 m ahead: its near edge is beyond the slice (0.5 m), by 0.1 m.
+    # A surface whose spots run from 0.6 to 1.0 m ahead, 0.1 m beyond the 0.5 m slice.
     pad = point(0.8, 0.1, spots=(0.2, 0.1))
     assert outside_distances(stances_at(0.0, 0.2), pad, LOW) == pytest.approx([0.1, 0.0], abs=1e-5)
     turned = point(0.8, 0.1, spots=(0.1, 0.2), yaw=np.pi / 2)  # the same rectangle, its axes turned
@@ -251,23 +231,22 @@ def test_the_charge_is_zero_for_a_box_that_reaches_into_the_region():
 
 
 def test_in_the_band_each_part_is_measured_to_its_own_nearest_spot():
-    # At 0.55 m both parts exist: the slice (radius about 0.218) and the low spot (0.082 m about (0.414, 0.093)).
+    # At 0.55 m high the region has a slice and a low spot of radius 0.082 m about (0.414, 0.093).
     pad = point(0.9, 0.1, z=0.55, spots=(0.3, 0.0))  # spots from 0.6 to 1.2 m ahead
     assert outside_distances(stances_at(0.0), pad, LOW) == pytest.approx(
-        [np.hypot(0.6 - 0.414, 0.007) - 0.082], abs=1e-3)  # the spot's edge is nearer than the slice's (0.38)
+        [np.hypot(0.6 - 0.414, 0.007) - 0.082], abs=1e-3)  # the low spot's edge is nearer than the slice's
     assert reach_distance(stances_at(0.0), pad, np.array([True]), LOW) == pytest.approx(np.hypot(0.6 - 0.414, 0.007),
                                                                                          abs=1e-3)
 
 
-def test_without_a_region_or_a_box_there_is_no_charge():
-    assert outside_distances(stances_at(0.0), point(0.3, 0.2), None) is None
+def test_without_a_box_there_is_no_charge():
     assert outside_distances(stances_at(0.0), TargetRegion("left", None, None), LOW) is None
 
 
 def test_a_missing_map_is_not_built_and_the_error_names_the_command(tmp_path):
     from types import SimpleNamespace
 
-    model = SimpleNamespace(robot="t2", step=SimpleNamespace(reach_map=tmp_path / "t2-nominal-hand-map.npz"))
-    with pytest.raises(FileNotFoundError, match="builders.reach_map.reach_map build --robot t2"):
+    model = SimpleNamespace(step=SimpleNamespace(reach_map=tmp_path / "t2-nominal-hand-map.npz"))
+    with pytest.raises(FileNotFoundError, match="builders.reach_map.reach_map build"):
         load_reachability_tests(model)
     assert not model.step.reach_map.exists()

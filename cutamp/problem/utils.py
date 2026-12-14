@@ -22,6 +22,8 @@ from cutamp.task_planning.base_structs import State
 
 
 class TAMPEnvironment:
+    """A scene: its movable and static objects, their types, the goal and how the robot starts."""
+
     _known_types: ClassVar[Set[str]] = {"Movable", "Surface"}
 
     def __init__(
@@ -46,22 +48,21 @@ class TAMPEnvironment:
             raise ValueError("demo_seed must be an integer in the range accepted by torch.manual_seed")
         self.demo_seed = demo_seed
 
-        # No object (identified by name) should be in both movables and statics
         movable_names = {obj.name for obj in movables}
         static_names = {obj.name for obj in statics}
         intersection = movable_names.intersection(static_names)
         if intersection:
             raise ValueError(f"Objects cannot be both movable and static: {intersection}")
 
-        # Make sure types are all known
         for obj_type in type_to_objects:
             if obj_type not in self._known_types:
                 raise ValueError(f"Unknown object type: {obj_type}")
 
 
-# raise_surface_height's table top: its thickness.
+# The thickness of the table top ``raise_surface_height`` adds.
 TABLE_THICKNESS = 0.03
 
+# The obstacle class of each geometry key in a scene file.
 _key_to_factory = {
     "cuboid": Cuboid,
     "cylinder": Cylinder,
@@ -70,19 +71,17 @@ _key_to_factory = {
 
 
 def load_env(env_path: str) -> TAMPEnvironment:
-    """Load the environment from a YAML file and parse into movable and static objects."""
+    """Return the TAMPEnvironment that the scene YAML file at ``env_path`` describes."""
     if not os.path.exists(env_path):
         raise FileNotFoundError(f"Environment file not found: {env_path}")
 
     with open(env_path, "r") as f:
         env_dict = yaml.safe_load(f)
 
-    # Make sure expected keys are present
     for key in ["name", "geometries", "types"]:
         if key not in env_dict:
             raise ValueError(f"Key {key} not found in environment file")
 
-    # Load the geometries
     name_to_obj = {}
     for key, obj_dicts in env_dict["geometries"].items():
         if key not in _key_to_factory:
@@ -91,7 +90,7 @@ def load_env(env_path: str) -> TAMPEnvironment:
         for name, obj_dict in obj_dicts.items():
             if name in name_to_obj:
                 raise ValueError(f"Cannot have duplicate object names: {name}")
-            if "pose" in obj_dict:  # wxyz; keep the direction, fix the length
+            if "pose" in obj_dict:  # normalizes the wxyz quaternion
                 q = np.array(obj_dict["pose"][3:7], dtype=float)
                 obj_dict["pose"] = [float(v) for v in obj_dict["pose"][:3]] + (q / np.linalg.norm(q)).tolist()
             if cls is Mesh and not os.path.isabs(obj_dict["file_path"]):
@@ -99,7 +98,6 @@ def load_env(env_path: str) -> TAMPEnvironment:
             obj = cls(name=name, **obj_dict)
             name_to_obj[name] = obj
 
-    # Parse the types of the objects. If not specified then just a static object
     type_to_objects = {}
     for obj_type, objects in env_dict["types"].items():
         for obj in objects:
@@ -107,7 +105,7 @@ def load_env(env_path: str) -> TAMPEnvironment:
                 raise ValueError(f"Object {obj} not found in geometries")
         type_to_objects[obj_type] = [name_to_obj[obj] for obj in objects]
 
-    # Determine movables and statics. There is a Movable type which we use to determine movables
+    # Objects of type Movable are movables, and every other object is static.
     movables, statics = [], []
     for obj in name_to_obj.values():
         if obj in type_to_objects["Movable"]:
@@ -115,7 +113,6 @@ def load_env(env_path: str) -> TAMPEnvironment:
         else:
             statics.append(obj)
 
-    # Parse goal states
     name_to_fluent = {fluent.name: fluent for fluent in FLUENTS}
     goal_state = set()
     for atom_dict in env_dict["goal"]:
@@ -145,16 +142,8 @@ def load_env(env_path: str) -> TAMPEnvironment:
 
 
 def raise_surface_height(env: TAMPEnvironment, height: float) -> TAMPEnvironment:
-    """Elevate the manipulation surface by ``height`` metres (mutates in place).
-
-    Shifts the z of every Movable and every Surface object up by ``height`` and adds a static ``table`` top,
-    ``TABLE_THICKNESS`` thick with its top at ``height``, flush with their xy box (with a 5 cm overhang, blocks at
-    height 0.5 had no plannable candidate on seeds 0 and 2); the floor stays put. ``height == 0`` leaves the env
-    unchanged (the ground variant). Used by run_cutamp's ``--surface_height``.
-
-    A nonzero ``height`` raises ``ValueError``, before anything moves, where the env has any other static, which
-    would stay behind (shelf's boards), or already has an object named ``table``.
-    """
+    """Raise every movable and surface of ``env`` by ``height`` metres in place on an added static ``table`` top, or
+    leave ``env`` as it is at height 0."""
     if height == 0.0:
         return env
     targets = list(env.movables) + list(env.type_to_objects.get("Surface", []))
@@ -166,18 +155,15 @@ def raise_surface_height(env: TAMPEnvironment, height: float) -> TAMPEnvironment
     if left:
         raise ValueError(f"{env.name}'s statics {', '.join(left)} would stay put while its movables and Surfaces rise "
                          f"{height} m: at a nonzero surface height only the floor and the Surfaces may be static")
-    seen: Set[int] = set()
-    for obj in targets:
-        if id(obj) in seen:  # an object could be both movable and a surface
-            continue
-        seen.add(id(obj))
+    unique = list({id(obj): obj for obj in targets}.values())  # an object could be both movable and a surface
+    for obj in unique:
         obj.pose[2] += height
-    env.statics.append(_table_top(list({id(o): o for o in targets}.values()), height))
+    env.statics.append(_table_top(unique, height))
     return env
 
 
 def _xy_half_extents(obj: Obstacle) -> Tuple[float, float]:
-    """Half extents of the object's axis-aligned xy box, from its (unit, wxyz) pose."""
+    """Return the half extents of ``obj``'s axis-aligned xy box at its pose."""
     w, z = obj.pose[3], obj.pose[6]
     if isinstance(obj, Cuboid):
         yaw = 2 * np.arctan2(z, w)  # the scenes only yaw their objects
@@ -185,15 +171,17 @@ def _xy_half_extents(obj: Obstacle) -> Tuple[float, float]:
         return (c * obj.dims[0] + s * obj.dims[1]) / 2, (s * obj.dims[0] + c * obj.dims[1]) / 2
     if isinstance(obj, Cylinder):
         return obj.radius, obj.radius
-    if isinstance(obj, Mesh):  # e.g. cup's cup: its posed vertices' farthest reach from its xy position
+    if isinstance(obj, Mesh):  # the posed vertices' farthest reach from the xy position
         x, y = np.abs(obj.get_trimesh_mesh(transform_with_pose=True).vertices[:, :2] - obj.pose[:2]).max(axis=0)
         return float(x), float(y)
     raise NotImplementedError(f"No table footprint for {type(obj)} {obj.name}")
 
 
 def _table_top(objs: List[Obstacle], height: float) -> Cuboid:
-    lo = np.min([[o.pose[0] - _xy_half_extents(o)[0], o.pose[1] - _xy_half_extents(o)[1]] for o in objs], axis=0)
-    hi = np.max([[o.pose[0] + _xy_half_extents(o)[0], o.pose[1] + _xy_half_extents(o)[1]] for o in objs], axis=0)
+    """Return the ``table`` top under the xy boxes of ``objs``, its top at ``height``."""
+    half = [_xy_half_extents(o) for o in objs]
+    lo = np.min([[o.pose[0] - hx, o.pose[1] - hy] for o, (hx, hy) in zip(objs, half)], axis=0)
+    hi = np.max([[o.pose[0] + hx, o.pose[1] + hy] for o, (hx, hy) in zip(objs, half)], axis=0)
     cx, cy = (lo + hi) / 2
     return Cuboid(
         name="table",
@@ -204,7 +192,7 @@ def _table_top(objs: List[Obstacle], height: float) -> Cuboid:
 
 
 def _get_object_dict(obj: Obstacle) -> Tuple[str, dict]:
-    """Get the object as a dictionary, so we can serialize."""
+    """Return ``obj``'s geometry key and its scene-file dictionary."""
     if obj.scale is not None:
         raise NotImplementedError(f"{obj.name} should not have a scale")
     if obj.texture is not None:
@@ -230,7 +218,7 @@ def _get_object_dict(obj: Obstacle) -> Tuple[str, dict]:
 
 
 def get_env_dict(env: TAMPEnvironment) -> dict:
-    """Get the environment as a dictionary, so we can serialize."""
+    """Return ``env`` as a scene-file dictionary."""
     geometries = {}
     for obj in env.movables + env.statics:
         geo_type, obj_dict = _get_object_dict(obj)
@@ -251,19 +239,18 @@ def get_env_dict(env: TAMPEnvironment) -> dict:
 
 
 def get_env_dir() -> str:
-    """Get the directory containing the environment files."""
+    """Return the directory holding the scene files."""
     return os.path.dirname(__file__)
 
 
 def resolve_env_path(arg: str) -> str:
-    """``--env``: an existing file as given, else the shipped scene ``arg`` names, with or without ``.yml``: at the top
-    of the scene folder, by its set's folder (``reach/reach_90_95``), or by its name alone when one set holds it
-    (``benchmark/`` only links to scenes of the other sets)."""
+    """Return the scene path for ``--env`` ``arg``, an existing file or a shipped scene named by path or by a name
+    only one set holds."""
     if os.path.isfile(arg):
         return arg
     name = arg.removesuffix(".yml") + ".yml"
     path = os.path.join(get_env_dir(), name)
-    # benchmark/ holds links to scenes of the other sets: a link and its scene count once
+    # realpath counts a benchmark/ link and the scene it links to once.
     in_sets = [] if os.path.isfile(path) or os.sep in name else sorted(
         {os.path.realpath(p) for p in glob.glob(os.path.join(get_env_dir(), "*", name))})
     return os.path.realpath(in_sets[0] if len(in_sets) == 1 else path)

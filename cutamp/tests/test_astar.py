@@ -1,4 +1,4 @@
-"""The generic A* generator, on a toy task over integers."""
+"""Tests of the generic A* generator on a toy task over integers."""
 
 from dataclasses import dataclass
 from time import monotonic
@@ -19,7 +19,7 @@ class N:
 
 
 class Toy:
-    """From n: n + 1 at cost 1, 2n at cost 3. Goal: n >= ``goal``."""
+    """A toy task that steps n to n + 1 at cost 1 or to 2n at cost 3 until n >= ``goal``."""
 
     def __init__(self, goal=10, h=lambda node: 0.0, start=1):
         self.initial_node, self.goal, self.h, self.expanded = N(start), goal, h, []
@@ -47,7 +47,7 @@ def test_a_cheaper_path_replaces_a_dearer_one():
     task = Toy()
     goal = next(astar(task))
     assert len(task.expanded) == len(set(task.expanded))  # each state expanded once
-    # 4 is first pushed as 2 x2 at cost 4, then reached as 3 + 1 at cost 3: the goal's path goes through the cheaper.
+    # 4 is pushed via 2 x2 at cost 4, then reached via 3 + 1 at cost 3, which the goal's path takes
     assert goal.path == ("+1", "+1", "+1", "+1", "x2") and goal.g == 7
 
 

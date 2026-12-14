@@ -22,7 +22,7 @@ from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, 
 
 
 class Visualizer:
-    """No-op visualizer base. Use directly when visualization is disabled."""
+    """A visualizer that does nothing, used when visualization is off and as the base class."""
 
     def __init__(self, q_init: Optional[torch.Tensor]):
         if q_init is not None:
@@ -65,8 +65,7 @@ class Visualizer:
 
 
 class RerunVisualizer(Visualizer):
-    """Wrapper around rerun for easier visualization, and switching in different visualizers. Shows the run's robot
-    on its planning model, ``model``, in a spawned viewer."""
+    """A visualizer that logs the robot ``model``, the world and the plan to a spawned rerun viewer."""
 
     def __init__(self, q_init: torch.Tensor, application_id: str, recording_id: str, model: RobotModel):
         rr.init(application_id, recording_id=recording_id, spawn=True)
@@ -80,8 +79,6 @@ class RerunVisualizer(Visualizer):
         rr.set_time(timeline, duration=val)
 
     def set_joint_positions(self, q: Union[torch.Tensor, np.ndarray, list]):
-        if isinstance(q, torch.Tensor):
-            q = q.tolist()
         self.robot.set_joint_positions(q)
 
     def log_joint_trajectory_with_mat4x4s(
@@ -114,19 +111,17 @@ class RerunVisualizer(Visualizer):
         return float(frame_times[-1]) if len(frame_times) else start_time
 
     def log_tamp_world(self, world: TAMPWorld):
-        # Log movables
+        """Log the movables with their meshes and collision spheres, and the statics."""
         for obj in world.movables:
             log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=True)
-            # Log mesh under subkey and as static since it's not changing
             rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh()), static=True)
 
-            # Get average color for the object
+            # The object's average color, given to its spheres.
             if isinstance(obj, Mesh):
                 rgb = np.array(obj.vertex_colors).mean(0) if obj.vertex_colors else [0.5, 0.5, 0.5]
             else:
                 rgb = obj.color
 
-            # Log collision spheres under subkey
             spheres = world.get_collision_spheres(obj)
             rr.log(
                 f"world/{obj.name}/spheres",
@@ -134,7 +129,6 @@ class RerunVisualizer(Visualizer):
                 static=True,
             )
 
-        # Static objects
         for obj in world.statics:
             log_curobo_mesh_to_rerun(f"world/{obj.name}", obj.get_mesh(), static_transform=True)
 

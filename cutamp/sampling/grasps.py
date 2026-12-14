@@ -1,10 +1,4 @@
-"""Grasps. ``grasp_sets`` makes each object shape's grasps with GraspGenX, in this process, when a
-skeleton first picks the object; the model loads once, on a background thread (``start_sampler_load``) when motion
-planning is on, else on the first call. ``drop_grasps`` and ``pads_touch`` are the hand's checks
-(``TAMPWorld.grasp_candidates`` keeps the grasps over ``GRASP_GATE`` that pass them and clear the static scene), and
-``pick_pools`` gives each pick those its hand can take. How the hand comes to a grasp and leaves it is in
-``cutamp.motion.approach``.
-"""
+"""GraspGenX grasp generation and the hand's checks that filter each pick's grasps."""
 
 from __future__ import annotations
 
@@ -40,19 +34,9 @@ def drop_grasps(
     obj_from_G: torch.Tensor, hand_spheres: torch.Tensor, obj_spheres: torch.Tensor, obj_bottom_z: float, *,
     G_from_tool: torch.Tensor,
 ) -> torch.Tensor:
-    """``[K]`` bool, True where the hand can take the grasp ``obj_from_G`` ``[K, 4, 4]`` (G in the object frame). With
-    the hand's spheres ``hand_spheres`` ``[S, 4]`` (its tool frame) placed at the grasp, it is dropped when either
-    holds:
-
-    - a sphere's lowest point (z - r, in the object frame) is below ``obj_bottom_z``, the object's bottom face. Objects
-      stand upright on a support at every pick and place, so such a grasp goes into the support;
-    - a sphere overlaps one of the object's own spheres ``obj_spheres`` ``[M, 4]`` (object frame). GN's collision row
-      would push the hand off such a grasp's target, and the checker rejects the conf.
-
-    ``G_from_tool`` ``[4, 4]``: the tool frame in G (the robot container's ``tool_from_ee`` of the hand's tool frame).
-    """
-    # In float64: CUDA float32 matmuls run in TF32 here (torch.backends.cuda.matmul.allow_tf32 is on), which moves the
-    # spheres by about 0.1 mm and flipped 3 of the blocks scene's 4,100 grasps per hand.
+    """Return ``[K]`` bool, True where the hand placed at grasp ``obj_from_G`` stays above the object's bottom face
+    and clear of the object's spheres."""
+    # Placed in float64 because TF32 float32 matmuls would move the spheres.
     hand = transform_spheres(hand_spheres.double(), obj_from_G.double() @ G_from_tool.double())  # [K, S, 4], obj frame
     below = (hand[..., 2] - hand[..., 3] < obj_bottom_z).any(-1)
     touching = sphere_to_sphere_overlap(obj_spheres.double(), hand) > 0
@@ -61,66 +45,45 @@ def drop_grasps(
 
 def pads_touch(
     obj_from_G: torch.Tensor, pad_sweeps: torch.Tensor, mesh: trimesh.Trimesh, G_from_tool: torch.Tensor,
-    tol: float = UNIT_M,
 ) -> torch.Tensor:
-    """``[K]`` bool on ``obj_from_G``'s device, True where closing the hand at the grasp ``obj_from_G`` ``[K, 4, 4]``
-    (G in the object frame) brings the thumb's pad and at least one finger's pad onto the object: some sample of the
-    thumb's sweep, and some sample of one finger's, placed at the grasp (``obj_from_G @ G_from_tool``), lies within
-    ``tol`` of ``mesh``'s surface. A whole-hand clamp holds an object only against its thumb: one caught under the
-    ring and little fingers alone has nothing behind it, and GraspGenX, told only the clamp's boxes, cannot know that.
-
-    ``pad_sweeps`` ``[5, S, 3]``: each touch pad's origin, thumb first, at S shapes from the open clamp to the closed,
-    in the tool frame (the robot file's ``cutamp.pad_sweeps``). ``G_from_tool`` ``[4, 4]``: the tool frame in G.
-    ``mesh``: the object's at the unit pose, so in the object frame. ``tol``: the position tolerance the planner holds
-    a hand pose to; the sweeps' samples lie no further apart than it, so a pad that closes through the surface has a
-    sample within it.
-    """
+    """Return ``[K]`` bool, True where closing the hand at grasp ``obj_from_G`` brings the thumb's pad and at least
+    one finger's pad within ``UNIT_M`` of ``mesh``."""
     if not len(obj_from_G):  # trimesh's closest_point refuses an empty query
         return torch.zeros(0, dtype=torch.bool, device=obj_from_G.device)
     obj_from_tool = obj_from_G.detach().double().cpu().numpy() @ G_from_tool.detach().double().cpu().numpy()
     sweeps = pad_sweeps.detach().double().cpu().numpy()
     points = np.einsum("kij,psj->kpsi", obj_from_tool[:, :3, :3], sweeps) + obj_from_tool[:, None, None, :3, 3]
     samples = points.reshape(-1, 3)
-    # Only the samples within tol of the mesh's bounding box are asked for: any other is further than tol from the
-    # surface, and the query is most of a pick's pool time (1.2 s for 44,850 samples, 0.16 s for the near ones).
-    near = ((samples >= mesh.bounds[0] - tol) & (samples <= mesh.bounds[1] + tol)).all(1)
+    # Only samples within UNIT_M of the mesh's bounding box can be within UNIT_M of its surface.
+    near = ((samples >= mesh.bounds[0] - UNIT_M) & (samples <= mesh.bounds[1] + UNIT_M)).all(1)
     distance = np.full(len(samples), np.inf)
     if near.any():
         distance[near] = trimesh.proximity.closest_point(mesh, samples[near])[1]
-    on = (distance.reshape(points.shape[:3]) <= tol).any(-1)  # [K, 5]: which pads close onto the object
+    on = (distance.reshape(points.shape[:3]) <= UNIT_M).any(-1)  # [K, 5]: which pads close onto the object
     return torch.from_numpy(on[:, 0] & on[:, 1:].any(-1)).to(obj_from_G.device)
 
 
-# ---- GraspGenX's grasps, made in-process for the objects a skeleton picks -----------------------------------------
-
-GRASP_GATE = 0.7  # GraspGenX/SKILL.md: "`grasp_threshold`: `0.7` keeps confident grasps"
-"""The lowest GraspGenX score a grasp may have to be a candidate (``TAMPWorld.grasp_candidates``); GraspGenX's own
-default threshold for a confident grasp."""
+GRASP_GATE = 0.7
+"""The lowest GraspGenX score a grasp may have to be a candidate, GraspGenX's own default threshold."""
 
 GRASP_PROPOSALS = 2048
-"""The grasps the planner asks GraspGenX for, per object shape and hand description, before any check; not tied to the
-number of candidates. Most fail the hand's checks: of the 75 x 15 mm part's 128 proposals one per T2 hand was left, of
-2048 26 (left) and 34 (right). GraspGenX takes 0.13 s for 2048 and 0.08 s for 128 on an RTX 4090."""
+"""The number of grasps the planner asks GraspGenX for per object shape and hand, before any check."""
 
 GRASP_SEED = 0
-"""Seeds each shape's surface sample, and every generator right before GraspGenX runs: every process, and a cold
-sampler as well as a warm one, then gives the same grasps."""
+"""Seed of each shape's surface sample and of every generator right before GraspGenX runs."""
 
 _README_FOLDERS = {
     "GRASPGENX_CHECKPOINT_DIR": "~/graspgenx-model/7c834043",
     "GRASPGENX_GRIPPER_CFG_DIR": "~/graspgenx-model/no-gripper-descriptions",
 }
-"""Each variable's folder in README.md, Installation, the GraspGenX paragraph."""
+"""Each variable's folder as README.md's Installation section gives it."""
 
 
 class GraspSet(NamedTuple):
-    """One object shape's GraspGenX grasps, every one kept with no threshold: a pick's particles take its usable ones
-    in the order the grasp choice deals them (``sampling.grasp_choice``), or else in score order
-    (``sampling.plan.sample_grasps_and_placements``)."""
+    """One object shape's GraspGenX grasps and their scores."""
 
     grasps: torch.Tensor
-    """``[K, 7]`` float32 on the device: GraspGenX's gripper frame G in the object frame, ``[x, y, z, qw, qx, qy, qz]``
-    (``utils.common.grasp_7dof_to_mat4x4``), with a unit quaternion."""
+    """``[K, 7]`` float32: GraspGenX's gripper frame in the object frame, as ``[x, y, z, qw, qx, qy, qz]``."""
     scores: torch.Tensor
     """``[K]`` float32 in [0, 1]: GraspGenX's discriminator scores."""
 
@@ -130,8 +93,7 @@ _SETS: dict[tuple, tuple[GraspSet, int, int]] = {}
 
 
 def mesh_sha256(obj: Obstacle) -> str:
-    """The sha256 of the mesh the sphere fitting uses, ``obj.get_trimesh_mesh()`` at the unit pose: its float64
-    vertices, then its int64 faces, both C-ordered. Same-shaped objects share it, whatever their poses."""
+    """Return the sha256 of ``obj``'s unit-pose mesh vertices and faces, which same-shaped objects share."""
     mesh = obj.get_trimesh_mesh()
     digest = hashlib.sha256(np.ascontiguousarray(mesh.vertices, dtype=np.float64).tobytes())
     digest.update(np.ascontiguousarray(mesh.faces, dtype=np.int64).tobytes())
@@ -139,9 +101,8 @@ def mesh_sha256(obj: Obstacle) -> str:
 
 
 def _checked_model_dir() -> str:
-    """The checked ``GRASPGENX_CHECKPOINT_DIR``. An unset or empty variable is set to its README folder
-    (``_README_FOLDERS``), and every value is made absolute in ``os.environ`` (``load_model_cfg`` doesn't expand ``~``),
-    so GraspGenX's first-import hook finds both folders and never clones."""
+    """Return the absolute ``GRASPGENX_CHECKPOINT_DIR`` after defaulting both GraspGenX folder variables to their
+    README folders and checking that the folders exist."""
     for var, folder in _README_FOLDERS.items():
         os.environ[var] = os.path.abspath(os.path.expanduser(os.environ.get(var) or folder))
     ckpt, grippers = os.environ["GRASPGENX_CHECKPOINT_DIR"], os.environ["GRASPGENX_GRIPPER_CFG_DIR"]
@@ -156,8 +117,7 @@ def _checked_model_dir() -> str:
 
 
 def _deterministic(fn):
-    """``fn`` with torch's deterministic algorithms on for each call; the caller's mode and warn-only flag come back
-    after it."""
+    """Return ``fn`` wrapped to run with torch's deterministic algorithms on, restoring the caller's mode after."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
@@ -175,13 +135,10 @@ def _deterministic(fn):
 
 @functools.cache
 def _load_model(ckpt: str) -> tuple:
-    """``(cfg, model)``: GraspGenX's config and model from the checkpoint folder ``ckpt``. Imports GraspGenX, keeping
-    its logging out of cuTAMP's; makes PTv3's segment reduction deterministic; and loads the model's weights onto the
-    GPU (538 MB). The model is gripper-independent: each gripper's sampler runs on it (``_sampler``). Cached: the model
-    stays for the life of the process."""
+    """Return GraspGenX's ``(cfg, model)`` from checkpoint folder ``ckpt``, loaded once per process."""
     root = logging.getLogger()
     level, handlers = root.level, root.handlers[:]
-    try:  # graspgenx's import sets the root logger to INFO and adds a stdout handler (utils/logging_config.py)
+    try:  # graspgenx's import changes the root logger, which is restored below
         import graspgenx  # noqa: F401
         from graspgenx import grasp_server
         from graspgenx.models.ptv3 import ptv3_vanilla
@@ -191,14 +148,11 @@ def _load_model(ckpt: str) -> tuple:
         root.handlers[:] = handlers
     for name in ("graspgenx", "graspgenx.dataset.dataset"):  # dataset.py gives its logger its own INFO level
         logging.getLogger(name).setLevel(logging.WARNING)
-    # PTv3's scatter_reduce_ (ptv3_vanilla.py:257-279) is nondeterministic on CUDA: seeded runs differ by up to 1.8 um.
-    # Its callers look the name up at each call, so the wrapper reaches all of them.
+    # PTv3's segment reduction is nondeterministic on CUDA, so it is wrapped to run deterministically.
     if not getattr(ptv3_vanilla.segment_csr_vanilla, "cutamp_deterministic", False):
         ptv3_vanilla.segment_csr_vanilla = _deterministic(ptv3_vanilla.segment_csr_vanilla)
-    cfg = load_model_cfg(f"{ckpt}/release/gen", f"{ckpt}/release/dis")  # the latest epoch_*.pth: gen 736, dis 1056
-    # The model build draws its initial weights from torch's CPU generator, and from no other. Put back here, so a
-    # background load (start_sampler_load) leaves the generator as it found it. That holds only while no other thread
-    # draws from it during the load: run_cutamp's setup, which the load overlaps, draws nothing.
+    cfg = load_model_cfg(f"{ckpt}/release/gen", f"{ckpt}/release/dis")  # the latest epoch_*.pth of each
+    # The model build draws from torch's CPU generator, so its state is restored afterwards.
     cpu_rng = torch.get_rng_state()
     try:
         return cfg, grasp_server.load_grasp_gen_model(cfg)
@@ -207,8 +161,7 @@ def _load_model(ckpt: str) -> tuple:
 
 
 def _sampler(cfg, model, sweep_volume: dict):
-    """GraspGenX's sampler for the gripper ``sweep_volume`` describes (``load_sweep_volume``'s form), on ``model``
-    (``_load_model``). Building one draws no random numbers and loads nothing."""
+    """Return GraspGenX's sampler on ``model`` for the gripper that ``sweep_volume`` describes."""
     from graspgenx.grasp_server import GraspGenXSampler
     from graspgenx.serving.types import FLAT_FIELD_ORDER, SweepVolumeParams
 
@@ -222,13 +175,8 @@ _LOAD: Optional[threading.Thread] = None
 
 
 def start_sampler_load() -> None:
-    """Start loading GraspGenX's model (``_load_model``: the import and the weights, about 2 s) on a background
-    thread, once per process, and return at once. ``grasp_sets`` waits for it and samples with that model, whatever
-    the gripper, so the model loads once. It changes no process-wide setting. It does copy the weights to the GPU, so
-    the caller must ``wait_for_sampler_load`` before any CUDA graph capture.
-
-    Does nothing when GraspGenX or its model folders are missing, and a load that fails is tried again by
-    ``grasp_sets``, which raises on its caller's thread."""
+    """Start loading GraspGenX's model once per process on a background thread, which ``wait_for_sampler_load``
+    joins."""
     global _LOAD
     if _LOAD is not None or importlib.util.find_spec("graspgenx") is None:
         return
@@ -239,7 +187,7 @@ def start_sampler_load() -> None:
         except Exception:  # noqa: BLE001 — grasp_sets loads again and raises there
             pass
 
-    # Not a daemon: a process that ends without picking anything still waits for the load, not killed mid-copy.
+    # Not a daemon, so process exit waits for the load instead of killing it mid-copy.
     _LOAD = threading.Thread(target=load, name="graspgenx-load")
     _LOAD.start()
 
@@ -251,47 +199,26 @@ def wait_for_sampler_load() -> None:
 
 
 def _bounded_grasp_proposals(points, sampler, budget):
-    """Budget both source generators before the discriminator scores their outputs."""
+    """Return GraspGenX's scored grasps for ``points`` from its box and diffusion generators, which share
+    ``budget``."""
     from graspgenx.samplers.planner import run_planner_on_batch
 
-    # Five OBB face centers, one depth, evenly spaced wrist rotations. Other proposals
-    # come from one diffusion pass. The scalar API retries up to a minimum of 40.
+    # Box proposals take five face centres times this many wrist rotations, and diffusion the rest.
     yaws = budget // 8
     return run_planner_on_batch(
         [points], sampler, planner="graspmoe" if yaws else "diffusion",
         num_grasps=budget - 5 * yaws, grasp_threshold=-1.0, topk_num_grasps=-1,
         moe_obb_density="dense-topandside", moe_obb_position_spacing_cm=0.0,
         moe_num_yaws=yaws, moe_z_offsets_cm=(0.0,),
-        moe_obb_mode="advanced",  # the box fit by hull and rotating calipers; GraspGenX's default is now "pca"
+        moe_obb_mode="advanced",  # the box fit by convex hull and rotating calipers
     )[0]
 
 
 def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
-               max_grasps: int, sweep_volume: dict, counts: dict | None = None) -> Dict[str, GraspSet]:
-    """Each object's GraspGenX grasps for the gripper ``sweep_volume`` describes, keyed by name, made in this process.
-
-    ``sweep_volume``: the gripper's GraspGenX description, loaded (``load_sweep_volume``'s form, with its ``sha256``).
-    Every gripper samples on the one model (``_load_model``), and each
-    gets its own grasps: same-shaped objects (``mesh_sha256``) share one ``GraspSet`` per description, and each shape
-    and description is made once per process (``_SETS``). A new shape samples 3,000 points of its unit-pose mesh, in
-    the object frame. Diffusion and geometric generation share ``max_grasps`` (the planner passes ``GRASP_PROPOSALS``)
-    before scoring.
-
-    The grasps repeat bit for bit across calls and processes: each run is seeded with ``GRASP_SEED`` and runs in FP32,
-    with PTv3's segment reduction deterministic. The caller's random state (Python's, numpy's, torch's CPU and every
-    CUDA generator) and both TF32 flags are restored afterwards.
-
-    Call it only from ``run_cutamp``, which makes a skeleton's grasps on the main thread with no other CUDA work
-    running, and in tests: deterministic mode and the TF32 pin are process-wide, which is safe only while no other CUDA
-    work runs. The model is loaded once per process: by ``start_sampler_load``'s background thread when one was
-    started, which a call that needs the model waits for, else by the first such call. A call that makes grasps builds
-    its gripper's sampler on that model (``_sampler``).
-
-    Every call first checks that GraspGenX is installed, which it is on x86_64 only (``pyproject.toml``), and then its
-    model folders (``_checked_model_dir``), before anything imports ``graspgenx`` or touches CUDA. Either check raises
-    ``RuntimeError`` naming the README.
-    """
-    if importlib.util.find_spec("graspgenx") is None:  # finds the package only: its first-import hook doesn't run
+               max_grasps: int, sweep_volume: dict, counts: dict) -> Dict[str, GraspSet]:
+    """Return each of ``objs``' GraspGenX grasps keyed by name, made once per shape and gripper and seeded to repeat
+    exactly, and write their counts into ``counts``."""
+    if importlib.util.find_spec("graspgenx") is None:  # finds the package without running its first-import hook
         raise RuntimeError(
             "GraspGenX is not installed, and planning needs it: every picked object's grasps come from it "
             f"(cutamp/sampling/grasps.py). uv sync installs it on x86_64 only, and this machine is {platform.machine()}. "
@@ -304,7 +231,7 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
     shape_of = {obj.name: (mesh_sha256(obj), sv["sha256"], ckpt, str(device), max_grasps) for obj in objs}
     new = {shape_of[obj.name]: obj for obj in objs if shape_of[obj.name] not in _SETS}
     if new:
-        wait_for_sampler_load()  # before the random state is saved: a background load puts the CPU generator back
+        wait_for_sampler_load()  # a background load must end before the random state is saved
         rng = random.getstate(), np.random.get_state(), torch.get_rng_state(), torch.cuda.get_rng_state_all()
         with strict_fp32():
             try:
@@ -312,8 +239,7 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
                 for shape, obj in new.items():
                     mesh = obj.get_trimesh_mesh()
                     points = trimesh.sample.sample_surface(mesh, 3000, seed=GRASP_SEED)[0]  # not centred
-                    # The model build draws from torch's CPU generator: seeding here makes a cold model match a
-                    # warm one.
+                    # Seeding every generator here makes a cold model's grasps match a warm one's.
                     random.seed(GRASP_SEED)
                     np.random.seed(GRASP_SEED)
                     torch.manual_seed(GRASP_SEED)  # and every CUDA generator
@@ -332,11 +258,10 @@ def grasp_sets(objs: Sequence[Obstacle], device: Union[torch.device, str], *,
                 np.random.set_state(rng[1])
                 torch.set_rng_state(rng[2])
                 torch.cuda.set_rng_state_all(rng[3])
-    if counts is not None:
-        for name, shape in shape_of.items():
-            _, learned, geometric = _SETS[shape]
-            counts[name] = dict(requested=max_grasps, diffusion=learned, box=geometric,
-                                total=learned + geometric, cached=shape not in new)
+    for name, shape in shape_of.items():
+        _, learned, geometric = _SETS[shape]
+        counts[name] = dict(requested=max_grasps, diffusion=learned, box=geometric,
+                            total=learned + geometric, cached=shape not in new)
     return {name: _SETS[shape][0] for name, shape in shape_of.items()}
 
 
@@ -345,9 +270,8 @@ class NoGraspCandidates(ValueError):
 
 
 def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, GraspSet]:
-    """Each pick's :class:`GraspSet` (grasps ``[m, 7]`` and scores ``[m]``), keyed by its grasp parameter: every grasp
-    its hand can take (``world.grasp_candidates``), top or side, from any direction. Raises
-    :class:`NoGraspCandidates` for a pick whose hand can take none."""
+    """Return each pick's usable :class:`GraspSet` keyed by its grasp parameter, raising :class:`NoGraspCandidates`
+    for a pick with none."""
     pools = {}
     for idx, ground_op in enumerate(plan_skeleton):
         if ground_op.operator.metadata.action_type != "pick":
@@ -357,11 +281,9 @@ def pick_pools(world: TAMPWorld, plan_skeleton: PlanSkeleton) -> Dict[str, Grasp
         candidates = world.grasp_candidates(obj, arm)
         if not len(candidates.grasps):
             counts = world.grasp_counts[(obj, arm)]
-            thumb = (", or closes without the thumb's pad and a finger's on it"
-                     if world.model.pad_sweeps is not None else "")
             raise NoGraspCandidates(f"{idx + 1}. {ground_op}: none of {obj}'s {counts[0]} grasps is left for the {arm} "
                                     f"hand: each scores under {GRASP_GATE}, or reaches below its bottom face or touches "
-                                    f"it or the scene{thumb} (given, over {GRASP_GATE}, by the spheres, kept) = "
-                                    f"{counts}")
+                                    f"it or the scene, or closes without the thumb's pad and a finger's on it (given, "
+                                    f"over {GRASP_GATE}, by the spheres, kept) = {counts}")
         pools[grasp] = candidates
     return pools

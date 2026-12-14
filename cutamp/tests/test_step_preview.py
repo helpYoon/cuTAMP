@@ -1,4 +1,4 @@
-"""Regressions for the stepped motion the learned model predicts."""
+"""Tests of the stepped motion the learned model predicts."""
 
 from types import SimpleNamespace
 
@@ -14,24 +14,26 @@ def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
     predictor = SimpleNamespace(model=SimpleNamespace(feet=lambda tensors: (torch.zeros(1, 2, 3),)))
     start = SimpleNamespace(tensors=(None,) * 6)
     step_preview._check_issued_landings(predictor, start, "LR", None,
-                                        SimpleNamespace(tracking_ok=torch.zeros(1, dtype=torch.bool)), None)
+                                        SimpleNamespace(final_xy_error=torch.full((1, 2), 0.5)), None)
 
 
 def test_a_stored_step_must_start_where_the_arm_motion_ended():
     from cutamp.motion import step_preview
-    from cutamp.robots.t1 import T1
+    from cutamp.robots import load_t2
     from cutamp.stepping.step_validation import StepStateAdapter
 
-    adapter = StepStateAdapter(SimpleNamespace(metadata={"joint_names": ["AAHead_yaw", "Head_pitch",
-                                                                         *T1.joint_names[6:]]}), T1)
-    q = torch.tensor(T1.home).double()[None]
+    model = load_t2()
+    adapter = StepStateAdapter(SimpleNamespace(metadata={"joint_names": [*model.head_joints, *model.joint_names[6:]]}),
+                               model)
+    q = torch.tensor(model.home).double()[None]
     preview = object.__new__(step_preview.PredictedSteppedMotion)
     preview.adapter, preview.deadline, preview.by_op, preview.heading = adapter, None, {0: (0, 0)}, 0.0
-    preview.inputs = {0: (SimpleNamespace(tensors=adapter.physical(q, heading=0.0)), None, None, None)}  # a stored start, no hold
+    preview.inputs = {0: (SimpleNamespace(tensors=adapter.physical(q, heading=0.0)), None, None, None)}  # stored start
     arrived = q.clone()
     arrived[0, 0] += 0.006  # 6 mm from the stored start, past the 5 mm join
     with pytest.raises(ValueError, match="Stored step does not start where the arm motion ended"):
-        preview.step_segments(0, SimpleNamespace(position=arrived, velocity=None, joint_names=None), {}, {})
+        preview.step_segments(
+            0, SimpleNamespace(position=arrived, velocity=torch.zeros_like(arrived), joint_names=None), {}, {})
 
 
 def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
@@ -73,7 +75,7 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     assert enabled["box"] and torch.equal(target, source)
     torch.testing.assert_close(positions["box"].flatten(), pose[:3, 3])
     assert built == [(preview.world, preview.stance, None)]
-    # Built once, before any step (no physical_cfg), with both soles held at the preview's scale.
+    # Built once, before any step, with both soles held at the preview's scale.
     held = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=3.0, device_cfg=cpu)
     (rows,) = criteria
     assert sorted(rows) == ["left", "right"]
@@ -81,9 +83,6 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
 
 
 def test_a_head_still_moving_as_a_step_ends_comes_to_rest_where_the_step_left_it():
-    # 0.107 rad/s: the head's speed as a step ended in the held-out plan (families/C01, seed 3) whose most comfortable
-    # row the former 0.05 rad/s limit refused. A minimum-jerk stop from speed v back to its start in T s peaks in
-    # jerk at 36 v / T^2, at its start, so under 100 rad/s^3 the shortest one takes 6 sqrt(v / 100) s: 0.1963 s.
     from cutamp.motion.step_preview import head_stop
 
     angle, rate = torch.tensor([0.02, -0.01]).double(), torch.tensor([-0.107, -0.030]).double()
@@ -104,7 +103,7 @@ def test_a_heads_stop_starts_at_the_acceleration_the_step_ended_with():
     angle, rate, accel = torch.zeros(2).double(), torch.tensor([-0.107, 0.0]).double(), torch.tensor([-1.0, 0.0]).double()
     series = head_stop(angle, rate, accel, 1001, 0.001, max_acceleration=15.0, max_jerk=100.0)
     start = series[:3].diff(dim=0).diff(dim=0)[0] / 0.001**2
-    torch.testing.assert_close(start, accel, atol=0.3, rtol=0)  # 100 rad/s^3 over the three frames: 0.2 rad/s^2
+    torch.testing.assert_close(start, accel, atol=0.3, rtol=0)
     assert torch.equal(series[-1], angle)
 
 
@@ -112,15 +111,14 @@ def test_a_head_that_cannot_rest_within_the_arm_segment_refuses_the_row():
     from cutamp.motion.step_preview import head_stop
 
     rate, zero = torch.tensor([-0.107, -0.030]).double(), torch.zeros(2).double()
-    with pytest.raises(ValueError, match="head"):  # 4 frames: 0.075 s of the 0.196 s the stop takes
+    with pytest.raises(ValueError, match="head"):  # 4 frames are shorter than the stop
         head_stop(zero, rate, zero, 4, 0.025, max_acceleration=15.0, max_jerk=100.0)
     assert torch.equal(head_stop(zero + 0.3, zero, zero, 1, 0.025, max_acceleration=15.0, max_jerk=100.0),
                        torch.full((1, 2), 0.3, dtype=torch.float64))  # a head at rest is held, over any segment
 
 
 def test_a_moving_head_does_not_refuse_the_arm_motion():
-    # The head's speed as a step ends is no test of the row: the arm segment that follows brings the head to rest
-    # (head_series).
+    # The start check ignores the head's speed, since the arm segment after a step brings the head to rest.
     from cutamp.motion import step_preview
 
     preview = object.__new__(step_preview.PredictedSteppedMotion)
@@ -145,11 +143,11 @@ def test_the_arm_segment_after_a_step_carries_the_heads_stop_and_the_others_hold
     step = {"plan": None, "dt": CONTROL_DT, "step": {"head": angles, "head_velocity": rates, "foot": "L"}}
     plan = [arm(5, 0.025), step, arm(1001, 0.001), arm(6, 0.025)]
     head_series(plan, world)
-    assert torch.equal(plan[0]["head"], torch.zeros(5, 2).double())  # before any step: held at zero
+    assert torch.equal(plan[0]["head"], torch.zeros(5, 2).double())  # held at zero before any step
     assert plan[1]["head"] is angles and plan[1]["step"] == {"foot": "L"}  # the step's own, as predicted
     after = plan[2]["head"]
     assert after.shape == (1001, 2) and torch.equal(after[0], angles[-1]) and torch.equal(after[-1], angles[-1])
     torch.testing.assert_close(after[:2].diff(dim=0)[0] / 0.001, rates[-1], atol=1e-3, rtol=0)
     torch.testing.assert_close(after[:3, 0].diff().diff()[0] / 0.001**2, torch.tensor(-1.0).double(), atol=0.3, rtol=0)
     assert (after[100] != angles[-1]).all() and torch.equal(after[300:], angles[-1].expand(701, -1))  # the tightest jerk
-    assert torch.equal(plan[3]["head"], angles[-1].expand(6, -1))  # at rest: held where the step left it
+    assert torch.equal(plan[3]["head"], angles[-1].expand(6, -1))  # held where the step left it

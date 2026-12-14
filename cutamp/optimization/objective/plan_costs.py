@@ -1,5 +1,5 @@
-"""The weights of the requirements a stepped plan keeps as costs (Eq. 10's w_r, grown for violated requirements), the
-straight lines that carry a step's checks between refreshes, and the plan's preferences."""
+"""A stepped plan's requirement weights, the straight lines that carry a step's checks between refreshes, and the plan's
+preferences."""
 
 import math
 
@@ -10,56 +10,44 @@ from torch import Tensor
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, stance_heading
 from cutamp.optimization.loop.step_refresh import PERTURBATION
 
-GROWTH = 2.0  # a violated requirement's weight at each refresh
-WEIGHT_CAP = 1e6  # times the weight a row starts at
+GROWTH = 2.0  # the factor a violated requirement's weight grows by at each refresh
+WEIGHT_CAP = 1e6  # a row's largest weight, in multiples of the weight it starts at
 RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off centre
 
 
 def _trunk_angles(q: Tensor, stance: Tensor, model, heading) -> tuple[Tensor, Tensor, Tensor]:
-    """The base's own pitch and roll in postures ``q`` (each in the chart of ``heading``) and the mean heading of
-    ``stance`` (:func:`stance_heading`) seen from that chart: the "world" below is the chart's.
-
-    With R = Ry(pitch) Rx(roll) Rz(yaw) (:func:`~cutamp.robots.model.trunk_pose_from_q`) the trunk's up axis in the
-    world is R e_z = (sin p cos r, -sin r, cos p cos r): the base's yaw does not turn it, and its pitch and roll are
-    about world axes, not the heading's. Home standing on a stance turned to heading h has its up axis turned by
-    Rz(h), so in that heading's frame it keeps home's own parts: sin p0 cos r0 forward, -sin r0 to the left, cos p0
-    cos r0 up (p0, r0: ``model.home_lean``). The leans are measured from it (:func:`side_lean`,
-    :func:`forward_lean`)."""
-    p = q[..., model.joint_names.index("base_j_pitch")]
-    r = q[..., model.joint_names.index("base_j_roll")]
+    """The base's pitch and roll in postures ``q`` and the mean heading of ``stance``, in the chart of ``heading``."""
+    p = q[..., model.base_index("pitch")]
+    r = q[..., model.base_index("roll")]
     return p, r, stance_heading(stance[..., 2].to(q)) - heading
 
 
 def side_lean(q: Tensor, stance: Tensor, model, *, heading) -> Tensor:
-    """The side lean ``[...]`` of postures ``q`` ``[..., dof]`` (each in the chart of ``heading``, ``[...]`` or a
-    number) on ``stance`` ``[..., 2, 3]`` (each sole's x, y, yaw),
-    measured from home's: the part of the trunk's up axis along the left of the two soles' mean heading, less the part
-    of home's up axis turned to that heading (+ sin of home's roll; :func:`_trunk_angles`). A sine where home stands
-    upright; 0 at home on a stance of any heading. Positive toward the robot's left."""
-    p, r, h = _trunk_angles(q, stance, model, heading)
+    """The side lean ``[...]`` of postures ``q`` on ``stance`` from home's, positive toward the robot's left."""
+    return side_lean_at(*_trunk_angles(q, stance, model, heading), model)
+
+
+def side_lean_at(p: Tensor, r: Tensor, h: Tensor, model) -> Tensor:
+    """:func:`side_lean` of the base's pitch ``p`` and roll ``r`` on the stance heading ``h``."""
     _, home_roll = model.home_lean
     return -h.sin() * r.cos() * p.sin() + h.cos() * -r.sin() + math.sin(home_roll)
 
 
+def trunk_up(p: Tensor, r: Tensor, h: Tensor) -> tuple[Tensor, Tensor]:
+    """The trunk's up axis's part along the stance heading ``h`` and its vertical part, for base pitch ``p`` and roll
+    ``r``."""
+    return h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()
+
+
 def forward_lean(q: Tensor, stance: Tensor, model, *, heading) -> Tensor:
-    """The forward lean ``[...]`` in radians of postures ``q`` (each in the chart of ``heading``), measured from
-    home's: the trunk's up axis tipped along the two soles'
-    mean heading, the angle of its part along the heading over its vertical part, less that angle of home's up axis
-    turned to that heading, which is home's pitch (:func:`_trunk_angles`). 0 at home on a stance of any heading.
-    Positive forward (a bow), negative leaning back. An angle, not a sine as :func:`side_lean`'s: a sine is 0 again
-    with the trunk upside down, and past 90 degrees its slope points there (blocks folded a place 120 degrees back
-    on it)."""
-    p, r, h = _trunk_angles(q, stance, model, heading)
+    """The forward lean ``[...]`` in radians of postures ``q`` on ``stance`` from home's, positive for a bow."""
     home_pitch, _ = model.home_lean
-    return torch.atan2(h.cos() * r.cos() * p.sin() - h.sin() * r.sin(), r.cos() * p.cos()) - home_pitch
+    return torch.atan2(*trunk_up(*_trunk_angles(q, stance, model, heading))) - home_pitch
 
 
 def joint_effort(world, q: Tensor, *, heading) -> Tensor:
-    """Joint effort ``[n, H]`` of postures ``q`` ``[n, H, dof]`` (each in the chart of ``heading``, ``[n, H]`` or a
-    number): at rest, each joint outside the base its torque
-    (``world.segment_torques``) over its limit, squared, summed. The torque model gives no gradient, so where ``q``
-    requires one the value carries its slope by central differences of ``h`` on every joint, all ``1 + 2 dof`` rows of
-    every posture in one call."""
+    """``[n, H]``: the sum over non-base joints of (static torque / limit)² for postures ``q`` ``[n, H, dof]``, with a
+    central-difference gradient when ``q`` requires one."""
     torques, dof, h = world.segment_torques, q.shape[-1], 1e-3
     joints = torques.limbs
     flat = q.detach().reshape(-1, dof)
@@ -83,32 +71,19 @@ def joint_effort(world, q: Tensor, *, heading) -> Tensor:
 
 
 def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
-    """Whole units of a plan's worst side ``lean`` (radians), then of its worst ``off_centre`` (metres), in strict
-    order, smaller first: 0 where both are under one unit, which is what ends the Adam loop
-    (:meth:`cutamp.optimization.loop.adam_loop._EarlyStop.should_stop`), and, after the human posture cost and the
-    :func:`plan_score`, the third key of the order a plan's valid rows are tried in
-    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`)."""
+    """Whole units of a plan's worst side ``lean`` then of its worst ``off_centre``, in strict order, smaller first."""
     return (lean / UNIT_RAD).floor() * RANK_BASE + (off_centre / UNIT_M).floor().clamp(max=RANK_BASE - 1)
 
 
 def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
-    """A plan's preferences as one number, smaller first: whole units of its worst side ``lean``, of its worst
-    ``off_centre`` and of its worst forward lean ``bow`` (radians, metres, radians), added. It is the Adam loop's stop
-    rule's measure and, after the human posture cost, the second key of the order a plan's valid rows are tried in
-    (:attr:`cutamp.optimization.loop.plan_result.PlanRow.order`). Added, not in strict order: in a strict order one
-    unit of an earlier preference outweighs any amount of a later one, and a plan folded 117 degrees back won on 15 mm
-    of centring (blocks)."""
+    """A plan's preferences as one number, smaller first: whole units of its worst side ``lean``, ``off_centre`` and
+    forward lean ``bow``, added."""
     return (lean / UNIT_RAD).floor() + (off_centre / UNIT_M).floor() + (bow / UNIT_RAD).floor()
 
 
 def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tuple[Tensor, Tensor]:
-    """Each check's value and slope in the commands, from ``values`` ``[(1 + c) n, K]``: the ``K`` checks on the
-    particles' own rows (set 0), then on each copy with command coordinate ``k`` perturbed by ``PERTURBATION`` (set
-    ``k + 1``).
-
-    Returns ``(value [n, K], slope [n, K, c])``: set 0 with entries not finite as zero, and each copy's change from it
-    per ``PERTURBATION``, zero where that perturbation changed a tick count (``ticks_changed`` ``[n, c]``), where the
-    particle's own row or the copy is not ``finite`` (``[(1 + c) n]``), or where the change is not finite."""
+    """``(value [n, K], slope [n, K, c])``: each check's value on the particles' own rows of ``values`` and its slope
+    per command from the perturbed copies, zero where a tick count changed or a value is not finite."""
     sets, trusted = values.reshape(-1, n, values.shape[-1]), finite.reshape(-1, n)
     slope = ((sets[1:] - sets[:1]) / PERTURBATION).permute(1, 2, 0)
     keep = (~ticks_changed & trusted[1:].T & trusted[:1].T)[:, None] & slope.isfinite()
@@ -116,8 +91,8 @@ def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tupl
 
 
 def start_weight(cost_type: str, name: str, reducer) -> float:
-    """The weight a row starts at: 0 for a pose-constraint row, one per unit for the rows measured in metres, else the
-    configured multiplier (1 where there is none)."""
+    """The weight a row starts at: 0 for a pose-constraint row, ``1 / UNIT_M`` for a self-collision row, else its
+    configured multiplier or 1."""
     if cost_type == "KinematicConstraint":
         return 0.0
     if (cost_type, name) in (("Motion", "self_collision"), ("Motion", "retract_self_collision")):
@@ -127,17 +102,14 @@ def start_weight(cost_type: str, name: str, reducer) -> float:
 
 
 class RequirementWeights:
-    """A weight per particle and row for every requirement in the cost. :meth:`apply` writes them into the cost and
-    remembers which rows are violated; :meth:`grow` doubles the weights of those, once per refresh;
-    :meth:`total_at_start` is the cost's total with every requirement at the weight it started at. A row's weight and
-    its violated flags keep their tensors and are written in place: a recorded Adam step reads them at their
-    addresses."""
+    """A weight per particle and row for every requirement, in tensors written in place for a recorded Adam step."""
 
     def __init__(self, reducer, checker):
         self.reducer, self.checker = reducer, checker
         self.weight, self.start, self.violated = {}, {}, {}
 
     def apply(self, cost: dict) -> None:
+        """Writes the weights into ``cost`` and records which rows are violated."""
         for cost_type, entry in cost.items():
             if entry["type"] != "constraint":
                 continue
@@ -156,13 +128,13 @@ class RequirementWeights:
                 weights[name] = self.weight[key]
 
     def grow(self) -> None:
+        """Multiplies the violated rows' weights by ``GROWTH``, up to their cap."""
         for key, violated in self.violated.items():
             cap = WEIGHT_CAP * self.start[key]
             self.weight[key].copy_(torch.where(violated, self.weight[key] * GROWTH, self.weight[key]).clamp_max(cap))
 
     @torch.no_grad()
     def total_at_start(self, cost: dict) -> Tensor:
-        """The reducer's total ``[n]`` of ``cost``, after :meth:`apply`, with every requirement row at the weight it
-        started at and the entries that are not requirements as they are."""
+        """The reducer's total ``[n]`` of ``cost`` with every requirement row at the weight it started at."""
         return self.reducer({kind: {**entry, "weights": {name: self.start[(kind, name)] for name in entry["values"]}}
                              if entry["type"] == "constraint" else entry for kind, entry in cost.items()})

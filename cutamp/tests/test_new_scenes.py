@@ -1,5 +1,4 @@
-"""The object scenes: shelf, cylinder and cup, the procedural cup, and the fit of their held
-objects."""
+"""Tests of the object scenes, the procedural cup and the fit of their held objects."""
 import numpy as np
 import pytest
 import yaml
@@ -16,14 +15,14 @@ def _scene(name: str):
 
 
 def _xy_bounds(obj) -> np.ndarray:
-    """``[2, 2]``: the object's world-frame xy box, from its posed trimesh."""
+    """Return the object's world-frame xy box from its posed trimesh."""
     return obj.get_trimesh_mesh(transform_with_pose=True).bounds[:, :2]
 
 
 def test_cup_is_watertight():
     cup = next(o for o in _scene("cup").movables if o.name == "cup").get_trimesh_mesh()  # as the planner loads it
     assert cup.is_watertight
-    # Its outer diameter; 1 um for the OBJ's 8-digit coordinates, which leave ring vertices up to 3 nm out.
+    # Its outer diameter, with 1 um for the OBJ file's rounding.
     assert 2 * np.hypot(cup.vertices[:, 0], cup.vertices[:, 1]).max() <= 0.05 + 1e-6
 
 
@@ -47,17 +46,13 @@ def test_scenes_load(name):
 @needs_cuda
 @pytest.mark.parametrize("name, obj_name", [("shelf", "box"), ("cylinder", "cylinder"), ("cup", "cup")])
 def test_held_fit(name, obj_name):
-    """The spheres ``motion_solver._attach_object`` fits to the held object at its pick: cuRobo's VOXEL fit of the
-    posed trimesh of ``held_fit_obstacle`` (the cup's convex hull) at the object's start (``AttachmentManager``'s),
-    with the 2 mm surface radius of ``attach``'s default and as many spheres as the attach link has slots
-    (build_t1.py's ``HELD_OBJECT_SPHERES``, in t1_29dof.yml). None may be a 2 mm surface fallback, and they
-    reach within 2 cm of the bottom and top of the object's own posed mesh, so a hull in the wrong frame fails."""
+    """The held object's sphere fit has no 2 mm fallback sphere and reaches within 2 cm of its bottom and top."""
     from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
 
     from cutamp.motion.motion_solver import held_fit_obstacle
-    from cutamp.robots.t1 import T1
+    from cutamp.robots import load_t2
 
-    slots = yaml.safe_load(T1.cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]
+    slots = yaml.safe_load(load_t2().cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]
     assert slots["attached_object_left"] == slots["attached_object_right"]
     obj = next(o for o in _scene(name).movables if o.name == obj_name)
     fit = fit_spheres_to_mesh(held_fit_obstacle(obj).get_trimesh_mesh(transform_with_pose=True),

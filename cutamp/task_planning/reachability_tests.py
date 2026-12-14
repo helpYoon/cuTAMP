@@ -1,9 +1,5 @@
-"""What the plan search (``cutamp.task_planning.plan_search``) asks about sets of stances: whether the hand-reach map
-reaches a pick or place target, and how far a pick or place reaches (:func:`reach_distance`). These are the paper's reachability tests that screen candidate stances (§III-A a), on the
-stance-relative hand-reach map.
-
-World geometry uses meters and radians, with left/right sole poses in that order.
-"""
+"""The reachability tests the plan search asks of sets of stances: whether the hand-reach map reaches a target,
+and how far a pick or place reaches."""
 
 from __future__ import annotations
 
@@ -31,7 +27,7 @@ def _tuples(rows):
 
 
 def local_bounds(geometry):
-    """cuRobo mesh bounds use the local object frame and include its scale."""
+    """The ``[2, 3]`` local-frame bounds of a cuRobo geometry, scale included, or None where unknown."""
     if geometry is None:
         return None
     dims = getattr(geometry, "dims", None)
@@ -49,20 +45,18 @@ def local_bounds(geometry):
 
 @dataclass(frozen=True)
 class TargetRegion:
-    """Upright world box; unknown center or extent leaves the estimate unresolved. ``spots`` are the half extents, in
-    the box's own axes, of the rectangle about the center in which the object's middle can be: a point for a pick, for a
-    place the surface less the object's smaller half width (the object may be turned)."""
+    """An upright world box a pick or place reaches for, with None centre and size where unknown."""
 
     arm: str
     center: tuple | None
     size: tuple | None
     yaw: float = 0.0
-    coarse: bool = False
-    spots: tuple = (0.0, 0.0)
+    coarse: bool = False  # whether the box only bounds the object, as for a mesh or a tilted box
+    spots: tuple = (0.0, 0.0)  # half extents, in the box's axes, of the rectangle the object's middle can lie in
 
     @classmethod
     def pick(cls, arm, geometry):
-        """Transform the object's local box once; a tilted box uses its world AABB."""
+        """The target box of picking ``geometry`` with ``arm``, its world bounding box if tilted."""
         bounds = local_bounds(geometry)
         pose = getattr(geometry, "pose", None)
         if bounds is None or pose is None:
@@ -82,7 +76,7 @@ class TargetRegion:
 
     @classmethod
     def place(cls, arm, geometry, surface):
-        """Extrude a flat destination patch's top by the upright object's local height."""
+        """The target box of placing ``geometry`` on ``surface``, the surface's top extruded by the object's height."""
         bounds = local_bounds(geometry)
         if bounds is None or surface is None:
             return cls(arm, None, None)
@@ -116,21 +110,19 @@ class TargetRegion:
 
 
 def carried(pairs, local):
-    """The point ``local`` (x, y) of the stance frame, at each of the sole pairs ``[k, 2, 3]``: ``[k, 2]``, world."""
+    """The world ``[k, 2]`` positions of the stance-frame point ``local`` at each of the sole pairs ``[k, 2, 3]``."""
     frame = stance_frame(pairs)
     return frame[:, :2] + local @ np.moveaxis(yaw_rotation(frame[:, 2]), -1, 0)
 
 
 def _nearest_spots(pairs, target, comfort):
-    """Per sole pair ``[k, 2, 3]``, in the pair's frame: the point of ``target``'s ``spots`` nearest the acting arm's
-    standing shoulder ``[k, 2]``, and the one nearest its low pick spot (None where the region has no low part at the
-    target's height). What the two measures of a reach are taken to."""
+    """Per sole pair ``[k, 2, 3]``, the stance-frame points of ``target``'s spots nearest the acting shoulder and
+    nearest the low pick spot, the latter None where there is no low part."""
     turn = yaw_rotation(-target.yaw)
     centre = np.asarray(target.center[:2], dtype=float)
 
     def nearest(local):
-        # ponytail: the box's point nearest the part's centre, not the nearest to the part; exact for a pick (a point)
-        # and for a part that is a disc. Take the least over the box's edges if a place's charge must be exact.
+        # ponytail: measures to the box point nearest the part's centre, not the point nearest the part itself.
         offset = np.clip((carried(pairs, np.asarray(local)) - centre) @ turn, -np.asarray(target.spots), target.spots)
         return in_stance(pairs, centre + offset @ turn.T)
 
@@ -139,36 +131,31 @@ def _nearest_spots(pairs, target, comfort):
 
 
 def reach_distances(pairs, target, comfort):
-    """The metres a pick or place of ``target`` reaches from each of the sole pairs ``[k, 2, 3]``: ``[k]``. A pair's
-    distance is horizontal, from the nearest centre of the comfort region at the target's height, where the standing
-    robot has it on that pair (``comfort``, :class:`~cutamp.robots.model.ComfortReach`: the acting arm's shoulder, or
-    low down the spot people pick over), to the nearest of the target's ``spots``. Without a comfort region or a
-    target's box: ``None``."""
-    if comfort is None or target.center is None:
+    """The ``[k]`` horizontal metres from the comfort region's nearest centre on each sole pair to the nearest of
+    ``target``'s spots, or None without a box."""
+    if target.center is None:
         return None
     local, low = _nearest_spots(pairs, target, comfort)
     return centre_distance(comfort, target.arm, local, target.center[2], low=low)
 
 
 def outside_distances(pairs, target, comfort):
-    """The metres a pick or place of ``target`` is outside the comfort region from each of the sole pairs
-    ``[k, 2, 3]``: ``[k]``, 0 where some spot of the target is inside (:func:`cutamp.task_planning.comfort.outside`).
-    What the plan search charges a reach. Without a comfort region or a target's box: ``None``."""
-    if comfort is None or target.center is None:
+    """The ``[k]`` metres ``target`` lies outside the comfort region from each sole pair, 0 where some spot is inside,
+    or None without a box."""
+    if target.center is None:
         return None
     local, low = _nearest_spots(pairs, target, comfort)
     return outside(comfort, target.arm, local, target.center[2], low=low)
 
 
 def reach_distance(pairs, target, mask, comfort):
-    """:func:`reach_distances` from the nearest of the pairs in ``mask`` (the ones the pick or place can be done
-    from). Without a comfort region, a target's box or a pair in ``mask``: ``None``."""
+    """:func:`reach_distances` from the nearest pair in ``mask``, or None without a box or a pair in ``mask``."""
     distances = reach_distances(pairs, target, comfort)
     return None if distances is None or not mask.any() else float(distances[mask].min())
 
 
 class _HandIndex:
-    """Index occupied nominal voxel centers; run exact cell-box geometry on a bounded candidate set."""
+    """A k-d tree of one arm's occupied cell centres that tests boxes against the cells exactly."""
 
     def __init__(self, layers, voxel_size):
         self.voxel = voxel_size
@@ -182,7 +169,8 @@ class _HandIndex:
         self.tree = cKDTree((unique + 0.5) * self.voxel)
 
     def within(self, centers, half, yaws):
-        """Per row, whether some cell touches or overlaps the box (gap <= 1e-12)."""
+        """Per row, whether some cell touches or overlaps the box of half extents ``half`` at ``centers``, turned by
+        ``yaws``."""
         half_cell, limit = self.voxel / 2, 1e-12
 
         def passes(rows, cells):
@@ -192,8 +180,8 @@ class _HandIndex:
         r_xy = np.linalg.norm(half[:2]) + half_cell + limit
         r_z = half[2] + half_cell + limit
         tree, points = self._scaled(r_xy / r_z), centers * (1, 1, r_xy / r_z)
-        # The cell deepest in the box's own proportions comes first: where one touches, it nearly always does.
-        distance, seed = tree.query(points, p=np.inf, workers=-1)  # on every core: a search asks about 100 sets
+        # each row's nearest cell in the box's proportions, tested first
+        distance, seed = tree.query(points, p=np.inf, workers=-1)
         passed = passes(np.arange(len(centers)), seed)
         rest = np.flatnonzero(~passed & (distance <= r_xy))
         if len(rest):
@@ -203,6 +191,7 @@ class _HandIndex:
         return passed
 
     def _scaled(self, z_scale):
+        """The tree of the cell centres with z scaled by ``z_scale``."""
         return cKDTree(self.tree.data * (1, 1, z_scale))
 
 
@@ -217,13 +206,12 @@ class ReachabilityTests:
         self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
 
     def _answers(self, target):
-        """Whether the hand map has an answer for ``target``: it has a centre, a size and a non-empty map for its
-        arm."""
+        """Whether the hand map can answer for ``target``, which needs its box and a non-empty map for its arm."""
         return target.center is not None and target.size is not None and self.hands[target.arm].tree is not None
 
     def allowed(self, pairs, target):
-        """``(mask [k], answered)``: per sole pair, where ``answered``, whether the hand map reaches the target, else
-        True. ``answered`` is whether the map has an answer for the target (:meth:`_answers`)."""
+        """The per-pair mask of where the hand map reaches ``target``, all True where it cannot answer, and whether it
+        could."""
         pairs = np.asarray(pairs, dtype=np.float64)
         mask = np.ones(len(pairs), dtype=bool)
         answered = self._answers(target)
@@ -232,29 +220,22 @@ class ReachabilityTests:
         return mask, answered
 
     def reaches(self, soles, target):
-        """Per [n, 2, 3] sole pair, whether the hand map reaches the target: some mapped cell, carried to the pair's
-        stance frame, touches or overlaps the target's box (gap <= 1e-12).
-
-        The target must be one the map has an answer for (:meth:`_answers`).
-        """
+        """Per ``[n, 2, 3]`` sole pair, whether some mapped cell in its stance frame touches ``target``'s box."""
         soles = np.asarray(soles, dtype=np.float64)
-        frame = stance_frame(soles)
-        xy, yaw = frame[:, :2], frame[:, 2]
         center = np.asarray(target.center)
         local = np.empty((len(soles), 3))
-        local[:, :2] = np.matmul((center[:2] - xy)[:, None], np.moveaxis(yaw_rotation(-yaw), -1, 0))[:, 0]
+        local[:, :2] = in_stance(soles, center[:2])
         local[:, 2] = center[2]
-        return self.hands[target.arm].within(local, np.asarray(target.size) / 2, target.yaw - yaw)
+        return self.hands[target.arm].within(local, np.asarray(target.size) / 2, target.yaw - stance_frame(soles)[:, 2])
 
 
 def load_reachability_tests(model):
-    """The run's :class:`ReachabilityTests` from ``model``'s hand reach map (``model.step.reach_map``), and a note on
-    what was loaded. Kept in memory until the file changes. A missing map is not built here (about 4 minutes on the
-    GPU): the error names the command that builds it."""
+    """The run's :class:`ReachabilityTests` from ``model``'s hand-reach map, cached until the file changes, and a
+    note of what was loaded."""
     version = file_version(model.step.reach_map)
     if version[1] is None:
         raise FileNotFoundError(f"Reach map is unavailable at {version[0]}; build it with "
-                                f"python -B -m builders.reach_map.reach_map build --robot {model.robot}")
+                                "python -B -m builders.reach_map.reach_map build")
     return _step_tables(version)
 
 

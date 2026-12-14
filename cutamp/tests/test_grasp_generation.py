@@ -1,5 +1,4 @@
-"""GraspGenX's grasps, made in-process for the objects a skeleton picks (``cutamp.sampling.grasps.grasp_sets``): one
-set per object shape, the raw generation budget, and the setup checks that name what is missing."""
+"""Tests of GraspGenX grasp generation and its setup checks."""
 
 import importlib.util
 import os
@@ -14,14 +13,14 @@ import torch
 from curobo.scene import Cuboid
 
 import cutamp.sampling.grasps as g
-from cutamp.robots.t1 import T1
+from cutamp.robots import load_t2
 from cutamp.robots.model import load_sweep_volume
 from cutamp.config import TAMPConfiguration
 from cutamp.problem.utils import get_env_dir, load_env
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 
-T1_SWEEP = load_sweep_volume(T1.sweep_volume["left"])  # the T1's gripper
+SWEEP = load_sweep_volume(load_t2().sweep_volume["left"])  # the left hand's sweep volume
 
 DEVICE = torch.device("cuda", 0)
 N = TAMPConfiguration().num_particles  # the planner requests one grasp per particle
@@ -44,7 +43,7 @@ def test_learned_and_geometric_proposals_share_the_raw_generation_budget(monkeyp
 
 
 def _blocks():
-    """The blocks scene's movables: block2 and block3, two 5 cm blocks at different poses."""
+    """Return the blocks scene's movables, two 5 cm blocks at different poses."""
     return load_env(os.path.join(get_env_dir(), "blocks.yml")).movables
 
 
@@ -54,22 +53,20 @@ def _graspgenx_modules() -> set:
 
 
 def _trap_graspgenx(monkeypatch) -> set:
-    """Any import of graspgenx now fails loudly. Returns the graspgenx modules imported so far, which the test must
-    leave as they are."""
+    """Make any import of graspgenx fail and return the graspgenx modules imported so far."""
     monkeypatch.setitem(sys.modules, "graspgenx", None)
     return _graspgenx_modules()
 
 
 def _graspgenx_installed(monkeypatch, installed: bool) -> None:
-    """``importlib.util.find_spec`` reports graspgenx as installed or not; every other name it looks up as before."""
+    """Make ``importlib.util.find_spec`` report graspgenx as installed or not."""
     find_spec, spec = importlib.util.find_spec, ModuleSpec("graspgenx", None) if installed else None
     monkeypatch.setattr(importlib.util, "find_spec",
                         lambda name, package=None: spec if name == "graspgenx" else find_spec(name, package))
 
 
 def _readme_folders(monkeypatch, tmp_path, made=("model", "grippers")) -> dict:
-    """``_README_FOLDERS`` at ``~/model`` and ``~/grippers``, with HOME at ``tmp_path``; makes the folders named in
-    ``made`` (the model with both configs) and empties both variables. Returns each variable's absolute folder."""
+    """Point ``_README_FOLDERS`` under ``tmp_path``, make the folders in ``made`` and return each variable's folder."""
     names = {"GRASPGENX_CHECKPOINT_DIR": "model", "GRASPGENX_GRIPPER_CFG_DIR": "grippers"}
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(g, "_README_FOLDERS", {var: f"~/{name}" for var, name in names.items()})
@@ -79,7 +76,7 @@ def _readme_folders(monkeypatch, tmp_path, made=("model", "grippers")) -> dict:
             (tmp_path / "model" / "release" / side / "config.yaml").touch()
     if "grippers" in made:
         (tmp_path / "grippers").mkdir()
-    for var in names:  # _checked_model_dir writes os.environ itself: monkeypatch restores what it set
+    for var in names:  # set through monkeypatch so that what _checked_model_dir writes is restored
         monkeypatch.setenv(var, "")
     return {var: str(tmp_path / name) for var, name in names.items()}
 
@@ -92,8 +89,7 @@ def test_mesh_hash_is_shared_by_shape():
 
 
 def test_grasps_are_made_for_the_objects_a_skeleton_picks():
-    # A sampler runs for a skeleton's parameters: each picked object without grasps, once, in plan order. block4,
-    # which no skeleton picks, never gets any.
+    """Grasps are asked once for each picked object without grasps, in plan order."""
     import cutamp.algorithm as alg
 
     def op(kind, *values):
@@ -103,21 +99,36 @@ def test_grasps_are_made_for_the_objects_a_skeleton_picks():
     skeleton = [op(None, "q0", "traj1", "q1"), op("pick", "block3", "grasp1", "q1"), op("place", "block3", "grasp1"),
                 op("pick", "block2", "grasp2", "q2"), op("pick", "block3", "grasp3", "q3")]
     world = SimpleNamespace(grasps={}, get_object=lambda name: name)
-    assert alg.ungrasped(world, skeleton) == ["block3", "block2"]
+    assert alg.ungrasped(world, skeleton, "left") == ["block3", "block2"]
     world.grasps[("block3", "left")] = "grasps"
-    assert alg.ungrasped(world, skeleton) == ["block2"]
+    assert alg.ungrasped(world, skeleton, "left") == ["block2"]
+
+
+def test_a_hands_missing_grasps_are_its_own():
+    """One hand's grasps of an object are not the other hand's."""
+    import cutamp.algorithm as alg
+
+    def pick(obj, arm):
+        meta = SimpleNamespace(action_type="pick", arm=arm)
+        return SimpleNamespace(values=(obj, "grasp", "q"), operator=SimpleNamespace(metadata=meta))
+
+    skeleton = [pick("block3", "left"), pick("block2", "right")]
+    world = SimpleNamespace(grasps={("block2", "left"): "the left hand's"}, get_object=str)
+    assert alg.ungrasped(world, skeleton, "left") == ["block3"]
+    assert alg.ungrasped(world, skeleton, "right") == ["block2"]
+    world.grasps[("block2", "right")] = "the right hand's"
+    assert alg.ungrasped(world, skeleton, "right") == []
 
 
 def test_missing_graspgenx_names_the_platform(monkeypatch, tmp_path):
-    # GraspGenX installs on x86_64 only: elsewhere setup stops on this, before the folder check (which would fail
-    # here too) and before anything imports graspgenx.
+    """Without GraspGenX, setup names the platform before the folder check and before importing graspgenx."""
     blocks = _blocks()
     monkeypatch.setenv("GRASPGENX_CHECKPOINT_DIR", str(tmp_path / "missing"))
     monkeypatch.setenv("GRASPGENX_GRIPPER_CFG_DIR", str(tmp_path))
     before = _trap_graspgenx(monkeypatch)
     _graspgenx_installed(monkeypatch, False)
     with pytest.raises(RuntimeError) as err:
-        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=T1_SWEEP)
+        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=SWEEP, counts={})
     message = str(err.value)
     assert "GraspGenX is not installed, and planning needs it" in message
     assert f"x86_64 only, and this machine is {platform.machine()}" in message and README in message
@@ -126,21 +137,21 @@ def test_missing_graspgenx_names_the_platform(monkeypatch, tmp_path):
 
 def test_missing_model_names_the_readme(monkeypatch, tmp_path):
     blocks = _blocks()
-    # A warm cache: the check runs before the lookup, so it raises even where every shape's grasps exist.
+    # A warm cache, which the check must not skip.
     monkeypatch.setattr(g, "_SETS", {g.mesh_sha256(b): g.GraspSet(torch.zeros(0, 7), torch.zeros(0)) for b in blocks})
     monkeypatch.setenv("GRASPGENX_CHECKPOINT_DIR", str(tmp_path / "missing"))
     monkeypatch.setenv("GRASPGENX_GRIPPER_CFG_DIR", str(tmp_path))
     before = _trap_graspgenx(monkeypatch)
     _graspgenx_installed(monkeypatch, True)  # past the install check, on any machine
     with pytest.raises(RuntimeError) as err:
-        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=T1_SWEEP)
+        g.grasp_sets(blocks, "cpu", max_grasps=N, sweep_volume=SWEEP, counts={})
     assert "model folders are missing" in str(err.value) and README in str(err.value)
     assert _graspgenx_modules() == before
 
 
 @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
 def test_setup_check_takes_the_readme_folders(monkeypatch, tmp_path, value):
-    # Unset or empty, each variable gets its README folder, made absolute: load_model_cfg doesn't expand "~".
+    """An unset or empty variable gets its README folder as an absolute path."""
     folders = _readme_folders(monkeypatch, tmp_path)
     if value is None:
         for var in folders:
@@ -164,7 +175,8 @@ def test_setup_check_names_the_readme_without_a_readme_folder(monkeypatch, tmp_p
 @needs_graspgenx
 def test_block_grasps(monkeypatch):
     blocks = _blocks()
-    g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)  # imports graspgenx, if this process hasn't yet
+    # imports graspgenx, if this process hasn't yet
+    g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=SWEEP, counts={})
     planner = sys.modules["graspgenx.samplers.planner"]
     run, tags = planner.run_planner_on_batch, []
 
@@ -175,7 +187,7 @@ def test_block_grasps(monkeypatch):
 
     monkeypatch.setattr(planner, "run_planner_on_batch", spy)
     monkeypatch.setattr(g, "_SETS", {})
-    sets = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=T1_SWEEP)
+    sets = g.grasp_sets(blocks, DEVICE, max_grasps=N, sweep_volume=SWEEP, counts={})
     assert sets["block2"] is sets["block3"] and len(tags) == 1  # one shape, one generation
     assert (len(tags[0]), tags[0].count("diff"), tags[0].count("obb")) == (N, N - 5 * (N // 8), 5 * (N // 8))
     grasps, scores = sets["block2"]

@@ -19,12 +19,11 @@ import torch
 
 
 class TorchTimer:
-    """Timer that synchronizes with GPU before recording time."""
+    """Named timers that synchronize the GPU before each reading."""
 
     def __init__(self):
-        # Dict of metric name to list of times
-        self._metrics: Dict[str, List[float]] = defaultdict(list)
-        self._start_time: Dict[str, float] = {}
+        self._metrics: Dict[str, List[float]] = defaultdict(list)  # each metric's recorded durations, in seconds
+        self._start_time: Dict[str, float] = {}  # each running metric's start time
 
     def start(self, metric: str) -> None:
         if metric in self._start_time:
@@ -46,13 +45,13 @@ class TorchTimer:
         self.start(metric)
         try:
             yield
-        finally:  # a raising block (failed plan -> next-particle retry) must not leave it started
+        finally:  # a raising block must not leave the metric started
             duration = self.stop(metric)
         if log_callback is not None:
             log_callback(f"{metric} took {duration:.2f}s")
 
     def get_summary(self, metric: str) -> Dict[str, float]:
-        """Get summary timing statistics for a given metric."""
+        """Return the total, mean, median, std and count of a metric's times."""
         if metric not in self._metrics:
             raise ValueError(f"Metric {metric} not found")
         times = np.array(self._metrics[metric])
@@ -66,5 +65,5 @@ class TorchTimer:
         return summary
 
     def get_summaries(self) -> Dict[str, Dict[str, float]]:
-        """Dump summaries for all the metrics."""
+        """Return every metric's summary."""
         return {metric: self.get_summary(metric) for metric in self._metrics}

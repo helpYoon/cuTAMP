@@ -1,169 +1,144 @@
+"""The motion stage's direct path between two postures, its duration and balance, and the idle arm's route."""
+
 import math
 
 import pytest
 import torch
 
 from curobo.types import JointState
-from cutamp.robots.t1 import T1
-from cutamp.robots.curobo import MOTION_INTERPOLATION_DT
-from cutamp.tests.conftest import needs_cuda
-
-#: The T1's direct back-out after its right hand placed block2 on the blocks scene's table at 0.5 m (RightPlace's
-#: back_out), from the place conf to the retreat conf in the model's joint order, on the home stance, as a T1 table run
-#: asked for it: at the speed-limit duration (21 frames of 25 ms) its ZMP left the functional stability
-#: region by 0.64 cm with its mass centre 4.15 cm inside, so the motion stage asked cuRobo.
-T1_TABLE_BACK_OUT_START = (
-    -0.073495, -0.0486016, 0.640489, 0.0987519, -0.000217235, 0.728439, 0.2, -1.3, 0, -0.5, 0, 0, 0, -0.808444,
-    1.10183, 0.447624, 0.205103, 0.608665, -0.24718, -0.463661, -0.357894, -0.729054, -0.236529, -0.286042, 0.860715,
-    -0.634134, -0.234643, -0.290886, 0.991582, -0.2, -0.0201821, -0.419894, 0.00976775)
-T1_TABLE_BACK_OUT_TARGET = (
-    -0.105869, -0.0471321, 0.627939, 0.00174982, -0.00619565, 0.707777, 0.2, -1.3, 0, -0.5, 0, 0, 0, -0.751259,
-    1.15893, 0.440152, 0.193191, 0.592169, -0.246601, -0.448352, -0.363156, -0.730332, -0.21536, -0.272342, 0.953669,
-    -0.612063, -0.203378, -0.280177, 1.02548, -0.200012, -0.0199255, -0.386398, 0.00618297)
+from cutamp.robots import load_t2
+from cutamp.robots.curobo import MOTION_INTERPOLATION_DT, model_frames
+from cutamp.stepping.stance import planar
+from cutamp.tests.conftest import needs_cuda, stand_on_the_stance
 
 
-def _from_rest(on, start, target, **balance):
-    """The direct path on the world ``on`` from ``start`` at rest to ``target`` (the model's joint order) at the
-    planner's frame spacing, with ``balance`` (``world=``, ``stance=``) or without."""
+def _lean(world):
+    """Returns home and home leaned 0.03 rad on both ankles, with the base re-solved onto the stance."""
+    names, home = list(world.model.joint_names), world.q_init.clone()
+    leaned = home.clone()
+    for side in ("left", "right"):
+        leaned[names.index(f"{side}_ankle_pitch_joint")] -= 0.03
+    return home, stand_on_the_stance(world, leaned[None], *world.joint_limits)[0]
+
+
+def _from_rest(on, start, target, *, stretched=True):
+    """Returns the direct path from ``start`` at rest to ``target`` at its balanced duration, or at its speed-limit
+    one if not ``stretched``."""
     from cutamp.motion.motion_solver import _direct_supported_path
+    from cutamp.optimization.objective import balance
 
-    start, target = (on.q_init.new_tensor(q) for q in (start, target))
-    js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
-    return _direct_supported_path(js, target, on.kinematics_jac, T1, MOTION_INTERPOLATION_DT, **balance, heading=0.0)
-
-
-def _home_stance(world):
-    from cutamp.stepping.stance import planar
-
-    return planar(world.stance_soles)
+    start, target = (torch.as_tensor(q, dtype=on.q_init.dtype, device=on.q_init.device) for q in (start, target))
+    js = JointState.from_position(start[None], joint_names=list(on.model.joint_names))
+    with pytest.MonkeyPatch.context() as patch:
+        if not stretched:
+            patch.setattr(balance, "least_balanced_time_scale", lambda *args, **kwargs: 1.0)
+        return _direct_supported_path(js, target, on.kinematics_jac, on.model, MOTION_INTERPOLATION_DT,
+                                      heading=0.0, world=on, stance=planar(on.stance_soles))
 
 
 @needs_cuda
-def test_a_direct_path_takes_the_time_its_zmp_needs(real_world):
-    # At its speed-limit duration the back-out's ZMP leaves the functional region; with the stance, the direct path
-    # takes the least duration at which every frame's ZMP is inside (rounded up to the frame grid) and passes the gate.
+def test_a_direct_path_takes_the_time_its_zmp_needs(world):
+    # The lean's ZMP leaves the region at its speed-limit duration, so the direct path takes longer and passes the gate.
     from cutamp.motion.motion_solver import _supported_segment_gate
 
-    stance = _home_stance(real_world)
-    fast = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET)
+    stance = planar(world.stance_soles)
+    fast = _from_rest(world, *_lean(world), stretched=False)
     with pytest.raises(RuntimeError) as rejected:
-        _supported_segment_gate(real_world, fast, stance)
+        _supported_segment_gate(world, fast, stance)
     assert rejected.value.check == "zmp"
-    path = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world, stance=stance)
+    path = _from_rest(world, *_lean(world))
     assert len(path.position) > len(fast.position)
-    stats = _supported_segment_gate(real_world, path, stance)  # or raises
+    stats = _supported_segment_gate(world, path, stance)  # or raises
     assert stats["com_min_margin"] >= 0 and stats["zmp_min_margin"] >= 0
 
 
 @needs_cuda
-def test_a_direct_path_inside_at_its_speed_limit_keeps_its_duration_and_frames(real_world):
-    # The left arm 0.15 rad down from home, from rest: at the speed-limit duration its ZMP stays within
-    # DIRECT_ZMP_SWING of its ends' depth, so the balance rule leaves every frame as it was, bit for bit.
+def test_a_direct_path_inside_at_its_speed_limit_keeps_its_duration_and_frames(world):
+    # A small arm move whose ZMP stays near its ends' depth keeps every frame of its speed-limit path.
     from cutamp.motion.motion_solver import _supported_segment_gate
 
-    stance = _home_stance(real_world)
-    home = torch.tensor(T1.home)
+    stance = planar(world.stance_soles)
+    home = world.q_init.clone()
     end = home.clone()
-    end[T1.left_arm.start] -= 0.15
-    plain = _from_rest(real_world, home, end)
-    _supported_segment_gate(real_world, plain, stance)  # or raises
-    kept = _from_rest(real_world, home, end, world=real_world, stance=stance)
+    end[world.model.left_arm.start] -= 0.1
+    plain = _from_rest(world, home, end, stretched=False)
+    _supported_segment_gate(world, plain, stance)  # or raises
+    kept = _from_rest(world, home, end)
     for field in ("position", "velocity", "acceleration", "jerk"):
         assert torch.equal(getattr(kept, field), getattr(plain, field)), field
 
 
 @needs_cuda
-def test_a_direct_path_takes_the_time_that_keeps_its_zmp_near_its_ends_depth(real_world):
-    # The back-out again. Its end postures' mass centres stand 51 and 42 mm inside the region; the least duration that
-    # only keeps the ZMP inside (the stretch without ``swing``) still lets it come within 3 mm of the side. With the
-    # stance the path takes longer, and its ZMP comes no more than DIRECT_ZMP_SWING nearer the side than the shallower
-    # end's mass centre, and no less than that either: the path is no longer than the rule needs.
-    from cutamp.motion import motion_solver as ms
+def test_a_direct_path_takes_the_time_that_keeps_its_zmp_near_its_ends_depth(world):
+    # The lean's ZMP comes DIRECT_ZMP_SWING nearer the side than the shallower end's mass centre, and no further.
     from cutamp.optimization.objective.balance import DIRECT_ZMP_SWING, functional_margins
 
-    stance = _home_stance(real_world)
-    path = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world, stance=stance)
-    com, zmp = functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)
+    stance = planar(world.stance_soles)
+    path = _from_rest(world, *_lean(world))
+    com, zmp = functional_margins(world, model_frames(world.model, path), stance, heading=0.0)
     swing = float(com[[0, -1]].min() - zmp.min())
     assert DIRECT_ZMP_SWING - 0.001 < swing <= DIRECT_ZMP_SWING + 0.0003
 
 
 @needs_cuda
-def test_a_short_direct_path_takes_the_time_its_jerk_limit_needs(real_world):
-    # The left arm 0.27 rad down from home, from rest: the speed-limit duration is 0.525 s, where the minimum-jerk
-    # curve's end jerk (60 x move / duration^3) is 1.12 times the 100 rad/s^3 limit. The path takes the time the
-    # limit needs instead.
-    home = torch.tensor(T1.home)
+def test_a_short_direct_path_takes_the_time_its_jerk_limit_needs(world):
+    home = world.q_init.clone()
     end = home.clone()
-    end[T1.left_arm.start] -= 0.27
-    path = _from_rest(real_world, home, end)
-    limits = real_world.kinematics_jac.get_joint_limits()
-    cols = [path.joint_names.index(name) for name in limits.joint_names]
-    assert (path.jerk[:, cols].abs() <= limits.jerk[1] + 1e-5).all()
-    assert len(path.position) <= 24  # 0.55 s on the frame grid, 0.575 with a frame for rounding: no longer than needed
+    end[world.model.left_arm.start] -= 0.27
+    path = _from_rest(world, home, end, stretched=False)
+    jerk = world.strip_heading(world.kinematics_jac.get_joint_limits().jerk[1], world.kinematics_jac)
+    assert (path.jerk.abs() <= jerk + 1e-5).all()
+    assert len(path.position) <= 24  # 0.55 s on the frame grid plus a frame for rounding
 
 
 @needs_cuda
-def test_the_balanced_duration_agrees_with_a_scan_of_durations(real_world):
-    # The closed form's least duration for the back-out, against the same curve built at every frame count from the
-    # speed-limit one up and judged by the rule's own measure (every frame's ZMP no more than DIRECT_ZMP_SWING nearer
-    # the region's side than the mass centre of the shallower end posture, and inside the region): the least count
-    # that passes agrees to one frame.
+def test_the_balanced_duration_agrees_with_a_scan_of_durations(world):
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import (DIRECT_ZMP_SWING, functional_margins,
                                                        least_balanced_time_scale)
 
-    stance = _home_stance(real_world)
-    fast = _from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET)
+    stance = planar(world.stance_soles)
+    start, target = _lean(world)
+    fast = _from_rest(world, start, target, stretched=False)
     count = len(fast.position)
-    scale = least_balanced_time_scale(real_world, ms._model_frames(real_world, fast), stance, heading=0.0,
-                                      swing=DIRECT_ZMP_SWING)
-    closed = len(_from_rest(real_world, T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET, world=real_world,
-                            stance=stance).position)
+    scale = least_balanced_time_scale(world, model_frames(world.model, fast), stance, heading=0.0)
+    closed = len(_from_rest(world, start, target).position)
     assert 1.0 < scale < math.inf and closed == 1 + math.ceil(scale * (count - 1))
-    start, target = (real_world.q_init.new_tensor(q) for q in (T1_TABLE_BACK_OUT_START, T1_TABLE_BACK_OUT_TARGET))
-    js = JointState.from_position(start[None], joint_names=list(T1.joint_names))
+    js = JointState.from_position(start[None], joint_names=list(world.model.joint_names))
 
     def inside(n):
-        path = ms._direct_curve(js, target, real_world.kinematics_jac, T1, MOTION_INTERPOLATION_DT, n, 0.0)
-        com, zmp = functional_margins(real_world, ms._model_frames(real_world, path), stance, heading=0.0)
+        path = ms._direct_curve(js, target, world.kinematics_jac, world.model, MOTION_INTERPOLATION_DT, n, 0.0)
+        com, zmp = functional_margins(world, model_frames(world.model, path), stance, heading=0.0)
         return bool(zmp.min() >= max(0.0, float(com[[0, -1]].min()) - DIRECT_ZMP_SWING))
 
     least = next(n for n in range(count, 4 * count) if inside(n))
     assert abs(closed - least) <= 1, (closed, least)
 
 
-def _soles(world, q):
-    """``[N, 2, 4, 4]``: both soles' poses at each row of ``q``."""
-    from cutamp.optimization.objective.balance import fk_state
-
-    state = fk_state(world, q.to(world.q_init), heading=0.0)
-    return torch.stack([state.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
-                        for frame in world.model.sole_frames], 1)
-
-
 def test_idle_arm_reference_removes_an_unnecessary_between_endpoint_detour():
     from cutamp.motion.motion_solver import _smooth_arm_segment
 
-    names = list(T1.joint_names)
-    q = torch.tensor(T1.home).repeat(81, 1)
-    q[40, T1.right_arm.start] += 0.7
-    q[40, T1.left_arm.start] -= 0.3
+    model = load_t2()
+    names = list(model.joint_names)
+    q = torch.tensor(model.home).repeat(81, 1)
+    q[40, model.right_arm.start] += 0.7
+    q[40, model.left_arm.start] -= 0.3
     path = JointState.from_position(q, joint_names=names)
-    preferred = _smooth_arm_segment(path, names[T1.right_arm], 0.025)
+    preferred = _smooth_arm_segment(path, names[model.right_arm], 0.025)
     torch.testing.assert_close(
-        preferred.position[:, T1.right_arm], q[:1, T1.right_arm].expand(len(q), 7)
+        preferred.position[:, model.right_arm], q[:1, model.right_arm].expand(len(q), 7)
     )
-    torch.testing.assert_close(preferred.position[:, T1.left_arm], q[:, T1.left_arm])
+    torch.testing.assert_close(preferred.position[:, model.left_arm], q[:, model.left_arm])
     torch.testing.assert_close(path.position, q)
 
 
 def test_idle_arm_moves_only_as_far_as_needed_to_clear_a_blocked_path():
     from cutamp.motion.motion_solver import _select_idle_arm_route
 
-    names = list(T1.joint_names)
-    q = torch.tensor(T1.home).repeat(61, 1)
-    idle = names[T1.left_arm]
+    model = load_t2()
+    names = list(model.joint_names)
+    q = torch.tensor(model.home).repeat(61, 1)
+    idle = names[model.left_arm]
     shoulder = names.index(idle[0])
     q[:, shoulder] += torch.sin(torch.linspace(0, torch.pi, len(q))) * 0.8
     path = JointState.from_position(q, joint_names=names)
@@ -178,4 +153,3 @@ def test_idle_arm_moves_only_as_far_as_needed_to_clear_a_blocked_path():
     nominal, reason = _select_idle_arm_route(path, idle, 0.025, lambda _: False)
     torch.testing.assert_close(nominal.position[:, shoulder], q[:1, shoulder].expand(len(q)), atol=1e-5, rtol=0)
     assert reason == "curobo_nominal_arm"
-

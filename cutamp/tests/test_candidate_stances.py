@@ -1,5 +1,4 @@
-"""Candidate stances: the sole pairs a plan's steps could have produced, drawn by the plan search and handed to the
-sampler."""
+"""Tests of candidate stances, the sole pairs a plan's steps could produce."""
 
 from math import cos, pi, sin
 from types import SimpleNamespace
@@ -10,37 +9,38 @@ import torch
 
 from cutamp.sampling import steps
 from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, step_draws, stepped
+from cutamp.robots import load_t2
 from cutamp.stepping.landing_predictor import intended_pair
-from cutamp.robots.t1 import T1
 from cutamp.stepping.stance import rel_pose
 from cutamp.task_planning.reachability_tests import reach_distance
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
 from cutamp.task_planning.step_task import StepTask
+from cutamp.tests.conftest import home_stance, make_step_task
 
 F64 = torch.float64
-STEP = T1.step
+MODEL = load_t2()
+STEP = MODEL.step
 HOME = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
-FOOT_HALF = torch.tensor([0.112434, 0.05, 0.02183], dtype=F64)
-NEAR, FAR, STILL = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0), (0.0, 0.20, 0.0)  # STILL moves the sole 0 m: not a legal step
+NO_SCENE = (torch.empty(1, 0, 4, 4, dtype=F64), torch.empty(0, 3, dtype=F64))  # a scene without objects
+NEAR, FAR, STILL = (0.12, 0.20, 0.0), (0.24, 0.20, 0.0), (0.0, 0.20, 0.0)  # STILL moves the sole 0 m, an illegal step
 
 
 @pytest.fixture(autouse=True)
 def no_body(monkeypatch):
-    """The searches here run on a stand-in world without kinematics: no body test unless a test hands one in."""
+    """Turn off the search's body test, since the stand-in worlds here have no kinematics."""
     monkeypatch.setattr(StepTask, "body", None)
 
 
 def fixed(commands, picks=None):
-    """A local landing model for ``step_draws``: these commands, each from the pair its number in ``picks`` chooses
-    (default 0)."""
+    """Return a local landing model for ``step_draws`` with these commands, each from the pair ``picks`` chooses."""
     c = torch.tensor(commands, dtype=F64).reshape(-1, 3)
     p = torch.zeros(len(c), dtype=F64) if picks is None else torch.tensor(picks, dtype=F64)
     return lambda seed, index, facts: (c, p)
 
 
 def pad(xy, half=(0.03, 0.03)):
-    """A scene of one 1 cm tall pad on the floor centred at ``xy``."""
+    """Return a scene of one 1 cm tall pad on the floor centred at ``xy``."""
     box = torch.eye(4, dtype=F64)
     box[:2, 3] = torch.tensor(xy, dtype=F64)
     box[2, 3] = 0.005
@@ -66,7 +66,7 @@ def test_a_steps_draws_follow_the_seed_and_the_steps_number_alone():
 
 def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, STILL, FAR]))
-    out = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
+    out = stepped(CandidateStances.start(HOME), "L", 0, 0, NO_SCENE, MODEL)
     assert len(out) == 2 and out.paths.tolist() == [[list(NEAR)], [list(FAR)]]
     assert torch.allclose(out.pairs[:, 0], torch.tensor([[0.12, 0.10, 0.0], [0.24, 0.10, 0.0]], dtype=F64))
     assert torch.equal(out.pairs[:, 1], HOME[:, 1].expand(2, -1))  # the planted sole stays
@@ -74,45 +74,46 @@ def test_a_step_keeps_the_legal_draws_and_records_their_commands(monkeypatch):
 
 def test_a_right_step_is_the_mirror_image_and_extends_the_path(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR]))
-    one = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
-    both = stepped(one, "R", 0, 1, None, FOOT_HALF, T1)
+    one = stepped(CandidateStances.start(HOME), "L", 0, 0, NO_SCENE, MODEL)
+    both = stepped(one, "R", 0, 1, NO_SCENE, MODEL)
     assert both.paths.tolist() == [[list(NEAR), list(NEAR)]]  # both in the left-swing convention
     assert torch.allclose(both.pairs[0, 1], torch.tensor([0.24, -0.10, 0.0], dtype=F64))
 
 
 def test_each_draw_takes_the_pair_its_number_picks(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    two = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)  # pair 0 came by NEAR, pair 1 by FAR
+    # pair 0 came by NEAR, pair 1 by FAR
+    two = stepped(CandidateStances.start(HOME), "L", 0, 0, NO_SCENE, MODEL)
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, NEAR, NEAR], picks=[0.0, 0.49, 0.5]))
-    out = stepped(two, "R", 0, 1, None, FOOT_HALF, T1)
+    out = stepped(two, "R", 0, 1, NO_SCENE, MODEL)
     assert out.paths[:, 0].tolist() == [list(NEAR), list(NEAR), list(FAR)]  # floor(pick x 2): 0, 0, 1
 
 
 def test_a_landing_on_an_object_is_dropped(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))
-    out = stepped(CandidateStances.start(HOME), "L", 0, 0, pad((0.30, 0.10)), FOOT_HALF, T1)  # under FAR's sole only
+    out = stepped(CandidateStances.start(HOME), "L", 0, 0, pad((0.30, 0.10)), MODEL)  # under FAR's sole only
     assert out.paths.tolist() == [[list(NEAR)]]
 
 
 def test_pairs_entering_a_gap_must_be_clear_of_its_scene():
     ahead = HOME + torch.tensor([0.5, 0.0, 0.0], dtype=F64)
     stances = CandidateStances.start(torch.cat((HOME, ahead)))
-    out = entering(stances, pad((0.5, 0.10)), FOOT_HALF)  # under the second pair's left sole
-    assert len(out) == 1 and torch.equal(out.pairs, HOME) and len(entering(stances, None, FOOT_HALF)) == 2
+    out = entering(stances, pad((0.5, 0.10)), MODEL)  # under the second pair's left sole
+    assert len(out) == 1 and torch.equal(out.pairs, HOME) and len(entering(stances, NO_SCENE, MODEL)) == 2
 
 
 def test_an_empty_set_stays_empty(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([STILL]))
-    none = stepped(CandidateStances.start(HOME), "L", 0, 0, None, FOOT_HALF, T1)
+    none = stepped(CandidateStances.start(HOME), "L", 0, 0, NO_SCENE, MODEL)
     assert len(none) == 0 and none.paths.shape == (0, 1, 3)
-    assert len(stepped(none, "R", 0, 1, None, FOOT_HALF, T1)) == 0
-    assert len(entering(none, pad((0, 0)), FOOT_HALF)) == 0
+    assert len(stepped(none, "R", 0, 1, NO_SCENE, MODEL)) == 0
+    assert len(entering(none, pad((0, 0)), MODEL)) == 0
 
 
 def test_the_real_draw_gives_only_legal_landings():
-    out = stepped(CandidateStances.start(HOME), "L", 5, 0, None, FOOT_HALF, T1)
-    bound, c = planner_step_bound(T1, torch.device("cpu"), F64), out.paths[:, 0]
-    moved = travel(rel_pose(HOME[:, 1], HOME[:, 0]).expand(len(c), -1), c, rho(T1))
+    out = stepped(CandidateStances.start(HOME), "L", 5, 0, NO_SCENE, MODEL)
+    bound, c = planner_step_bound(MODEL, torch.device("cpu"), F64), out.paths[:, 0]
+    moved = travel(rel_pose(HOME[:, 1], HOME[:, 0]).expand(len(c), -1), c, rho(MODEL))
     assert 0 < len(out) < STANCE_DRAWS
     assert ((bound.g(c, torch.ones(len(c), dtype=torch.bool)) <= 0) & (moved >= STEP.travel[0])
             & (moved <= STEP.travel[1])).all()
@@ -123,23 +124,22 @@ def test_the_scene_leaves_out_the_objects_named():
     block = SimpleNamespace(name="block", dims=(0.1, 0.1, 0.1))
     table = SimpleNamespace(name="pad", dims=(0.2, 0.2, 0.02))
     world = SimpleNamespace(movables=[block], statics=[table], get_object_pose=lambda obj: torch.eye(4, dtype=F64))
-    assert steps.foot_scene(world, {}, {}, 1)[0].shape == (1, 2, 4, 4)
-    boxes, halves = steps.foot_scene(world, {}, {}, 1, skip=("block",))
+    assert steps.foot_scene(world)[0].shape == (1, 2, 4, 4)
+    boxes, halves = steps.foot_scene(world, skip=("block",))
     assert boxes.shape == (1, 1, 4, 4) and halves.tolist() == [[0.1, 0.1, 0.01]]
 
 
 def test_the_search_keeps_every_landing_that_reaches_not_only_those_inside_the_comfort_region():
     from cutamp.task_planning.astar import astar
-    from cutamp.tests.test_step_task import make
 
     scene = dict(block=(0.45, 0.0, 0.55), seed=2)
-    everything = next(astar(make(**scene)))
-    task = make(**scene, comfort=0.30)  # some of the landings that reach are beyond the region
+    everything = next(astar(make_step_task(**scene, comfort=1.0)))  # a region that holds the block, so no charge
+    task = make_step_task(**scene, comfort=0.30)  # some of the landings that reach are beyond the region
     plan = next(astar(task))
     assert plan.foot_orders() == everything.foot_orders() and len(plan.stances) == len(everything.stances) > 1
     assert plan.long_reaches == 0
     pairs, one = plan.stances.pairs.numpy(), np.array([True])
-    reaches = [reach_distance(pairs[i:i + 1], plan.targets()[-1], one, task.world.model.comfort) for i in range(len(pairs))]
+    reaches = [reach_distance(pairs[i:i + 1], plan.target, one, task.world.model.comfort) for i in range(len(pairs))]
     assert min(reaches) <= 0.30 < max(reaches)
 
 
@@ -153,11 +153,11 @@ def test_a_new_set_carries_no_charge_and_keep_keeps_each_stances_charge():
 
 
 def test_a_landing_carries_the_charge_of_the_stance_it_stepped_from(monkeypatch):
-    """Two pairs 1 m apart with charges 0.5 and 0.2; the draws pick the second pair, then the first."""
+    """Draws from two pairs charged 0.5 and 0.2, picking the second and then the first, carry 0.2 and then 0.5."""
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, NEAR], picks=[0.9, 0.1]))
     ahead = HOME + torch.tensor([1.0, 0.0, 0.0], dtype=F64)
     stances = CandidateStances.start(torch.cat((HOME, ahead))).charged(torch.tensor([0.5, 0.2]))
-    out = stepped(stances, "L", 0, 0, None, FOOT_HALF, T1)
+    out = stepped(stances, "L", 0, 0, NO_SCENE, MODEL)
     assert len(out) == 2 and out.charge.tolist() == pytest.approx([0.2, 0.5])
 
 
@@ -167,14 +167,14 @@ def test_cheapest_first_sorts_by_charge_and_keeps_the_draw_order_of_ties():
     out = CandidateStances(pairs, paths).charged(torch.tensor([0.2, 0.0, 0.2, 0.0])).cheapest_first()
     assert out.pairs[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0] and out.paths[:, 0, 0].tolist() == [1.0, 3.0, 0.0, 2.0]
     assert out.charge.tolist() == pytest.approx([0.0, 0.0, 0.2, 0.2])
-    assert torch.equal(CandidateStances(pairs, paths).cheapest_first().pairs, pairs)  # equal charges: the draw order
+    assert torch.equal(CandidateStances(pairs, paths).cheapest_first().pairs, pairs)  # ties keep the draw order
 
 
 BODY = torch.tensor([[0.0, 0.0, 0.60, 0.15]], dtype=F64)  # one trunk sphere over the stance's middle
 
 
 def slab(center, half, yaw=0.0):
-    """A scene of one box, turned ``yaw`` about the vertical."""
+    """Return a scene of one box turned ``yaw`` about the vertical."""
     box = torch.eye(4, dtype=F64)
     box[:3, 3] = torch.tensor(center, dtype=F64)
     box[:2, :2] = torch.tensor([[cos(yaw), -sin(yaw)], [sin(yaw), cos(yaw)]], dtype=F64)
@@ -182,9 +182,7 @@ def slab(center, half, yaw=0.0):
 
 
 def scene_world(center, half, yaw=0.0, blocks=None):
-    """A stand-in world for :func:`cutamp.sampling.steps.body_clear`: its static scene, in cuRobo, is the one box of
-    :func:`slab`; its movables are ``blocks`` (name -> (spheres ``[k, 4]`` in the object's frame, its pose x, y, z,
-    yaw))."""
+    """Return a stand-in world for ``body_clear`` with :func:`slab`'s box as its scene and ``blocks`` movable."""
     from curobo.scene import Cuboid, Scene
     from curobo.types import DeviceCfg
 
@@ -212,8 +210,8 @@ def test_a_pair_is_body_clear_only_where_no_sphere_touches_the_scene():
     near[:, 0] += 0.20
     far[:, 0] -= 0.10
     turned[:, 0] += 0.20
-    turned[:, 2] = 3.14159  # the body is a sphere on the axis: a turn changes nothing
-    table = (0.41, 0.0, 0.60), (0.10, 0.30, 0.02)  # its edge at x = 0.31: 0.16 m clear of home, 0.11 of near
+    turned[:, 2] = 3.14159  # the body is a sphere on the axis, so a turn changes nothing
+    table = (0.41, 0.0, 0.60), (0.10, 0.30, 0.02)  # its edge at x = 0.31 is 0.16 m from home and 0.11 m from near
     clear = body_clear(torch.stack((home, near, far, turned)), BODY, scene_world(*table))
     assert clear.tolist() == [True, False, True, False] and clear.device.type == "cuda"  # cuRobo's device
 
@@ -223,7 +221,7 @@ def test_the_body_keeps_clear_of_a_movable_unless_it_is_skipped():
 
     away = (5.0, 0.0, 0.60), (0.10, 0.10, 0.02)
     ball = [[0.10, 0.0, 0.0, 0.06]]  # 0.10 m ahead of its object's origin
-    # The block, a quarter turn to the left at (0.20, -0.10): its sphere is at (0.20, 0), 0.01 m into the body.
+    # the block, turned a quarter left at (0.20, -0.10), puts its sphere 0.01 m into the body
     world = scene_world(*away, blocks={"block": (ball, (0.20, -0.10, 0.60, pi / 2)), "junk": (ball, (9.0, 0, 0.60, 0))})
     assert body_clear(HOME, BODY, world).tolist() == [False]
     assert body_clear(HOME, BODY, world, skip={"block"}).tolist() == [True]  # a picked object is not there
@@ -254,7 +252,7 @@ def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
     assert clear((0.0, 0.20, 0.60), small) == [False]  # the sphere is at (0, 0.20)
     assert clear((0.20, 0.0, 0.60), small) == [True]  # where it was before the turn
     assert clear((0.0, -0.20, 0.60), small) == [True]  # a turn the other way
-    bar = (0.30, 0.02, 0.02)  # centred at (0.15, 0.35): turned 45 degrees it lies along y = x + 0.20, through the sphere
+    bar = (0.30, 0.02, 0.02)  # turned 45 degrees about (0.15, 0.35), it lies along y = x + 0.20 through the sphere
     assert clear((0.15, 0.35, 0.60), bar, yaw=pi / 4) == [False]
     assert clear((0.15, 0.35, 0.60), bar, yaw=-pi / 4) == [True]
 
@@ -262,42 +260,37 @@ def test_the_body_turns_with_its_stance_and_a_box_with_its_own_yaw():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_a_set_tested_on_the_gpu_is_the_set_tested_on_the_cpu(monkeypatch):
     start = CandidateStances.start(HOME)
-    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # the body fits at some of the 8,192 draws' landings only
+    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # the body fits at only some of the draws' landings
     table, body = slab(*box), (BODY, scene_world(*box))
-    everything = stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=body)
-    cpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body)
+    everything = stepped(start, "L", 0, 0, NO_SCENE, MODEL)
+    cpu = stepped(start, "L", 0, 0, table, MODEL, body=body)
     where, feet = [], steps.feet_clear
     monkeypatch.setattr(steps, "feet_clear", lambda *a: where.append(a[0].device.type) or feet(*a))
-    gpu = stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body, device="cuda")
-    assert where == ["cuda"]  # the feet's test ran there (the body's is cuRobo's, on its own device)
+    gpu = stepped(start, "L", 0, 0, table, MODEL, body=body, device="cuda")
+    assert where == ["cuda"]  # the feet's test ran on the GPU
     assert 0 < len(cpu) < len(everything)
     assert gpu.pairs.device.type == "cpu" and torch.equal(gpu.pairs, cpu.pairs) and torch.equal(gpu.paths, cpu.paths)
 
 
-def test_a_landing_with_its_body_in_a_box_is_dropped_and_no_scene_keeps_all(monkeypatch):
+def test_a_landing_with_its_body_in_a_box_is_dropped(monkeypatch):
     monkeypatch.setattr(steps, "step_draws", fixed([NEAR, FAR]))  # the stance frame lands 0.06 and 0.12 m ahead
     start = CandidateStances.start(HOME)
-    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # edge at 0.26: the body (r 0.15) fits at 0.06, not at 0.12
+    box = (0.36, 0.0, 0.60), (0.10, 0.30, 0.02)  # its edge at 0.26 lets the 0.15 m body fit at 0.06 but not at 0.12
     table, body = slab(*box), (BODY, scene_world(*box))
-    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1)) == 2  # the feet are clear of a slab at 0.60 m
-    assert len(stepped(start, "L", 0, 0, table, FOOT_HALF, T1, body=body)) == 1
-    assert len(stepped(start, "L", 0, 0, None, FOOT_HALF, T1, body=body)) == 2
+    assert len(stepped(start, "L", 0, 0, table, MODEL)) == 2  # the feet are clear of a slab at 0.60 m
+    assert len(stepped(start, "L", 0, 0, table, MODEL, body=body)) == 1
     wall = (0.0, 0.0, 0.60), (2.0, 2.0, 0.02)  # every landing's body is in it
-    none = stepped(start, "L", 0, 0, slab(*wall), FOOT_HALF, T1, body=(BODY, scene_world(*wall)))
+    none = stepped(start, "L", 0, 0, slab(*wall), MODEL, body=(BODY, scene_world(*wall)))
     assert len(none) == 0 and none.paths.shape[1:] == (1, 3)
 
 
 def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet():
-    from curobo.config_io import load_yaml
-
     from cutamp.robots.curobo import get_kinematics
-    from cutamp.robots.t2 import load_t2
     from cutamp.stepping.step_validation import standing_body
 
     model = load_t2()
-    y = float(load_yaml(str(model.cfg_path))["cutamp"]["sole_y"])
-    home = torch.tensor([[0.0, y, 0.0], [0.0, -y, 0.0]], dtype=F64)
-    kinematics = get_kinematics(model, unlock_heading=True)  # the world's: the body stands in its pair's chart
+    home = home_stance(model)
+    kinematics = get_kinematics(model, unlock_heading=True)  # the world's, so the body stands in its pair's chart
     body = standing_body(model, kinematics, home)
     assert body.shape == (47, 4) and body.dtype == F64 and body.device.type == "cpu"
     assert (body[:, 3] > 0).all() and (body[:, 2] - body[:, 3] > 0).all()  # nothing at or under the floor
@@ -305,8 +298,7 @@ def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet
     turned = home.clone()  # the same stance turned 1 rad about the origin
     turned[:, 2] += 1.0
     turned[:, :2] = home[:, :2] @ torch.tensor([[0.5403, 0.8415], [-0.8415, 0.5403]], dtype=F64)
-    # It is in the stance's frame and stands in the stance's chart: the same body whichever way the pair faces. (In
-    # room coordinates the standing posture's tilt was turned to first order, 0.6 mm off at the head.)
+    # the body is in the stance's frame, the same whichever way the pair faces
     assert torch.allclose(standing_body(model, kinematics, turned), body, atol=1e-5)
     quarter = torch.stack((-home[:, 1], home[:, 0], home[:, 2] + pi / 2), 1)  # turned 90 degrees
     assert torch.allclose(standing_body(model, kinematics, quarter), body, atol=1e-5)
@@ -315,18 +307,17 @@ def test_the_t2s_standing_body_is_its_legs_and_trunk_without_arms_ankles_or_feet
 
 
 def test_the_search_hands_the_sampler_the_set_it_ended_on():
-    """End to end through ``plan_search``, with plans whose steps fall in two blocks."""
+    """``plan_search`` hands the sampler the search's own final stances, cheapest first."""
     from itertools import islice
 
     from cutamp.domain import domain
     from cutamp.task_planning.astar import astar
     from cutamp.task_planning.plan_search import plan_search
-    from cutamp.tests.test_step_task import make
 
     seed, scene = 5, dict(block=(0.45, 0.0, 0.55), table=(0.25, 0.40, 0.55))
-    task = make(**scene, seed=seed, comfort=0.10)  # a comfort region, so the stances carry different charges
+    task = make_step_task(**scene, seed=seed, comfort=0.10)  # a comfort region, so the stances carry different charges
     plans = list(islice(plan_search(task.options, task.world, domain.ARM_OPERATORS, HOME[0], seed=seed), 3))
-    nodes = list(islice(astar(make(**scene, seed=seed, comfort=0.10)), len(plans)))  # the search's own nodes, in order
+    nodes = list(islice(astar(make_step_task(**scene, seed=seed, comfort=0.10)), len(plans)))  # the search's own
     assert any(sum(order != "none" for order in plan.orders) == 2 for plan in plans)
     for plan, node in zip(plans, nodes):
         assert [op.name for op in plan.skeleton] == [op.name for op in node.extract_solution()]
@@ -338,19 +329,15 @@ def test_the_search_hands_the_sampler_the_set_it_ended_on():
 
 
 def test_the_t2s_step_set_holds_its_home_stance_and_its_step_range_partly():
-    """The T2's step set loads (built from the tree's model files) and holds the T2's home stance at least
-    ``STEP_KIN_MARGIN`` inside for a swing of either foot, as the step bound reads it; home is inside the step range
-    too. The share of the step range the bound allows is printed, not asserted."""
-    from cutamp.robots.t2 import load_t2
+    """The T2's step bound and step range both hold its home stance for a swing of either foot."""
     from cutamp.stepping.step_bound import StepBound, sole_half, step_range
-    from curobo.config_io import load_yaml
-
     from cutamp.stepping.step_set import load_step_set
 
     model = load_t2()
     facts = model.step
     bound = StepBound(load_step_set(model), model, torch.device("cpu"), F64)
-    home = torch.tensor([[0.0, 2.0 * float(load_yaml(str(model.cfg_path))["cutamp"]["sole_y"]), 0.0]], dtype=F64)
+    stance = home_stance(model)
+    home = (stance[0] - stance[1])[None]  # the left sole from the right one
     left = torch.ones(1, dtype=torch.bool)
     assert bound.g(home, left).item() <= 0 and step_range(home, facts, sole_half(model), rho(model)).item() <= 0
     axes = (torch.linspace(-facts.x_max, facts.x_max, 44, dtype=F64),

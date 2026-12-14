@@ -9,6 +9,8 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
+"""Collision spheres sampled on an object's surface."""
+
 import logging
 import time
 from collections import defaultdict
@@ -22,47 +24,39 @@ from curobo.scene import Obstacle
 _log = logging.getLogger(__name__)
 
 
-def sample_greedy_surface_spheres(
-    obj: Obstacle,
-    n_spheres: int,
-    sphere_radius: float,
-    n_samples: int = 1000,
-) -> torch.Tensor:
-    """
-    Samples approximately non-overlapping surface spheres on a 3D object using a greedy algorithm. Thanks Caelan!
+N_SPHERES = 50  # the most spheres an object gets
+SPHERE_RADIUS = 0.005  # m: each sphere's radius
+N_SAMPLES = 1000  # the surface points the spheres are picked from
 
-    Samples points on the object's surface mesh, constructs a neighborhood graph using a KD-tree,
-    and greedily selects points that are far apart (non-overlapping) based on radius.
-    """
+
+def sample_greedy_surface_spheres(obj: Obstacle) -> torch.Tensor:
+    """Return up to ``N_SPHERES`` roughly non-overlapping spheres ``[n, 4]`` on ``obj``'s surface, picked greedily."""
     start_time = time.perf_counter()
-    mesh = obj.get_trimesh_mesh()  # in the object's frame: cuRobo applies obj.pose only with transform_with_pose=True
+    mesh = obj.get_trimesh_mesh()  # in the object's frame
 
-    # Sample surface. The fixed seed makes the spheres part of the task's geometry: unseeded, trimesh would draw from
-    # numpy's global RNG, which nothing seeds, so every process would plan against different spheres.
-    n_samples = max(n_spheres, n_samples)
-    n_pts = trimesh.sample.sample_surface(mesh, n_samples, seed=0)[0]
+    # The fixed seed gives every process the same spheres.
+    n_pts = trimesh.sample.sample_surface(mesh, N_SAMPLES, seed=0)[0]
     cloud = trimesh.PointCloud(n_pts)
 
-    # Build neighbor graph
-    pairs = cloud.kdtree.query_pairs(sphere_radius, eps=1e-6)
+    # Each sampled point's neighbors within one sphere radius.
+    pairs = cloud.kdtree.query_pairs(SPHERE_RADIUS, eps=1e-6)
     neighbors = defaultdict(set)
     for idx1, idx2 in pairs:
         neighbors[idx1].add(idx2)
         neighbors[idx2].add(idx1)
 
-    # Greedy selection
+    # Keep the point with the most neighbors left, then drop those neighbors, until N_SPHERES are kept.
     selected = []
     queue = []
     for idx in neighbors:
         heappush(queue, (-len(neighbors[idx]), idx))
 
-    while queue and (len(selected) < n_spheres):
+    while queue and (len(selected) < N_SPHERES):
         num, idx = heappop(queue)
         if len(neighbors[idx]) != -num:
             heappush(queue, (-len(neighbors[idx]), idx))
             continue
 
-        # Remove selected point and update neighbors
         for idx2 in list(neighbors[idx]):
             for idx3 in neighbors[idx2]:
                 neighbors[idx3].discard(idx2)
@@ -70,11 +64,8 @@ def sample_greedy_surface_spheres(
         del neighbors[idx]
         selected.append(idx)
 
-    # Convert selected points to tensor format
     selected_points = n_pts[selected]
-    radii = torch.full((len(selected_points), 1), sphere_radius)
-
-    # Combine points and radii into single tensor
+    radii = torch.full((len(selected_points), 1), SPHERE_RADIUS)
     result = torch.cat([torch.tensor(selected_points, dtype=torch.float32), radii], dim=1)
     _log.debug(f"Sampled {len(result)} spheres for {obj.name} in {time.perf_counter() - start_time:.3f}s")
     return result

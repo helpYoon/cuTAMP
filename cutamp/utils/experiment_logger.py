@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 
 
 class ExperimentLogger:
-    """Simple experiment logger."""
+    """Writes an experiment's config, dicts and environment into its own directory."""
 
     def __init__(self, name: str, config: TAMPConfiguration):
         self.exp_dir = Path(config.experiment_root) / name
@@ -32,23 +32,22 @@ class ExperimentLogger:
         self.exp_dir.mkdir(parents=True, exist_ok=True)
         _log.info(f"Logging experiment to {self.exp_dir}")
 
-        # Save the config
         with open(self.exp_dir / "config.yml", "w") as f:
             yaml.dump(config.__dict__, f, sort_keys=False)
 
     def log_dict(self, name: str, data: dict) -> Path:
+        """Save ``data`` as ``<name>.json`` and return its path."""
         path = self.exp_dir / f"{name}.json"
         if path.exists():
             raise ValueError(f"File {path} already exists")
 
-        # Save as JSON, YAML is too slow to load
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
         _log.info(f"Logged {name} to {path}")
         return path
 
     def save_env(self, env: TAMPEnvironment) -> Path:
-        """Save the TAMP environment as ``tamp_env.yml``."""
+        """Save the TAMP environment as ``tamp_env.yml`` and return its path."""
         env_dict = get_env_dict(env)
         env_path = self.exp_dir / "tamp_env.yml"
         with open(env_path, "w") as f:

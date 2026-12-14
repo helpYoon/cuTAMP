@@ -1,5 +1,4 @@
-"""The T2's heading joint (a turn about the vertical at the root of its chain, ``base_j_heading``) and the chart
-module that converts a posture between headings (``cutamp.stepping.chart``)."""
+"""Tests of the T2's heading joint and of the chart module that converts postures between headings."""
 
 import math
 from pathlib import Path
@@ -8,14 +7,14 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.robots import load_model
+from cutamp.robots import load_t2
 from cutamp.tests.conftest import needs_cuda
 
-FK_BEFORE = Path(__file__).parent / "fixtures" / "t2_fk_before_heading.npz"  # the chain before the heading joint
+FK_BEFORE = Path(__file__).parent / "fixtures" / "t2_fk_before_heading.npz"  # FK of the chain without the heading joint
 
 
 def _fk(kin, q):
-    """``(position [n, tools, 3], quaternion [n, tools, 4], com [n, 3])`` of ``q`` in ``kin``'s joint order."""
+    """Return the tool positions, tool quaternions and mass centre of ``q`` in ``kin``'s joint order."""
     from curobo.types import JointState
 
     q = torch.as_tensor(q, dtype=torch.float32, device=kin.device_cfg.device).contiguous()
@@ -26,7 +25,7 @@ def _fk(kin, q):
 
 
 def _turned(position, h):
-    """``position`` ``[..., 3]`` turned by ``h`` rad about the room's vertical through its origin."""
+    """Return ``position`` turned by ``h`` rad about the room's vertical through its origin."""
     c, s = math.cos(h), math.sin(h)
     R = torch.tensor([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64)
     return position @ R.T
@@ -36,18 +35,20 @@ def _quat_gap(a, b):
     return float((1 - (a * b).sum(-1).abs()).max())
 
 
-def test_t2_has_heading_joint_locked_and_t1_has_none():
-    t2, t1 = load_model("t2"), load_model("t1")
-    assert t2.heading_joint == "base_j_heading" and t1.heading_joint is None
-    assert len(t2.joint_names) == 35 and "base_j_heading" not in t2.joint_names
+def test_the_heading_joint_is_not_among_the_postures_joints():
+    from cutamp.robots.model import HEADING_JOINT
+
+    t2 = load_t2()
+    assert HEADING_JOINT == "base_j_heading"
+    assert len(t2.joint_names) == 35 and HEADING_JOINT not in t2.joint_names
 
 
 @needs_cuda
 def test_shipped_chain_is_todays():
-    # Locked at 0 (the shipped file): today's 35 joints in today's order, and the same hands, soles and mass centre.
+    """With the heading locked at 0 the chain has the reference's 35 joints, frames and mass centre."""
     from cutamp.robots.curobo import get_kinematics
 
-    t2, before = load_model("t2"), np.load(FK_BEFORE)
+    t2, before = load_t2(), np.load(FK_BEFORE)
     kin = get_kinematics(t2)
     assert tuple(kin.joint_names) == t2.joint_names
     assert list(kin.tool_frames) == [str(f) for f in before["tool_frames"]]
@@ -60,11 +61,10 @@ def test_shipped_chain_is_todays():
 @needs_cuda
 @pytest.mark.parametrize("h", [0.0, 0.5, 1.5, -3.0])
 def test_unlocked_chain_turns_todays_robot(h):
-    # With the heading joint free, the same 35 numbers at heading h are today's robot turned by h about the room's
-    # origin: every frame on the robot (the stance link stays on the world) and the mass centre.
+    """With the heading joint free, a posture at heading h is the reference robot turned by h about the origin."""
     from cutamp.robots.curobo import get_kinematics, heading_index
 
-    t2, before = load_model("t2"), np.load(FK_BEFORE)
+    t2, before = load_t2(), np.load(FK_BEFORE)
     kin = get_kinematics(t2, unlock_heading=True)
     i = heading_index(kin)
     names = list(kin.joint_names)
@@ -84,10 +84,8 @@ def test_unlocked_chain_turns_todays_robot(h):
     assert _quat_gap(quaternion[:, on_robot], torch.stack([w, x, y, z], -1)) < 1e-6
 
 
-# ---- cutamp.stepping.chart ------------------------------------------------------------------------------------------
-
 def _random_postures(n, seed=0, dof=35):
-    """``[n, dof]`` float64: base x, y within 1 m, z, pitch within 1.4, roll within 1.2, yaw any, joints within 1."""
+    """Return ``n`` random float64 postures with bounded base angles and the rest within 1."""
     g = torch.Generator().manual_seed(seed)
     q = torch.rand(n, dof, generator=g, dtype=torch.float64) * 2 - 1
     q[:, 3] *= 1.4
@@ -97,7 +95,7 @@ def _random_postures(n, seed=0, dof=35):
 
 
 def _trunk(q):
-    """``(p [n, 3], R [n, 3, 3])`` of the base numbers read as a pose: R = Ry(pitch) Rx(roll) Rz(yaw)."""
+    """Return the base position and rotation Ry(pitch) Rx(roll) Rz(yaw) of ``q``."""
     import roma
 
     return q[..., :3], roma.euler_to_rotmat("YXZ", q[..., 3:6])
@@ -155,8 +153,7 @@ def test_rechart_wraps():
 
 
 def test_rechart_rates():
-    # Velocity and acceleration of the re-charted path are the re-charted velocity and acceleration: against central
-    # differences along a smooth path.
+    """The re-charted velocity and acceleration match central differences along a re-charted smooth path."""
     from cutamp.stepping.chart import rechart
 
     q0 = _random_postures(32, seed=3)
@@ -192,22 +189,19 @@ def test_into_chart_turns_a_floor_pose_back():
     assert float(into_chart(torch.tensor([0.0, 0.0, -3.0]), torch.tensor(3.0))[2]) == pytest.approx(2 * math.pi - 6.0, abs=1e-6)
 
 
-def test_chart_heading_is_the_stance_heading_on_the_t2_and_zero_on_the_t1():
+def test_chart_heading_is_the_stance_heading():
     from cutamp.stepping.chart import chart_heading
 
     stances = torch.tensor([[[0.0, 0.1, 0.4], [0.0, -0.1, 0.6]], [[1.0, 0.1, -3.1], [1.0, -0.1, 3.1]]], dtype=torch.float64)
-    h = chart_heading(load_model("t2"), stances)
+    h = chart_heading(stances)
     assert h[0].item() == pytest.approx(0.5) and abs(abs(h[1].item()) - math.pi) < 1e-9
-    assert torch.equal(chart_heading(load_model("t1"), stances), torch.zeros(2, dtype=torch.float64))
 
-
-# ---- the kinematics' one door: robots.curobo.joint_state / strip_heading ---------------------------------------------
 
 @needs_cuda
 def test_joint_state_puts_the_heading_in_its_column():
     from cutamp.robots.curobo import get_kinematics, heading_index, joint_state, strip_heading
 
-    t2, before = load_model("t2"), np.load(FK_BEFORE)
+    t2, before = load_t2(), np.load(FK_BEFORE)
     kin = get_kinematics(t2, unlock_heading=True)
     q = torch.tensor(before["q"][:8], device=kin.device_cfg.device)
     h = torch.linspace(-1.0, 1.0, 8, device=q.device)
@@ -220,7 +214,7 @@ def test_joint_state_puts_the_heading_in_its_column():
     assert torch.equal(strip_heading(kin, moving.acceleration), q * 3) and (moving.acceleration[:, 0] == 0).all()
     with pytest.raises(ValueError, match="35"):
         joint_state(kin, js.position, h, locked=0.0)  # a posture is the model's 35 numbers, never the kinematics' 36
-    # limits, Jacobians, torques: the heading's column goes, whatever leads
+    # the heading's column is dropped whatever leads it
     assert strip_heading(kin, kin.get_joint_limits().position).shape == (2, 35)
 
 
@@ -228,8 +222,8 @@ def test_joint_state_puts_the_heading_in_its_column():
 def test_joint_state_on_a_locked_kinematics_checks_the_lock():
     from cutamp.robots.curobo import get_kinematics, joint_state, strip_heading
 
-    t2, before = load_model("t2"), np.load(FK_BEFORE)
-    kin = get_kinematics(t2)  # the shipped file: the heading locked at 0
+    t2, before = load_t2(), np.load(FK_BEFORE)
+    kin = get_kinematics(t2)  # the shipped file, with the heading locked at 0
     q = torch.tensor(before["q"][:4], device=kin.device_cfg.device)
     assert torch.equal(joint_state(kin, q, 0.0, locked=0.0).position, q)
     assert torch.equal(joint_state(kin, q, torch.zeros(4, device=q.device), locked=0.0).position, q)
@@ -238,21 +232,15 @@ def test_joint_state_on_a_locked_kinematics_checks_the_lock():
     with pytest.raises(ValueError, match="locked"):
         joint_state(kin, q, torch.full((4,), 0.3, device=q.device), locked=0.0)
     assert strip_heading(kin, q) is q
-    # a robot without the joint: any chart heading is 0 by construction and nothing is checked
-    from cutamp.robots.t1 import T1
-    t1 = get_kinematics(T1)
-    q1 = torch.zeros(2, len(T1.joint_names), device=t1.device_cfg.device)
-    assert torch.equal(joint_state(t1, q1, 0.0, locked=None).position, q1)
 
 
 @needs_cuda
 def test_room_exit_keeps_fk_past_blind_spot():
-    # A deep forward bow on a stance turned 90 degrees, written back in room coordinates and charted again, is the
-    # same robot: at chart pitch 1.45 and 1.75 the room's roll sits 7 and 10 degrees off its blind spot.
+    """A deep bow on a turned stance, written in room coordinates and charted again, has the same FK."""
     from cutamp.robots.curobo import get_kinematics, joint_state
     from cutamp.stepping.chart import from_room, to_room
 
-    t2 = load_model("t2")
+    t2 = load_t2()
     kin = get_kinematics(t2, unlock_heading=True)
     q = torch.tensor(t2.home, dtype=torch.float64).repeat(3, 1)
     q[:, t2.joint_names.index("base_j_pitch")] = torch.tensor([1.45, 1.57, 1.75], dtype=torch.float64)
@@ -263,14 +251,9 @@ def test_room_exit_keeps_fk_past_blind_spot():
     assert (a[0] - b[0]).norm(dim=-1).max() < 1e-5 and (a[2] - b[2]).norm(dim=-1).max() < 1e-5
 
 
-# ---- the readers of the base numbers, each in the chart of the posture it reads ---------------------------------------
-
 def _t2_stance(h=0.0, about=(0.0, 0.0)):
-    """``[2, 3]`` float64: a side-by-side stance about the T2's home mid-sole point (the soles 0.1 m either side),
-    turned by ``h`` about the floor point ``about``."""
-    from cutamp.optimization.objective.posture_cost import _home_mid_x
-
-    soles = torch.tensor([[_home_mid_x(load_model("t2")), 0.1, 0.0], [_home_mid_x(load_model("t2")), -0.1, 0.0]],
+    """Return a side-by-side stance about the T2's home mid-sole turned by ``h`` about the floor point ``about``."""
+    soles = torch.tensor([[load_t2().home_mid_x, 0.1, 0.0], [load_t2().home_mid_x, -0.1, 0.0]],
                          dtype=torch.float64)
     c, s, p = math.cos(h), math.sin(h), torch.tensor(about, dtype=torch.float64)
     xy = (soles[:, :2] - p) @ torch.tensor([[c, s], [-s, c]], dtype=torch.float64) + p
@@ -282,12 +265,12 @@ def test_standing_posture_is_home_in_its_own_chart(h):
     from cutamp.optimization.objective.posture_cost import standing_posture
     from cutamp.stepping.chart import chart_heading, into_chart
 
-    t2 = load_model("t2")
+    t2 = load_t2()
     home = torch.tensor(t2.home, dtype=torch.float64)
     stance = _t2_stance(h, about=(0.4, -0.3))[None]
-    heading = chart_heading(t2, stance)
+    heading = chart_heading(stance)
     standing = standing_posture(t2, stance, heading=heading)[0]
-    # In its own chart only the place differs from home: the stance's centre, seen from the chart.
+    # in its own chart only the place differs from home
     centre = into_chart(torch.cat((stance[0, :, :2].mean(0), torch.zeros(1, dtype=torch.float64))), heading[0])[:2]
     moved = home.clone()
     moved[:2] += centre - _t2_stance()[:, :2].mean(0)
@@ -298,12 +281,12 @@ def test_posture_cost_same_in_every_heading():
     from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
     from cutamp.stepping.chart import chart_heading
 
-    t2 = load_model("t2")
+    t2 = load_t2()
     ix = t2.joint_names.index("base_j_x")
     gen = torch.Generator().manual_seed(0)
     for h in (0.0, 0.7, math.pi / 2, 3.0):
         stance = _t2_stance(h)[None].repeat(8, 1, 1)  # the whole problem turned about the room's origin
-        heading = chart_heading(t2, stance)
+        heading = chart_heading(stance)
         standing = standing_posture(t2, stance, heading=heading)
         # The same robot turned with its stance has the same numbers in the turned chart, so the same cost.
         q = standing + 0.2 * torch.randn(8, len(t2.home), generator=gen, dtype=torch.float64)
@@ -322,12 +305,12 @@ def test_stance_limits_turn_with_the_stance():
     from cutamp.stepping.chart import chart_heading
     from cutamp.stepping.stance import stance_joint_limits
 
-    t2 = load_model("t2")
+    t2 = load_t2()
     lower, upper = torch.zeros(2, len(t2.home), dtype=torch.float64)
     want = stance_joint_limits(_t2_stance()[None], lower, upper, t2, heading=torch.zeros(1, dtype=torch.float64))
     for h in (0.7, math.pi / 2, 3.0):
         stance = _t2_stance(h)[None]
-        got = stance_joint_limits(stance, lower, upper, t2, heading=chart_heading(t2, stance))
+        got = stance_joint_limits(stance, lower, upper, t2, heading=chart_heading(stance))
         for a, b in zip(got, want):  # the box is rounded outward to 1 mm
             torch.testing.assert_close(a[:, :2], b[:, :2], atol=1e-3 + 1e-9, rtol=0)
 
@@ -337,15 +320,15 @@ def test_leans_are_read_along_the_stance_in_every_heading():
     from cutamp.optimization.objective.posture_cost import standing_posture
     from cutamp.stepping.chart import chart_heading
 
-    t2 = load_model("t2")
+    t2 = load_t2()
     pitch, roll = (t2.joint_names.index(f"base_j_{a}") for a in ("pitch", "roll"))
     for h in (0.0, 0.7, math.pi / 2, 3.0):
         stance = _t2_stance(h, about=(0.4, -0.3))[None]
-        heading = chart_heading(t2, stance)
+        heading = chart_heading(stance)
         q = standing_posture(t2, stance, heading=heading)
         assert abs(float(side_lean(q, stance, t2, heading=heading))) < 1e-12
         assert abs(float(forward_lean(q, stance, t2, heading=heading))) < 1e-12
-        q[0, pitch] += 0.3  # a bow, in the chart: forward along the stance whichever way it faces
+        q[0, pitch] += 0.3  # a bow in the chart is forward along the stance whichever way it faces
         assert float(forward_lean(q, stance, t2, heading=heading)) == pytest.approx(0.3, abs=1e-12)
         q[0, pitch] -= 0.3
         q[0, roll] -= 0.2   # to the robot's left
@@ -354,20 +337,19 @@ def test_leans_are_read_along_the_stance_in_every_heading():
 
 
 @needs_cuda
-def test_room_postures_keep_the_robot_and_zero_the_headings():
-    # What leaves the planner: every charted posture in room coordinates with its heading entry 0, the same robot in
-    # the world; entries without a chart, and the dict it was given, are left alone.
+def test_room_postures_keep_the_robot_and_drop_the_headings():
+    """``room_postures`` writes charted postures in room coordinates without headings and leaves the rest alone."""
     from cutamp.robots.curobo import get_kinematics, joint_state
     from cutamp.stepping.chart import chart_key, room_postures
 
-    kin = get_kinematics(load_model("t2"), unlock_heading=True)
+    kin = get_kinematics(load_t2(), unlock_heading=True)
     q = _random_postures(6).float().to(kin.device_cfg.device)
     heading = torch.linspace(-3.0, 3.0, 6).to(q)
     other = torch.eye(4)
     given = {"q": q, chart_key("q"): heading, "pose": other}
     out = room_postures(given)
     assert given["q"] is q and given[chart_key("q")] is heading and out["pose"] is other
-    assert torch.equal(out[chart_key("q")], torch.zeros_like(heading))
+    assert chart_key("q") not in out
 
     def where(x, h):
         state = kin.compute_kinematics(joint_state(kin, x, h, locked=None))
@@ -377,27 +359,18 @@ def test_room_postures_keep_the_robot_and_zero_the_headings():
         torch.testing.assert_close(a, b, atol=1e-5, rtol=0)
 
 
-def test_a_robot_without_the_joint_reads_heading_0_with_or_without_an_entry():
-    # The T1 has one chart: a hand-built set of postures needs no heading entries. A robot with the joint must carry
-    # them: a posture without its heading is not read as room coordinates.
-    from types import SimpleNamespace
-
+def test_a_posture_is_read_in_its_own_heading_entry_and_never_without_one():
     from cutamp.stepping.chart import chart_key, heading_of
 
     q, h = torch.zeros(3, 35), torch.full((3,), 0.4)
-    without, with_joint = SimpleNamespace(heading_joint=None), SimpleNamespace(heading_joint="base_j_heading")
-    assert torch.equal(heading_of(without, {"q": q}, "q"), torch.zeros(3))
-    assert torch.equal(heading_of(without, {"q": q, chart_key("q"): h}, "q"), torch.zeros(3))
-    assert heading_of(with_joint, {"q": q, chart_key("q"): h}, "q") is h
+    assert heading_of({"q": q, chart_key("q"): h}, "q") is h
     with pytest.raises(KeyError):
-        heading_of(with_joint, {"q": q}, "q")
+        heading_of({"q": q}, "q")
 
 
 @needs_cuda
 def test_rechart_with_rates_keeps_rows_apart_on_the_gpu():
-    # A row that is not finite (a failed step rollout), or whose heading is not, with velocities and accelerations
-    # riding along: the other rows come out as they do without it, and the bad rows stay not finite. torch's batched
-    # linear solve raises on such a batch on the GPU, taking every row down.
+    """A non-finite row or heading leaves the other rows of a rechart with rates unchanged on the GPU."""
     from cutamp.stepping.chart import rechart
 
     dev = torch.device("cuda")
@@ -415,8 +388,7 @@ def test_rechart_with_rates_keeps_rows_apart_on_the_gpu():
 
 
 def test_rechart_between_the_same_two_plain_headings_does_no_work():
-    # A conversion from a heading to itself, both plain numbers (room coordinates to room coordinates, the step
-    # model's every call), hands back the very tensors it was given.
+    """Re-charting between two equal plain headings returns the given tensors."""
     from cutamp.stepping.chart import ROOM, rechart, to_room
 
     q, qd, qdd = (_random_postures(4, seed=s) for s in (0, 1, 2))

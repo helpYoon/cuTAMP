@@ -1,26 +1,4 @@
-"""The step region: the step commands the learned step model accepts from standing.
-
-The plan search and the sampler draw step commands uniformly over the robot's step range (``model.step``); the step
-model rejects part of that range. The region is where it accepts, found once per robot
-(``builders/step_set/step_region.py``) and stored on the cells of the step set's grid (:mod:`cutamp.stepping.step_set`)
-that lie inside the step range: for each swinging foot, whether a one-step plan to that cell, from the standing start on
-an empty floor, passes the tests a refresh runs (the start's hold, the step model's phase checks and rows, the step's
-geometry). A drawn step is legal only inside it (:func:`cutamp.sampling.steps._legal_step`).
-
-A cell too near the standing foot to be a step from standing (its travel under ``model.step.travel``) is not run and
-counts as accepted: the step model was never asked, and from another stance the same command is a full step (a foot
-closing beside the other).
-
-The region is exact for a first step from the step model's standing start (a scene with ``robot_start:
-synthetic_standing``) at the nominal actuator delay. A scene that starts from the home posture settles into its own
-hold first, and a step from another stance is judged by the same map: both are approximations (measured on the T2:
-79 to 80 % of the two-step paths it keeps are accepted, 53 to 56 % without it). It only narrows where steps are
-drawn: the step model itself judges every step of a plan in the optimization.
-
-The grid is the step set's planes inside the step range, so a command past the last plane is outside (T2: ``|x|``
-between 0.42 and 0.43 m), and so is one in the outermost layer of cells wherever the cells on the range's face are
-rejected.
-"""
+"""The step commands the learned step model accepts from standing, stored on the step set's grid."""
 
 import hashlib
 from functools import lru_cache
@@ -30,62 +8,44 @@ import numpy as np
 import torch
 
 from cutamp.robots.model import RobotModel
-from cutamp.stepping.step_set import step_set_fingerprint
+from cutamp.stepping.step_set import load_checked, step_set_fingerprint
 
 
 class StepRegionMismatch(ValueError):
-    """The asset was built from other model files or another step model than the ones in the tree."""
+    """Raised when the step region was built from other files than the tree's."""
 
 
 class StepRegion(NamedTuple):
-    accepted: np.ndarray  # [2, nx, ny, nyaw] bool: left swing, right swing; commands in the left-swing convention
+    accepted: np.ndarray  # [2, nx, ny, nyaw] bool, whether a left and a right swing to each left-swing command pass
     xs: np.ndarray  # [nx] m
     ys: np.ndarray  # [ny] m
     ps: np.ndarray  # [nyaw] rad
 
 
 def step_region_fingerprint(model: RobotModel) -> str:
-    """The sha256 of what the grid and the travel test are made of (the step set's fingerprint, the step set file's
-    bytes, the step facts that bound a command), a colon, and the sha256 of the step model's bytes
-    (``model.step.bundle``), empty when that file is missing: a robot without its step model takes no step, and the
-    plan search must still run to report that."""
+    """The sha256 of the step set and the step facts, a colon, and the sha256 of the step model's bytes."""
     f = model.step
     facts = repr((f.x_max, f.y_range, f.yaw_range, f.travel, f.sole_gap, f.lag)).encode()
     made_of = hashlib.sha256(step_set_fingerprint(model).encode() + f.step_set.read_bytes() + facts).hexdigest()
-    return f"{made_of}:{hashlib.sha256(f.bundle.read_bytes()).hexdigest() if f.bundle.is_file() else ''}"
+    return f"{made_of}:{hashlib.sha256(f.bundle.read_bytes()).hexdigest()}"
 
 
 @lru_cache(maxsize=4)
 def load_step_region(model: RobotModel) -> StepRegion:
-    """``model``'s step region (``model.step.step_region``); raises :class:`StepRegionMismatch` when it was built from
-    other files than the ones in the tree."""
-    path = model.step.step_region
-    z = np.load(path)
-    stored, have = str(z["fingerprint"]), step_region_fingerprint(model)
-    if have.endswith(":"):  # no step model in the tree: only the model's files are compared
-        stored = stored.split(":")[0] + ":"
-    if stored != have:
-        raise StepRegionMismatch(
-            f"{path}: built from files with fingerprint {stored}, but the files in the tree have {have}; rebuild it "
-            f"with python -B -m builders.step_set.step_region --robot {model.robot}"
-        )
+    """``model``'s step region, raising :class:`StepRegionMismatch` when it was built from other files."""
+    z = load_checked(model.step.step_region, step_region_fingerprint(model), "builders.step_set.step_region",
+                     StepRegionMismatch)
     return StepRegion(z["accepted"], z["xs"], z["ys"], z["ps"])
 
 
 def reach_per_step(model: RobotModel) -> float:
-    """The metres of reach one of ``model``'s steps is worth, which the plan search charges a pick's or place's reach
-    by: half the farthest landing ahead its step region accepts from standing. One step moves the middle of the two
-    feet, and so the shoulders, by half the swung foot's travel."""
+    """The reach one of ``model``'s steps is worth, half the farthest landing ahead its step region accepts."""
     region = load_step_region(model)
     return float(region.xs[region.accepted.any(axis=(0, 2, 3))].max()) / 2
 
 
 def inside(region: StepRegion, side: int, c: torch.Tensor) -> torch.Tensor:
-    """``[N]`` bool: the left-swing commands ``c`` ``[N, 3]`` (float64) whose eight surrounding grid cells are
-    all accepted for a swing of sole ``side`` (0 left, 1 right). A command off the grid is outside.
-
-    All eight, not the nearest: on the T2's sweep scenes the nearest-cell rule kept more two-step paths the step model
-    rejects (73 % accepted against 79 %) and four of sixteen plans failed, none of twelve with this rule."""
+    """Which left-swing commands ``c`` lie in a grid cube whose eight corners are all accepted for sole ``side``."""
     a = torch.as_tensor(region.accepted[side], device=c.device)
     cube = a[:-1, :-1, :-1].clone()  # a grid cube is in when its eight corners are
     for dx, dy, dp in ((0, 0, 1), (0, 1, 0), (0, 1, 1), (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1)):

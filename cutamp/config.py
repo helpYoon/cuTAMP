@@ -12,67 +12,42 @@
 from dataclasses import dataclass
 from typing import Optional
 
-# The robots cuTAMP plans on, by the name cutamp.robots.load_model takes.
-ROBOTS = ("t1", "t2")
-
 
 @dataclass(frozen=True)
 class TAMPConfiguration:
-    # The robot the run plans on, one of ROBOTS (cutamp.robots.load_model's name).
-    robot: str = "t2"
-
-    # Number of particles to initialize and optimize over.
+    # Particles sampled and optimized per plan.
     num_particles: int = 128
 
-    # Optimization hyperparams
+    # Adam steps at most per plan.
     num_opt_steps: int = 1_000
-    # Stop Adam after this many steps without meaningful progress (_EarlyStop): before any particle is valid, the
-    # lowest cost at the starting weights dropping by MIN_LOSS_DELTA (0.05); after, a valid plan of a lower score.
-    # A best plan of rank 0 (no unit of side lean or off centre left) stops the loop at once. 0 disables both.
-    # Each particle's best valid state is kept regardless of this setting.
-    # Default 50, still above the max record gap of 35 on the blocks traces
-    # it was calibrated on. On a full 1000-step raised-surface run
-    # no record came after step 50, and on 15 blocks problems
-    # patience 150 ran 177-687 steps only to restore the same snapshot: the
-    # same plans as 50, at 2-3.5x the loop time.
+    # Adam steps without progress after which the loop stops, 0 to never stop early.
     early_stop_patience: int = 50
-    lr: float = 7e-3  # default LR for optimizer
-    conf_lr: float = 2.226e-2  # LR for robot configurations
+    lr: float = 7e-3  # Adam's learning rate
+    conf_lr: float = 2.226e-2  # Adam's learning rate for robot configurations
 
-    # The whole search's budget in seconds, timed from planner entry (_run_planner's deadline). None: no cap.
+    # The whole search's time budget in seconds, None for no budget.
     max_loop_dur: Optional[float] = None
 
-    # Every refresh_interval Adam steps (the paper's K) the plan refreshes (PlanOptimization.refresh): the learned
-    # dynamics model runs at the current commands, and each pick and place posture goes through the balance-first IK
-    # projection (gn_project_balanced) on the stance it then stands on: the CoM in the functional stability region, both
-    # soles on the stance, the robot clear of collision and the trunk leaning back no further than its limit first, the
-    # pose least squares inside it. A plan's particles are judged only on the Adam step right after a refresh.
+    # Adam steps between refreshes, which rerun the landing model and project each posture onto its constraints.
     refresh_interval: int = 5
-    # Replay the Adam step as a CUDA graph (cutamp/optimization/loop/cuda_graphs.py), constraint projection included,
-    # and run the landing model on its own graph. A failed capture ends the run: no switch to eager. The refresh and the
-    # Adam update stay eager.
+    # Replay the Adam step and the landing model as CUDA graphs.
     cuda_graphs: bool = True
 
-    ## Trajectories and cuRobo
-    # Motion plan with cuRobo after optimization
+    # Plan the arm motions with cuRobo after optimization.
     curobo_plan: bool = True
 
-    ## Visualizer Args
-    # Whether to use the Rerun visualizer; if False, the no-op Visualizer is used
+    # Use the Rerun visualizer, else a no-op one.
     enable_visualizer: bool = True
 
-    ## Logging Args
-    # Root directory for logging experiments
+    # Root directory for experiment logs.
     experiment_root: str = "/tmp/cutamp-experiments"
 
 
 def validate_tamp_config(config: TAMPConfiguration):
-    if config.robot not in ROBOTS:
-        raise ValueError(f"robot must be one of {ROBOTS}, not {config.robot!r}")
+    """Raise ValueError if a setting of ``config`` is out of range."""
     if config.num_particles <= 0:
         raise ValueError(f"num_particles must be positive, not {config.num_particles}")
 
-    # Optimization hyperparams
     if config.num_opt_steps <= 0:
         raise ValueError(f"num_opt_steps must be positive, not {config.num_opt_steps}")
     if config.early_stop_patience < 0:
@@ -84,6 +59,5 @@ def validate_tamp_config(config: TAMPConfiguration):
     if config.refresh_interval <= 0:
         raise ValueError(f"refresh_interval must be positive, not {config.refresh_interval}")
 
-    # Time budget
     if config.max_loop_dur is not None and config.max_loop_dur <= 0:
         raise ValueError(f"max_loop_dur must be positive or None, not {config.max_loop_dur}")

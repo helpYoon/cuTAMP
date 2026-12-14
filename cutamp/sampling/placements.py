@@ -26,13 +26,11 @@ if TYPE_CHECKING:
 
 
 AZIMUTH_CONE = math.pi / 3
-"""The placement draw's yaws turn a held grasp whose approach isn't near vertical (``VERTICAL_CONE``) to come from the robot's
-side: its horizontal direction within this angle of the direction from the stance to the placement."""
+"""The largest angle between a non-vertical grasp's horizontal approach and the stance-to-placement direction."""
 
 
-def place_4dof_sampler(num_samples: int, surface: Obstacle) -> torch.Tensor:  # [n, 4]
-    """``[n, 4]`` poses (x, y, z, yaw) in the world frame: xy uniform on ``surface``'s top face, z on that face, yaw
-    uniform in [0, 2pi). This does not yet fully support surfaces with yaw."""
+def place_4dof_sampler(num_samples: int, surface: Obstacle) -> torch.Tensor:
+    """Return ``[n, 4]`` world poses (x, y, z, yaw) uniform on ``surface``'s top face, with yaw uniform in [0, 2pi)."""
     if not isinstance(surface, Cuboid):
         raise NotImplementedError(f"Only Cuboid surfaces supported for now, not {type(surface)}")
     device = surface.device_cfg.device
@@ -44,27 +42,21 @@ def place_4dof_sampler(num_samples: int, surface: Obstacle) -> torch.Tensor:  # 
     return torch.cat([xyz, yaw], dim=1)
 
 
-_PLACE_DRAWS = 4
+_PLACE_DRAWS = 4  # the placements drawn per row, of which the least colliding is kept
 
 
 def draw_placements(
     world: TAMPWorld, obj_spheres: torch.Tensor, surface: Obstacle, held: torch.Tensor, surface_bounds: torch.Tensor,
 ) -> torch.Tensor:
-    """``[n, 4]``: a placement on ``surface`` of the object with spheres ``obj_spheres`` for each row of ``held``
-    ``[n, 4, 4]``, the row's grasp of it (G in the object frame). Of ``_PLACE_DRAWS`` candidates whose xy come from
-    ``place_4dof_sampler``, each set on the surface inside ``surface_bounds`` (its box ``[2, 3]``,
-    :func:`cutamp.utils.placement.project_supported_placement`), the row keeps the one whose spheres collide least
-    with the scene (``world.collision_fn``).
-
-    Each candidate's yaw follows the grasp: ψ = φ_u - φ_g + U(-AZIMUTH_CONE, AZIMUTH_CONE), with φ_g the azimuth of
-    the grasp's approach Z_G in the object frame and φ_u that of the candidate's xy minus the stance's (the mean of
-    ``world.stance_soles``). The world approach, ψ + φ_g, then comes from the robot's side, within ``AZIMUTH_CONE`` of
-    the direction from the stance to the placement. A near-vertical grasp keeps the sampler's uniform yaw."""
+    """Return ``[n, 4]`` placements on ``surface``, one per grasp in ``held``, each the least colliding of
+    ``_PLACE_DRAWS`` draws whose yaw turns a non-vertical grasp to approach from the robot's side."""
     n = held.shape[0]
     candidates = place_4dof_sampler(n * _PLACE_DRAWS, surface).to(held.device).view(n, _PLACE_DRAWS, 4)
     approach = held[:, :3, 2]
     away = candidates[..., :2] - world.stance_soles[:, :2, 3].mean(0)
+    # phi_u is each draw's azimuth from the stance, and phi_g the grasp approach's azimuth in the object frame.
     phi_u, phi_g = torch.atan2(away[..., 1], away[..., 0]), torch.atan2(approach[:, 1:2], approach[:, :1])
+    # psi is the yaw that turns the approach to within AZIMUTH_CONE of the direction from the stance.
     psi = phi_u - phi_g + (2 * torch.rand_like(phi_u) - 1) * AZIMUTH_CONE
     candidates[..., 3] = torch.where(near_vertical(approach)[:, None], candidates[..., 3],
                                      torch.remainder(psi, 2 * math.pi))

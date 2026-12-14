@@ -41,8 +41,7 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
 
     from cutamp.stepping.landing_predictor import LandingPredictor, LandingState, intended_pair
 
-    # Introduce 1.2 cm forward error on each swinging sole. R's second command
-    # uses the achieved L foot, so the final world error accumulates to 2.4 cm.
+    # A stand-in predictor that lands each swinging sole 1.2 cm ahead, so the errors add up to 2.4 cm.
     class Predictor:
         device = torch.device("cpu")
         model = SimpleNamespace(feet=lambda x: (x[0],))
@@ -54,13 +53,9 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
             issued = intended_pair(state.tensors[0], side, command)
             achieved = issued.clone()
             achieved[:, side, 0] += 0.012
-            xy, yaw, good = landing_errors(achieved, issued)
             return SimpleNamespace(
                 reference=issued,
                 achieved=achieved,
-                xy_error=xy,
-                yaw_error=yaw,
-                tracking_ok=good,
                 terminal=LandingState((achieved,) * 9, state.dynamics, state.history_source),
             )
 
@@ -68,8 +63,8 @@ def test_two_locally_accurate_issues_can_miss_the_intended_world_stance():
     start = LandingState((standing,) * 9, torch.zeros(1, 38), "analytic regression")
     c = torch.tensor([[[0.12, 0.21, 0.0], [0.12, -0.21, 0.0]]])
     out = LandingPredictor.rollout(Predictor(), start, "LR", c)
-    assert all(step.tracking_ok.item() for step in out.steps)
-    assert not out.tracking_ok.item()
+    assert all(landing_errors(step.achieved, step.reference)[2].item() for step in out.steps)
+    assert (out.final_xy_error >= 0.020).any()  # past landing_errors' 2 cm
     torch.testing.assert_close(out.final_xy_error, torch.tensor([[0.012, 0.024]]))
 
 
@@ -89,7 +84,7 @@ def test_the_rollout_takes_any_alternating_order_and_refuses_a_foot_twice_in_a_r
         def _step(self, state, side, command, hold_ticks):
             sides.append((side, hold_ticks))
             landed = intended_pair(state.tensors[0], side, command)
-            return SimpleNamespace(achieved=landed, tracking_ok=torch.ones(1, dtype=torch.bool),
+            return SimpleNamespace(achieved=landed,
                                    terminal=LandingState((landed,) * 9, state.dynamics, state.history_source))
 
     standing = torch.tensor([[[0.0, 0.105, 0.0], [0.0, -0.105, 0.0]]])

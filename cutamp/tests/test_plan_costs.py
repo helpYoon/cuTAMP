@@ -34,7 +34,7 @@ def test_a_weight_doubles_only_while_its_row_is_violated():
     torch.testing.assert_close(cost["Motion"]["weights"]["self_collision"], torch.full((2, 2), start))
     assert "weights" not in cost["soft"]
     weights.grow()
-    short[0, 1] = 0.0                                   # met now: the weight stays where it is
+    short[0, 1] = 0.0                                   # met, so the weight stays where it is
     weights.apply(cost)
     torch.testing.assert_close(cost["Motion"]["weights"]["self_collision"], grown)
     weights.grow()
@@ -118,23 +118,26 @@ def test_lines_zero_what_is_not_finite_and_keep_each_particle_apart():
 
 
 def test_side_lean_is_measured_across_the_feet():
-    from cutamp.robots.t1 import T1
+    from cutamp.robots import load_t2
     from cutamp.optimization.objective.plan_costs import forward_lean, side_lean
-    names = list(T1.joint_names)
+    model = load_t2()
+    names = list(model.joint_names)
     q = torch.zeros(3, len(names))
     q[0, names.index("base_j_roll")] = 0.3          # a roll, feet pointing along x
     q[1, names.index("base_j_pitch")] = 0.3         # a bow, feet pointing along x
     q[2, names.index("base_j_pitch")] = 0.3         # the same bow, feet turned a quarter turn
     stance = torch.zeros(3, 2, 3)
     stance[2, :, 2] = torch.pi / 2
-    lean = side_lean(q, stance, T1, heading=0.0)
+    lean = side_lean(q, stance, model, heading=0.0)
     torch.testing.assert_close(lean.abs(), torch.tensor([0.3, 0.0, 0.3]).sin(), atol=1e-6, rtol=0)
-    # The forward lean is the rest of the tilt: the bow along the feet, positive forward, as an angle. Folded past
-    # 90 degrees back it reads past -90, where a sine would read the fold as nearly upright.
-    torch.testing.assert_close(forward_lean(q, stance, T1, heading=0.0), torch.tensor([0.0, 0.3, 0.0]), atol=1e-6, rtol=0)
+    # The forward lean is the bow along the feet as an angle, so a fold past 90 degrees back reads past -90.
+    home_pitch, _ = model.home_lean
+    torch.testing.assert_close(forward_lean(q, stance, model, heading=0.0), torch.tensor([0.0, 0.3, 0.0]) - home_pitch,
+                               atol=1e-6, rtol=0)
     folded = torch.zeros(1, len(names))
     folded[0, names.index("base_j_pitch")] = -2.1
-    torch.testing.assert_close(forward_lean(folded, stance[:1], T1, heading=0.0), torch.tensor([-2.1]), atol=1e-6, rtol=0)
+    torch.testing.assert_close(forward_lean(folded, stance[:1], model, heading=0.0), torch.tensor([-2.1]) - home_pitch,
+                               atol=1e-6, rtol=0)
 
 
 def test_the_rank_counts_whole_units():
@@ -144,7 +147,7 @@ def test_the_rank_counts_whole_units():
 
 
 def test_the_score_adds_whole_units_of_every_preference():
-    # Side lean, off centre and forward lean, each in whole units, added: 15 mm off centre does not outweigh a fold.
+    """The score adds the whole units of side lean, off centre and forward lean."""
     from cutamp.optimization.objective.plan_costs import plan_score
     lean, off_centre = torch.tensor([0.04, 0.06, 0.0, 0.0]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
     bow = torch.tensor([0.0, 0.12, 2.04, 1.04])

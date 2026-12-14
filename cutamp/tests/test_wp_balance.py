@@ -1,10 +1,4 @@
-"""Trajopt's balance code as Warp kernels (``cutamp.motion.wp_balance``) against its plain PyTorch reference: the
-floor's push (``floor_wrench.make_floor_wrench_fn``), the CoM and ZMP costs (``forward_reference``) and the success
-test's balance constraint (``violation_reference``). On frames made here for both robots (every joint moved, the base
-tilted, the hip height from below the deepest squat to above upright, soles and the support frame turned in space,
-quaternions off unit length, floors that push hard, barely, and pull), on stances with level and with turned soles:
-each kernel's value is the reference's, and each hand-written gradient is the reference's autograd in float64, which
-itself matches central differences."""
+"""Tests of trajopt's balance Warp kernels against their plain PyTorch reference."""
 
 import math
 from types import SimpleNamespace
@@ -12,60 +6,50 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from cutamp.robots import load_t2
 from cutamp.tests.conftest import needs_cuda
 
 N_TOOLS, SOLE_TOOLS, SUPPORT_TOOL = 5, (1, 3), 4
 N_LINKS, SOLE_LINKS = 14, (7, 11)
 STANCES = {
     "level": [[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]],
-    "turned": [[0.05, 0.12, 0.4], [-0.03, -0.1, -0.3]],  # the soles' yaws differ: the region has slanted sides
+    "turned": [[0.05, 0.12, 0.4], [-0.03, -0.1, -0.3]],  # soles with different yaws, giving the region slanted sides
     "staggered": [[0.15, 0.1, 0.2], [-0.1, -0.12, 0.2]],
 }
-#: The most a kernel may differ from the float64 reference, as a share of the largest entry of the same column (the
-#: last axis: a joint, a coordinate). Measured on these frames (both robots, all stances), the kernels are
-#: at most 4.0e-7 off in value and 1.9e-6 in gradient, the float32 PyTorch reference itself 3.3e-7 and 2.2e-6; a
-#: wrong term is of order 1.
+#: The most a kernel may differ from the float64 reference, as a share of the largest entry of the same column.
 VALUE_RTOL, GRADIENT_RTOL = 5e-6, 5e-5
 
 
-def _model(robot):
-    from cutamp.robots import load_model
-
-    return load_model(robot)
-
-
 def _frames(model, dtype, device, stance="level", batch=4, horizon=25, seed=0, spread=0.004):
-    """A trajopt state of ``[batch, horizon]`` frames, its tensors leaves that require a gradient. The last row's
-    frames are balanced on ``stance``: the mass centre and the ZMP within millimetres of its centroid."""
+    """Returns a trajopt state of ``[batch, horizon]`` frames and its leaves, the last row balanced on ``stance``."""
     from cutamp.motion.floor_wrench import base_axes
     from cutamp.optimization.objective.balance import physical_support_centroid
 
     gen = torch.Generator().manual_seed(seed)
-    rand = lambda *shape: torch.randn(*shape, generator=gen, dtype=torch.float64)  # noqa: E731
+    rand = lambda *shape: torch.randn(*shape, generator=gen, dtype=torch.float64)
     names, dof = list(model.joint_names), len(model.joint_names)
     base = list(range(dof))[model.base]
     q = torch.tensor(model.home, dtype=torch.float64).repeat(batch, horizon, 1) + 0.3 * rand(batch, horizon, dof)
-    # The hip height from below the deepest squat to above upright (the limits' table is clamped at both ends).
+    # Hip heights from below the deepest squat to above upright.
     lift = torch.linspace(-0.7, 0.2, batch * horizon, dtype=torch.float64)
     q[..., names.index("base_j_z")] += lift.reshape(batch, horizon)
     tau = 40.0 * rand(batch, horizon, dof)
     fz = 300.0 + 150.0 * rand(batch, horizon)
-    # Around ZMP_FZ_FLOOR, none, and a floor that pulls.
+    # Vertical forces around ZMP_FZ_FLOOR, none, and a floor that pulls.
     fz[0, :6] = torch.tensor([0.4, 0.999, 1.001, 0.0, -50.0, 3.0], dtype=torch.float64)
     tau[..., base[2]] = fz
     position = 0.3 * rand(batch, horizon, N_TOOLS, 3)
     position[..., SOLE_TOOLS[0], 1] += 0.1
     position[..., SOLE_TOOLS[1], 1] -= 0.1
-    position[0, 6:9, SOLE_TOOLS[0], :2] = torch.tensor([0.0, 0.1], dtype=torch.float64)  # the CoM past either sole:
-    position[0, 6:9, SOLE_TOOLS[1], :2] = torch.tensor([0.0, -0.1], dtype=torch.float64)  # the split is clamped
+    position[0, 6:9, SOLE_TOOLS[0], :2] = torch.tensor([0.0, 0.1], dtype=torch.float64)  # the CoM past either sole,
+    position[0, 6:9, SOLE_TOOLS[1], :2] = torch.tensor([0.0, -0.1], dtype=torch.float64)  # so the split is clamped
     quaternion = rand(batch, horizon, N_TOOLS, 4)
     level = torch.tensor([1.0, 0.0, 0.0, 0.0], dtype=torch.float64)
     quaternion[..., SUPPORT_TOOL, :] = level + 0.15 * rand(batch, horizon, 4)
     com = torch.cat([0.07 * rand(batch, horizon, 2), 0.6 + 0.1 * rand(batch, horizon, 1),
                      torch.full((batch, horizon, 1), 30.0, dtype=torch.float64)], -1)
     com[0, 6, 1], com[0, 7, 1] = 0.3, -0.3
-    # The balanced row: the support frame level at the origin, and the base's torques built from a floor wrench whose
-    # ZMP is chosen (its moment about the origin, moved to the pelvis, on the base's turning axes).
+    # The balanced row: a level support frame at the origin and base torques from a floor wrench with a chosen ZMP.
     centre = physical_support_centroid(torch.tensor(STANCES[stance], dtype=torch.float64), model.sole_box)
     com[-1, :, :2] = centre + 0.004 * rand(horizon, 2)
     zmp = centre + spread * rand(horizon, 2)
@@ -88,7 +72,7 @@ def _state(q, tau, position, quaternion, com):
 
 
 def _costs(model, stance, dtype, device, heading=0.0):
-    """The CoM and the ZMP cost on ``stance``, at trajopt's weights, their stance buffers in ``dtype``."""
+    """Returns the CoM and ZMP costs on ``stance`` at trajopt's weights."""
     from curobo.types import DeviceCfg
 
     from cutamp.optimization.objective.balance import (
@@ -121,7 +105,7 @@ def _floor(model, kind, heading=0.0):
 
 
 def _functions(model, stance, dtype, device, kind, heading=0.0):
-    """``{name: state -> tensor}``: the kernels (``kind`` ``"kernel"``) or their PyTorch reference."""
+    """Returns ``{name: state -> tensor}`` of the kernels, or of their PyTorch reference unless ``kind`` is "kernel"."""
     com, zmp = _costs(model, stance, dtype, device, heading)
     if kind == "kernel":
         return {"floor": _floor(model, kind, heading), "com": com.forward, "zmp": zmp.forward, "violation": zmp.violation}
@@ -130,9 +114,7 @@ def _functions(model, stance, dtype, device, kind, heading=0.0):
 
 
 def _evaluate(functions, state, leaves, name, weights=None):
-    """``(value, gradients)`` of ``functions[name]`` at ``state``: the gradients of its entries' sum weighted by
-    ``weights`` (so a kernel's backward is given a cotangent that is not all ones), cloned at once (a kernel's
-    gradients are buffers its next call writes)."""
+    """Returns the value of ``functions[name]`` at ``state`` and the gradients of its ``weights``-weighted sum."""
     value = functions[name](state)
     if weights is None:
         return value.detach().clone(), None
@@ -154,13 +136,10 @@ def _weights(value, seed=1):
     return 0.5 + torch.rand(value.shape, generator=torch.Generator().manual_seed(seed), dtype=torch.float64)
 
 
-CASES = [(robot, stance) for robot in ("t1", "t2") for stance in STANCES]
-
-
 @needs_cuda
-@pytest.mark.parametrize("robot, stance", CASES)
-def test_each_kernels_value_and_gradient_are_the_references(robot, stance):
-    model = _model(robot)
+@pytest.mark.parametrize("stance", STANCES)
+def test_each_kernels_value_and_gradient_are_the_references(stance):
+    model = load_t2()
     state, leaves = _frames(model, torch.float32, "cuda", stance)
     exact_state, exact_leaves = _frames(model, torch.float64, "cpu", stance)
     kernels = _functions(model, stance, torch.float32, "cuda", "kernel")
@@ -179,22 +158,15 @@ def test_each_kernels_value_and_gradient_are_the_references(robot, stance):
     value, _ = _evaluate(kernels, state, leaves, "violation")
     exact_value, _ = _evaluate(exact, exact_state, exact_leaves, "violation")
     assert bool((exact_value > 0).any()) and bool((exact_value == 0).any())
-    # A frame on the region's edge is 0 in one and a rounding step past it in the other, so a few micrometres are let
-    # through; past that, measured, the kernels and the float32 reference are both at most 9e-6 of the value off.
+    # A few micrometres of tolerance cover frames on the region's edge.
     torch.testing.assert_close(value.double().cpu(), exact_value, rtol=1e-4, atol=2e-6)
 
 
-@pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_zmp_cost_pulls_inward_to_the_shallower_end_postures_depth(robot):
-    # The trajectory's ZMP cost grows from the depth of the plan's shallower end posture (``ends_depth``, 40 mm in
-    # ``_costs``) to the side: a ZMP nearer the side than that end costs, and its frame is pushed back, however deep
-    # inside the region it still is. A ZMP as deep as that end costs nothing, so standing at either end posture is
-    # free. Before a plan gives its ends (0) the pull starts at the side. The barrier alone is zero deeper than its
-    # band, which let cuRobo's arm motions swing the ZMP out to the band (median 16 mm nearer the side than either
-    # end posture on the 18 optimized segments of the T2 benchmark at seed 1).
+def test_the_zmp_cost_pulls_inward_to_the_shallower_end_postures_depth():
+    # A ZMP nearer the side than the shallower end posture's depth costs and is pulled inward, and a deeper one is free.
     from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN
 
-    model = _model(robot)
+    model = load_t2()
     state, leaves = _frames(model, torch.float64, "cpu", "level", spread=0.02)
     _, zmp = _costs(model, "level", torch.float64, "cpu")
     outside = zmp.outside(state)[-1]  # the balanced row
@@ -209,11 +181,8 @@ def test_the_zmp_cost_pulls_inward_to_the_shallower_end_postures_depth(robot):
     assert bool((zmp.forward_reference(state)[-1, :, 0][between] == 0).all())
 
 
-@pytest.mark.parametrize("robot", ["t1", "t2"])
-def test_the_references_gradients_match_central_differences(robot):
-    # The float64 reference's autograd, which the kernels' gradients are held to above, against central differences
-    # along random directions through all five inputs at once.
-    model = _model(robot)
+def test_the_references_gradients_match_central_differences():
+    model = load_t2()
     state, leaves = _frames(model, torch.float64, "cpu", "turned", batch=2, horizon=12)
     reference = _functions(model, "turned", torch.float64, "cpu", "reference")
     gen = torch.Generator().manual_seed(2)
@@ -233,9 +202,8 @@ def test_the_references_gradients_match_central_differences(robot):
 
 @needs_cuda
 def test_a_frame_that_is_not_a_number_fails_the_success_test():
-    # cuRobo calls a frame feasible when its constraint is at most 0. A NaN in the mass centre or the floor's wrench
-    # must not read as inside: the constraint is NaN there, as the reference's is.
-    model = _model("t2")
+    # A NaN in the mass centre or the floor's wrench makes the constraint NaN, as the reference's is.
+    model = load_t2()
     state, (_, tau, _, _, com) = _frames(model, torch.float32, "cuda")
     with torch.no_grad():
         com[1, 0, 0] = float("nan")
@@ -250,9 +218,8 @@ def test_a_frame_that_is_not_a_number_fails_the_success_test():
 
 @needs_cuda
 def test_a_backward_after_the_kernels_next_call_is_refused():
-    # A kernel writes its gradient into buffers its next call of the same shape overwrites. cuRobo's rollouts finish
-    # each backward before the next forward; one that did not would read another call's gradient, and raises.
-    model = _model("t1")
+    # A backward after the kernel's next same-shape call, which overwrote its gradient buffers, raises.
+    model = load_t2()
     state, _ = _frames(model, torch.float32, "cuda")
     kernels = _functions(model, "level", torch.float32, "cuda", "kernel")
     for name in ("floor", "com", "zmp"):
@@ -264,9 +231,8 @@ def test_a_backward_after_the_kernels_next_call_is_refused():
 
 @needs_cuda
 def test_the_kernels_replay_in_a_cuda_graph_and_follow_the_stance():
-    # Forward and backward of the three, captured after the warm-up runs cuRobo's executor makes (they load the Warp
-    # module and allocate the buffers), then replayed on other inputs and on a moved stance.
-    model = _model("t2")
+    # The kernels' forward and backward, captured after warm-up, replay on other inputs and on a moved stance.
+    model = load_t2()
     state, leaves = _frames(model, torch.float32, "cuda")
     _, other_leaves = _frames(model, torch.float32, "cuda", "turned", seed=5)
     com, zmp = _costs(model, "level", torch.float32, "cuda")
@@ -299,14 +265,13 @@ def test_the_kernels_replay_in_a_cuda_graph_and_follow_the_stance():
 @needs_cuda
 @pytest.mark.parametrize("kind", ["kernel", "reference"])
 def test_the_costs_and_the_floors_push_are_the_same_in_every_heading(kind):
-    # Trajopt on kinematics with the heading locked at 1.2 rad: the base's numbers and torques are along the turned
-    # chart, the tool poses and the mass centre in the room. The same frames written both ways cost the same.
+    # The same frames written in the room and in a chart turned 1.2 rad cost the same.
     from cutamp.motion.floor_wrench import base_axes, base_wrench
     from cutamp.stepping.chart import rechart
 
-    model, h, device = _model("t2"), 1.2, "cuda"
+    model, h, device = load_t2(), 1.2, "cuda"
     base = list(range(len(model.joint_names)))[model.base]
-    state, (q, tau, position, quaternion, com) = _frames(model, torch.float32, device, stance="turned")
+    _, (q, tau, position, quaternion, com) = _frames(model, torch.float32, device, stance="turned")
     c, s = math.cos(h), math.sin(h)
     back = torch.tensor([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], dtype=torch.float64, device=device)  # Rz(-h)
     q64, tau64 = q.detach().double(), tau.detach().double()

@@ -9,6 +9,8 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
+"""The run's default cost weights and constraint tolerances, and its log setup."""
+
 import logging
 import sys
 
@@ -22,39 +24,33 @@ from cutamp.domain.constraints import (
     StepCommand,
     StepTests,
 )
-from cutamp.optimization.objective.balance import COM_TOL, SOLE_POS_TOL, SOLE_ROT_TOL
+from cutamp.optimization.objective.balance import COM_TOL
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD
 
 
+# Each constraint type's loss weights by cost name, where "default" covers every name of that type.
 default_constraint_to_mult = {
-    # No KinematicConstraint entry: the constraint projection holds the hand and sole rows, so their loss weight is 0
-    # (plan_costs.start_weight).
+    # KinematicConstraint has no entry because the IK projection holds its rows.
     StablePlacement.type: {"*_support": 2.0},
-    # FunctionalStability penalty values are O(1e-4 to 1e-3) in m²; 10 is the weight its rows start at in Adam's
-    # loss (plan_costs.start_weight), set to the scale of the hand's pos_err (mult 1.0 × value O(1e-2)). "default"
-    # applies to every per-conf name — relies on CostReducer's (type, "default") fallback.
     FunctionalStability.type: {"default": 10.0},
-    # A stepped plan's commands: the travel range and step bound rows (step_refresh.command_rows).
+    # A stepped plan's travel range and step bound rows.
     StepCommand.type: {"default": 1.0},
-    # The pass-or-fail tests read from the learned dynamics model's rollout at each refresh: read by the checker,
-    # nothing added to the loss.
+    # The learned model's pass-or-fail step tests, read by the checker and not added to the loss.
     StepTests.type: {"refresh_tests": 0.0},
-    # The trunk's lean back past its limit: held by the IK projection, read by the checker, nothing added to the loss.
+    # The trunk's lean back past its limit, held by the IK projection and not added to the loss.
     NoLeanBack.type: {"lean_back": 0.0},
 }
 
 
+# Each constraint type's tolerances by cost name, where "default" covers every name of that type.
 default_constraint_to_tol = {
     Collision.type: {"default": 1e-3},
-    # cuRobo v0.9.0's defaults (MotionPlannerCfg.create's position_tolerance and orientation_tolerance):
-    # https://github.com/NVlabs/curobo/blob/v0.9.0/curobo/_src/motion/motion_planner_cfg.py#L137-L138
-    # Can lower position for high precision.
-    # sole_*: the soles against the stance, on the hand's tolerances; the balance gate holds
-    # every trajectory frame to the same two.
+    # The hand's and soles' tolerances, at cuRobo v0.9.0's MotionPlannerCfg.create defaults.
     KinematicConstraint.type: {
-        "pos_err": 0.005, "rot_err": 0.05, "sole_pos_err": SOLE_POS_TOL, "sole_rot_err": SOLE_ROT_TOL,
-        "retract_sole_pos_err": SOLE_POS_TOL, "retract_sole_rot_err": SOLE_ROT_TOL,
+        "pos_err": UNIT_M, "rot_err": UNIT_RAD, "sole_pos_err": UNIT_M, "sole_rot_err": UNIT_RAD,
+        "retract_sole_pos_err": UNIT_M, "retract_sole_rot_err": UNIT_RAD,
     },
-    # retract_*: the retract confs, which join the motion constraints.
+    # The retract_* names are the retract confs' rows.
     Motion.type: {
         "joint_limit": 0.0,
         "self_collision": 0.0,
@@ -62,26 +58,22 @@ default_constraint_to_tol = {
         "retract_self_collision": 0.0,
     },
     StablePlacement.type: {
-        # Matched by suffix, so every support surface shares them
+        # Matched by suffix, so every support surface shares them.
         "*_in_xy": 1e-3,
         "*_support": 1e-2,
     },
-    # FunctionalStability per-conf values are continuous penalty in m² from
-    # functional_stability_penalties. With the max-over-axes barrier, the
-    # on-boundary penalty (edge OR corner) == COM_TOL == COM_INSIDE_WEIGHT *
-    # COM_INSIDE_MARGIN² = 4e-4, so "at the boundary or inside" satisfies and any
-    # excursion past an edge fails. "default" applies to every per-conf name
-    # (left_q0, right_q1, ...).
+    # COM_TOL is the penalty on the region's boundary, so a conf on or inside it passes.
     FunctionalStability.type: {"default": COM_TOL},
     StepCommand.type: {"default": 0.0},
     StepTests.type: {"refresh_tests": 0.0},
-    # Radians past projection.GN_LEAN_BACK; the projection drives a trunk GN_LEAN_MARGIN inside it.
+    # Radians past projection.GN_LEAN_BACK.
     NoLeanBack.type: {"lean_back": 0.0},
 }
 
 
 def setup_logging():
-    # Define a custom formatter with ANSI escape codes for colors
+    """Log to stdout with colored level names, cuTAMP at DEBUG and cuRobo at WARNING."""
+
     class CustomFormatter(logging.Formatter):
         level_colors = {
             "DEBUG": "\033[34m",  # Blue
@@ -98,16 +90,13 @@ def setup_logging():
             record.levelname = levelname
             return super().format(record)
 
-    # Define the log format
     log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     formatter = CustomFormatter(log_format, datefmt="%Y-%m-%d %H:%M:%S")
 
-    # Configure the root logger
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=[handler])
 
-    # Set levels for specific loggers
     logging.getLogger("curobo").setLevel(logging.WARNING)
     logging.getLogger("cutamp").setLevel(logging.DEBUG)
     logging.getLogger("__main__").setLevel(logging.DEBUG)

@@ -63,7 +63,7 @@ The export runs with bfm_wm's Python from this repository's root, on CUDA device
 traced kinematics hold device constants):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 <bfm_wm>/.venv/bin/python -B builders/step_model/export.py --robot t2 --bfm-root <bfm_wm>
+CUDA_VISIBLE_DEVICES=0 <bfm_wm>/.venv/bin/python -B builders/step_model/export.py --bfm-root <bfm_wm>
 ```
 
 ```bash

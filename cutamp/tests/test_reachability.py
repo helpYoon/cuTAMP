@@ -1,4 +1,4 @@
-"""Geometric tests for the grasp-free, stance-conditioned hand map."""
+"""Tests of the stance-conditioned hand reach map."""
 
 import json
 
@@ -47,7 +47,7 @@ def test_map_roundtrip_keeps_one_cell_per_posture(tmp_path):
 
 
 def test_a_coarse_cell_is_in_exactly_when_a_fine_cell_inside_it_is():
-    points = np.random.default_rng(0).uniform(-0.3, 0.3, (500, 3))  # both sides of the origin: cells nest by floor
+    points = np.random.default_rng(0).uniform(-0.3, 0.3, (500, 3))  # points on both sides of the origin
     coarse, fine = ReachMap(0.03), ReachMap(0.015)
     for atlas in (coarse, fine):
         atlas.add_stance(HOME, [dict(arm="left", posture="grown", points=points)])
@@ -67,8 +67,7 @@ def test_a_map_saved_with_postures_still_loads(tmp_path):
 
 
 def test_rotated_cell_to_box_distance():
-    # The cell [0, .1]^2 is centered .25 m short of the target on x. The closest
-    # vertex of the rotated target is on the y=.05 line, at x=.3-.03*sqrt(2).
+    # The rotated target's vertex nearest the cell [0, .1]^2 lies at x = .3 - .03*sqrt(2).
     (gap,) = _box_gaps_rows(np.array([[-0.25, 0.0, 0.0]]), np.array([0.03, 0.03, 0.05]), 0.05, np.array([np.pi / 4]))
     assert gap == pytest.approx(0.30 - 0.03 * np.sqrt(2) - 0.1)
 

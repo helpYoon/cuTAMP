@@ -9,12 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Sphere-vs-scene collision cost for cuTAMP: spheres ``[batch, horizon, num_spheres, 4]`` in, a cost
-``[batch, horizon]`` out, through cuRobo's ``SceneCollision``.
-
-NOTE: ``SceneCollision`` is private (``curobo._src.geom.collision``). cuRobo v0.9.0's only public sphere query,
-``curobo.collision_checking.RobotCollisionChecker.get_collision_constraint``, comes bundled with a robot Kinematics.
-"""
+"""Collision costs of spheres against the scene, through cuRobo's ``SceneCollision``, and against other spheres."""
 
 import torch
 
@@ -25,7 +20,7 @@ from curobo.types import DeviceCfg
 
 
 class WorldCollisionCost:
-    """Callable: ``cost(spheres) -> [batch, horizon]`` collision cost (non-negative, summed across spheres)."""
+    """A callable giving the ``[batch, horizon]`` scene collision cost of spheres, summed over the spheres."""
 
     def __init__(self, scene: Scene, device_cfg: DeviceCfg):
         self.scene_collision = SceneCollision.from_config(SceneCollisionCfg(device_cfg=device_cfg, scene_model=scene))
@@ -34,10 +29,8 @@ class WorldCollisionCost:
         self.activation_distance = device_cfg.to_device([0.0])  # a cost only where a sphere meets the scene
 
     def __call__(self, spheres: torch.Tensor) -> torch.Tensor:
-        """The collision cost of query spheres ``[batch, horizon, num_spheres, 4]``."""
-        # Fresh buffer per call: the query's autograd Function saves the buffer's `gradient` for backward and returns
-        # its `distance` itself, and the Warp kernel writes both in place, past autograd's version counter. A reused
-        # buffer would silently overwrite an earlier query's gradient and result.
+        """Return the collision cost of query spheres ``[batch, horizon, num_spheres, 4]``."""
+        # A new buffer per call, because the kernel writes in place the gradient and distance an earlier query returned.
         buffer = CollisionBuffer.from_shape(spheres.shape, self.device_cfg)
         per_sphere = self.scene_collision.get_sphere_distance_raw(
             spheres, buffer, self.weight, self.activation_distance, return_loss=True,
@@ -46,7 +39,7 @@ class WorldCollisionCost:
 
 
 def sphere_to_sphere_overlap(spheres_1: torch.Tensor, spheres_2: torch.Tensor) -> torch.Tensor:
-    """The summed overlap depth between two sets of spheres ``[..., n, 4]`` and ``[..., m, 4]``: a collision distance."""
+    """Return the summed overlap depth between two sphere sets ``[..., n, 4]`` and ``[..., m, 4]``."""
     centers_1, radii_1 = spheres_1[..., :3], spheres_1[..., 3]
     centers_2, radii_2 = spheres_2[..., :3], spheres_2[..., 3]
     overlap = radii_1.unsqueeze(-1) + radii_2.unsqueeze(-2) - torch.cdist(centers_1, centers_2)

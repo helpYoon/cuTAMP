@@ -1,12 +1,10 @@
-"""Scenes: unit quaternions, mesh paths and I/O, suffix-matched tolerances, --env, floor and table tops."""
+"""Tests of scene loading, saving, naming, tolerances and table tops."""
 import os
 
 import numpy as np
 import pytest
 import yaml
 
-from cutamp.optimization.objective.judging import ConstraintChecker
-from cutamp.optimization.objective.judging import CostReducer
 from cutamp.problem.utils import (
     TABLE_THICKNESS,
     get_env_dict,
@@ -15,8 +13,8 @@ from cutamp.problem.utils import (
     raise_surface_height,
     resolve_env_path,
 )
-from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
 from cutamp.domain.constraints import StablePlacement
+from cutamp.tests.conftest import default_checker, default_reducer
 
 BLOCKS = os.path.join(get_env_dir(), "blocks.yml")
 SCENES = sorted(os.path.relpath(os.path.join(d, f), get_env_dir())[: -len(".yml")]
@@ -25,8 +23,7 @@ SCENES = sorted(os.path.relpath(os.path.join(d, f), get_env_dir())[: -len(".yml"
 
 @pytest.mark.parametrize("scene", SCENES)
 def test_every_shipped_scene_loads_by_its_env_name(scene):
-    """``--env <set>/<name>`` and ``--env <name>`` find each scene, the ones in a set's folder too (so no two sets
-    share a name), and the scene bears its file's name."""
+    """Each scene loads by ``<set>/<name>`` or by its bare name and bears its file's name."""
     assert resolve_env_path(os.path.basename(scene)) == resolve_env_path(scene)
     env = load_env(resolve_env_path(scene))
     assert env.name == os.path.basename(scene)
@@ -106,8 +103,7 @@ def test_invalid_demo_seed_rejected(tmp_path, seed):
 
 
 def test_suffix_tolerances():
-    checker = ConstraintChecker(default_constraint_to_tol.copy())
-    reducer = CostReducer(default_constraint_to_mult)
+    checker, reducer = default_checker(), default_reducer()
     for surface in ("shelf", "goal"):
         assert checker.get_tol(StablePlacement.type, f"{surface}_in_xy") == 1e-3
         assert checker.get_tol(StablePlacement.type, f"{surface}_support") == 1e-2
@@ -156,7 +152,7 @@ def _poses(env) -> dict:
 
 
 def test_raise_refuses_statics_it_would_leave_behind():
-    # At a nonzero height only the floor and the Surfaces may be static: shelf's boards would stay below the box.
+    """Raising a scene whose statics other than the floor and surfaces would stay behind is refused."""
     env = load_env(resolve_env_path("shelf"))
     before = _poses(env)
     with pytest.raises(ValueError, match="shelf's statics lower_board, upper_board would stay put"):
@@ -166,7 +162,7 @@ def test_raise_refuses_statics_it_would_leave_behind():
 
 def test_raise_refuses_an_object_named_table():
     env = load_env(BLOCKS)
-    next(o for o in env.statics if o.name == "goal").name = "table"  # a Surface: the height check passes it
+    next(o for o in env.statics if o.name == "goal").name = "table"  # a Surface, which the height check passes
     before = _poses(env)
     with pytest.raises(ValueError, match="blocks already has an object named 'table'"):
         raise_surface_height(env, 0.5)

@@ -1,4 +1,4 @@
-"""Sparse hand reach map and the stance geometry the reachability tests use. Meters and radians."""
+"""The sparse hand-reach map and the stance geometry the reachability tests use, in metres and radians."""
 
 from __future__ import annotations
 
@@ -8,17 +8,15 @@ from pathlib import Path
 
 import numpy as np
 
-_CORNER_SIGNS = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
+from cutamp.stepping.stance import atan2_wrap
+
+CORNER_SIGNS = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])  # the signs of a square's four corners
 
 
 def yaw_rotation(yaw):
-    """Rotation matrix for row-vector points."""
+    """The matrix that turns row-vector points by ``yaw``."""
     c, s = np.cos(yaw), np.sin(yaw)
     return np.array([[c, s], [-s, c]])
-
-
-def _wrap(yaw):
-    return np.arctan2(np.sin(yaw), np.cos(yaw))
 
 
 def _soles_array(soles):
@@ -28,33 +26,43 @@ def _soles_array(soles):
     return soles
 
 
+def stance_yaw(soles, xp=np):
+    """The unwrapped yaw of the stance frame of ``[..., 2, 3]`` sole pairs, half-way from the left sole's to the
+    right's."""
+    left = soles[..., 0, 2]
+    return left + 0.5 * atan2_wrap(soles[..., 1, 2] - left, xp)
+
+
 def stance_frame(soles):
-    """World pose (x, y, yaw) of the stance frame of [..., 2, 3] sole pairs: the soles' midpoint, turned half-way
-    from the left sole's yaw to the right's."""
+    """The world pose ``(x, y, yaw)`` of the stance frame of ``[..., 2, 3]`` sole pairs, at the soles' midpoint."""
     frame = soles.mean(axis=-2)
-    frame[..., 2] = _wrap(soles[..., 0, 2] + 0.5 * _wrap(soles[..., 1, 2] - soles[..., 0, 2]))
+    frame[..., 2] = atan2_wrap(stance_yaw(soles), np)
     return frame
 
 
+def in_frame(xy, frame):
+    """The world points ``xy`` ``[..., 2]`` in the planar frame ``frame`` (world x, y, yaw)."""
+    return (xy - frame[:2]) @ yaw_rotation(-frame[2])
+
+
 def canonical_stance(soles):
-    """Floor poses in the stance frame and the world pose of that frame (:func:`stance_frame`)."""
+    """The soles in their stance frame, and that frame's world pose."""
     soles = _soles_array(soles)
     frame = stance_frame(soles)
     local = soles.copy()
-    local[:, :2] = (soles[:, :2] - frame[:2]) @ yaw_rotation(-frame[2])
-    local[:, 2] = _wrap(soles[:, 2] - frame[2])
+    local[:, :2] = in_frame(soles[:, :2], frame)
+    local[:, 2] = atan2_wrap(soles[:, 2] - frame[2], np)
     return local, frame
 
 
 def stance_key(soles):
-    # Only absorb floating point roundoff under rigid transforms. Unbaked
-    # geometries are left uncovered rather than substituting a different stance.
+    """A hashable key of the soles in their stance frame, rounded to absorb float roundoff."""
     local, _ = canonical_stance(soles)
     return tuple(np.round(local.ravel(), 7))
 
 
 class ReachMap:
-    """Occupied cells per arm, posture and relative sole pair."""
+    """The occupied hand cells per arm, posture and relative sole pair."""
 
     def __init__(self, voxel_size, metadata=None):
         self.voxel_size = float(voxel_size)
@@ -64,8 +72,7 @@ class ReachMap:
         self._stances = {}
 
     def add_stance(self, soles, batches):
-        """Insert batches ``{"arm", "posture", "points" [n, 3]}`` expressed in the local stance frame: the cells their
-        points lie in."""
+        """Store, for the stance ``soles``, the cells that hold the stance-frame points of each of ``batches``."""
         key = stance_key(soles)
         if key in self._stances:
             raise ValueError("stance has already been added")
@@ -89,7 +96,7 @@ class ReachMap:
         return [layer for layer in self._stances.get(stance_key(soles), ()) if layer["arm"] == arm]
 
     def save(self, path):
-        """Write compressed numeric arrays and JSON schema metadata without pickle."""
+        """Write the map to ``path`` atomically as a compressed npz with a JSON manifest, without pickle."""
         info = {"version": 1, "voxel_size": self.voxel_size, "metadata": self.metadata, "stances": []}
         arrays = {}
         for i, (key, layers) in enumerate(self._stances.items()):
@@ -110,7 +117,7 @@ class ReachMap:
 
     @classmethod
     def load(cls, path):
-        """Read the archive."""
+        """Read a map that :meth:`save` wrote."""
         with np.load(path, allow_pickle=False) as data:
             info = json.loads(data["manifest"].item())
             if info["version"] != 1:
@@ -125,12 +132,8 @@ class ReachMap:
 
 
 def _box_gaps_rows(relative, half, half_cell, yaw):
-    """Euclidean distances between axis-aligned cubic cells and an upright box, its yaw ``yaw`` ``[N]`` per row.
-
-    relative is cell center minus box center, expressed in cell-frame axes.
-    In 2D disjoint rectangles attain their minimum at a vertex and an edge.
-    The separating-axis test also handles edge crossings where no vertex is inside.
-    """
+    """The distances from axis-aligned cubic cells, at ``relative`` cell-minus-box centres, to an upright box of yaw
+    ``yaw`` per row."""
     c, s = np.cos(yaw), np.sin(yaw)
     abs_c, abs_s = np.abs(c), np.abs(s)
     (hx, hy), half_z = half[:2], half[2]
@@ -149,7 +152,7 @@ def _box_gaps_rows(relative, half, half_cell, yaw):
     if np.any(outer):
         ox, oy, oc, os_ = x[outer], y[outer], c[outer], s[outer]
         best = np.full(len(ox), np.inf)
-        for sx, sy in _CORNER_SIGNS:
+        for sx, sy in CORNER_SIGNS:
             vx, vy = ox + half_cell * sx, oy + half_cell * sy
             gx = np.maximum(np.abs(vx * oc + vy * os_) - hx, 0.0)
             gy = np.maximum(np.abs(vx * -os_ + vy * oc) - hy, 0.0)

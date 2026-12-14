@@ -1,4 +1,4 @@
-"""The step region: the step commands the step model accepts from standing, which a drawn step must lie inside."""
+"""Tests of the step region, the step commands the step model accepts from standing."""
 
 import dataclasses
 
@@ -64,7 +64,6 @@ def test_the_t2s_region_is_the_trees_and_holds_a_short_forward_step_for_each_foo
     short = torch.tensor([[0.10, 0.22, 0.0]], dtype=F64)
     assert inside(r, 0, short).item() and inside(r, 1, short).item()
     share = r.accepted.reshape(2, -1).mean(1)
-    print(f"T2 step region: accepted share of the grid inside the step range, left {share[0]:.2f}, right {share[1]:.2f}")
     assert (share > 0.2).all() and (share < 1.0).all()
     assert step_region.step_region_fingerprint(model) == str(np.load(f.step_region)["fingerprint"])
 
@@ -78,8 +77,7 @@ def test_a_file_built_with_other_step_facts_is_refused():
 
 
 def test_a_foot_may_close_beside_the_other_after_a_forward_step():
-    """From standing that command is too short to be a step, so the step model was never asked: the region must not
-    forbid it from a stance where it is a step."""
+    """A foot may close beside the other after a step, though that command is too short to be a step from standing."""
     model = load_t2()
     home = torch.tensor([[[0.0, 0.10, 0.0], [0.0, -0.10, 0.0]]], dtype=F64)
     for side in (0, 1):

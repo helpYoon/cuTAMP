@@ -1,21 +1,4 @@
-"""Write mujoco_fixture.npz: MuJoCo's FK, masses, inertias and soft limits on bfm_wm's T2.
-
-It runs once in bfm_wm's venv, on bfm_wm's own MuJoCo, and the tests compare the planner model with the fixture. It
-reads bfm_wm's ``mjcf/t2.xml`` (its sha1 must be ``builders/robot_model/t2/PROVENANCE.yml``'s, and the fixture is
-stamped with it), bfm_wm's ``robot/t2.py`` (parsed, never imported: it imports mjlab) and the T2's ``t2_31dof.yml``
-(for the home pose), and writes ``cutamp/robots/assets/t2_31dof/mujoco_fixture.npz``; it writes nothing into bfm_wm.
-Run it from cuTAMP:
-
-    env -C <cuTAMP> PYTHONDONTWRITEBYTECODE=1 /home/yoonwoo/bfm_wm/.venv/bin/python \\
-        builders/mujoco_fixture/t2.py [--bfm_wm DIR]
-
-Keys: ``t2_xml_sha1``; ``body_names`` [54] and ``joint_names`` [31] (T2_JOINT_NAMES order); ``confs`` [22, 31] (home,
-all-zero, 20 random draws inside the soft limits; the head at 0 in each); ``body_pos`` [22, 54, 3] and ``body_quat``
-[22, 54, 4] (wxyz) in the trunk frame; ``com`` [22, 3]; ``body_mass`` [54]; ``body_ipos`` [54, 3], each body's mass
-centre in its frame, and ``body_inertia`` [54, 3, 3] about it in that frame; ``soft_lower`` and ``soft_upper`` [31].
-bfm_wm's t2.xml welds each fixed link of Booster's URDF into its parent body (the palm, the fingertip touch pads, the
-logo), so a body can hold several URDF links.
-"""
+"""Write mujoco_fixture.npz: MuJoCo's FK, masses, inertias and soft limits on bfm_wm's T2."""
 
 import argparse
 import ast
@@ -30,13 +13,13 @@ REPO = Path(__file__).resolve().parents[2]
 ASSETS = REPO / "cutamp" / "robots" / "assets" / "t2_31dof"
 PROVENANCE = REPO / "builders" / "robot_model" / "t2" / "PROVENANCE.yml"
 OUT = ASSETS / "mujoco_fixture.npz"
-XML = Path("assets/t2/t2_description/mjcf/t2.xml")  # in bfm_wm
+XML = Path("assets/t2/t2_description/mjcf/t2.xml")  # relative to bfm_wm's checkout
 HEAD = ("aa_head_yaw_joint", "head_pitch_joint")
 NUM_RANDOM = 20
 
 
 def _from_t2_file(path: Path) -> tuple[list, float]:
-    """T2_JOINT_NAMES and the robot config's soft_joint_pos_limit_factor, parsed from bfm_wm's robot/t2.py."""
+    """Return T2_JOINT_NAMES and soft_joint_pos_limit_factor, parsed from bfm_wm's robot/t2.py."""
     tree = ast.parse(path.read_text())
     (names,) = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                 and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "T2_JOINT_NAMES"]
@@ -81,7 +64,7 @@ def main() -> None:
     body_quat = np.zeros((len(confs), len(body_names), 4))
     com = np.zeros((len(confs), 3))
     for k, q in enumerate(confs):
-        d.qpos[:7] = [0, 0, 0, 1, 0, 0, 0]  # the free joint at the identity: the world frame is the trunk frame
+        d.qpos[:7] = [0, 0, 0, 1, 0, 0, 0]  # the free joint at identity, so the world frame is the trunk frame
         d.qpos[7:] = q
         mujoco.mj_kinematics(m, d)
         mujoco.mj_comPos(m, d)

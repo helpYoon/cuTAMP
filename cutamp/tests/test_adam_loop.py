@@ -4,12 +4,12 @@ from torch.optim import Adam
 from cutamp.optimization.loop import adam_loop as op
 from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 from cutamp.optimization.loop.adam_loop import _finite_step
-from cutamp.tests.conftest import needs_cuda, run_optimizer, zero_step_plan
+from cutamp.tests.conftest import SpyVis, needs_cuda, run_optimizer, zero_step_plan
 
 
 def test_a_row_without_a_finite_gradient_keeps_its_values():
     a, b = torch.zeros(3, 2, requires_grad=True), torch.zeros(3, 4, requires_grad=True)
-    unused = torch.zeros(3, 1, requires_grad=True)  # no cost reads it: its gradient is None
+    unused = torch.zeros(3, 1, requires_grad=True)  # no cost reads it, so its gradient is None
     optimizer = Adam([a, b, unused], lr=0.1)
     a.grad, b.grad = torch.ones(3, 2), torch.ones(3, 4)
     b.grad[1, 2] = float("nan")
@@ -21,8 +21,7 @@ def test_a_row_without_a_finite_gradient_keeps_its_values():
 
 
 class _Still:
-    """A plan whose constraint projection and gradient transfer move nothing, with no rollout and ``cost`` as its
-    cost."""
+    """A plan that projects and transfers nothing, has no rollout and costs ``cost``."""
 
     def __init__(self, cost):
         self.cost = cost
@@ -43,13 +42,11 @@ class _Still:
 def test_the_countdown_reads_the_published_cost_at_start_weights():
     from cutamp.optimization.objective.judging import CostReducer
     x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
-    published = {"at_start": torch.tensor([0.5, float("nan"), 0.25])}
 
     def cost_fn(rollout, particles):
         soft = {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3), "score": torch.zeros(3),
-                "rank": torch.zeros(3), "effort": torch.zeros(3)}
-        if published["at_start"] is not None:
-            soft["cost_at_start_weights"] = published["at_start"]
+                "rank": torch.zeros(3), "effort": torch.zeros(3),
+                "cost_at_start_weights": torch.tensor([0.5, float("nan"), 0.25])}
         return {"Row": {"type": "constraint", "values": {"row": 100 * x}, "weights": {"row": torch.full((3,), 8.0)}},
                 "soft": soft}
 
@@ -57,19 +54,18 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
                         lambda cost: torch.zeros(3, dtype=torch.bool), params=[x],
                         grad_masks={}, keep_vis=False,
                         archive=op._FeasibleArchive({"x": x}, *torch.zeros(3, 3)), judge=torch.tensor(True))
-    assert body()[0][2] == 0.25                     # the published total, its row that is not a number skipped
-    published["at_start"], x.grad = None, None
-    assert body()[0][2] == 801.0                    # without it, the weighted total
+    assert body()[0][2] == 0.25                     # the published total, skipping the NaN row
 
 
 def test_a_step_that_is_not_judged_leaves_the_record_alone():
-    """A recorded step takes the record of valid particles at every replay, through the flag the loop sets."""
+    """A step updates the record of valid particles only while the loop's judge flag is set."""
     from cutamp.optimization.objective.judging import CostReducer
     x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
 
     def cost_fn(rollout, particles):
         return {"soft": {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3),
-                         "score": torch.zeros(3), "rank": torch.zeros(3), "effort": x.detach()}}
+                         "score": torch.zeros(3), "rank": torch.zeros(3), "effort": x.detach(),
+                         "cost_at_start_weights": torch.zeros(3)}}
 
     archive = op._FeasibleArchive({"x": x}, *torch.zeros(4, 3))
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
@@ -85,10 +81,7 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
 
 
 class FakeSteps:
-    """What the loop asks of a stepped plan, around a plan without steps (:func:`zero_step_plan`): its body runs on the
-    plan's ``rollout_fn`` and ``cost`` (the plan's own, unless a test sets another) after ``project_constraints`` and
-    before ``transfer_gradients``, and a recording of it guards what ``recorded`` names; it adds one command, which no
-    cost reads, and counts the constraint projections and refreshes. Everything else it is asked for is the plan's."""
+    """A stepped plan stand-in around a stepless plan that adds one unread command and counts projections."""
     landing_confs, block_of = frozenset(), {}
 
     def __init__(self, plan):
@@ -124,10 +117,10 @@ class FakeSteps:
 
 
 @needs_cuda
-def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypatch):
+def test_the_loop_refreshes_judges_and_keeps_every_posture(world, monkeypatch):
     config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=True,
                   enable_visualizer=False)
-    plan = zero_step_plan(real_world, **config)
+    plan = zero_step_plan(world, **config)
     steps = FakeSteps(plan)
     judged, replay = [], CapturedGraph.replay
 
@@ -137,9 +130,9 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
         return replay(self)
 
     monkeypatch.setattr(CapturedGraph, "replay", spy)
-    metrics, _ = run_optimizer(steps, plan.config)
+    run_optimizer(steps, plan.config)
     assert steps.refreshes == 3            # after steps 4 and 9, then the last one after the restore
-    assert steps.projections == 5            # in Python: three warm-ups, the recording, which runs nothing, and the last
+    assert steps.projections == 5            # three warm-ups, the empty recording and the last
     assert [k for k, on in enumerate(judged) if on] == [0, 5, 10]   # the record is taken on these replays only
     particles = plan.particles
     assert particles["step_commands_0"].requires_grad
@@ -147,11 +140,11 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(real_world, monkeypat
 
 
 @needs_cuda
-def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_world, monkeypatch):
+def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(world, monkeypatch):
     """The record and the stop rule read the human posture cost, score, rank and effort the plan's cost publishes."""
     config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=False,
                   enable_visualizer=False)  # eager: the test reads each call
-    plan = zero_step_plan(real_world, **config)
+    plan = zero_step_plan(world, **config)
     steps = FakeSteps(plan)
     published = []
 
@@ -173,3 +166,38 @@ def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(real_worl
     assert len(made) == 1 and len(observed) == 12 and stops == [0, 5, 10]   # a record per step, masked unless judged
     for keys in made + observed:
         assert any(all(a is b for a, b in zip(keys, row, strict=True)) for row in published)
+
+
+@needs_cuda
+def test_rollout_viewer_takes_the_conf_and_the_gripper_state(world):
+    """The rollout timeline shows each conf with its hand's gripper closed after a pick and open after a place."""
+    from types import SimpleNamespace
+
+    plan = zero_step_plan(world, num_opt_steps=2, early_stop_patience=0, enable_visualizer=False)
+    config, skeleton = plan.config, plan.arm_skeleton
+    hand_open, hand_closed = world.model.fingers_open, world.model.fingers_closed
+
+    class Vis(SpyVis):
+        def __init__(self, config):
+            super().__init__(config)
+            self.timeline, self.grippers, self.shown = "", None, []
+            self.robot = SimpleNamespace(set_grippers=lambda left, right: setattr(self, "grippers", (left, right)))
+
+        def set_time_sequence(self, timeline: str, val: int) -> None:
+            super().set_time_sequence(timeline, val)
+            self.timeline = timeline
+
+        def set_joint_positions(self, q) -> None:
+            if self.timeline.startswith("rollout_"):
+                self.shown.append((len(q), self.grippers))
+
+    vis = Vis(config)
+    run_optimizer(plan, config, visualizer=vis)
+    dof, state = len(world.model.joint_names), {"left": hand_open, "right": hand_open}
+    want = [(dof, (hand_open, hand_open))]
+    for action in skeleton:
+        metadata = action.operator.metadata
+        if metadata.is_actionable:
+            state[metadata.arm] = hand_closed if metadata.action_type == "pick" else hand_open
+            want.append((dof, (state["left"], state["right"])))
+    assert len(want) > 2 and vis.shown == want

@@ -1,17 +1,16 @@
-"""goal_in_xy's fixed-order per-object sum (``cost_function._per_object_sum``), not ``scatter_add_``, whose CUDA
-atomics would make goal_in_xy vary run to run."""
+"""Tests of goal_in_xy's fixed-order per-object sum."""
 
 
 import torch
 
 from cutamp.tests.conftest import needs_cuda
 
-# (200, 56) has a block over 128 columns: the reduction's vectorized path (its split depends on row alignment).
+# Spheres per object and batch sizes, with a block over 128 columns for the reduction's vectorized path.
 _CASES = [(counts, b) for counts in ((50, 50), (37, 50, 13), (200, 56)) for b in (64, 256)]
 
 
 def _block_index(counts, b):
-    """The sphere -> object map, expanded to ``b`` rows."""
+    """Return the sphere-to-object index expanded to ``b`` rows."""
     return torch.tensor([o for o, n in enumerate(counts) for _ in range(n)], device="cuda")[None].expand(b, -1)
 
 
@@ -28,7 +27,7 @@ def test_per_object_sum_is_fixed_order():
         xr = x.clone().requires_grad_()
         got, = torch.autograd.grad(_per_object_sum(xr, counts), xr, gy)
         assert torch.equal(got, gy.gather(1, idx)), (counts, b)
-        # The right block sums: float32's tolerance of a float64 sequential sum on the CPU.
+        # The sums match a float64 sequential sum on the CPU.
         ref = torch.zeros(b, k, dtype=torch.float64).scatter_add_(1, idx.cpu(), x.double().cpu())
         torch.testing.assert_close(want, ref.to(want), msg=f"{counts}, B={b}")
 

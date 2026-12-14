@@ -1,7 +1,4 @@
-"""Unit tests for _EarlyStop (the Adam loop's early stop) and _FeasibleArchive (each particle's best valid state).
-
-CPU-only: exercises the bookkeeping, not the optimizer.
-"""
+"""Tests of the Adam loop's early stop and of its record of each particle's best valid state."""
 import torch
 
 from cutamp.optimization.loop.adam_loop import _EarlyStop, _FeasibleArchive
@@ -19,11 +16,11 @@ def _no_valid_plan() -> _FeasibleArchive:
 def test_before_a_valid_plan_only_a_loss_drop_restarts_the_countdown():
     snap, archive = _EarlyStop(), _no_valid_plan()
     snap.update(0, 5.0)
-    # A drop below the threshold is noise: it does not reset patience.
+    # a drop below the threshold does not reset the countdown
     snap.update(10, 5.0 - 0.5 * _EarlyStop.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 0
     assert snap.should_stop(51, 50, archive)
-    # The best particle's loss dropping by the threshold resets the clock.
+    # a drop by the threshold resets it
     snap.update(60, 5.0 - 2 * _EarlyStop.MIN_LOSS_DELTA)
     assert snap.last_improve_step == 60
     assert not snap.should_stop(100, 50, archive)
@@ -47,7 +44,7 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
     def stop(step, patience=2):
         return snap.should_stop(step, patience, archive)
 
-    archive.observe(p, feasible, *keys)                 # no valid plan yet: the count and loss clock decides
+    archive.observe(p, feasible, *keys)                 # with no valid plan yet, the loss clock decides
     snap.update(0, 10.)
     assert not stop(2) and stop(3)
     feasible[0] = True                                  # the first valid plan starts the clock at its own step
@@ -90,7 +87,7 @@ def test_the_record_keeps_the_lower_human_cost_then_the_lower_score_rank_and_eff
     cost = {"soft": {"type": "cost", "values": {}, "human": torch.full((4,), 7.), "score": torch.full((4,), 5.),
                      "rank": torch.zeros(4), "effort": torch.tensor([.3, .3, .3, .3]),
                      "max_center_distance_m": torch.zeros(4)}}
-    keys = ("human", "score", "rank", "effort")  # the motion stage's order of rows (PlanRow.order)
+    keys = ("human", "score", "rank", "effort")  # the motion stage's row order
     assert all(a is cost["soft"][k] for a, k in zip(_quality(cost), keys, strict=True))
     archive = _FeasibleArchive(p, *_quality(cost))
     valid = torch.tensor([True, True, True, False])
@@ -100,16 +97,16 @@ def test_the_record_keeps_the_lower_human_cost_then_the_lower_score_rank_and_eff
     assert archive.keys[1].tolist() == [4., 5., 6., inf]           # the record starts every particle at infinity
     archive.observe(p, valid, human, torch.tensor([4., 5., 7., 0.]), rank, torch.tensor([.5, .1, .0, .0]))
     assert archive.keys[1].tolist() == [4., 5., 6., inf]           # at one human cost, a higher score replaces nothing
-    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, .1, .1, inf]))   # all else the same, the lower effort
+    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, .1, .1, inf]))   # otherwise the lower effort
     archive.observe(p, valid, human, torch.tensor([4., 5., 6., 0.]), torch.tensor([2., 0., 1., 0.]), torch.ones(4))
     torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, 1., .1, inf]))   # at one score, a lower rank first
-    # A valid state of a lower human posture cost replaces the one on record whatever its score; a higher one never.
+    # a lower human posture cost replaces the record whatever its score, and a higher one never does
     p["q"] += 1.0
     archive.observe(p, valid, torch.tensor([6., 8., 7., 0.]), torch.full((4,), 9.), rank, torch.ones(4))
     assert archive.keys[0].tolist() == [6., 7., 7., inf] and archive.keys[1].tolist() == [9., 5., 6., inf]
     p["q"] += 1.0
     assert archive.restore(p)
-    assert p["q"][:, 0].tolist() == [2., 1., 1., 3.]               # the states on record; one never valid stays
+    assert p["q"][:, 0].tolist() == [2., 1., 1., 3.]               # the states on record, the never-valid one unchanged
 
 
 def test_the_stop_reads_the_best_score_a_valid_state_has_had_whichever_state_is_on_record():
@@ -118,8 +115,7 @@ def test_the_stop_reads_the_best_score_a_valid_state_has_had_whichever_state_is_
     archive = _FeasibleArchive(p, *torch.zeros(4, 4))
     archive.observe(p, valid, torch.full((4,), 5.), torch.full((4,), 9.), torch.full((4,), 2.), torch.ones(4))
     assert archive.best() == [9., 2., 1.] and not snap.should_stop(0, 50, archive)
-    # The same particle valid again, centred (rank 0) at a higher human posture cost: the record keeps the first
-    # state, and the stop still sees that a centred plan was reached.
+    # valid again and centred at a higher human cost, the first state stays on record while the stop sees the centring
     p["q"] += 1.0
     archive.observe(p, valid, torch.full((4,), 8.), torch.full((4,), 4.), torch.zeros(4), torch.ones(4))
     assert archive.keys[0][0] == 5. and archive.keys[1][0] == 9.
@@ -134,13 +130,13 @@ def test_preserve_best_feasible_center_for_each_particle():
     p["q"] += 10
     archive.observe(p, torch.tensor([True, True, False]), torch.tensor([.2, .3, .6]), torch.tensor([0., .9, 10.]))
     p["q"] += 10
-    # Every particle with a valid state on record goes back to its best one; one that was never valid stays.
+    # each particle with a valid state on record goes back to its best one, and a never-valid one stays
     assert archive.restore(p)
     assert p["q"].flatten().tolist() == [1., 12., 23.]
 
 
 def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
-    # Particle 0 is centred but folded (rank 0, score 40); particle 1 is upright and 3 units off centre (score 23).
+    # particle 0 is centred but folded and particle 1 is upright but 3 units off centre
     p = _particles(0.)
     snap = _EarlyStop()
     score, rank, effort = torch.tensor([40., 23., 9., 9.]), torch.tensor([0., 3., 0., 0.]), torch.full((4,), .5)

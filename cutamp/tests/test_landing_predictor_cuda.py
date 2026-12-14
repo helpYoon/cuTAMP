@@ -1,15 +1,10 @@
-import os
 from dataclasses import fields, is_dataclass
-from pathlib import Path
 
-import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.t1 import T1
 from cutamp.robots.t2 import T2_STEP
 from cutamp.stepping.landing_predictor import (
-    FORMAT_2,
     LandingPredictor,
     LandingState,
     controller_facts,
@@ -18,9 +13,6 @@ from cutamp.stepping.landing_predictor import (
     prediction_precision,
 )
 from cutamp.tests.conftest import landing_predictor, needs_cuda
-
-LANDING_BUNDLE = T1.step.bundle  # the T1's
-T2_BUNDLE = T2_STEP.bundle
 
 
 def assert_same_prediction(a, b):
@@ -37,17 +29,11 @@ def assert_same_prediction(a, b):
 
 
 @pytest.fixture(scope="module")
-def predictor():
-    bundle = Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE))
-    return LandingPredictor(bundle)
-
-
-@pytest.fixture(scope="module")
 def t2():
-    return landing_predictor(T2_BUNDLE)
+    return landing_predictor()
 
 
-# The T2 planner's actuator delay in physics steps (the file's nominal_raw keeps bfm_wm's evaluation delay, 4)
+# The T2 planner's actuator delay in physics steps.
 T2_LAG = T2_STEP.lag
 
 
@@ -56,14 +42,14 @@ def test_the_t2_file_loads_with_its_own_facts(t2):
     assert t2.metadata["format"] == 3
     assert t2.context_dim == 134 and t2.clock_range == (40, 70)
     assert len(t2.metadata["joint_names"]) == 31 == t2.model.home_joints.numel()
+    assert all(not p.requires_grad for p in t2.model.parameters())
 
 
 def test_the_action_scale_is_read_when_a_file_records_it():
-    """A file's ``action_scale`` (rad per action unit, one per joint) is the predictor's; a file without it gives
-    None; one of the wrong length, or with a number that is not finite and positive, is refused."""
-    record = {**FORMAT_2, "format": 3, "joint_names": ["a", "b", "c"]}
-    assert controller_facts(record)["action_scale"] is None
-    assert controller_facts({"format": 2, "joint_names": ["a", "b", "c"]})["action_scale"] is None
+    """A file's ``action_scale`` is read, and one of the wrong length or not finite and positive is refused."""
+    record = {"format": 3, "joint_names": ["a", "b", "c"], "nominal_raw": [1.0], "clock_range": [40, 70],
+              "context": {"center": [0.75], "scale": [0.45], "slices": {"friction": [0, 1]}},
+              "standing": {"height": 0.984, "pitch": -0.05}}
     assert controller_facts({**record, "action_scale": [0.3, 0.25, 0.2]})["action_scale"] == (0.3, 0.25, 0.2)
     with pytest.raises(ValueError, match=r"2 numbers for 3 joints"):
         controller_facts({**record, "action_scale": [0.3, 0.25]})
@@ -74,9 +60,7 @@ def test_the_action_scale_is_read_when_a_file_records_it():
 
 @needs_cuda
 def test_a_hold_starts_with_the_action_that_holds_its_posture(t2, monkeypatch):
-    """With an action scale, both previous actions of a hold's start are ``(joints - home) / scale`` (the last
-    targets were on the posture), in the state and in the newest-action columns of its observation history: zero at
-    the home joints, as without one, and not zero away from them."""
+    """A hold's start holds ``(joints - home) / scale`` as both previous actions in its state and history."""
     J = t2.model.home_joints.numel()
     scale = torch.linspace(0.2, 0.35, J).tolist()  # the test's own numbers, one per joint
     monkeypatch.setattr(t2, "action_scale", tuple(scale))
@@ -93,19 +77,9 @@ def test_a_hold_starts_with_the_action_that_holds_its_posture(t2, monkeypatch):
 
 
 @needs_cuda
-def test_a_hold_without_an_action_scale_starts_with_zero_previous_actions(t2, monkeypatch):
-    """A file that records no action scale cannot form the holding action: its holds start with zero ones."""
-    monkeypatch.setattr(t2, "action_scale", None)
-    p, R, v, w, q, qd = t2.standing_pose(1)
-    state = t2.hold_start((p, R, v, w, q + 0.3, qd))
-    assert not state[6].any() and not state[7][:, :, -q.shape[1]:].any()
-
-
-@needs_cuda
 @torch.no_grad()
 def test_the_t2_stands_still_from_its_standing_start(t2):
-    """The 50 hold ticks of the standing start leave both soles where the standing pose put them (bfm_wm's start:
-    trunk at 0.984 m, pitched back 0.05 rad), within the planner's own landing pass line (2 cm, 1 deg)."""
+    """The standing start's hold ticks leave both soles within the planner's landing pass line."""
     before = t2.model.feet(t2.standing_pose(1))[0]
     after = t2.model.feet(t2.standing_start(nominal_landing_dynamics(t2, 1, T2_LAG)).tensors[:6])[0]
     xy, yaw, still = landing_errors(after, before)
@@ -116,9 +90,7 @@ def test_the_t2_stands_still_from_its_standing_start(t2):
 @torch.no_grad()
 @pytest.mark.parametrize(("side", "command"), [("L", (0.20, 0.20, 0.0)), ("R", (0.20, -0.20, 0.0))])
 def test_a_t2_step_passes_the_planners_landing_checks(t2, side, command):
-    """What the planner asks of a step (validate_step_geometry): the clock accepts it, its phases pass under the
-    predictor's own LandingProfile, and the landed soles are on the floor and flat. The planner judges no distance
-    from the command (tracking_ok gates only the preparatory HOLD), so the error is in the message only."""
+    """A T2 step passes the planner's clock, phase and flat-landing checks."""
     context = nominal_landing_dynamics(t2, 1, T2_LAG)
     step = t2.rollout(t2.standing_start(context), side, context.new_tensor([[command]])).steps[0]
     p = step.phases
@@ -134,24 +106,23 @@ def test_a_t2_step_passes_the_planners_landing_checks(t2, side, command):
 
 @needs_cuda
 def test_a_context_of_the_wrong_size_is_refused(t2):
-    t1_sized = torch.zeros(1, 38, device=t2.device)
+    too_short = torch.zeros(1, 38, device=t2.device)
     with pytest.raises(ValueError, match=r"134.*38"):
-        t2.standing_start(t1_sized)
+        t2.standing_start(too_short)
     start = t2.standing_start(nominal_landing_dynamics(t2, 1, T2_LAG))
     with pytest.raises(ValueError, match=r"134.*38"):
-        t2.rollout(LandingState(start.tensors, t1_sized, start.history_source), "L",
-                   t1_sized.new_tensor([[[0.20, 0.20, 0.0]]]))
+        t2.rollout(LandingState(start.tensors, too_short, start.history_source), "L",
+                   too_short.new_tensor([[[0.20, 0.20, 0.0]]]))
 
 
 @needs_cuda
 @torch.no_grad()  # values only, as the planner runs the model
-def test_captured_rollout_matches_eager_and_retains_prior_results(predictor):
-    bundle = Path(os.environ.get("CUTAMP_LANDING_BUNDLE", LANDING_BUNDLE))
-    fast = LandingPredictor(bundle, use_cuda_graph=True)
-    ctx = torch.zeros(2, 38, device="cuda")
-    ctx[:, -5:] = -1
+def test_captured_rollout_matches_eager_and_retains_prior_results():
+    # A fresh eager model, since one profiled at another batch size rounds differently.
+    predictor, fast = (LandingPredictor(T2_STEP.bundle, use_cuda_graph=graph) for graph in (False, True))
+    ctx = nominal_landing_dynamics(predictor, 2, T2_LAG)
     commands = ctx.new_tensor([[[.12,.21,0], [.10,-.21,0]], [[.24,.21,0], [.06,-.21,0]]])
-    # TorchScript's fuser compiles during a model's first calls, which round differently from every later one
+    # Warm both models past the fuser's first calls, which round differently.
     for warm in (predictor, fast):
         warm.rollout(warm.standing_start(ctx), "LR", commands)
     start = predictor.standing_start(ctx)
@@ -162,7 +133,7 @@ def test_captured_rollout_matches_eager_and_retains_prior_results(predictor):
     torch.cuda.empty_cache()  # any scratch tensor referenced by the graph must still be owned
     changed = commands.clone()
     changed[..., 0] += .01
-    ctx[:, 0] += .25
+    ctx[:, predictor.context_slices["friction"]] += .25
     other = predictor.standing_start(ctx)
     assert_same_prediction(fast.standing_start(ctx), other)
     assert_same_prediction(fast.rollout(other, "LR", changed), predictor.rollout(other, "LR", changed))
@@ -170,30 +141,9 @@ def test_captured_rollout_matches_eager_and_retains_prior_results(predictor):
 
 
 @needs_cuda
-def test_reference_single_step_and_nonsettled_precision_pass(predictor):
-    context = torch.zeros(1, 38, device="cuda")
-    context[:, 0] = (1.0 - 0.75) / 0.45
-    context[:, -5:] = -1.0  # two actuator-lag substeps
-    start = predictor.standing_start(context)
-    commands = torch.tensor([[[0.12, 0.21, 0]]], device="cuda", requires_grad=True)
-    out = predictor.rollout(start, "L", commands)
-    step = out.steps[0]
-    assert out.tracking_ok.tolist() == [True]
-    assert step.clock.tolist() == [46]
-    # Independent eager bfm_wm/Python 3.13 evaluation of this fixture in paired-model.json.
-    expected = commands.new_tensor([[[0.1539695, 0.0938335, 0.0220075], [0.0423440, -0.1177292, 0.0288627]]])
-    torch.testing.assert_close(step.achieved, expected, rtol=0, atol=2e-5)
-    (grad,) = torch.autograd.grad(step.achieved[0, 0, 0], commands)
-    torch.testing.assert_close(grad[0, 0], commands.new_tensor([0.899625, -0.016141, 0.011681]), rtol=0.006, atol=3e-4)
-    assert all(not p.requires_grad for p in predictor.model.parameters())
-
-
-@needs_cuda
-def test_chain_uses_terminal_histories_and_correct_row_clocks(predictor):
-    order = "LR"  # the mirrored order ran the same checks
-    context = torch.zeros(2, 38, device="cuda")
-    context[:, 0] = (1.0 - 0.75) / 0.45
-    context[:, -5:] = -1.0
+def test_chain_uses_terminal_histories_and_correct_row_clocks(t2):
+    predictor, order = t2, "LR"
+    context = nominal_landing_dynamics(t2, 2, T2_LAG)
     start = predictor.standing_start(context)
     sign = 1 if order == "LR" else -1
     cmd = torch.tensor(
@@ -222,7 +172,7 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(predictor):
         for actual, replayed in zip(a.terminal.tensors, first.terminal.tensors, strict=True):
             torch.testing.assert_close(actual, replayed)
         single = predictor.rollout(a.terminal, order[1], cmd[:, 1:])
-        # Perturb only the first command. Recompute complete closed-loop predictions for both sides.
+        # Central differences in the first command over full closed-loop predictions.
         delta = torch.zeros_like(cmd)
         delta[:, 0, 0] = 0.001
         minus = predictor.rollout(start, order, cmd - delta)
@@ -233,45 +183,19 @@ def test_chain_uses_terminal_histories_and_correct_row_clocks(predictor):
         torch.testing.assert_close(terminal_grad[:, 0, 0], fd, atol=0.02, rtol=0.03)
     torch.testing.assert_close(single.steps[0].achieved, b.achieved)
     empty = predictor.rollout(start, "", cmd[:, :0])
-    assert empty.terminal is start and empty.tracking_ok.all()
-
-
-@needs_cuda
-def test_fresh_prediction_for_the_ranked_floor_pick(predictor):
-    from cutamp.robots.t1 import T1
-    from cutamp.task_planning.reachability_tests import TargetRegion, load_reachability_tests
-
-    search, _ = load_reachability_tests(T1)
-    target = TargetRegion("left", (0.48, 0.18, 0.025), (0.05,) * 3)
-    from types import SimpleNamespace
-
-    command = (0.24, 0.21, 0.0)  # a left step that brings the floor pick into reach
-    stance = np.array([[search.home[1][0] + 0.24, search.home[1][1] + 0.21, 0.0], search.home[1]])
-    assert search.reaches(stance[None], target)[0]
-    edge = SimpleNamespace(order="L", commands=(command,))
-    dynamics = torch.zeros(1, 38, device=predictor.device)
-    dynamics[:, 0] = (1.0 - 0.75) / 0.45
-    dynamics[:, -5:] = 1.0  # 8 physics ticks of actuator lag
-    with torch.no_grad():
-        start = predictor.standing_start(dynamics)
-        commands = torch.tensor([edge.commands], device=predictor.device)
-        prediction = predictor.rollout(start, edge.order, commands)
-        assert prediction.tracking_ok.item()
-        assert predictor.rollout(start, "", commands[:, :0]).terminal is start
+    assert empty.terminal is start and not empty.steps
 
 
 @needs_cuda
 @pytest.mark.parametrize("side", ["L", "R"])
-def test_command_grid_directional_derivative_on_smooth_clocks(side, predictor):
+def test_command_grid_directional_derivative_on_smooth_clocks(side, t2):
+    predictor = t2
     c = torch.tensor(
         [[-0.12, 0.20, 0.03], [0.08, 0.23, -0.04], [0.15, 0.24, 0.02], [0.22, 0.26, 0.06]], device=predictor.device
     )
     sign = 1 if side == "L" else -1
     c = (c * c.new_tensor([1.0, sign, sign]))[:, None].requires_grad_()
-    d = c.new_zeros(len(c), 38)
-    d[:, 0] = 0.25 / 0.45
-    d[:, -5:] = -1
-    state = predictor.standing_start(d)
+    state = predictor.standing_start(nominal_landing_dynamics(t2, len(c), T2_LAG))
     v = c.new_tensor([0.8, -0.35 * sign, 0.2 * sign])
 
     def score(u):
@@ -292,13 +216,11 @@ def test_command_grid_directional_derivative_on_smooth_clocks(side, predictor):
 @needs_cuda
 @torch.no_grad()
 def test_the_t2_bundle_takes_a_command_on_a_fresh_state(t2):
-    """The T2's step model was trained to be commanded on its first tick after another mode (bfm_wm --land_reach): a
-    step issued on a fresh state (zero clock, never ticked) is taken on that tick, with no SETTLE before it."""
-    assert t2.metadata["first_tick_command"] is True
+    """A step issued on a fresh state is taken on its first tick, with no settle before it."""
     state = t2.hold_start(t2.standing_pose(2))
     assert not state[-1].any()  # fresh: never ticked
     now = t2.model.feet(state[:6])[0]
-    right = now[:, 1] - now[:, 0]  # the right sole from the left one (the standing pair is level and unturned)
+    right = now[:, 1] - now[:, 0]  # the right sole relative to the left one
     issue = torch.cat((now.new_tensor([[1.0, 1.0]]).expand(2, -1), right + right.new_tensor([0.20, 0.0, 0.0])), -1)
     after = t2.model(state, issue, nominal_landing_dynamics(t2, 2, T2_LAG))[-1]
     assert (after[:, 0] == 1).all() and (after[:, 1] == 1).all()

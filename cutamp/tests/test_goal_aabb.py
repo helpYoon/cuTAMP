@@ -1,4 +1,4 @@
-"""``approximate_goal_aabb`` on a rotated cuboid: a true world AABB around all eight corners (CPU only)."""
+"""Tests that ``approximate_goal_aabb`` bounds a rotated cuboid's eight corners."""
 
 import itertools
 import math
@@ -10,7 +10,7 @@ from cutamp.utils.common import approximate_goal_aabb, pose_list_to_mat4x4, tran
 
 
 def test_rotated_cuboid_aabb_contains_its_corners():
-    # 0.7 rad about (1, 2, 3)/|.|: rotated about every axis, so no face stays axis-aligned.
+    # Rotated 0.7 rad about an oblique axis so that no face stays axis-aligned.
     axis = torch.tensor([1.0, 2.0, 3.0]) / math.sqrt(14.0)
     quat_wxyz = [math.cos(0.35), *(math.sin(0.35) * axis).tolist()]
     dims = [0.3, 0.1, 0.05]

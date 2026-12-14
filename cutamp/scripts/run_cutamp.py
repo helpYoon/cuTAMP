@@ -9,8 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Run cuTAMP on a scene (``--env``, blocks by default), e.g.
-``python -m cutamp.scripts.run_cutamp -n 64 --motion_plan --save_plan``."""
+"""The command line that runs cuTAMP on a scene."""
 
 import logging
 import pickle
@@ -18,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from cutamp.algorithm import run_cutamp
-from cutamp.config import ROBOTS, TAMPConfiguration, validate_tamp_config
+from cutamp.config import TAMPConfiguration
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
 from cutamp.problem import TAMPEnvironment
@@ -39,21 +38,13 @@ def cutamp_demo(
     experiment_id: Optional[str] = None,
     save_plan: Optional[str] = None,
 ):
-    """Run the cuTAMP demo.
-
-    ``save_plan``:
-        ``None`` — don't save the motion plan (default).
-        ``"auto"`` — save to ``<experiment_root>/<experiment_id>/motion_plan.pkl``.
-        Any other string — save to that path (parent directory auto-created).
-    The plan is saved raw (``"stage4-raw"``); see cutamp/utils/plan_processor.py.
-    """
+    """Run cuTAMP on ``env`` and pickle the motion plan to ``save_plan``, the experiment directory for ``"auto"``."""
     setup_logging()
 
     cost_reducer = CostReducer(default_constraint_to_mult.copy())
     constraint_checker = ConstraintChecker(default_constraint_to_tol.copy())
 
-    # Resolve experiment_id up front so the --save_plan output path lines up
-    # with the directory ExperimentLogger writes its other artifacts to.
+    # Named here so the saved plan lands in the experiment logger's directory.
     if experiment_id is None:
         from datetime import datetime
         experiment_id = datetime.now().isoformat().split(".")[0]
@@ -72,10 +63,9 @@ def cutamp_demo(
         else:
             out_path = Path(save_plan)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        # The plan is saved raw, in its model's joint order. See cutamp/utils/plan_processor.py.
-        from cutamp.robots import load_model
+        from cutamp.robots import load_t2
         from cutamp.utils.plan_processor import raw_motion_plan
-        processed = raw_motion_plan(curobo_plan, load_model(config.robot))
+        processed = raw_motion_plan(curobo_plan, load_t2())
         with open(out_path, "wb") as f:
             pickle.dump(processed, f)
         n_traj = len(curobo_plan)
@@ -97,9 +87,8 @@ def cutamp_demo(
         _log.warning("Saving a trajectory requires --motion_plan.")
 
 
-
-
 def entrypoint():
+    """Parse the command line and run cuTAMP."""
     import argparse
 
     _defaults = TAMPConfiguration()
@@ -109,10 +98,6 @@ def entrypoint():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
-    parser.add_argument(
-        "--robot", choices=ROBOTS, default=_defaults.robot,
-        help="The robot to plan on.",
-    )
     parser.add_argument(
         "-n", "--num_particles", type=int, default=_defaults.num_particles,
         help="Number of plan particles per skeleton."
@@ -153,7 +138,6 @@ def entrypoint():
         help="Override the scene's demo seed for reproducible sampling.",
     )
 
-    # Visualization and logging
     parser.add_argument(
         "--disable_visualizer",
         action="store_true",
@@ -181,10 +165,8 @@ def entrypoint():
         ),
     )
 
-    # We only expose a subset of the full TAMPConfiguration. Check config.py for the full configuration.
     args = parser.parse_args()
     config = TAMPConfiguration(
-        robot=args.robot,
         num_particles=args.num_particles,
         num_opt_steps=args.num_opt_steps,
         max_loop_dur=args.max_duration,
@@ -193,9 +175,7 @@ def entrypoint():
         enable_visualizer=not args.disable_visualizer,
         experiment_root=args.experiment_root,
     )
-    validate_tamp_config(config)
 
-    # Load env and run demo
     env = load_env(resolve_env_path(args.env))
     raise_surface_height(env, args.surface_height)  # no-op at 0.0
     seed = args.seed if args.seed is not None else env.demo_seed

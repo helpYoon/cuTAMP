@@ -1,4 +1,4 @@
-# Blocks environment for a two-armed robot (the T1 and the T2 both run it)
+# Blocks environment for the T2.
 # Uses LeftHandEmpty and RightHandEmpty fluents for goal state
 # Ground variant: blocks and goal pad sit on the floor (top at z = 0).
 

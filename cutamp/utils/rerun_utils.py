@@ -9,11 +9,9 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""
-Partially modified from:
-- https://github.com/rerun-io/rerun/blob/main/examples/python/ros_node/rerun_urdf.py
-- https://github.com/williamshen-nz/rerun-robotics/blob/main/rerun_robotics/rerun_urdf.py
-"""
+"""Rerun logging helpers, partly adapted from
+https://github.com/rerun-io/rerun/blob/main/examples/python/ros_node/rerun_urdf.py and
+https://github.com/williamshen-nz/rerun-robotics/blob/main/rerun_robotics/rerun_urdf.py."""
 
 from typing import Union, cast
 
@@ -23,10 +21,11 @@ import trimesh
 
 from curobo.scene import Mesh as CuroboMesh, Obstacle
 
-AXIS_LENGTH = 0.075
+AXIS_LENGTH = 0.075  # Length of a logged frame's axes, in metres.
 
 
 def clean_rerun_path(path: str) -> str:
+    """Return ``path`` as a rerun entity path, with dots made underscores and no leading slash."""
     path = path.replace(".", "_")
     path = path.lstrip("/")
     return path
@@ -35,24 +34,22 @@ def clean_rerun_path(path: str) -> str:
 def trimesh_to_rerun(
     geometry: Union[trimesh.PointCloud, trimesh.Trimesh],
 ) -> Union[rr.Points3D, rr.Mesh3D]:
+    """Convert a trimesh point cloud or mesh to a rerun archetype."""
     if isinstance(geometry, trimesh.PointCloud):
         return rr.Points3D(positions=geometry.vertices, colors=geometry.colors)
     elif isinstance(geometry, trimesh.Trimesh):
-        # If trimesh gives us a single vertex color for the entire mesh, we can interpret that
-        # as an albedo factor for the whole primitive.
         mesh = geometry
         vertex_colors = None
         albedo_factor = None
         if hasattr(mesh.visual, "vertex_colors"):
             colors = mesh.visual.vertex_colors
             if len(colors) == 4:
-                # If trimesh gives us a single vertex color for the entire mesh, we can interpret that
-                # as an albedo factor for the whole primitive.
+                # One color for the whole mesh is its albedo factor.
                 albedo_factor = np.array(colors)
             else:
                 vertex_colors = colors
         elif hasattr(mesh.visual, "material"):
-            # There are other properties in trimesh material, but rerun only supports albedo
+            # Rerun takes only the material's albedo.
             trimesh_material = mesh.visual.material
             albedo_factor = trimesh_material.main_color
         else:
@@ -69,15 +66,9 @@ def trimesh_to_rerun(
         raise NotImplementedError(f"Unsupported trimesh geometry: {type(geometry)}")
 
 
-def log_scene(
-    scene: trimesh.Scene,
-    node: str,
-    path: Union[str, None] = None,
-    add_mesh: bool = True,
-) -> None:
+def log_scene(scene: trimesh.Scene, node: str, path: str, add_mesh: bool) -> None:
     """Log a trimesh scene to rerun."""
-    path = path + "/" + node if path else node
-    path = clean_rerun_path(path)
+    path = clean_rerun_path(path + "/" + node)
 
     parent = scene.graph.transforms.parents.get(node)
     children = scene.graph.transforms.children.get(node)
@@ -85,9 +76,8 @@ def log_scene(
     node_data = scene.graph.get(frame_to=node, frame_from=parent)
 
     if node_data:
-        # Log the transform between this node and its direct parent (if it has one!).
         if parent:
-            # We assume 4x4 homogeneous transforms in column-vector (i.e., last column is translation + 1.0).
+            # The 4x4 homogeneous transform from the parent to this node.
             world_from_mesh = node_data[0]
             rr.log(
                 path,
@@ -98,10 +88,9 @@ def log_scene(
                 ),
             )
 
-        # Log this node's mesh, if it has one.
         if add_mesh:
             mesh = cast(trimesh.Trimesh, scene.geometry.get(node_data[1]))
-            # Log mesh as static so we can reuse it. Re-logging it has high costs
+            # Static, so the mesh is logged once.
             if mesh:
                 rr.log(path, trimesh_to_rerun(mesh), static=True)
 
@@ -118,12 +107,10 @@ def curobo_to_rerun(entity: CuroboMesh) -> Union[rr.Mesh3D, rr.Asset3D]:
     mesh = entity
 
     if mesh.file_path is not None:
-        # Rerun needs to load the mesh from a file
         rr_mesh = rr.Asset3D(path=mesh.file_path)
     else:
-        # The vertices and triangles are already in the mesh
         if not mesh.vertex_normals:
-            # Compute vertex normals, so we can get a prettier looking mesh
+            # Vertex normals give the mesh smooth shading.
             vertex_normals = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False).vertex_normals
         else:
             vertex_normals = mesh.vertex_normals
@@ -138,16 +125,17 @@ def curobo_to_rerun(entity: CuroboMesh) -> Union[rr.Mesh3D, rr.Asset3D]:
 
 
 def pose_list_to_transform3d(pose: Union[list[float], None], axis_length: Union[float, None] = None) -> rr.Transform3D:
+    """Convert a cuRobo pose list ``[x, y, z, qw, qx, qy, qz]`` to a rerun transform, the identity for None."""
     if pose is None:
-        return rr.Transform3D()  # unit pose
+        return rr.Transform3D()
 
-    # Curobo stores poses as [x y z qw qx qy qz]
     quat_wxyz = pose[3:]
     quat_xyzw = [quat_wxyz[1], quat_wxyz[2], quat_wxyz[3], quat_wxyz[0]]
     return rr.Transform3D(translation=pose[:3], quaternion=quat_xyzw, axis_length=axis_length)
 
 
 def log_curobo_pose_to_rerun(key: str, obj: Obstacle, static_transform: bool, log_arrows: bool = False):
+    """Log a cuRobo obstacle's pose under ``key``."""
     rr.log(
         key,
         pose_list_to_transform3d(obj.pose, axis_length=AXIS_LENGTH if log_arrows else None),
@@ -156,5 +144,6 @@ def log_curobo_pose_to_rerun(key: str, obj: Obstacle, static_transform: bool, lo
 
 
 def log_curobo_mesh_to_rerun(key: str, mesh: CuroboMesh, static_transform: bool):
+    """Log a cuRobo mesh and its pose under ``key``."""
     log_curobo_pose_to_rerun(key, mesh, static_transform)
     rr.log(key, curobo_to_rerun(mesh), static=True)

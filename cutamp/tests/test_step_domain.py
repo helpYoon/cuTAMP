@@ -1,16 +1,15 @@
-"""Steps grounded into the blocks of a manipulation plan, and a plan without steps keeping its arm bindings and
-names."""
+"""Tests of how steps are grounded into a manipulation plan."""
 
 from itertools import product
 
 import pytest
 
 from cutamp.domain import domain
-from cutamp.tests.conftest import skeleton_through
+from cutamp.tests.conftest import skeleton_through, with_steps
 
 
 def scene(objects=("block",)):
-    """Each object picked by its own hand (left, then right), then placed on the table in the same order."""
+    """Returns the skeleton, start and goal of picking each object with its own hand and placing it on the table."""
     initial = domain.get_initial_state(objects, ["table"])
     goal = frozenset(domain.On.ground(obj, "table") for obj in objects)
     hands = ("Left", "Right")[:len(objects)]
@@ -19,16 +18,10 @@ def scene(objects=("block",)):
     return skeleton, initial, goal
 
 
-def expand(skeleton, blocks, initial, goal):
-    from cutamp.tests.conftest import with_steps
-
-    return with_steps(skeleton, blocks, initial, goal)
-
-
 @pytest.mark.parametrize("pick,place", product(("", "L", "R", "LR", "RL", "LRL", "RLRL"), repeat=2))
 def test_every_pick_and_place_order(pick, place):
     skeleton, initial, goal = scene()
-    plan = expand(skeleton, {i: s for i, s in enumerate((pick, place)) if s}, initial, goal)
+    plan = with_steps(skeleton, {i: s for i, s in enumerate((pick, place)) if s}, initial, goal)
     state = initial
     soles = ["sole0", "sole1"]
     rest = "left_q0"
@@ -69,7 +62,7 @@ def test_every_pick_and_place_order(pick, place):
 def test_illegal_order_or_gap(blocks):
     plan, initial, goal = scene()
     with pytest.raises(ValueError):
-        expand(plan, blocks, initial, goal)
+        with_steps(plan, blocks, initial, goal)
 
 
 def test_steps_obey_domain_preconditions_even_when_requested_directly():
@@ -83,7 +76,7 @@ def test_steps_obey_domain_preconditions_even_when_requested_directly():
     child = _Node(first.apply(initial), root, first)
     assert [op.operator.name for op in get_valid_ground_operators(child, domain.STEP_OPERATORS)] == ["RightStep"]
     second = get_valid_ground_operators(child, domain.STEP_OPERATORS)[0]
-    again = _Node(second.apply(child.state), child, second)  # the other foot has stepped: the first may again
+    again = _Node(second.apply(child.state), child, second)  # after the other foot steps, the first may step again
     assert [op.operator.name for op in get_valid_ground_operators(again, domain.STEP_OPERATORS)] == ["LeftStep"]
     move = next(
         op for op in get_valid_ground_operators(child, domain.ARM_OPERATORS) if op.operator == domain.LeftMoveFree
@@ -94,7 +87,7 @@ def test_steps_obey_domain_preconditions_even_when_requested_directly():
 
 def test_empty_schedule_preserves_multi_object_arms_bindings_and_names():
     skeleton, initial, goal = scene(("block_a", "block_b"))
-    assert [op.name for op in expand(skeleton, {}, initial, goal)] == [op.name for op in skeleton]
+    assert [op.name for op in with_steps(skeleton, {}, initial, goal)] == [op.name for op in skeleton]
     for op in skeleton:
         assert len(op.values) == len(op.operator.parameters)
         if op.operator.metadata.action_type == "pick":
@@ -108,6 +101,6 @@ def test_expansion_rejects_inapplicable_or_nongoal_sequence():
     skeleton, initial, goal = scene()
     without_pick = [op for op in skeleton if op.operator.metadata.action_type != "pick"]
     with pytest.raises(ValueError, match="ground"):
-        expand(without_pick, {}, initial, goal)
+        with_steps(without_pick, {}, initial, goal)
     with pytest.raises(ValueError, match="goal"):
-        expand(skeleton, {}, initial, frozenset({domain.On.ground("missing", "table")}))
+        with_steps(skeleton, {}, initial, frozenset({domain.On.ground("missing", "table")}))

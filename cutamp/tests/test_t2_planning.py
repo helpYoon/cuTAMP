@@ -1,8 +1,4 @@
-"""The T2 end to end: the viewer shows the run's robot, the saved plan carries its hand's shapes, and through
-``run_cutamp`` the T2 picks a block from the floor and plans the blocks scene's own two-block, two-hand task from
-the command line.
-Each ``run_cutamp`` call builds its own planning world, so no test here holds a module-scoped world: two at once run a
-24 GiB card out of memory."""
+"""End-to-end tests of the viewer, the saved plan, and full planning runs on the blocks scene."""
 
 import copy
 import dataclasses
@@ -18,28 +14,34 @@ import torch
 import cutamp.algorithm as alg
 import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
-from cutamp.domain.domain import FLUENTS
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
-from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-from cutamp.tests.conftest import first_schedules, needs_cuda, needs_graspgenx
-from cutamp.tests.test_t1_motion import _actuated
-from cutamp.tests.test_t1_robot_module import _column_poses, _logged_poses, _record, yourdfpy_float
+from cutamp.robots.curobo import model_frames
+from cutamp.tests.conftest import (
+    actuated,
+    column_poses,
+    default_checker,
+    default_reducer,
+    first_schedules,
+    left_pick,
+    logged_poses,
+    needs_cuda,
+    needs_graspgenx,
+    record,
+    yourdfpy_float,
+)
 
-#: The Revo2 hand's two shapes, each hand's six driven joints (thumb turn, thumb curl, the four fingers' curl): the
-#: open clamp it plans with and the closed one it grasps with.
+#: The Revo2 hand's six driven joint values, open for planning and closed for grasping.
 OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
 CLOSED_CLAMP = (1.57, 0.72, 0.81, 0.81, 0.81, 0.81)
 
 
 @yourdfpy_float
 def test_the_viewer_runs_without_booster_assets(tmp_path, caplog):
-    # Booster's meshes are not in the repository. Without them the viewer warns once, naming the folder it looked in,
-    # and still shows the robot's frames under the robot's own entity.
-    from cutamp.robots import load_model, load_rerun
+    # Without Booster's meshes the viewer warns once, naming the folder, and still shows the robot's frames.
+    from cutamp.robots import load_rerun, load_t2
 
-    model = dataclasses.replace(load_model("t2"), mesh_root=tmp_path / "no-booster-assets")
-    robot = _record(tmp_path / "viewer.rrd", lambda: load_rerun(model))
+    model = dataclasses.replace(load_t2(), mesh_root=tmp_path / "no-booster-assets")
+    robot = record(tmp_path / "viewer.rrd", lambda: load_rerun(model))
     assert caplog.text.count("no-booster-assets") == 1 and "meshes" in caplog.text
     home = torch.tensor(model.home, dtype=torch.float64)
     assert "t2" in robot.get_rr_columns(torch.stack([home, home]), head=torch.zeros(2, 2))
@@ -48,15 +50,13 @@ def test_the_viewer_runs_without_booster_assets(tmp_path, caplog):
 @needs_cuda
 @yourdfpy_float
 def test_rerun_robot_t2(tmp_path):
-    # test_rerun_robot_t1 on the T2. The "t2" entity's pose is cuRobo's trunk pose at a tilted, shifted conf,
-    # and both palms land where cuRobo puts them. Every actuated URDF joint gets a value by name: the model's from q,
-    # the head's two at their locked 0, each hand's six driven finger joints from its shape (the coupled ones follow
-    # by the URDF). A conf takes exactly the model's joints. The trajectory path (get_rr_columns) logs the same root.
+    # The viewer's trunk pose, palms and joint values match cuRobo's FK at a tilted, shifted conf.
+    import roma
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg, JointState
-    from cutamp.robots import curobo_cfg, load_model, load_rerun
+    from cutamp.robots import curobo_cfg, load_rerun, load_t2
 
-    model = load_model("t2")
+    model = load_t2()
     names = list(model.joint_names)
     q = torch.tensor(model.home, dtype=torch.float64)
     base = {"base_j_x": 0.05, "base_j_y": -0.03, "base_j_z": -0.02, "base_j_pitch": 0.4, "base_j_roll": -0.3,
@@ -68,11 +68,12 @@ def test_rerun_robot_t2(tmp_path):
     q[others] += 0.01 * torch.arange(1, len(others) + 1, dtype=q.dtype)  # every other joint a distinct value
 
     path = tmp_path / "viewer.rrd"
-    robot = _record(path, lambda: load_rerun(model, load_mesh=False),
-                    lambda r: r.set_grippers(left="closed", right="open"),
-                    lambda r: r.set_joint_positions(q.tolist()))
-    with pytest.raises(ValueError, match="35 joints"):
-        robot.set_joint_positions(q.tolist()[:-1])
+    robot = record(path, lambda: load_rerun(model, load_mesh=False),
+                   lambda r: r.set_grippers(left="closed", right="open"),
+                   lambda r: r.set_joint_positions(q.tolist()))
+    for wrong in (q.tolist()[:-1], q.tolist() + list(CLOSED_CLAMP)):
+        with pytest.raises(ValueError, match="35 joints"):
+            robot.set_joint_positions(wrong)
 
     frames = ["trunk", "left_base_link", "right_base_link"]  # the trunk and the two palms
     kin = Kinematics(KinematicsCfg.from_robot_yaml_file(copy.deepcopy(curobo_cfg(model)), tool_frames=frames,
@@ -82,8 +83,13 @@ def test_rerun_robot_t2(tmp_path):
     fk = {f: ks.tool_poses.get_link_pose(f, make_contiguous=True).get_matrix().reshape(4, 4).double().cpu().numpy()
           for f in frames}
 
-    root = _logged_poses(path, "t2")[-1]
+    root = logged_poses(path, "t2")[-1]
     np.testing.assert_allclose(root, fk["trunk"], rtol=0, atol=1e-5)
+    angle = {axis: q[names.index(joint)].item() for axis, joint in
+             (("Y", "base_j_pitch"), ("X", "base_j_roll"), ("Z", "base_j_yaw"))}
+    for order in ("XYZ", "XZY", "YZX", "ZXY", "ZYX"):  # the other orders of the same three rotations
+        wrong = roma.euler_to_rotmat(order, torch.tensor([angle[a] for a in order], dtype=torch.float64))
+        assert np.abs(wrong.numpy() - fk["trunk"][:3, :3]).max() > 0.05, order
 
     cfg = dict(zip(robot.urdf.actuated_joint_names, robot.urdf.cfg))
     want = {**{names[i]: q[i].item() for i in others}, **dict(zip(model.finger_joints["left"], CLOSED_CLAMP)),
@@ -96,20 +102,18 @@ def test_rerun_robot_t2(tmp_path):
 
     home = torch.tensor(model.home, dtype=torch.float64)
     columns = robot.get_rr_columns(torch.stack([home, q]), head=torch.zeros(2, 2))
-    np.testing.assert_allclose(_column_poses(columns["t2"])[1], fk["trunk"], rtol=0, atol=1e-5)
+    np.testing.assert_allclose(column_poses(columns["t2"])[1], fk["trunk"], rtol=0, atol=1e-5)
 
 
 def test_the_saved_plan_carries_the_hand_shapes():
-    # The saved plan records, for whoever executes it, each hand's driven finger joints and the open and closed
-    # shapes in their order, beside the plan in the heading joint and the model's 35 joints: each segment's frames as
-    # they were planned, in its stance's heading, which the first column holds.
+    # The saved plan records the hand shapes and each segment's float32 frames in the heading and model joints.
     from curobo.types import JointState
-    from cutamp.robots import load_model
+    from cutamp.robots import load_t2
     from cutamp.robots.model import HEADING_JOINT
     from cutamp.utils.plan_processor import raw_motion_plan
 
-    model = load_model("t2")
-    names = list(model.joint_names)[::-1] + list(model.head_joints)  # cuRobo's order, as test_t1_robot_module's
+    model = load_t2()
+    names = list(model.joint_names)[::-1] + list(model.head_joints)  # the model's joints reversed, then the head's
 
     def frames(n, start):
         x = start + torch.arange(n * len(names), dtype=torch.float32).reshape(1, n, len(names))
@@ -120,30 +124,27 @@ def test_the_saved_plan_carries_the_hand_shapes():
             {"dt": 0.025, "arm": None, "op_idx": 2, "phase": "retract", "gripper": None, "plan": frames(6, 1e4),
              "heading": 1.25, "held_objs": {}, "head": torch.ones(6, 2)}]
     raw = raw_motion_plan(plan, model)
-    assert raw["model"] == "t2_31dof" and raw["joint_names"] == [HEADING_JOINT, *model.joint_names]
+    assert (raw["schema_version"], raw["model"]) == ("stage4-raw", "t2_31dof")
+    assert raw["joint_names"] == [HEADING_JOINT, *model.joint_names] and len(raw["segments"]) == len(plan)
     assert raw["hand_shapes"]["open"] == [1.57, 0.0, 0.35, 0.35, 0.35, 0.35]
     assert raw["hand_shapes"]["closed"] == [1.57, 0.72, 0.81, 0.81, 0.81, 0.81]
     assert raw["hand_shapes"]["joint_names"]["left"][0] == "left_thumb_metacarpal_joint"
     cols = [names.index(n) for n in model.joint_names]
+    tags = ("arm", "dt", "op_idx", "phase", "gripper")
     for seg, entry in zip(raw["segments"], plan):
+        assert set(seg) == {*tags, "position", "velocity", "acceleration", "head"}
+        assert [seg[key] for key in tags] == [entry[key] for key in tags]
+        np.testing.assert_array_equal(seg["head"], entry["head"].numpy())
         np.testing.assert_array_equal(seg["position"][:, 0], np.float32(entry["heading"]))
         for key in ("position", "velocity", "acceleration"):
+            assert seg[key].dtype == np.float32
             np.testing.assert_array_equal(seg[key][:, 1:], getattr(entry["plan"], key)[0][:, cols].numpy())
         assert not seg["velocity"][:, 0].any() and not seg["acceleration"][:, 0].any()
 
 
-def _left_pick(env):
-    """``env`` with its goal narrowed to the left hand holding block3, the scene's left block."""
-    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
-    return env
-
-
 def _arm_segments(world, plan):
-    """Yields ``(k, entry, q, pos, rot)`` per arm segment of ``plan``: its index and entry, its confs ``q`` ``[T, dof]``
-    (in the entry's heading, as every segment is read here) and each sole's pose error ``[T, 2]`` (m, rad) against the stance it stands on, which is the world's start stance
-    until a step, and after one the soles where the step ended, put flat on the floor (z 0, their heading kept). A
-    step's own segments (an entry with ``"step"``) are the step model's motion, which the motion stage's step checks
-    passed: they are not yielded."""
+    """Yields ``(k, entry, q, pos, rot)`` for each arm segment of ``plan``, with each sole's pose error against its
+    stance."""
     from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
 
@@ -154,7 +155,7 @@ def _arm_segments(world, plan):
 
     stance = world.stance_soles
     for k, entry in enumerate(plan):
-        q = ms._model_frames(world, entry["plan"]).position
+        q = model_frames(world.model, entry["plan"]).position
         if "step" in entry:
             end = soles(q[-1:], entry["heading"])[0]
             yaw = torch.atan2(end[:, 1, 0], end[:, 0, 0])
@@ -170,43 +171,32 @@ def _arm_segments(world, plan):
 @needs_cuda
 @needs_graspgenx
 def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
-    # The left-hand pick of block3 above, in blocks as the scene ships it (`--env blocks`): the block on the
-    # floor, no table. The T2 plans it, with the motion check, within the 120 s the scene runs allow; the search's
-    # first plan steps once before the pick. 64 particles at seed 0 (the optimizer's own step count) is the smallest
-    # setting tried on which a standing plan failed without two motion fixes (all four candidates left the stance):
-    # the direct path's leg closure keeping a leg joint on its limit inside it, and cuRobo's fallback holding the
-    # soles firmly on a plan without steps (test_robot_model tests both on the T2). Then
-    # test_t2_plans_the_blocks_scene_from_the_command_line's checks of every arm segment, each on the stance it stands
-    # on (_arm_segments), and every frame inside the motion stage's joint limits at its tolerance.
+    # A left-hand pick of a block from the floor plans, and every arm segment passes the motion checks.
     from cutamp.problem.utils import get_env_dir, load_env
     seen, solve = {}, ms.solve_curobo
 
     def solve_spy(plan_info, particle, world, *args, **kwargs):
-        seen["motion"] = kwargs["step_motion"]  # the last call's: the motion that passed
+        seen["motion"] = kwargs["step_motion"]  # keeps the last call's motion, the one that passed
         return solve(plan_info, particle, world, *args, **kwargs)
 
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
-    env = _left_pick(load_env(str(Path(get_env_dir()) / "blocks.yml")))
+    env = left_pick(load_env(str(Path(get_env_dir()) / "blocks.yml")))
     assert all(obj.pose[2] < 0.1 for obj in env.movables)  # on the floor
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=True, num_particles=64, max_loop_dur=120, enable_visualizer=False,
+    cfg = TAMPConfiguration(curobo_plan=True, num_particles=64, max_loop_dur=120, enable_visualizer=False,
                             cuda_graphs=False, experiment_root=str(tmp_path))
     first_schedules(monkeypatch, 1)
     torch.manual_seed(0)
-    plan, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                                      ConstraintChecker(default_constraint_to_tol), experiment_id="t2-floor-pick")
+    plan, n, metrics = alg.run_cutamp(env, cfg, default_reducer(), default_checker(), experiment_id="t2-floor-pick")
     assert plan is not None and metrics["status"] == "model_predicted_motion", metrics.get("motion_plan_failures")
     assert n > 0
     print(f"T2 floor pick: {metrics['total_steps']} step(s), skeleton {metrics['final_plan_skeleton']}")
     assert metrics["traj_com_min_margin"] >= 0 and metrics["traj_zmp_min_margin"] >= 0
-    # No posture of the plan leans back past the limit the IK projection holds and the checker reads
-    # (projection.GN_LEAN_BACK, 10 degrees; plan_costs.forward_lean, positive is a bow). On other posture weights the
-    # T2 folded back about 130 degrees to reach the floor; on the joint-data fit it bows forward 103 to 109.
+    # No posture of the plan leans back past the IK projection's limit.
     from cutamp.optimization.ik.projection import GN_LEAN_BACK
 
     lean = metrics["forward_lean_rad"]
     assert min(lean) >= -GN_LEAN_BACK, [round(math.degrees(x), 1) for x in lean]
-    # Each arm segment is in the heading of the stance it stands on: read on the planner's own world at that
-    # heading. The motion stage's limits are those of the stance the step reached, along its heading.
+    # Each arm segment is read on the planner's own world at its stance's heading.
     motion = seen["motion"]
     world = motion.neutral_world
     torques = world.segment_torques
@@ -214,10 +204,10 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
     for k, entry, q, pos, rot in _arm_segments(world, plan):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         assert entry["heading"] == motion.heading
-        assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # _check_supported_path_geometry's
+        assert bool(((q >= lower - 1e-6) & (q <= upper + 1e-6)).all()), k  # the motion stage's joint-limit check
         excess = (torques(entry["plan"], heading=entry["heading"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
-        speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
+        speed = (model_frames(world.model, entry["plan"]).velocity.abs() / torques.velocity)[:, actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
         if entry["phase"] in ("insert", "lift", "back_out"):  # still on its line from its first frame to its conf
             palm = hand_poses(world, q, entry["arm"], heading=entry["heading"])[:, :3, 3]
@@ -228,27 +218,23 @@ def test_t2_picks_a_block_from_the_floor(tmp_path, monkeypatch):
 @needs_graspgenx
 @pytest.mark.slow
 def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
-    # Both blocks with both hands: `run_cutamp --robot t2 --env blocks
-    # --surface_height 0.75` at the command line's own settings, with the motion check, plans the scene's own goal (no
-    # test edits it): both blocks on the pad, one picked by each hand, which hand takes which block left to the
-    # planner. Then the plan's audit, read at heading 0 on the planner's own world (soles planted, torques and speeds within
-    # their limits on every arm segment, each straight segment on its line), and the --save_plan auto pickle in the T2's 35 joints with the hand's closed shape.
+    # The command line plans the blocks scene's own two-block, two-hand goal, and the plan passes its audit.
     import cutamp.scripts.run_cutamp as rc
     seen, run, solve = {}, rc.run_cutamp, ms.solve_curobo
 
     def solve_spy(plan_info, particle, world, *args, **kwargs):
-        seen["motion"] = kwargs["step_motion"]  # the last call's: the motion that passed
+        seen["motion"] = kwargs["step_motion"]  # keeps the last call's motion, the one that passed
         return solve(plan_info, particle, world, *args, **kwargs)
 
     monkeypatch.setattr(rc, "run_cutamp", lambda *a, **kw: seen.setdefault("run", run(*a, **kw)))
     monkeypatch.setattr(ms, "solve_curobo", solve_spy)
-    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--robot", "t2", "--env", "blocks", "--surface_height", "0.75",
+    monkeypatch.setattr(sys, "argv", ["run_cutamp", "--env", "blocks", "--surface_height", "0.75",
                                       "--seed", "0", "--disable_visualizer", "--experiment_root", str(tmp_path),
                                       "--experiment_id", "t2_blocks", "--save_plan", "auto"])
-    rc.entrypoint()                                          # the scene's own goal: no test edits it
+    rc.entrypoint()                                          # the scene's own goal
     plan, _, metrics = seen["run"]
     assert metrics["found_solution"] and metrics["motion_plan_success"], metrics.get("motion_plan_failures")
-    # The blocks on the table are inside the comfort region from where the robot stands: it takes no step.
+    # The blocks on the table are in comfort from where the robot stands, so it takes no step.
     assert metrics["status"] == "model_predicted_motion" and metrics["total_steps"] == 0
     skeleton = metrics["final_plan_skeleton"]
     picks = sorted(op.split("(")[0] + ":" + op.split("(")[1].split(",")[0] for op in skeleton if "Pick" in op)
@@ -263,7 +249,7 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
         assert bool(soles_planted(pos, rot).all()), (k, float(pos.max()), float(rot.max()))
         excess = (torques(entry["plan"], heading=entry["heading"]).abs() - torques.effort).amax(0)
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
-        speed = (ms._model_frames(world, entry["plan"]).velocity.abs() / torques.velocity)[:, _actuated(world)]
+        speed = (model_frames(world.model, entry["plan"]).velocity.abs() / torques.velocity)[:, actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
     with open(tmp_path / "t2_blocks" / "motion_plan.pkl", "rb") as f:
         raw = pickle.load(f)

@@ -1,2 +1,1 @@
-"""The step model every stage shares: sole conventions, the step set and its bound, the landing predictor and the
-checks of the planner's state against the controller's."""
+"""Sole conventions, the step set and its bound, the landing predictor and the planner-to-controller state checks."""

@@ -31,32 +31,25 @@ _log = logging.getLogger(__name__)
 
 
 def idle_arm_masks(plan_skeleton, confs: Dict[str, torch.Tensor], model) -> Dict[int, torch.Tensor]:
-    """``{id(posture): mask}`` over ``confs`` (name -> posture): 0.0 on the joints of the arm the posture's action
-    leaves idle, 1.0 elsewhere, for a posture whose first operator in ``plan_skeleton`` is an arm's. Adam's first step
-    moves every joint with a nonzero gradient by about ``lr``, however small the gradient, so the idle arm is held by
-    a zero gradient (``grad.mul_(mask)`` after the backward), not by a cost."""
+    """Per arm posture in ``confs``, a gradient mask keyed by ``id`` that is 0 on the idle arm and 1 elsewhere."""
     masks = {}
     for name, posture in confs.items():
         arm = next((op.operator.metadata.arm for op in plan_skeleton if name in op.values), None)
         if arm in ("left", "right"):
             masks[id(posture)] = torch.ones(posture.shape[-1], device=posture.device, dtype=posture.dtype)
-            masks[id(posture)][model.right_arm if arm == "left" else model.left_arm] = 0.0
+            masks[id(posture)][model.other_arm(arm)] = 0.0
     return masks
 
 
 def _adam_param_groups(params: List[Tuple[torch.Tensor, bool]], conf_lr: float) -> List[dict]:
-    """One Adam group per learning rate, non-Confs at ``lr`` then Confs at ``conf_lr``, empty ones dropped:
-    Adam launches its foreach kernels once per group, and each element's update is unchanged."""
+    """One Adam parameter group per learning rate, postures at ``conf_lr``, empty groups dropped."""
     non_confs = [p for p, is_conf in params if not is_conf]
     confs = [p for p, is_conf in params if is_conf]
     return [g for g in ({"params": non_confs}, {"params": confs, "lr": conf_lr}) if g["params"]]
 
 
 def _finite_step(optimizer: Adam, params: List[torch.Tensor]) -> torch.Tensor:
-    """``optimizer.step()`` for a plan: a particle (a row, the first dimension) whose gradient is not
-    finite in any parameter keeps its values, so a refresh never receives a command that is not a number. Its gradient
-    rows are zeroed, so Adam's moments take no NaN, and its values are put back after the step, which the moments
-    still move. A parameter without a gradient is left alone. Returns the held rows, ``[B]`` bool; no host sync."""
+    """Run ``optimizer.step()`` keeping every particle row whose gradient is not finite, and return those rows."""
     graded = [p for p in params if p.grad is not None]
     held = torch.zeros(params[0].shape[0], dtype=torch.bool, device=params[0].device)
     for p in graded:
@@ -73,18 +66,14 @@ def _finite_step(optimizer: Adam, params: List[torch.Tensor]) -> torch.Tensor:
 
 
 def archived(particles: dict) -> dict:
-    """The entries of ``particles`` a :class:`_FeasibleArchive` keeps: Adam's variables and, with each posture among
-    them, its chart heading (``chart_key``), which a later refresh may change under it."""
+    """The entries of ``particles`` the feasible archive keeps: Adam's variables and their postures' chart headings."""
     moved = [name for name, value in particles.items() if value.requires_grad]
     return {name: particles[name] for name in (*moved, *(chart_key(m) for m in moved if chart_key(m) in particles))}
 
 
 class _FeasibleArchive:
-    """Keep each particle's best complete feasible state across the Adam steps, by ``keys`` compared in order, smaller
-    first (:func:`_quality`'s): the human posture cost is the first key, as in the order the motion stage tries a
-    plan's valid rows in (``PlanRow.order``). Beside it ``reached``, the smallest ``keys[1:]`` (score, rank, effort)
-    any valid state of each particle has had, which the early stop reads (:meth:`best`): the state they belong to
-    need not be the one on record."""
+    """Each particle's best valid state over the Adam steps by its quality keys, and the least score, rank and effort
+    any of its valid states reached."""
 
     def __init__(self, particles, *keys):
         self.keys = [torch.full_like(key, float("inf")) for key in keys]
@@ -93,21 +82,15 @@ class _FeasibleArchive:
 
     @staticmethod
     def _before(a, b):
-        """``[n]`` bool: the keys ``a`` come before ``b``, compared in order."""
+        """``[n]`` bool: whether the keys ``a`` come before ``b``, compared in order."""
         before, tied = torch.zeros_like(a[0], dtype=torch.bool), torch.ones_like(a[0], dtype=torch.bool)
         for x, y in zip(a, b):
             before, tied = before | (tied & (x < y)), tied & (x == y)
         return before
 
     def best(self) -> list[float]:
-        """The score, rank and effort of the best valid state any particle has had (``reached``), in order; all
-        infinite while no particle has been valid."""
-        best, tied = [], torch.ones_like(self.keys[0], dtype=torch.bool)
-        for key in self.reached:
-            value = key.masked_fill(~tied, float("inf"))
-            best.append(value.min())
-            tied = tied & (value == best[-1])
-        return torch.stack(best).tolist()
+        """The score, rank and effort of the best valid state any particle has reached, infinite before any."""
+        return torch.stack(_least(self.reached, torch.ones_like(self.keys[0], dtype=torch.bool))[0]).tolist()
 
     @torch.no_grad()
     def observe(self, particles, feasible, *keys):
@@ -123,7 +106,7 @@ class _FeasibleArchive:
 
     @torch.no_grad()
     def restore(self, particles) -> bool:
-        """Put every particle with a valid state on record back on it; whether any had one."""
+        """Put every particle with a valid state on record back on it, returning whether any had one."""
         recorded = self.keys[0].isfinite()
         if not recorded.any():
             return False
@@ -135,33 +118,32 @@ class _FeasibleArchive:
 
 
 def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The numbers :class:`_FeasibleArchive` compares valid particles by, in order, smaller first: the human posture
-    cost of the worst pick or place posture, the score (:func:`cutamp.optimization.objective.plan_costs.plan_score`),
-    the rank (:func:`cutamp.optimization.objective.plan_costs.plan_rank`) and the worst joint effort the plan's cost
-    publishes: the order the motion stage tries a plan's valid rows in (``PlanRow.order``)."""
+    """The keys valid particles are compared by, smaller first: worst human posture cost, score, rank and effort."""
     soft = cost_dict["soft"]
     return soft["human"], soft["score"], soft["rank"], soft["effort"]
 
 
-def _best_fixed_row(quality, passing):
-    """The passing row of the lowest score, then of the lowest rank, then of the lowest joint effort."""
-    for key in ("score", "rank"):
-        value = quality[key].masked_fill(~passing, float("inf"))
-        passing = passing & (value == value.min())
-    return int(quality["joint_effort"].masked_fill(~passing, float("inf")).argmin())
+def _least(keys, rows):
+    """``(values, rows)``: the smallest of ``keys`` over ``rows``, compared in order, and the rows that reach it."""
+    values = []
+    for key in keys:
+        value = key.masked_fill(~rows, float("inf"))
+        values.append(value.min())
+        rows = rows & (value == values[-1])
+    return values, rows
+
+
+def _best_fixed_row(soft, passing):
+    """The index of the passing row with the lowest score, then rank, then joint effort."""
+    passing = _least((soft["score"], soft["rank"]), passing)[1]
+    return int(soft["effort"].masked_fill(~passing, float("inf")).argmin())
 
 
 @dataclass
 class _StepBody:
-    """One Adam step's device work, run eagerly or captured as G_step: the constraint projection, the forward, the
-    per-step scalars stacked into ``packed`` (satisfying count, loss, min cost), the backward with the grad masks and
-    the gradient transfer. The min cost is the smallest ``cost_at_start_weights`` where the
-    cost publishes it, since the weights grow. Returns ``(packed, vis)``; ``vis`` is ``None`` unless ``keep_vis``."""
+    """One Adam step's projection, forward, backward and gradient transfer, run eagerly or captured as a CUDA graph."""
     particles: dict
-    #: The plan (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`): its postures are projected
-    #: onto their constraints before the forward (``project_constraints``), the forward runs on its ``rollout_fn`` and
-    #: its cost (the plan called), and after the backward their gradients are transferred to the commands and
-    #: placements (``transfer_gradients``), all in the one recording.
+    #: The PlanOptimization whose projection, rollout, cost and gradient transfer the step runs.
     plan: object
     cost_reducer: CostReducer
     get_mask: Callable[..., torch.Tensor]
@@ -169,9 +151,7 @@ class _StepBody:
     grad_masks: Dict[int, torch.Tensor]
     keep_vis: bool
     archive: _FeasibleArchive
-    #: Whether the archive reads this step, a 0-dim bool tensor: a plan's particles are judged only right after a
-    #: refresh. The loop sets it before each step, since a recorded step takes the record at every replay
-    #: and can only mask it.
+    #: Whether the archive judges this step, a 0-dim bool tensor the loop sets before each step.
     judge: torch.Tensor
 
     def __call__(self) -> Tuple[torch.Tensor, Optional[tuple]]:
@@ -182,15 +162,10 @@ class _StepBody:
         satisfying_mask = self.get_mask(cost_dict)
         self.archive.observe(self.particles, satisfying_mask & self.judge, *_quality(cost_dict))
         loss = costs.mean()
-        # Every per-step scalar in one tensor, so the loop reads them in one
-        # device-to-host copy: each .item() blocks the host until the GPU drains.
-        # The stop rule's loss clock cannot read weights that double; a row whose refresh diverged holds NaN costs,
-        # else the min is NaN and the loss clock never resets.
-        at_start = cost_dict["soft"].get("cost_at_start_weights")
-        min_cost = (costs if at_start is None else at_start).nan_to_num(nan=float("inf")).min()
+        # The lowest cost at the starting weights, a NaN row counted as infinite.
+        min_cost = cost_dict["soft"]["cost_at_start_weights"].nan_to_num(nan=float("inf")).min()
+        # The satisfying count, loss and min cost in one tensor, for one device-to-host copy.
         packed = torch.stack([satisfying_mask.sum().to(costs.dtype), loss, min_cost]).detach()
-        # The backward runs before the loop's bookkeeping, so the first-solution times include it. It writes only
-        # .grad, which the bookkeeping doesn't read.
         loss.backward()
         for p in self.params:
             if id(p) in self.grad_masks and p.grad is not None:
@@ -199,34 +174,24 @@ class _StepBody:
         return packed, ((rollout, cost_dict, costs, satisfying_mask) if self.keep_vis else None)
 
     def clear_autograd(self) -> None:
-        """Drop every param's ``.grad``: before a capture, so its first warm-up starts from no grads, and after
-        G_step's release, when they hold its pool."""
+        """Drop every param's ``.grad``, before a capture and after the graph's release."""
         for p in self.params:
             p.grad = None
 
 
 class _EarlyStop:
-    """The Adam loop's early-stop bookkeeping.
+    """The Adam loop's early stop: at once when the best valid plan has rank 0, else after ``patience`` steps with no
+    lower valid score, or no lower loss before any valid plan."""
 
-    Before any particle has been valid, the patience clock resets only when the best particle's loss drops by
-    ``MIN_LOSS_DELTA``. Once the archive holds a valid plan, only a valid plan of a lower score resets the clock:
-    neither the count of valid particles nor the loss says a better plan was found. Once the plan of the lowest score
-    has rank 0, no unit of side lean or off centre left, the loop ends at once: it does not wait for the forward lean,
-    the last preference, to fall further. A plan of rank 0 that is not the best one, such as a centred fold, ends
-    nothing. The clock and the end read the scores valid plans have reached (``_FeasibleArchive.reached``); which
-    state of a particle the archive keeps is decided by the human posture cost first, as the motion stage's order of
-    a plan's valid rows is (``PlanRow.order``), so a reached plan's particle may be on record in another state.
-    """
-
-    # ponytail: calibrated on one blocks trace; revisit if varying-heights traces disagree.
-    MIN_LOSS_DELTA = 0.05
+    # ponytail: calibrated on one trace, revisit if others disagree.
+    MIN_LOSS_DELTA = 0.05  # the loss drop that resets the patience clock before any valid plan
 
     def __init__(self):
         self.last_improve_step = 0
         self._best_min_loss = float("inf")
         self._best_score = float("inf")
-        self._score_step = None  # the step of the last valid plan of a lower score; None until one exists
-        self.centred = False  # the best plan on record has rank 0
+        self._score_step = None  # the step the best valid score was last lowered at, None until one exists
+        self.centred = False  # whether the best valid plan has rank 0
 
     def update(self, step: int, min_loss: float):
         if min_loss < self._best_min_loss - self.MIN_LOSS_DELTA:
@@ -248,15 +213,12 @@ class _EarlyStop:
 
 
 def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
-    """Capture ``body`` as G_step. Each warm-up drops every ``.grad``, so the captured AccumulateGrad
-    gives each param a graph-owned ``.grad`` that every replay rewrites in place (never zero_grad it).
-    The guard covers the particles, those grads and what the plan names (``body.plan.recorded()``): the tensors
-    its refresh writes and the kinematics its cost runs."""
+    """Capture ``body`` as a CUDA graph guarded by the particles, their gradients and what the plan records."""
     plan = body.plan
     body.clear_autograd()
 
     def warmup() -> None:
-        # A constraint projection moves the postures: each warm-up undoes it.
+        # Each warm-up puts back the postures the constraint projection moved.
         with torch.no_grad():
             kept = {name: body.particles[name].clone() for name in plan.block_of}
         body()
@@ -276,20 +238,16 @@ def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
 def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfying: int, loss_val: float) -> None:
     """Log the best particle's last conf and object poses, the cost dict and the loss, from the step's ``vis``."""
     rollout, cost_dict, costs, satisfying_mask = vis
-    # Visualize satisfying particles if we have any: lowest score, then rank, then joint effort.
-    # Otherwise, just show the best particle so far.
+    # The best satisfying particle if any, else the lowest-cost one.
     if num_satisfying > 0:
-        soft = cost_dict["soft"]
-        best_idx = _best_fixed_row({"score": soft["score"], "rank": soft["rank"],
-                                    "joint_effort": soft["effort"]}, satisfying_mask)
+        best_idx = _best_fixed_row(cost_dict["soft"], satisfying_mask)
     else:
         best_idx = costs.argmin()
 
-    # Show last state after rolling out the best particle
     visualizer.set_time_sequence("opt_0", step)
     q_last = to_room(rollout["confs"][best_idx, -1], rollout["conf_headings"][best_idx, -1]).tolist()
 
-    # Configs are the model's full cspace; RerunRobot maps them onto the URDF.
+    # RerunRobot maps the model's full cspace onto the URDF.
     visualizer.set_joint_positions(q_last)
     for obj in rollout["obj_to_pose"]:
         mat4x4_last = rollout["obj_to_pose"][obj][best_idx, -1]
@@ -300,10 +258,7 @@ def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfyin
 
 
 def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_idx: int) -> None:
-    """Step the viewer through the row ``best_idx`` of ``rollout``: the robot's posture at each pick, place and
-    retract (the model's cspace), each hand's gripper on the rerun robot when one is shown (a pick's hand closed, a
-    place's open, the other as it was; both open at the start), the hand's pose, the robot's spheres and every
-    movable's pose."""
+    """Step the viewer through row ``best_idx`` of ``rollout``: postures, grippers, hand poses, spheres and objects."""
     conf_to_arm = get_conf_to_arm(plan_skeleton)
     rr_robot = getattr(visualizer, "robot", None)
     hand_open, hand_closed = world.model.fingers_open, world.model.fingers_closed
@@ -333,18 +288,7 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
 
 def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, constraint_checker: ConstraintChecker,
                   timer: TorchTimer, visualizer: Visualizer, *, deadline=None) -> Tuple[dict, bool]:
-    """The particle update and rollout refresh (paper §III-D c): optimize the particles of ``plan``
-    (:class:`~cutamp.optimization.loop.plan_optimization.PlanOptimization`), with or without steps. Returns
-    ``(opt_metrics, time_exceeded)``: ``opt_metrics`` holds each step's satisfying count, loss and time, the capture's
-    time and step under ``cuda_graphs``, and the step the loop stopped early at.
-
-    The plan names the particles Adam moves (``plan.variables``): its postures, placements and commands. It
-    refreshes every ``refresh_interval`` steps, its particles are judged only on the step right after a refresh, and it
-    refreshes once more after the loop. Its step body projects the postures onto their constraints first
-    (``plan.project_constraints``), then runs on ``plan.rollout_fn`` and the plan's cost and transfers the gradients
-    (``plan.transfer_gradients``); with ``cuda_graphs`` the body is recorded and replayed, guarded by what
-    ``plan.recorded()`` names. The recording holds the whole step but the Adam update and the clamps after it: the
-    constraint projection, the forward and backward, and the gradient transfer."""
+    """Optimize ``plan``'s particles with Adam and periodic refreshes, returning ``(opt_metrics, time_exceeded)``."""
     particles, world, plan_skeleton = plan.particles, plan.world, plan.arm_skeleton
     get_satisfying_mask = constraint_checker.get_mask
 
@@ -355,19 +299,17 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     optimizer = Adam(params=_adam_param_groups([(particles[name], posture) for name, posture in variables],
                                                config.conf_lr), lr=config.lr)
 
-    # Per-posture gradient mask: the arm its action leaves idle does not move.
+    # Per-posture gradient masks that hold the idle arm still.
     grad_masks = idle_arm_masks(plan_skeleton, {name: particles[name] for name, posture in variables if posture},
                                   world.model)
 
     timer.stop("setup_optimizer")
     opt_metrics = {"num_satisfying": []}
 
-    vis_every = 10  # Adam steps between drawings: drawing takes non-trivial time
+    vis_every = 10  # Adam steps between drawings
     num_steps = config.num_opt_steps
 
-    # Adam: find satisfying particles and descend the soft costs. Step 0 judges the starting values before any update:
-    # if the best of them is already a valid plan of rank 0 (and early_stop_patience > 0), the loop stops there with no
-    # Adam update (_EarlyStop); otherwise the start's satisfying particles are step 0's count.
+    # The cost at the starting values.
     with torch.no_grad():
         init_cost_dict = plan(plan.rollout(particles), particles)
 
@@ -375,11 +317,10 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     time_exceeded = False
     early_stop = _EarlyStop()
     archive = _FeasibleArchive(archived(particles), *_quality(init_cost_dict))
-    # The body projects the postures, runs on the arm's rollout and transfers the gradients.
     body = _StepBody(
         particles, plan, cost_reducer, get_satisfying_mask,
         params=[p for g in optimizer.param_groups for p in g["params"]], grad_masks=grad_masks,
-        # The no-op Visualizer skips the vis block, and with it the block's syncs.
+        # The base Visualizer is a no-op, so only a subclass keeps the step's rollout.
         keep_vis=type(visualizer) is not Visualizer, archive=archive,
         judge=torch.zeros((), dtype=torch.bool, device=world.device),
     )
@@ -390,8 +331,8 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             if deadline is not None and time.monotonic() >= deadline:
                 time_exceeded = True
                 break
-            timer.start("optimization_step")  # a capture's cost lands in its step
-            # A plan is judged only right after a refresh; the first ran before the loop.
+            timer.start("optimization_step")  # a capture's time counts in its step
+            # A step is judged only right after a refresh, the first of which ran before the loop.
             judged = step % config.refresh_interval == 0
             body.judge.fill_(judged)
             if use_graphs and step_graph is None:
@@ -406,7 +347,6 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             num_satisfying = int(num_satisfying)
             opt_metrics["num_satisfying"].append(num_satisfying)
 
-            # Early-stop bookkeeping, on the judged steps only.
             if judged:
                 early_stop.update(step, min_cost)
             if judged and early_stop.should_stop(step, config.early_stop_patience, archive):
@@ -418,49 +358,42 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                     why = "the best plan has no unit of side lean or off centre left"
                 _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step
-                # Close it: the next skeleton reuses this timer.
+                # The next skeleton reuses this timer, so close it.
                 timer.stop("optimization_step")
                 break
 
-            # Visualize the optimization progress. We do this before stepping the optimizer to see current state.
+            # Drawn before the Adam update, to show the state this step judged.
             if vis is not None and (step % vis_every == 0 or step == num_steps - 1):
                 with timer.time("visualize_opt_rollout"):
                     _visualize_step(visualizer, step, vis, num_satisfying, loss_val)
 
-            # The body already ran the backward and the grad masks.
             plan.step(optimizer, body.params, particles)
-            # Counts from 1 so the first refresh lands at step K-1 (after
-            # the first batch of updates), not step 0.
+            # Counts from 1 so the first refresh follows the first batch of updates.
             if (step + 1) % config.refresh_interval == 0:
-                plan.refresh(particles)  # the learned dynamics model at the current commands
+                plan.refresh(particles)  # runs the learned dynamics model at the current commands
             timer.stop("optimization_step")
             pbar.set_description(
                 f"Loss: {loss_val:.3f}, Min: {min_cost:.3f}, "
                 f"{num_satisfying}/{config.num_particles} satisfying"
             )
-            vis = None  # drop this step's rollout (and in eager mode its autograd graph) before the next step
-    finally:  # also on early stop and on errors: no graph outlives the loop
+            vis = None  # drops this step's rollout and its autograd graph before the next step
+    finally:  # no graph outlives the loop
         if step_graph is not None:
             step_graph.release()
             body.clear_autograd()
 
-    # The current state was last judged on a local landing model, so every archived state goes back.
+    # Put every particle back on its best valid state.
     archive.restore(particles)
-    # The last refresh: final_rows reads the learned dynamics model's values. No command moves after it, so
-    # it measures no slope: the particles' own rows only, without their perturbed copies.
+    # The last refresh, on the particles' own rows only, since no command moves after it.
     plan.refresh(particles, slopes=False)
     with torch.no_grad():
-        # A constraint projection on the refreshed values: the postures final_rows judges, which its own projection
-        # moves again.
         plan.project_constraints(particles)
         if body.keep_vis:
             with timer.time("visualize_rollout"):
                 rollout = plan.rollout_fn(particles)
                 cost_dict = plan(rollout, particles)
                 satisfying_mask = get_satisfying_mask(cost_dict)
-                soft = cost_dict["soft"]
-                best_idx = (_best_fixed_row({"score": soft["score"], "rank": soft["rank"],
-                                             "joint_effort": soft["effort"]}, satisfying_mask)
+                best_idx = (_best_fixed_row(cost_dict["soft"], satisfying_mask)
                             if satisfying_mask.any() else int(cost_reducer(cost_dict).argmin()))
                 _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx)
     return opt_metrics, time_exceeded

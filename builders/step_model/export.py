@@ -1,25 +1,12 @@
-"""Export one robot's frozen step controller and world model as one differentiable CUDA tick for cuTAMP, with
-bfm_wm's Python.
-
-Example from the cuTAMP checkout:
-  <bfm_wm>/.venv/bin/python -B builders/step_model/export.py --robot t2 --bfm-root <bfm_wm>
-
-The archive contains the frozen networks, sole FK, the deployed clock, the controller's facts the planner reads
-(joints, history, the dynamics context's layout and evaluation values, the clock's range, the standing start, the
-sole) and provenance. cuTAMP loads it without importing the training repository or a simulator. It is written only
-after its checks pass: the sole FK against MuJoCo's (a robot whose FK is read from its MuJoCo model), the standing
-start's soles level and down, the traced tick against the eager one on a second batch shape, and the clock of a
-0.30 m forward step against the robot's clock rule, and that the same step commanded on a fresh state is taken exactly
-when the checkpoint was trained for it. Its debug records (source line maps, which hold local paths)
-are left out.
-"""
+"""Export the T2's frozen step controller and world model as one checked, differentiable CUDA tick for cuTAMP, with
+bfm_wm's Python from the cuTAMP checkout: ``<bfm_wm>/.venv/bin/python -B builders/step_model/export.py --bfm-root
+<bfm_wm>``."""
 
 import argparse
 import hashlib
 import json
 import math
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -31,22 +18,13 @@ SOURCES = ("src/networks.py", "src/dr.py", "src/mdp.py", "src/landing.py", "src/
            "utils/rotations.py", "utils/export_landing.py", "utils/velocity_rig.py", "robot/spec.py")
 
 
-@dataclass(frozen=True)
-class Robot:
-    spec: str  # bfm_wm's robot spec module
-    checkpoint: str  # under bfm_wm
-    sha256: str  # the checkpoint's
-    sources: tuple[str, ...]  # files under bfm_wm whose hashes the archive records, beside SOURCES
-    output: str  # under the cuTAMP checkout
-
-
-ROBOTS = {
-    # The checkpoint was trained in a copy of bfm_wm (models/t2_landing/README.md); put it at this path to re-export.
-    "t2": Robot("robot.t2_measured", "logs/land_now_s1/ckpt_004000.pt",
-                "ee51f3db7565181717357f37295d0e920f187724d9f2351e746aacf77d59c596",
-                ("robot/t2.py", "robot/t2_measured.py", "robot/t1.py", "assets/t2/t2_description/mjcf/t2.xml"),
-                "models/t2_landing/landing-land-now-s1.pt"),
-}
+SPEC = "robot.t2_measured"  # bfm_wm's robot spec module
+# The checkpoint under bfm_wm and its sha256.
+CHECKPOINT = "logs/land_now_s1/ckpt_004000.pt"
+CHECKPOINT_SHA256 = "ee51f3db7565181717357f37295d0e920f187724d9f2351e746aacf77d59c596"
+# The files under bfm_wm whose hashes the archive records beside SOURCES.
+ROBOT_SOURCES = ("robot/t2.py", "robot/t2_measured.py", "robot/t1.py", "assets/t2/t2_description/mjcf/t2.xml")
+OUTPUT = "models/t2_landing/landing-land-now-s1.pt"  # under the cuTAMP checkout
 
 
 class LandingTick(torch.nn.Module):
@@ -66,9 +44,7 @@ class LandingTick(torch.nn.Module):
 
 
 def nominal_raw(model):
-    """bfm_wm's evaluation context in raw units (src/dr.py DomainRandomizer.startup in eval_mode): floor friction 1.0,
-    every delay the spec's eval_delay, every factor (joint friction, kp, kd) 1, encoder and CoM offsets and the added
-    trunk mass 0."""
+    """Return bfm_wm's evaluation context in raw units, as its DomainRandomizer sets it in eval mode."""
     raw = [0.0] * model.layout.dim
     values = {"friction": 1.0, "delay": float(model.spec.eval_delay), "joint_friction": 1.0, "kp": 1.0, "kd": 1.0}
     for name, span in model.layout.slices.items():
@@ -76,14 +52,13 @@ def nominal_raw(model):
     return raw
 
 
-def check_feet_against_mujoco(model, count=8, seed=0):
-    """The FK against MuJoCo's mj_forward: both foot bodies' positions and rotations at ``count`` random root poses
-    and joint vectors inside the joints' ranges. Returns the largest position and rotation-entry differences."""
+def check_feet_against_mujoco(model):
+    """Return the largest foot position and rotation-entry differences between the FK and MuJoCo at random poses."""
     import mujoco
 
     m = mujoco.MjModel.from_xml_path(model.spec.mjcf_path)
     d = mujoco.MjData(m)
-    rng = np.random.default_rng(seed)
+    rng, count = np.random.default_rng(0), 8
     joints = [m.joint(n).id for n in model.spec.joint_names]
     assert all(m.jnt_limited[j] for j in joints)
     lo, hi = m.jnt_range[joints].T
@@ -109,8 +84,7 @@ def check_feet_against_mujoco(model, count=8, seed=0):
 
 
 def strip_debug_records(source, target):
-    """Copy the TorchScript archive ``source`` to ``target`` without its ``*.debug_pkl`` records, through torch's own
-    archive writer (records stay 64-byte aligned; the archive's folder is named after ``target``)."""
+    """Copy the TorchScript archive ``source`` to ``target`` without its ``*.debug_pkl`` records."""
     reader = torch._C.PyTorchFileReader(str(source))
     writer = torch._C.PyTorchFileWriter(str(target))
     for name in reader.get_all_records():
@@ -121,26 +95,23 @@ def strip_debug_records(source, target):
     writer.write_end_of_file()
 
 
-def export(robot_name, bfm_root, output):
+def export(bfm_root, output):
     if torch.cuda.current_device() != 0:
         raise ValueError("Export on logical CUDA device 0; the traced FK uses device-specific constants")
-    robot = ROBOTS[robot_name]
-    checkpoint = bfm_root / robot.checkpoint
-    if sha(checkpoint) != robot.sha256:
-        raise ValueError(f"Unexpected {robot_name} landing checkpoint: {checkpoint}")
-    model = Model(bfm_root, robot.spec, checkpoint, "cuda")
+    checkpoint = bfm_root / CHECKPOINT
+    if sha(checkpoint) != CHECKPOINT_SHA256:
+        raise ValueError(f"Unexpected landing checkpoint: {checkpoint}")
+    model = Model(bfm_root, SPEC, checkpoint, "cuda")
     module = LandingTick(model).eval().requires_grad_(False)
     J, dim, cfg = len(model.q0), model.layout.dim, model.cfg
-    print(f"{robot_name}: {model.spec.name}, {J} joints, a {dim}-number context, clock "
+    print(f"{model.spec.name}: {J} joints, a {dim}-number context, clock "
           f"{cfg.clock_base:g} + {cfg.clock_per_m:g} per metre in {cfg.clock_range}, sole {model.spec.sole}")
 
     dp, dR = check_feet_against_mujoco(model)
     print(f"sole FK against MuJoCo's mj_forward (8 random poses): position {dp:.2e} m, rotation {dR:.2e}")
-    # float32 rounding over a nine-joint chain about 1 m long: a few 1e-7
     assert dp < 1e-5 and dR < 1e-5, "the sole FK is not MuJoCo's"
 
-    # The standing start: both soles level and down, within the planner's own lines (cutamp.stepping.landing_predictor:
-    # landing_errors' 1 deg, LandingProfile.deadline_height's 2 cm)
+    # Check that the standing start's soles are level and down.
     _, h, tilt = module.feet(model.reset(1)[:6])
     print(f"standing start (z {model.standing['height']}, pitch {model.standing['pitch']:.6f}): lowest sole corner "
           f"{h.tolist()} m above the floor, tilt {torch.rad2deg(tilt).tolist()} deg")
@@ -170,8 +141,7 @@ def export(robot_name, bfm_root, output):
     torch.testing.assert_close(traced.feet(actual[:6])[0], model.pose(expected[:6]), rtol=2e-5, atol=2e-6)
     print(f"traced tick against eager on a batch of 3 issuing three steps: largest difference {largest:.2e}")
 
-    # The clock of a 0.30 m forward step of the left sole from where it stands: the robot's rule (robot.landing over
-    # LandingCfg; the T2's 43 + 26 per metre)
+    # Check that a 0.30 m forward step of the left sole gets the robot's clock rule.
     pose = traced.feet(held[:6])[0][:1]
     cur = model.landing.relative(pose[:, 0], pose[:, 1])
     issue = torch.cat((cmd.new_tensor([[1.0, 0.0]]), cur + cur.new_tensor([0.30, 0.0, 0.0])), -1)
@@ -180,8 +150,7 @@ def export(robot_name, bfm_root, output):
     print(f"a 0.30 m forward step is given {clock} ticks; the rule gives {rule}")
     assert clock == rule, "the deployed clock is not the robot's"
 
-    # A checkpoint trained with held-reach starts takes the same step on a fresh state (zero clock, never ticked),
-    # with no SETTLE; any other leaves it: its first tick is a reset's
+    # Check that a step commanded on a fresh state is taken only by a checkpoint trained with held-reach starts.
     fresh = model.reset(1)
     pose = traced.feet(fresh[:6])[0]
     cur = model.landing.relative(pose[:, 0], pose[:, 1])
@@ -194,11 +163,11 @@ def export(robot_name, bfm_root, output):
 
     metadata = {
         "format": 3,
-        "robot": robot_name,
+        "robot": "t2",
         "cuda_index": 0,
-        "checkpoint_sha256": robot.sha256,
+        "checkpoint_sha256": CHECKPOINT_SHA256,
         "joint_names": list(model.spec.joint_names),
-        # rad per action unit, in joint_names' order: a hold's previous actions are (q - home) / action_scale
+        # rad per action unit, in joint_names' order
         "action_scale": model.spec.action_scale_list(),
         "history_ticks": model.hist,
         "control_dt": model.wm.dt,
@@ -206,13 +175,11 @@ def export(robot_name, bfm_root, output):
                     "slices": {name: [s.start, s.stop] for name, s in model.layout.slices.items()}},
         "nominal_raw": nominal_raw(model),
         "clock_range": list(cfg.clock_range),
-        # trained with held-reach starts (bfm_wm --land_reach): a command on a fresh state is taken on that tick
-        "first_tick_command": cfg.reach_prob > 0,
         "standing": model.standing,
         "sole": list(model.spec.sole),
         "export_torch": str(torch.__version__),
         "bfm_revision": subprocess.check_output(["git", "-C", str(bfm_root), "rev-parse", "HEAD"], text=True).strip(),
-        "source_sha256": {name: sha(bfm_root / name) for name in (*SOURCES, *robot.sources)},
+        "source_sha256": {name: sha(bfm_root / name) for name in (*SOURCES, *ROBOT_SOURCES)},
         "adapter_sha256": sha(Path(__file__).with_name("landing_model.py")),
         "exporter_sha256": sha(Path(__file__)),
     }
@@ -223,7 +190,7 @@ def export(robot_name, bfm_root, output):
     try:
         torch.jit.save(traced, str(traced_path), _extra_files={"landing.json": json.dumps(metadata)})
         strip_debug_records(traced_path, written)
-        # The written archive reproduces the eager tick as the trace did, and holds no local path
+        # Check that the written archive reproduces the eager tick and holds no local path.
         frozen = torch.jit.load(str(written), map_location="cuda")
         written_difference = 0.0
         for value, ref in zip(frozen(state, cmd, ctx), expected):
@@ -241,8 +208,7 @@ def export(robot_name, bfm_root, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--robot", choices=sorted(ROBOTS), required=True)
     parser.add_argument("--bfm-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, help="the archive (default: the robot's path in this checkout)")
     args = parser.parse_args()
-    export(args.robot, args.bfm_root.resolve(), args.output or ROOT / ROBOTS[args.robot].output)
+    export(args.bfm_root.resolve(), args.output or ROOT / OUTPUT)

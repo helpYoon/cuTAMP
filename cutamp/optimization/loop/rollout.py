@@ -9,12 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-"""Particle-rollout under cuRobo's single-MotionPlanner architecture.
-
-Configurations are single vectors in the model's cspace (every joint of the robot's model). One FK
-call covers the whole chain; for multi-tool robots we extract per-timestep
-ee/tool poses by looking up which arm each timestep's conf belongs to.
-"""
+"""Particle rollout of a plan skeleton: its postures' kinematics, hand targets and object poses."""
 
 from typing import Dict, List, Literal, Optional, TypedDict
 
@@ -23,7 +18,7 @@ import torch
 
 from cutamp.domain.domain import Conf
 from cutamp.problem.tamp_world import TAMPWorld
-from cutamp.stepping.chart import heading_of
+from cutamp.stepping.chart import chart_key
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
@@ -64,11 +59,8 @@ def get_conf_to_arm(
 
 
 def movable_spheres_fn(world: TAMPWorld, plan_skeleton: PlanSkeleton, op_idx: int):
-    """``fn(particles) -> [B, M, 4]``: every movable's collision spheres where the rollout puts the objects at
-    the conf of ``plan_skeleton[op_idx]`` (a pick or a place), as the cost's ``{t}_movables`` row checks that conf
-    (``CostFunction.stepped_scene_costs``): each object at its initial pose until a place moves it, then at that
-    place's placement, the conf's own place included; objects in ``world.movables`` order. The initial poses are
-    transformed here, so ``fn`` makes no host copy."""
+    """``fn(particles) -> [B, M, 4]``: every movable's collision spheres where the plan has it at the posture of
+    ``plan_skeleton[op_idx]``."""
     source = {obj.name: None for obj in world.movables}
     for op in list(plan_skeleton)[: op_idx + 1]:
         if op.operator.metadata.action_type == "place":
@@ -91,8 +83,8 @@ def movable_spheres_fn(world: TAMPWorld, plan_skeleton: PlanSkeleton, op_idx: in
 
 class Rollout(TypedDict):
     num_particles: int
-    confs: torch.Tensor  # [num_particles, *h, d], each in its own chart:
-    conf_headings: torch.Tensor  # [num_particles, *h], cutamp.stepping.chart
+    confs: torch.Tensor  # [num_particles, *h, d], each in its own chart
+    conf_headings: torch.Tensor  # [num_particles, *h], each conf's chart heading
     conf_params: List[str]
     robot_spheres: torch.Tensor  # [num_particles, *h, n, 4]
     world_from_ee: torch.Tensor  # [num_particles, *h, 4, 4]
@@ -106,11 +98,7 @@ class Rollout(TypedDict):
 
 
 class RolloutFunction:
-    """Roll out a plan skeleton under the single-MotionPlanner kinematics.
-
-    Both robots have two tool frames, one per arm: FK runs once over the model's full cspace, and per
-    timestep we select the active arm's tool-frame pose from the FK output.
-    """
+    """Roll out a plan skeleton's particles with one kinematics call over every posture."""
 
     def __init__(self, plan_skeleton: PlanSkeleton, world: TAMPWorld):
         self.plan_skeleton = plan_skeleton
@@ -124,19 +112,15 @@ class RolloutFunction:
     def __call__(self, particles: dict[str, torch.Tensor]) -> Rollout:
         num_particles = particles["left_q0"].shape[0]
 
-        # Stack and FK in one shot. confs shape: (num_particles, num_timesteps, dof). Every plan picks and places,
-        # so there is at least one actionable conf.
+        # Every posture stacked, [num_particles, num_timesteps, dof].
         confs = torch.stack([particles[c] for c in self.conf_params], dim=1)
         confs_flat = confs.view(-1, confs.shape[-1])
-        headings = torch.stack([heading_of(self.world.model, particles, c) for c in self.conf_params], dim=1).view(-1)
+        headings = torch.stack([particles[chart_key(c)] for c in self.conf_params], dim=1).view(-1)
         kin = self.world.site_kinematics("rollout")
         kin_state = kin.compute_kinematics(self.world.joint_state(confs_flat, heading=headings, kin=kin))
         ee_pose = kin_state.tool_poses  # ToolPose [B*H, 1, num_links, 3/4]
 
-        # Per-timestep ee selection: for each conf, pick that arm's tool frame.
-        # Build the 4x4 matrix once per unique tool frame (at most 2, one per arm), then
-        # index per timestep. ee_pose flattens [num_particles, num_timesteps]
-        # into B*H, so reshaping recovers the per-timestep axis.
+        # Each posture's active tool frame pose, its matrix built once per distinct frame.
         conf_frames = [
             self.world.tool_frame_for_arm(self.conf_to_arm.get(conf_name))
             for conf_name in self.conf_params
@@ -149,13 +133,12 @@ class RolloutFunction:
         world_from_ee = torch.stack(
             [frame_to_mat[frame][:, t] for t, frame in enumerate(conf_frames)], dim=1
         )
-        # Both soles at every conf, for the kinematic constraint's check against the stance.
+        # Both soles' poses at every posture.
         world_from_soles = sole_matrices(ee_pose, self.world.model.sole_frames, *confs.shape[:2])
 
-        # Robot spheres: shared across tool frames; reshape directly.
         robot_spheres = kin_state.robot_spheres.view(num_particles, confs.shape[1], -1, 4)
 
-        # Walk operators to produce action targets.
+        # Each action's hand target, gripper state and object poses, in plan order.
         world_from_tool_desired: List[torch.Tensor] = []
         gripper_close: List[bool] = []
         action_params: List[str] = []
@@ -216,7 +199,7 @@ class RolloutFunction:
 
         world_from_tool_desired = torch.stack(world_from_tool_desired, dim=1)
 
-        # world_from_ee_desired: per-action arm-specific tool_from_ee.
+        # Each action's desired end-effector pose, through its arm's tool offset.
         ee_desired_list = []
         for i, action in enumerate(action_params):
             arm = action_to_arm.get(action)

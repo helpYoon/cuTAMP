@@ -1,4 +1,4 @@
-"""Exercise the public planner with synthetic refinement and a real symbolic domain."""
+"""Tests of the public planner with stand-in refinement and the real symbolic domain."""
 
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -10,12 +10,11 @@ import cutamp.algorithm as alg
 from cutamp.config import TAMPConfiguration
 from cutamp.domain import domain
 from cutamp.optimization.loop.plan_result import PlanResult, PlanRow, furthest_endpoint
-from cutamp.robots.t1 import T1
+from cutamp.robots import load_t2
 from cutamp.sampling import steps
-from cutamp.stepping.step_validation import foot_half_extents
 from cutamp.task_planning import reachability_tests
 from cutamp.task_planning.step_task import StepTask
-from cutamp.tests.conftest import first_schedules
+from cutamp.tests.conftest import atlas, first_schedules
 
 
 def test_predictor_cache_is_scoped_to_deployment_stream_and_worker(tmp_path, monkeypatch):
@@ -36,10 +35,10 @@ def test_predictor_cache_is_scoped_to_deployment_stream_and_worker(tmp_path, mon
 
     model = alg._load_predictor(config, robot)
     assert alg._load_predictor(config, robot) is model and model.use_cuda_graph
-    # Another robot's bundle in the same worker, with the same bytes: its own predictor, never the first robot's
-    other_robot = SimpleNamespace(step=SimpleNamespace(bundle=tmp_path / "other-landing.pt"))
-    other_robot.step.bundle.write_bytes(b"deployment")
-    assert alg._load_predictor(config, other_robot).path == other_robot.step.bundle
+    # A second bundle file with the same bytes gets its own predictor.
+    second = SimpleNamespace(step=SimpleNamespace(bundle=tmp_path / "second-landing.pt"))
+    second.step.bundle.write_bytes(b"deployment")
+    assert alg._load_predictor(config, second).path == second.step.bundle
     assert alg._load_predictor(config, robot).path == bundle
     model = alg._load_predictor(config, robot)
     with ThreadPoolExecutor(max_workers=1) as worker:
@@ -64,22 +63,17 @@ def test_endpoint_prefix_belongs_to_one_row():
 
 @pytest.fixture
 def harness(monkeypatch, tmp_path):
-    from dataclasses import replace
-
     from cutamp.task_planning.reachability_tests import ReachabilityTests
-    from cutamp.tests.test_reachability_tests import atlas
 
-    # The T1 with no step model file: a test that refines a plan stands in for the loader. Other robots are their own.
-    model = replace(T1, step=replace(T1.step, bundle=tmp_path / "no-checkpoint"))
-    load_model = alg.load_model
-    monkeypatch.setattr(alg, "load_model", lambda name: model if name == "t1" else load_model(name))
+    model = load_t2()
     goal = frozenset([domain.On.ground("block", "table")])
     world = SimpleNamespace(
         initial_state=domain.get_initial_state(["block"], ["table"]),
         goal_state=goal,
         grasps={},
+        grasp_counts={},
         device="cpu",
-        get_object=lambda name: SimpleNamespace(name=name, pose=(0.3, 0, 0.55, 1, 0, 0, 0), dims=(0.1, 0.1, 0.1)),
+        get_object=lambda name: SimpleNamespace(name=name, pose=(0.3, 0, 0.72, 1, 0, 0, 0), dims=(0.1, 0.1, 0.1)),
         stance_soles=torch.eye(4).repeat(2, 1, 1),
         arm_home_ee_world={"left": torch.tensor([0., .2, .5]), "right": torch.tensor([0., -.2, .5])},
         movables=[],
@@ -88,7 +82,7 @@ def harness(monkeypatch, tmp_path):
         model=model,
     )
     world.stance_soles[:, 1, 3] = torch.tensor([0.1, -0.1])
-    monkeypatch.setattr(StepTask, "body", None)  # the stand-in world has no kinematics: no body test
+    monkeypatch.setattr(StepTask, "body", None)  # the stand-in world has no kinematics for the body test
     seen = []
     timer = SimpleNamespace(
         time=lambda *a, **kw: nullcontext(), start=lambda key: None, stop=lambda key: 0.0, get_summaries=dict
@@ -105,20 +99,17 @@ def harness(monkeypatch, tmp_path):
             seen.append("rank")
             return super().allowed(*args, **kwargs)
 
-    # Every step draws one landing, for the whole test. The left hand reaches the block and its place from the home
-    # stance and from every stance one or two steps of that landing ahead of it (up to four steps, 0.42 m of stance
-    # travel), so plans with steps are proposed too.
+    # Every step draws one fixed landing, and the left hand reaches from home and from stances up to four steps ahead.
     monkeypatch.setattr(steps, "step_draws", lambda seed, index, facts: (
         torch.tensor([[0.12, 0.21, 0.0]], dtype=torch.float64), torch.zeros(1, dtype=torch.float64)))
-    reach = atlas(points=[(.3 - .06 * i, .005, z) for i in range(8) for z in (.555, .655)])
+    reach = atlas(points=[(.3 - .06 * i, .005, z) for i in range(8) for z in (.725, .825)])
     def options(*a, **kw):
         return Search(reach), {}
 
     monkeypatch.setattr(reachability_tests, "load_reachability_tests", options)
-    # The left hand's plans only; a test that ranks both hands puts the right hand's operators back.
+    # The left hand's plans only.
     monkeypatch.setattr(alg, "ARM_OPERATORS", [op for op in domain.ARM_OPERATORS if op.metadata.arm == "left"])
     cfg = {
-        "robot": "t1",
         "enable_visualizer": False,
         "curobo_plan": False,  # exercise the keyframe search unless a test requests motion
         "experiment_root": str(tmp_path),
@@ -126,7 +117,7 @@ def harness(monkeypatch, tmp_path):
 
     def run(**options):
         return alg.run_cutamp(
-            None,
+            SimpleNamespace(robot_start="home"),
             TAMPConfiguration(**(cfg | options)),
             SimpleNamespace(cost_config={}),
             SimpleNamespace(constraint_config={}),
@@ -224,7 +215,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
         name=name, dims=(.1, .1, .1), pose=(*(pick if name == "block" else pad), 1., 0., 0., 0.)
     )
     soles = ((0., .1, 0.), (0., -.1, 0.))
-    atlas = ReachMap(.01, {"home_soles": soles, "sole_box_m": [0.224868, 0.10], "foot_height_m": 0.04366})
+    atlas = ReachMap(.01, {"home_soles": soles})
     layers = []
     for arm in homes:
         dx = -1.2 if arm == near_arm and not near_can_reach else 0.
@@ -245,8 +236,7 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
 
     attempt, = metrics["step_attempts"]
     assert any(op.startswith(f"{winner.capitalize()}Pick(block,") for op in attempt["skeleton"])
-    # No step before the pick, where the arm is chosen. The pad, 0.85 m ahead, is far outside the T1's comfort region:
-    # a step before the place pays (a metre leaned costs 11 walked).
+    # No step before the pick and one before the place, whose pad lies far outside the comfort region.
     assert attempt["orders"][0] == "none" and len(attempt["orders"][1]) == 1
     approach = (torch.tensor(pick) - homes[winner]).norm().item()
     assert attempt["arm_approach_m"] == pytest.approx(approach) and attempt["step_count"] == 1
@@ -255,7 +245,6 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
 
 def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harness, monkeypatch):
     from cutamp.task_planning.reachability_tests import ReachabilityTests
-    from cutamp.tests.test_reachability_tests import atlas
 
     run, _, world = harness
     pick = (.5, -.15, .5)
@@ -280,11 +269,16 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
 
 
 @pytest.mark.parametrize("orders", [("L", "none"), ("none", "none")])  # a plan without steps needs the model too
-def test_missing_predictor_never_marks_model_feasible_or_draws_grasps(harness, monkeypatch, orders):
+def test_missing_predictor_never_marks_model_feasible_or_draws_grasps(harness, monkeypatch, tmp_path, orders):
+    from dataclasses import replace
+
     from cutamp.tests.conftest import only_schedule
 
     run, seen, _ = harness
     only_schedule(monkeypatch, orders, "left")
+    load = alg._load_predictor  # the loader on a model whose step model file is missing
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: load(
+        config, replace(model, step=replace(model.step, bundle=tmp_path / "no-checkpoint"))))
     _, n, m = run()
     assert n == 0 and not m["found_solution"] and m["status"] == "unavailable"
     assert m["step_attempts"][0]["status"] == "unavailable"
@@ -304,23 +298,22 @@ def test_every_legal_order_pair_once_then_the_search_runs_out(harness, monkeypat
     assert attempts[0]["orders"] == ["none", "none"]
     assert seen.index("rank") < seen.index("generate") and seen.count("generate") == 1
     assert seen.index("generate") < seen.index("wait")
-    foot_half = torch.tensor(foot_half_extents(T1), dtype=torch.float64)
+    model = world.model
+    no_scene = (torch.empty(1, 0, 4, 4, dtype=torch.float64), torch.empty(0, 3, dtype=torch.float64))
 
     def landings(stances):
-        """Every foot order whose set is not empty, from ``stances``, with the harness's one landing."""
+        """Yields each foot order and its non-empty stances from ``stances`` with the harness's one landing."""
         yield "none", stances
         for first, second in ("LR", "RL"):
-            one = steps.stepped(stances, first, 0, 0, None, foot_half, T1)
+            one = steps.stepped(stances, first, 0, 0, no_scene, model)
             if len(one):
                 yield first, one
-                two = steps.stepped(one, second, 0, 1, None, foot_half, T1)
+                two = steps.stepped(one, second, 0, 1, no_scene, model)
                 if len(two):
                     yield first + second, two
 
     home = steps.CandidateStances.start(torch.tensor([[[0., .1, 0.], [0., -.1, 0.]]]))
-    # Every one is in reach (harness). The block, at 0.55 m, is low for the T1: its reach is measured to the spot
-    # people pick over, 0.15 m from it, worth one of the robot's steps. Its place, 0.1 m higher, is measured from the
-    # shoulder (0.31 m): worth two steps, also after one step toward it.
+    # Every stance is in reach in the harness, so each legal order pair is tried once.
     legal = {(a, b) for a, stances in landings(home) for b, _ in landings(stances) if a in ("none", "L", "R")}
     assert len({tuple(a["orders"]) for a in attempts}) == len(attempts) == len(legal) == 11
     assert {tuple(a["orders"]) for a in attempts} == legal
@@ -376,7 +369,7 @@ def test_retry_failed_skeletons_then_return_best_connected_row(harness, monkeypa
     assert not m["time_limit_reached"]
 
 
-@pytest.mark.parametrize("steps", [0, 1])  # the winning plan takes no step (the first plan), or one (the second)
+@pytest.mark.parametrize("steps", [0, 1])  # the winning plan's step count
 def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(harness, monkeypatch, steps):
     run, _, _ = harness
     viewer, displayed = object(), []
@@ -389,7 +382,7 @@ def test_motion_feasibility_then_rank_then_joint_effort_in_successful_skeleton(h
     monkeypatch.setattr(alg, "_load_predictor", lambda *a: object())
 
     def refine(proposal, *args, **kwargs):
-        assert kwargs["visualizer"] is viewer  # the Adam loop's; the route keeps it from the motion stage when centring
+        assert kwargs["visualizer"] is viewer  # the run's viewer goes to the Adam loop
         if proposal.step_count != steps:
             return PlanResult([], None, "unresolved")
         candidates = [
@@ -455,13 +448,13 @@ def test_particle_and_motion_defaults():
 def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limit, expire, expected):
     from cutamp.motion import step_preview as step_loop
 
-    # One score, so by human cost: row 5 first, then row 2, then rows 1 and 0.
-    # Each row its own posture, so none is skipped as identical to a failed one.
+    # Rows share one score, so they are tried by human cost: 5, 2, 1, then 0.
     rows = [PlanRow(i, {"left_q1": torch.tensor([float(i)])}, 0.0,
                     {"score": 0.0, "human_cost": cost, "rank": 0.0, "joint_effort": 0.0})
             for i, cost in [(0, 4.0), (1, 3.0), (2, 1.0), (5, 0.1)]]
     calls = []
     monkeypatch.setattr(step_loop, "monotonic", lambda: 1.0 if expire and calls else 0.0)
+    monkeypatch.setattr(step_loop, "MOTION_PLAN_TRIES", limit)
 
     def attempt(row):
         calls.append(row.index)
@@ -469,7 +462,7 @@ def test_stepped_motion_honors_global_retry_order_and_deadline(monkeypatch, limi
             return ["validated path"], {"motion_validation": "accepted"}
         return None, {"motion_validation": "rejected", "reason": "connection failed"}
 
-    report = step_loop._validate_motion_rows(rows, attempt, deadline=0.5, tries=limit)
+    report = step_loop._validate_motion_rows(rows, attempt, deadline=0.5)
     assert calls == expected
     assert report["motion_plan_attempts"] == len(calls)
     assert report["motion_plan_failures"] == ["connection failed"]
@@ -483,22 +476,22 @@ def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path):
     import dataclasses
     import os
 
-    from cutamp.robots.t1 import T1
     from cutamp.task_planning.reachability import ReachMap
 
     path = tmp_path / "nominal.npz"
-    model = dataclasses.replace(T1, step=dataclasses.replace(T1.step, reach_map=path))
+    t2 = load_t2()
+    model = dataclasses.replace(t2, step=dataclasses.replace(t2.step, reach_map=path))
     with pytest.raises(FileNotFoundError, match="Reach map"):
         reachability_tests.load_reachability_tests(model)
     path.write_bytes(b"not an archive")
     with pytest.raises(ValueError, match="Reach map"):
         reachability_tests.load_reachability_tests(model)
     home = [[0, 0.1, 0], [0, -0.1, 0]]
-    ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(path)
+    ReachMap(0.01, {"home_soles": home}).save(path)
     first, info = reachability_tests.load_reachability_tests(model)
     assert info == {"map": str(path)}
     assert reachability_tests.load_reachability_tests(model)[0] is first
-    ReachMap(0.01, {"home_soles": home, "sole_box_m": [0.2249, 0.1], "foot_height_m": 0.04366}).save(tmp_path / "regenerated.npz")
+    ReachMap(0.01, {"home_soles": home}).save(tmp_path / "regenerated.npz")
     os.replace(tmp_path / "regenerated.npz", path)
     second, _ = reachability_tests.load_reachability_tests(model)
     assert second is not first
@@ -524,6 +517,51 @@ def test_zero_step_schedule_comes_first(harness, monkeypatch):
     assert n == 1 and m["total_steps"] == 0 and m["status"] == "model_feasible"
 
 
+_HELD = {"block:left": {"reached": 3, "dealt": 1}}
+"""A grasp choice record with reached grasps the first pass did not deal, which leaves a plan with no row held."""
+
+_NOT_HELD = [{"adam": {"grasp_choice": {"block:left": {"reached": 3, "dealt": 3},
+                                        "block:right": {"reached": 0, "dealt": 5}}}},
+             {}, {"adam": {"grasp_choice": {}}}]
+"""Diagnostics of plans that are not held: every reached grasp dealt, no Adam diagnostics and no costed pick."""
+
+
+@pytest.mark.parametrize("case", ["none_accepted", "one_accepted", "deadline_passed", "none_held"])
+def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness, monkeypatch, case):
+    # The plans are retried with the cut lifted only if none is accepted, time remains and some plan held grasps back.
+    run, _, _ = harness
+    clock = [alg.monotonic()]
+    monkeypatch.setattr(alg, "monotonic", lambda: clock[0])
+    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "human_cost": 0., "score": 0., "rank": 0.,
+                              "joint_effort": 0.})
+    calls = []
+
+    def refine(proposal, *args, lift_cut=False, **kwargs):
+        calls.append((proposal.orders, lift_cut))
+        if case == "deadline_passed":
+            clock[0] += 100.0
+        if case == "one_accepted" and len(calls) == 2:
+            return PlanResult([row], None, "model_feasible", diagnostics={"adam": {"grasp_choice": _HELD}})
+        if case == "none_held":
+            return PlanResult([], None, "unresolved", diagnostics=_NOT_HELD[(len(calls) - 1) % len(_NOT_HELD)])
+        return PlanResult([], None, "unresolved", diagnostics={"adam": {"grasp_choice": _HELD}})
+
+    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
+    monkeypatch.setattr(alg, "_refine_step_schedule", refine)
+    first_schedules(monkeypatch, 3)
+    _, n, metrics = run(max_loop_dur=50.0)
+    attempts = metrics["step_attempts"]
+    assert [(tuple(a["orders"]), a["cut_lifted"]) for a in attempts] == calls
+    first = [orders for orders, lifted in calls if not lifted]
+    if case == "none_accepted":
+        assert len(first) == 3 and any(a["step_count"] for a in attempts)  # plans with steps came first
+        assert calls == [(o, False) for o in first] + [(o, True) for o in first]
+        assert n == 0 and not metrics["found_solution"]
+    else:
+        assert calls == [(o, False) for o in first] and len(first) == (1 if case == "deadline_passed" else 3)
+        assert (n > 0) == (case == "one_accepted")
+
+
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
 
@@ -531,19 +569,10 @@ from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 @needs_graspgenx
 @pytest.mark.parametrize("with_motion", [False, True])
 def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path, monkeypatch, with_motion):
-    from cutamp.optimization.objective.judging import ConstraintChecker
-    from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.problem.utils import load_env, resolve_env_path
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.domain.domain import FLUENTS
-    from cutamp.tests.conftest import only_schedule
+    from cutamp.tests.conftest import blocks_env, default_checker, default_reducer, left_pick, only_schedule
 
-    env = load_env(resolve_env_path("blocks"))
-    env.goal_state = frozenset([next(f for f in FLUENTS if f.name == "LeftHolding").ground("block3")])
-    block = next(obj for obj in env.movables if obj.name == "block3")
-    block.pose[:3] = [0.38, 0.23, 0.73]
+    env = left_pick(blocks_env())
     cfg = TAMPConfiguration(
-        robot="t1",
         curobo_plan=with_motion,
         num_particles=16,
         num_opt_steps=20,
@@ -554,14 +583,8 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     only_schedule(monkeypatch, ("none",), "left")
     first_schedules(monkeypatch, 1)
     torch.manual_seed(1)
-    motion, n, metrics = alg.run_cutamp(
-        env,
-        cfg,
-        CostReducer(default_constraint_to_mult),
-        ConstraintChecker(default_constraint_to_tol),
-        experiment_id="standing-pick",
-    )
-    # A plan without steps runs the stepped route on the feet the robot stands on; its motion predicts no landing.
+    motion, n, metrics = alg.run_cutamp(env, cfg, default_reducer(), default_checker(), experiment_id="standing-pick")
+    # A plan without steps predicts no landing.
     assert n > 0 and metrics["total_steps"] == 0
     if with_motion:
         assert motion is not None and metrics["status"] == "model_predicted_motion"
@@ -571,7 +594,7 @@ def test_real_pick_only_checks_bound_configuration_and_returns_its_row(tmp_path,
     assert metrics["min_com_margin_m"] == min(metrics["com_margins_m"]) > 0
     assert metrics["selected_particle"]["left_q1"] != metrics["selected_particle"]["left_q0"]
     assert metrics["row_index"] < cfg.num_particles and metrics["best_soft_cost"] >= 0
-    # The returned row's human cost: its worst pick or place posture's.
+    # The returned row's human cost is its worst pick or place posture's.
     assert metrics["human_cost"] == max(metrics["human_costs"].values()) and metrics["human_cost"] >= 0
     assert metrics["grasp_choice"]
     for record in metrics["grasp_choice"].values():

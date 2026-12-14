@@ -1,14 +1,12 @@
-"""Offline, grasp-independent FK sampling of a robot's hand reach on planted soles (the hand reach map's samples)."""
+"""Offline FK sampling of the robot's hand reach on planted soles, from which the hand reach map is built."""
 
 import hashlib
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import roma
 import torch
-from curobo._src.cost.cost_self_collision import SelfCollisionCost
-from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
-from curobo.config_io import load_yaml
 from curobo.kinematics import Kinematics
 from curobo.types import DeviceCfg, JointState
 from scipy.optimize import least_squares
@@ -16,28 +14,25 @@ from scipy.spatial import ConvexHull
 from yourdfpy import URDF
 
 from cutamp.optimization.objective.balance import functional_region_planes, hand_poses, margin_from_support_planes
-from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced
-from cutamp.problem.tamp_world import TAMPWorld
+from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced, sole_indices
+from cutamp.problem.tamp_world import home_world
 from cutamp.problem.utils import TAMPEnvironment, load_env, resolve_env_path
-from cutamp.robots import curobo_cfg, get_kinematics, load_container
-from cutamp.robots.envelope import ENVELOPES_DIR
-from cutamp.robots.model import joint_span, hip_height_percent, load_sweep_volume
+from cutamp.robots import curobo_cfg, get_kinematics
+from cutamp.robots.curobo import self_collision_cost, source_urdf
+from cutamp.robots.model import HEADING_JOINT, joint_span, hip_height_percent, load_sweep_volume
 from cutamp.stepping.chart import ROOM
-from cutamp.stepping.step_set import source_urdf
 from cutamp.stepping.step_validation import leg_joints
 from cutamp.utils.common import sole_matrices
 
 
 class PostureSeed(NamedTuple):
-    """A crouch's sagittal angles, rad: the trunk pitch it adds to home's base pitch, and the knee and ankle pitch."""
+    """A crouch's sagittal angles in radians: its added trunk pitch over home's, and the knee and ankle pitch."""
     trunk_pitch: float
     knee_pitch: float
     ankle_pitch: float
 
 
-# "standing" is the model's home: its leg angles and base pitch. Each crouch closes the sagittal chain for a flat foot
-# from its knee and ankle pitch and its trunk pitch over home's. Hip flexion in the deep squat moves the pelvis back
-# while the trunk pitches forward. Each fitted stance is screened below.
+# The postures sampled: "standing" is home, and each crouch sets the knee, ankle and added trunk pitch.
 POSTURES = {
     "standing": None,
     "crouch_0.30": PostureSeed(0.0, 1.00, -.50),
@@ -46,8 +41,8 @@ POSTURES = {
 }
 SOLE_POS_TOL_M = 0.0003
 SOLE_ANGLE_TOL_RAD = 0.001
-GROWTH_VOXEL_M = 0.015  # the growth's cells (reach_map.py saves coarser ones)
-GROWTH_EXTENT_M = 2.4   # its grid: this far from the stance frame's origin on x and y, and this high
+GROWTH_VOXEL_M = 0.015  # the edge of the growth's cells
+GROWTH_EXTENT_M = 2.4   # how far the growth's grid reaches from the stance origin on x and y, and how high
 GROWTH_BATCH = 4096     # hand targets per IK call
 LEAN_ROUNDING_RAD = 1e-4
 
@@ -62,8 +57,7 @@ def _sole_transforms(soles):
 
 
 def _hand_hulls(model, locked_joints):
-    """Per arm, the vertices supporting its locked hand (the meshes of ``model.hand_links``, in the URDF the cuRobo
-    config names, resolved under ``model.mesh_root``) in every direction, in its tool frame; and the mesh files."""
+    """Return each arm's locked-hand mesh hull vertices in its tool frame, and the mesh files read."""
     urdf = URDF.load(str(source_urdf(model)), filename_handler=lambda fname: str(model.mesh_root / fname),
                      load_collision_meshes=False)
     urdf.update_cfg(locked_joints)
@@ -86,19 +80,15 @@ def _hand_hulls(model, locked_joints):
 
 
 def floor_world(model):
-    """``model`` at home over nothing but the floor (``blocks``'s), without grasps: the world the growth's IK reads."""
+    """Return ``model`` at home over nothing but the floor and without grasps, the world the growth's IK reads."""
     floor = [obj for obj in load_env(resolve_env_path("blocks")).statics if obj.name == "floor"]
-    cfg = DeviceCfg()
-    return TAMPWorld(env=TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()),
-                     device_cfg=cfg, robot=load_container(model, cfg),
-                     q_init=torch.as_tensor(model.home, dtype=torch.float32, device=cfg.device), grasps={})
+    return home_world(model, TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()))
 
 
 class HandMapSampler:
-    """Sample a robot's arm and waist joints about physically planted upright and crouched poses with native cuRobo.
-    Every sample keeps both soles where its posture planted them: the base is solved again for the drawn waist."""
+    """Samples a robot's arm and waist joints about planted standing and crouched poses, keeping both soles in place."""
 
-    def __init__(self, model, samples=8192, seed=3, device="cuda"):
+    def __init__(self, model, samples, seed, device="cuda"):
         if int(samples) != samples or samples < 1:
             raise ValueError("samples must be a positive integer")
         self.samples = int(samples)
@@ -110,26 +100,24 @@ class HandMapSampler:
         self.kin = get_kinematics(model, self.cfg)
         self.leg_kin = Kinematics(self.kin.config, compute_jacobian=True, compute_spheres=False)
         self.pose_kin = Kinematics(self.kin.config, compute_spheres=False)  # the base solve's sole poses
-        self.self_cost = SelfCollisionCost(SelfCollisionCostCfg(
-            weight=self.cfg.to_device([1.0]), device_cfg=self.cfg,
-            self_collision_kin_config=self.kin.get_self_collision_config(),
-        ))
+        self.self_cost = self_collision_cost(self.kin)
         self.joint_names = list(model.joint_names)
         self.limits = self.kin.get_joint_limits().position.cpu().numpy()
         self.home = np.asarray(model.home)
-        self.sole_idx = tuple(self.kin.tool_frames.index(link) for link in model.sole_frames)
+        self.sole_idx = sole_indices(self.kin, model)
         home_poses = self._feet(self._fk(self.kin, self.cfg.to_device(self.home)))[0].cpu().numpy()
         self.home_soles = np.column_stack((home_poses[:, :2, 3], np.arctan2(home_poses[:, 1, 0], home_poses[:, 0, 0])))
         self.sole_box = model.sole_box
-        # The floating base's coordinates: x, y, z, then pitch, roll and yaw (R = Ry(pitch) Rx(roll) Rz(yaw)).
-        self.base_index = [self.joint_names.index(f"base_j_{a}") for a in ("x", "y", "z", "pitch", "roll", "yaw")]
-        # Each leg's joints: hip pitch, roll and yaw, knee, ankle pitch and roll.
+        # the floating base's x, y, z, pitch, roll and yaw, with R = Ry(pitch) Rx(roll) Rz(yaw)
+        self.base_index = [model.base_index(a) for a in ("x", "y", "z", "pitch", "roll", "yaw")]
+        # each leg's joints: hip pitch, roll and yaw, knee, ankle pitch and roll
         self.leg_index = [[self.joint_names.index(n) for n in leg] for leg in leg_joints(model)]
-        # The sampled trunk joints: the body's joints that are not the legs' (T1: Waist; T2: its pitch, roll, yaw).
+        # the sampled waist joints, the body's joints that are not the legs'
         legs = set(model.joint_names[model.legs])
         self.waist_index = joint_span(model.joint_names, [n for n in model.joint_names[model.body] if n not in legs])
-        locked = {joint: value for joint, value in curobo_cfg(model)["robot_cfg"]["kinematics"]["lock_joints"].items()
-                  if joint != model.heading_joint}  # the source URDF has no heading joint
+        kinematics = curobo_cfg(model)["robot_cfg"]["kinematics"]
+        locked = {joint: value for joint, value in kinematics["lock_joints"].items()
+                  if joint != HEADING_JOINT}  # the source URDF has no heading joint
         hulls, mesh_assets = _hand_hulls(model, locked)
         self.gripper_hulls = {arm: torch.as_tensor(points, device=self.device) for arm, points in hulls.items()}
         self.contact_offset = {}
@@ -137,20 +125,14 @@ class HandMapSampler:
             asset = load_sweep_volume(path)
             self.contact_offset[arm] = self.cfg.to_device(
                 (np.array(asset["base_from_G"]) @ [*asset["offset_mid"], 1.0])[:3])
-        arm_dof = {len(model.joint_names[arm]) for arm in (model.left_arm, model.right_arm)}
-        if len(arm_dof) != 1:
-            raise ValueError(f"{model.name}: the two arms have {sorted(arm_dof)} joints; the draw needs one count")
-        self.arm_dof = arm_dof.pop()
+        self.arm_dof = len(model.joint_names[model.left_arm])
         waist_dof = len(model.joint_names[self.waist_index])
         self.draws = torch.quasirandom.SobolEngine(self.arm_dof + waist_dof, scramble=True, seed=seed).draw(
             self.samples).to(self.device)
-        kinematics = load_yaml(str(model.cfg_path))["robot_cfg"]["kinematics"]
-        envelope = ENVELOPES_DIR / f"{model.envelope.name}.yml"
-        assets = [model.cfg_path, source_urdf(model), model.asset_root / kinematics["collision_spheres"],
-                  *([envelope] if envelope.is_file() else []), *dict.fromkeys(model.sweep_volume.values()),
-                  *mesh_assets]
+        assets = [model.cfg_path, source_urdf(model), Path(kinematics["collision_spheres"]),
+                  *model.sweep_volume.values(), *mesh_assets]
         self.metadata = {
-            "backend": f"cuRobo {model.robot.upper()} {model.name}", "device": torch.cuda.get_device_name(self.device),
+            "backend": f"cuRobo T2 {model.name}", "device": torch.cuda.get_device_name(self.device),
             "joint_names": self.joint_names, "seed": seed, "samples_per_arm_posture": self.samples,
             "posture_seed_rad": {name: self._seed(seed)._asdict() for name, seed in POSTURES.items()},
             "gripper_floor_check": "both locked hands, minimum URDF mesh vertex z of the model's hand_links >= 0 m",
@@ -159,13 +141,12 @@ class HandMapSampler:
             "sole_box_m": self.sole_box,
             "foot_height_m": model.foot_box[2],
             "sole_position_tolerance_m": SOLE_POS_TOL_M, "sole_angle_tolerance_rad": SOLE_ANGLE_TOL_RAD,
-            # File names only: the T2's meshes live outside the repository.
+            # keyed by file name only, as the meshes live outside the repository
             "asset_sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in assets},
         }
 
     def _seed(self, posture):
-        """``posture``'s absolute trunk (base) pitch, knee pitch and ankle pitch, rad: home's for None (standing),
-        else the crouch's knee and ankle and its trunk pitch added to home's."""
+        """Return ``posture``'s absolute trunk pitch, knee pitch and ankle pitch, home's for None."""
         pitch = self.home[self.base_index[3]]
         if posture is None:
             _, _, _, knee, ankle, _ = self.leg_index[0]
@@ -180,8 +161,7 @@ class HandMapSampler:
         return sole_matrices(state.tool_poses, self.model.sole_frames, -1)
 
     def _planted_pose(self, goals, posture):
-        """The conf of ``posture`` (a crouch's :class:`PostureSeed`, or None: home's legs and base pitch) whose soles
-        are at ``goals`` [2, 4, 4], or None where the refit leaves a sole off its goal."""
+        """Return the conf of ``posture`` with its soles at ``goals``, or None where the refit misses a goal."""
         q0 = self.home.copy()
         if posture is not None:
             # Close the sagittal chain for a flat foot, then refit both legs for the requested split and yaw.
@@ -223,10 +203,7 @@ class HandMapSampler:
         return self.cfg.to_device(q0)
 
     def _base_on_soles(self, q, posture_q):
-        """``[N, 6]`` base coordinates that put each conf of ``q`` [N, dof] on ``posture_q``'s soles:
-        world_from_trunk = world_from_sole(posture_q) @ inverse(trunk_from_sole(q)), with trunk_from_sole read from FK
-        with the base at zero (the trunk on the world frame, :func:`cutamp.robots.model.trunk_pose_from_q`). The legs
-        do not move, so one sole placed places both. In float64: cuRobo turns TF32 matmuls on."""
+        """Return the ``[N, 6]`` base coordinates that put each conf of ``q`` on ``posture_q``'s soles."""
         world_from_sole = self._feet(self._fk(self.pose_kin, posture_q))[0, 0].double()
         at_zero = q.clone()
         at_zero[:, self.base_index] = 0.0
@@ -242,7 +219,7 @@ class HandMapSampler:
         q[:, arm_slice] = torch.lerp(lower[arm_slice], upper[arm_slice], self.draws[:, :self.arm_dof])
         q[:, self.waist_index] = torch.lerp(lower[self.waist_index], upper[self.waist_index],
                                             self.draws[:, self.arm_dof:])
-        # The legs hang from the waist: turning it moves them with the trunk held, so the base moves the trunk instead.
+        # the base moves the trunk so that the drawn waist leaves the soles in place
         q[:, self.base_index] = self._base_on_soles(q, posture_q)
         q[0] = posture_q
         return q
@@ -259,9 +236,7 @@ class HandMapSampler:
         return z_row[:, 3] + (z_row[:, :3] @ self.gripper_hulls[arm].T).amin(1)
 
     def _accepted(self, q, arm, goals, on_soles):
-        """The map's checks on the confs ``q`` ``[n, dof]``, ``arm`` the hand whose contact point is read, the soles to be
-        at ``goals`` ``[2, 4, 4]`` = ``on_soles`` ``[2, 3]`` (x, y, yaw): ``(valid [n], contact points [n, 3], balance
-        margins [n])``."""
+        """Return which confs ``q`` pass the map's checks, with ``arm``'s contact points and the balance margins."""
         lower, upper = self.cfg.to_device(self.limits)
         state = self._fk(self.kin, q)
         spheres = state.robot_spheres
@@ -284,8 +259,7 @@ class HandMapSampler:
         return valid, self._contact(state, arm), margin
 
     def _stance(self, soles):
-        """``soles`` (left and right x, y, yaw) checked, as the sole frames ``[2, 4, 4]`` and as themselves ``[2, 3]``,
-        on the device."""
+        """Return the checked ``soles`` as sole frames ``[2, 4, 4]`` and as ``[2, 3]`` rows, on the device."""
         soles = np.asarray(soles, dtype=float)
         if soles.shape != (2, 3) or not np.isfinite(soles).all():
             raise ValueError("soles must contain finite left/right x, y, yaw")
@@ -311,15 +285,7 @@ class HandMapSampler:
 
     @torch.no_grad()
     def grow(self, soles, batches, voxel=GROWTH_VOXEL_M):
-        """The witnesses of ``batches`` (:meth:`map_stance`'s, on the same ``soles``) grown over cells of ``voxel``
-        metres with the planner's IK: one batch per arm, posture ``grown``, one witness a cell, the batches' cells
-        included.
-
-        From a cell's witness the hand moves, its turn kept, until its contact point is at the centre of an empty
-        neighbour, by one :func:`~cutamp.optimization.ik.projection.gn_project_balanced`, ``GROWTH_BATCH`` targets a
-        call. Where the result passes the map's checks (:meth:`_accepted`) and leans the trunk no further back than the
-        witness, or than home where that one leans forward, it fills the cell its contact point landed in. Each side of
-        each cell is tried once, so the growth ends by itself."""
+        """Return ``batches``' witnesses grown by the planner's IK over cells of ``voxel`` metres, one batch per arm."""
         goals, on_soles = self._stance(soles)
         world = floor_world(self.model)
         pitch, home_pitch = self.base_index[3], float(self.home[self.base_index[3]])
@@ -338,7 +304,7 @@ class HandMapSampler:
             return (cells[:, 0] * size[1] + cells[:, 1]) * size[2] + cells[:, 2]
 
         def first_of_each(keys):
-            """The rows of ``keys`` that are the first with their value."""
+            """Return the rows of ``keys`` that are the first with their value."""
             order = keys.argsort(stable=True)
             new = torch.ones_like(keys, dtype=torch.bool)
             new[1:] = keys[order][1:] != keys[order][:-1]

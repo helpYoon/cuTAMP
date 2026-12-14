@@ -5,13 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from cutamp.tests import t2_scene, test_search_loop
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
-# The GPU tests at the end share one T2 world (t2_scene); the run_cutamp test before them builds its own, so it runs
-# first, before that world is made: two planning worlds at once run a 24 GiB card out of memory.
-_t2_world_slot, t2_world = t2_scene._t2_world_slot, t2_scene.t2_world
-harness = test_search_loop.harness  # taken by assignment: pytest finds a fixture by its name in the module
+# The run_cutamp test builds its own world, so it comes before the tests that share conftest's world.
 
 
 def test_free_placement_projection_matches_the_final_rotated_footprint_and_support_checks():
@@ -36,8 +32,7 @@ def test_free_placement_projection_matches_the_final_rotated_footprint_and_suppo
 
 
 def _gated_world(scores, monkeypatch):
-    """A stand-in world for ``TAMPWorld.grasp_candidates`` on the CPU: ``len(scores)`` grasps with these scores, the
-    hand's sphere drop stubbed to keep every one of them, an empty scene, and no pad sweeps (so no thumb rule)."""
+    """Return a CPU stand-in world for ``TAMPWorld.grasp_candidates`` with grasps scored ``scores``."""
     from cutamp.problem import tamp_world
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.sampling.grasps import GraspSet
@@ -51,9 +46,10 @@ def _gated_world(scores, monkeypatch):
         get_object=lambda obj: SimpleNamespace(get_trimesh_mesh=lambda: mesh),
         get_object_pose=lambda obj: torch.eye(4), collision_fn=lambda spheres: spheres.new_zeros(spheres.shape[:2]),
         tool_from_ee={"tool": torch.eye(4)}, tool_frame_for_arm=lambda arm: "tool",
-        model=SimpleNamespace(pad_sweeps=None))
+        model=SimpleNamespace(pad_sweeps={"left": ()}))
     world.grasp_counts = world._grasp_counts
     monkeypatch.setattr(tamp_world, "drop_grasps", lambda *a, **k: torch.ones(n, dtype=torch.bool))
+    monkeypatch.setattr(tamp_world, "pads_touch", lambda obj_from_G, *a: torch.ones(len(obj_from_G), dtype=torch.bool))
     return world, TAMPWorld
 
 
@@ -65,8 +61,7 @@ def test_the_gate_keeps_0_7_and_drops_below(monkeypatch):
 
 
 def test_a_grasp_whose_hand_touches_the_scene_is_dropped(monkeypatch):
-    # Grasps at object x = 0, 1, 2, 3; the object yawed 90 degrees at world (10, 0, 0), so they sit at world y = 0 to
-    # 3; the tool 0.5 m along the grasp's z. A made-up box at world (10, 1, 0.5) meets grasp 1's hand alone.
+    # Four grasps along the object's x, yawed onto the world's y, of which only grasp 1's hand meets the box.
     from cutamp.sampling.grasps import GraspSet
 
     world, cls = _gated_world([0.9, 0.9, 0.9, 0.5], monkeypatch)
@@ -93,7 +88,6 @@ def test_a_grasp_whose_hand_touches_the_scene_is_dropped(monkeypatch):
 
 
 def test_a_pick_whose_grasps_all_fail_the_gate_names_it(monkeypatch):
-    import pytest
     from cutamp.sampling.grasps import NoGraspCandidates, pick_pools
 
     world, cls = _gated_world([0.5, 0.69], monkeypatch)
@@ -104,9 +98,9 @@ def test_a_pick_whose_grasps_all_fail_the_gate_names_it(monkeypatch):
         pick_pools(world, [op])
 
 
-# ---- The grasp choice: a standing pick's grasps dealt by human posture cost under the robot's cut ------------------
+# ---- Grasps dealt by posture cost under the robot's cut -----------------------------------------------------------
 
-#: The deal tests' cut, a test setting (the T2's own is ``RobotModel.posture_cut``).
+#: The posture cost cut the deal tests use.
 T2_CUT = 28.39
 
 
@@ -117,22 +111,21 @@ def _costs(cost, reached):
 
 
 def _one_pick(pool_size):
-    """``(groups, world, pools)``: a left-hand pick of "obj" (grasp parameter "g") on a stand-in world on the CPU,
-    the object at the unit pose and the pool ``pool_size`` grasps at the unit pose, scored 0.9 down to 0.7."""
+    """Return ``(groups, world, pools)`` for a left-hand pick of "obj" with ``pool_size`` grasps on the CPU."""
     from cutamp.sampling.grasps import GraspSet
 
     op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="pick", arm="left")),
                          arg={"obj": "obj", "grasp": "g"}.get)
     world = SimpleNamespace(q_init=torch.zeros(6), movables=[SimpleNamespace(name="obj")],
                             get_object_pose=lambda obj: torch.eye(4), tool_from_ee={"tool": torch.eye(4)},
-                            tool_frame_for_arm=lambda arm: "tool", model=SimpleNamespace(heading_joint=None),
+                            tool_frame_for_arm=lambda arm: "tool",
                             stance_soles=torch.eye(4).expand(2, 4, 4))  # the start is charted on its stance
     pool = GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(pool_size, 1), torch.linspace(0.9, 0.7, pool_size))
     return [([], op)], world, {"g": pool}
 
 
 def test_deal_under_the_cut_by_cost():
-    # The grasps reached and under the cut, by cost; the candidates take them in turn.
+    """The candidates take the reached grasps under the cut in turn, cheapest first."""
     from cutamp.sampling.grasp_choice import deal
     from cutamp.sampling.plan import sample_grasps_and_placements
 
@@ -146,8 +139,7 @@ def test_deal_under_the_cut_by_cost():
 
 
 def test_deal_with_none_under_the_cut_takes_every_reached_grasp():
-    # Every reached grasp costs more than the cut: the candidates share all of them, cheapest first, and the record
-    # says so. Nothing is left out, so a try with the cut lifted deals the same.
+    """With every reached grasp over the cut, the candidates share all of them cheapest first, lifted or not."""
     from cutamp.sampling.grasp_choice import deal
 
     costs, scores = _costs([40.0, 30.0, 35.0, math.inf], [True, True, True, False]), torch.full((4,), 0.9)
@@ -158,8 +150,7 @@ def test_deal_with_none_under_the_cut_takes_every_reached_grasp():
 
 
 def test_deal_with_none_reached_keeps_score_order():
-    # No grasp reached: there is no posture to cost, so the costs (here in the other order) are not read and the
-    # candidates take the score order.
+    """With no grasp reached, the costs are not read and the candidates take the score order."""
     from cutamp.sampling.grasp_choice import deal
 
     for lifted in (False, True):
@@ -169,10 +160,10 @@ def test_deal_with_none_reached_keeps_score_order():
         assert record == {"reached": 0, "under_cut": 0, "cut_exceeded": False, "dealt": 3, "cut_lifted": False}
 
 
-# ---- The cut lifted last: natural grasp, then step, then awkward grasp -----------------------------------------------
+# ---- The cut lifted ----------------------------------------------------------------------------------------------
 
 def test_deal_lifted_takes_the_grasps_the_cut_left_out():
-    # Lifted, a pick deals exactly the reached grasps the cut left out, cheapest first; the first pass is unchanged.
+    """Lifted, a pick deals exactly the reached grasps the cut left out, cheapest first."""
     from cutamp.sampling.grasp_choice import deal
 
     costs, scores = _costs([3.0, 1.0, math.inf, 50.0, 2.0], [True, True, False, True, True]), torch.full((5,), 0.9)
@@ -183,8 +174,7 @@ def test_deal_lifted_takes_the_grasps_the_cut_left_out():
 
 
 def test_deal_lifted_with_nothing_left_out_is_the_first_pass():
-    # Every reached grasp was dealt already: lifted, the pick deals as in the first pass, and the record says the cut
-    # was not lifted.
+    """With every reached grasp already dealt, a lifted pick deals as the first pass and records no lift."""
     from cutamp.sampling.grasp_choice import deal
 
     costs, scores = _costs([3.0, 1.0], [True, True]), torch.tensor([0.9, 0.8])
@@ -195,12 +185,12 @@ def test_deal_lifted_with_nothing_left_out_is_the_first_pass():
 
 # ---- The standing cost cache's key ------------------------------------------------------------------------------
 
-#: Standing soles (x, y, yaw) for the CPU tests: 0.2 m apart, facing x.
+#: Standing soles (x, y, yaw) 0.2 m apart and facing x.
 SOLES = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]], dtype=torch.float64)
 
 
 def test_the_cost_key_holds_the_tolerances():
-    # ``reached`` is judged by the tolerances, so costs made under one pair of them are not served under another.
+    """Costs made under one pair of tolerances are not served under another."""
     from cutamp.sampling.grasp_choice import cost_key
 
     tol, w = _tol(), (1.0, 2.0)
@@ -209,9 +199,7 @@ def test_the_cost_key_holds_the_tolerances():
 
 
 def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(monkeypatch):
-    # A shallow copy of a world shares its cost cache (as the posture fit's with_model copies do,
-    # builders/posture_weights/fit.py); on a model of other posture weights its standing pick is costed again, not
-    # served the first model's costs. The same model is served from the cache.
+    """A world copy on another model costs its pick again, and the same model is served from the cache."""
     from cutamp.sampling import grasp_choice
 
     solved = []
@@ -235,81 +223,21 @@ def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(
     assert grasp_choice.standing_costs(world, picks, tol)[0] is first
 
 
-_HELD = {"block:left": {"reached": 3, "dealt": 1}}
-"""A grasp choice record with reached grasps the first pass did not deal: what makes a plan with no row held."""
-
-_NOT_HELD = [{"adam": {"grasp_choice": {"block:left": {"reached": 3, "dealt": 3},
-                                        "block:right": {"reached": 0, "dealt": 5}}}},
-             {}, {"adam": {"grasp_choice": {}}}]
-"""Diagnostics of plans that are not held: every reached grasp dealt (or none reached, so every grasp dealt by score),
-no Adam diagnostics, and no costed pick."""
-
-
-@pytest.mark.parametrize("case", ["none_accepted", "one_accepted", "deadline_passed", "none_held"])
-def test_the_lifted_pass_comes_after_the_search_and_only_without_a_plan(harness, monkeypatch, case):
-    # The planner's loop on the search harness (test_search_loop), three plans of its search (the first standing, the
-    # rest with steps), each optimized by a stand-in whose plans have held grasps. With no plan accepted, the plans
-    # are tried again, in the same order, with the cut lifted, after every plan the search gave; the run ends without
-    # a plan when those fail too, its attempts showing both tries. With a plan accepted, or the deadline passed, no
-    # plan is tried again. With no plan held (none_held: each plan dealt every reached grasp, or has no record), no
-    # plan is tried again either.
-    import cutamp.algorithm as alg
-    from cutamp.optimization.loop.plan_result import PlanResult, PlanRow
-    from cutamp.tests.conftest import first_schedules
-
-    run, _, _ = harness
-    clock = [alg.monotonic()]
-    monkeypatch.setattr(alg, "monotonic", lambda: clock[0])
-    row = PlanRow(1, {}, 0., {"com_center_distances_m": [.02, .03], "human_cost": 0., "score": 0., "rank": 0.,
-                              "joint_effort": 0.})
-    calls = []
-
-    def refine(proposal, *args, lift_cut=False, **kwargs):
-        calls.append((proposal.orders, lift_cut))
-        if case == "deadline_passed":
-            clock[0] += 100.0
-        if case == "one_accepted" and len(calls) == 2:
-            return PlanResult([row], None, "model_feasible", diagnostics={"adam": {"grasp_choice": _HELD}})
-        if case == "none_held":
-            return PlanResult([], None, "unresolved", diagnostics=_NOT_HELD[(len(calls) - 1) % len(_NOT_HELD)])
-        return PlanResult([], None, "unresolved", diagnostics={"adam": {"grasp_choice": _HELD}})
-
-    monkeypatch.setattr(alg, "_load_predictor", lambda config, model: object())
-    monkeypatch.setattr(alg, "_refine_step_schedule", refine)
-    first_schedules(monkeypatch, 3)
-    _, n, metrics = run(max_loop_dur=50.0)
-    attempts = metrics["step_attempts"]
-    assert [(tuple(a["orders"]), a["cut_lifted"]) for a in attempts] == calls
-    first = [orders for orders, lifted in calls if not lifted]
-    if case == "none_accepted":
-        assert len(first) == 3 and any(a["step_count"] for a in attempts)  # plans with steps came first
-        assert calls == [(o, False) for o in first] + [(o, True) for o in first]
-        assert n == 0 and not metrics["found_solution"]
-    else:
-        assert calls == [(o, False) for o in first] and len(first) == (1 if case == "deadline_passed" else 3)
-        assert (n > 0) == (case == "one_accepted")
-
-
 @needs_cuda
 @needs_graspgenx
 def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, monkeypatch):
-    # The T2's left-hand pick of block3 on the 0.75 m table (test_t2_planning's _left_pick), on a model whose cut is
-    # 0 (alg.load_model patched to replace it): no grasp is under it, so the candidates take the reached grasps in
-    # turn, cheapest first, and the plan's metrics say the cut was exceeded. The grasps are made at 128, as t2_scene
-    # makes them.
+    """With a cut of 0, the candidates take the reached grasps in turn and the metrics say the cut was exceeded."""
     import dataclasses
 
     import cutamp.algorithm as alg
     from cutamp.config import TAMPConfiguration
     from cutamp.optimization.loop import plan_optimization
-    from cutamp.optimization.objective.judging import ConstraintChecker, CostReducer
-    from cutamp.scripts.utils import default_constraint_to_mult, default_constraint_to_tol
-    from cutamp.tests.conftest import first_schedules, only_schedule
-    from cutamp.tests.test_t2_planning import _left_pick
+    from cutamp.tests.conftest import (blocks_env, default_checker, default_reducer, first_schedules, left_pick,
+                                       only_schedule)
 
-    load, make = alg.load_model, alg.grasp_sets
-    monkeypatch.setattr(alg, "load_model", lambda robot: dataclasses.replace(load(robot), posture_cut=0.0))
-    only_schedule(monkeypatch, ("none",), "left")  # the standing pick: the search's first plan steps up to the table
+    load, make = alg.load_t2, alg.grasp_sets
+    monkeypatch.setattr(alg, "load_t2", lambda: dataclasses.replace(load(), posture_cut=0.0))
+    only_schedule(monkeypatch, ("none",), "left")  # only the standing pick
     monkeypatch.setattr(alg, "grasp_sets", lambda objs, device, **kw: make(objs, device, **{**kw, "max_grasps": 128}))
     sampled, sample = [], plan_optimization.sample_particles
 
@@ -319,12 +247,11 @@ def test_with_a_cut_of_zero_the_candidates_share_the_reached_grasps(tmp_path, mo
 
     monkeypatch.setattr(plan_optimization, "sample_particles", spy)
     first_schedules(monkeypatch, 1)
-    env = _left_pick(t2_scene.t2_blocks_env())
-    cfg = TAMPConfiguration(robot="t2", curobo_plan=False, num_particles=16, num_opt_steps=20,
+    env = left_pick(blocks_env())
+    cfg = TAMPConfiguration(curobo_plan=False, num_particles=16, num_opt_steps=20,
                             enable_visualizer=False, cuda_graphs=False, experiment_root=str(tmp_path))
     torch.manual_seed(1)
-    _, n, metrics = alg.run_cutamp(env, cfg, CostReducer(default_constraint_to_mult),
-                                   ConstraintChecker(default_constraint_to_tol), experiment_id="t2-cut-zero")
+    _, n, metrics = alg.run_cutamp(env, cfg, default_reducer(), default_checker(), experiment_id="t2-cut-zero")
     (proposal, world, plan), = sampled
     assert world.model.posture_cut == 0.0
     (pick,) = [op for op in proposal.skeleton if op.operator.metadata.action_type == "pick"]
@@ -346,26 +273,24 @@ def _fresh(world):
 
 
 def _blocks_proposal(world):
-    """The blocks scene's plan without steps through ``BLOCKS_T1_ACTIONS`` (the left hand's pick of block3, the right's
-    of block2, then their places), as the plan search hands it on, and its picks."""
+    """Return the blocks scene's plan without steps and its picks."""
     from cutamp.task_planning.plan_search import RankedPlan
-    from cutamp.tests.conftest import BLOCKS_T1_ACTIONS, skeleton_through
+    from cutamp.tests.conftest import BLOCKS_ACTIONS, skeleton_through
 
-    skeleton = skeleton_through(world.initial_state, world.goal_state, *BLOCKS_T1_ACTIONS)
+    skeleton = skeleton_through(world.initial_state, world.goal_state, *BLOCKS_ACTIONS)
     picks = [op for op in skeleton if op.operator.metadata.action_type == "pick"]
-    return RankedPlan(skeleton, ("none",) * len(BLOCKS_T1_ACTIONS), 0.0), picks
+    return RankedPlan(skeleton, ("none",) * len(BLOCKS_ACTIONS), 0.0), picks
 
 
 def _tol():
-    from cutamp.optimization.objective.judging import ConstraintChecker, IKTol
-    from cutamp.scripts.utils import default_constraint_to_tol
+    from cutamp.optimization.objective.judging import IKTol
+    from cutamp.tests.conftest import default_checker
 
-    return IKTol.from_checker(ConstraintChecker(default_constraint_to_tol))
+    return IKTol.from_checker(default_checker())
 
 
 def _sample(proposal, world, tol, n=16):
-    """``sample_particles`` on ``proposal`` for ``n`` particles, as ``start_optimization`` calls it (no steps, so
-    nothing settles)."""
+    """Run ``sample_particles`` on ``proposal`` for ``n`` particles as ``start_optimization`` calls it."""
     from cutamp.sampling.plan import sample_particles
     from cutamp.stepping.landing_predictor import prediction_precision
 
@@ -375,13 +300,12 @@ def _sample(proposal, world, tol, n=16):
 
 @needs_cuda
 @needs_graspgenx
-def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
-    # The T2 on blocks at 0.75 m: both picks are made standing, so both are costed, and every candidate holds a
-    # grasp the hand reaches whose pick posture costs no more than the T2's cut.
+def test_t2_picks_deal_only_grasps_under_the_cut(world):
+    """Every candidate holds a reached grasp whose standing pick posture costs no more than the T2's cut."""
     from cutamp.sampling.grasp_choice import standing_costs
     from cutamp.stepping.landing_predictor import prediction_precision
 
-    world = _fresh(t2_world)
+    world = _fresh(world)
     (proposal, picks), tol = _blocks_proposal(world), _tol()
     sampled = _sample(proposal, world, tol)
     cut = world.model.posture_cut
@@ -389,7 +313,7 @@ def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
     for op in picks:
         obj, arm, grasp = op.arg("obj"), op.operator.metadata.arm, op.arg("grasp")
         with torch.no_grad(), prediction_precision():
-            # sample_particles's own: no new solve
+            # served from sample_particles's cache
             costs, = standing_costs(world, [(obj, arm, sampled.pools[grasp].grasps)], tol)
         dealt, record = sampled.values[grasp + "_idx"], sampled.grasp_choice[f"{obj}:{arm}"]
         print(f"{obj}:{arm} {record}: cost {[round(c, 2) for c in costs.cost.tolist()]}, "
@@ -402,12 +326,11 @@ def test_t2_picks_deal_only_grasps_under_the_cut(t2_world):
 
 @needs_cuda
 @needs_graspgenx
-def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
-    # Two plans on one world: the standing picks' grasps are solved once, all in one call (a block of rows per pick,
-    # each as long as the longest), by the first plan, and the second deals the same.
+def test_grasp_costs_are_solved_once_per_world(world, monkeypatch):
+    """Two plans on one world solve the standing picks' grasps once, in one call, and deal the same."""
     from cutamp.sampling import grasp_choice
 
-    world = _fresh(t2_world)
+    world = _fresh(world)
     (proposal, picks), tol = _blocks_proposal(world), _tol()
     solved, settle = [], grasp_choice.settled_posture
 
@@ -425,16 +348,13 @@ def test_grasp_costs_are_solved_once_per_world(t2_world, monkeypatch):
 
 @needs_cuda
 @needs_graspgenx
-def test_picks_costed_together_cost_what_each_costs_alone(t2_world):
-    # Both picks in one solve, the second with fewer grasps (its block is filled with copies, which are dropped): each
-    # grasp is reached where its pick solved alone reaches it, and costs the same to rounding. Measured on GraspGenX
-    # 16349a5: the left pick's costs equal bit for bit, one of the right's 15 differs by 2.2e-4 of its value (9.6e-6
-    # on b942909's grasps). The bound of 2.2e-3 is a choice, ten times that.
+def test_picks_costed_together_cost_what_each_costs_alone(world):
+    """Picks costed in one solve reach and cost the same as each pick solved alone."""
     from cutamp.sampling.grasp_choice import cost_grasps
     from cutamp.stepping.landing_predictor import prediction_precision
     from cutamp.stepping.stance import planar
 
-    world = _fresh(t2_world)
+    world = _fresh(world)
     (proposal, picks), tol = _blocks_proposal(world), _tol()
     pools = _sample(proposal, world, tol).pools
     each = [(world.get_object_pose(op.arg("obj")), op.operator.metadata.arm, pools[op.arg("grasp")].grasps)

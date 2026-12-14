@@ -1,49 +1,28 @@
-"""The functional stability region: the hip height it reads and the region it builds."""
+"""Tests of the functional stability region and of trajopt's balance costs on it."""
 
 import math
-import xml.etree.ElementTree as ET
 
-import numpy as np
 import pytest
 import torch
 
-from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
-from cutamp.robots.t1 import HIP_HEIGHT_DEEPEST, HIP_HEIGHT_UPRIGHT, HIP_POINT_IN_TRUNK, T1
+from cutamp.robots import load_t2
+from cutamp.robots.model import hip_height
+from cutamp.tests.conftest import home_stance
 
-SOLE_BOX = (0.2249, 0.1)
-HOME_SOLES = torch.tensor([[0.0101, 0.10625, 0.0], [0.0101, -0.10625, 0.0]], dtype=torch.float64)
-
-
-def test_the_hip_point_is_the_waist_joints_origin_between_the_two_hips():
-    urdf = ET.parse(T1.asset_root / "t1_planner.urdf")
-    origin = lambda name: np.fromstring(urdf.find(f"joint[@name='{name}']").find("origin").get("xyz"), sep=" ")
-    assert urdf.find("joint[@name='Waist']").find("parent").get("link") == "Trunk"
-    np.testing.assert_allclose(origin("Waist"), HIP_POINT_IN_TRUNK)
-    np.testing.assert_allclose(origin("Left_Hip_Pitch") + origin("Right_Hip_Pitch"), 0)  # either side of that origin
-    assert urdf.find("joint[@name='Waist']").find("axis").get("xyz").split() == ["0", "0", "1"]
+MODEL = load_t2()
+SOLE_BOX = MODEL.sole_box
+HOME_SOLES = home_stance(MODEL)
+#: Soles side by side at y = +-0.1 about the origin, the costs' stance.
+SIDE_BY_SIDE = ((0.0, 0.1, 0.0), (0.0, -0.1, 0.0))
+#: Where the region ends as shares of the hull's half length behind and half width beside, from the paper's table.
+BACK_UPRIGHT, BACK_DEEPEST, SIDE_UPRIGHT, SIDE_DEEPEST = 0.610, 0.595, 0.678, 0.4485
 
 
-def test_hip_height_is_the_trunk_pose_applied_to_the_hip_point():
-    torch.manual_seed(0)
-    q = torch.zeros(64, len(T1.joint_names), dtype=torch.float64)
-    names = T1.joint_names
-    for joint, spread in (("x", 1.0), ("y", 1.0), ("z", 0.3), ("pitch", 1.0), ("roll", 0.6), ("yaw", 3.0)):
-        q[:, names.index(f"base_j_{joint}")] = (torch.rand(64, dtype=torch.float64) - 0.5) * 2 * spread
-    q[:, names.index("base_j_z")] += 0.6
-    expected = (trunk_pose_from_q(T1, q) @ torch.tensor([*HIP_POINT_IN_TRUNK, 1.0], dtype=torch.float64))[:, 2]
-    torch.testing.assert_close(hip_height(T1, q), expected, atol=1e-12, rtol=0)
+def _barrier(depth):
+    """Return ``com_barrier`` by hand for a point ``depth`` metres inside the region."""
+    return max(0.02 - depth, 0.0) ** 2 + max(-depth, 0.0) ** 2
 
 
-def test_hip_height_percent_runs_from_the_deepest_squat_to_upright():
-    home = torch.tensor(T1.home, dtype=torch.float64)
-    assert hip_height(T1, home).item() == pytest.approx(HIP_HEIGHT_UPRIGHT, abs=5e-4)
-    assert hip_height_percent(T1, home).item() == pytest.approx(100, abs=0.2)
-    low = home.clone()
-    low[T1.joint_names.index("base_j_z")] -= HIP_HEIGHT_UPRIGHT - HIP_HEIGHT_DEEPEST
-    assert hip_height_percent(T1, low).item() == pytest.approx(0, abs=0.2)
-
-
-# ---------------------------------------------------------------- the region
 def _margin(point, soles=HOME_SOLES, hip=100.0):
     from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 
@@ -62,8 +41,7 @@ def test_the_limits_are_the_papers_figure_interpolated_and_clamped():
 
 
 def test_a_non_finite_hip_height_reads_as_upright():
-    """A non-finite posture's NaN hip height would index the table (a device-side assert on the GPU, which kills the
-    process); it reads as upright, and such a row still fails the hand and sole checks."""
+    """A non-finite hip height reads as upright instead of indexing the table."""
     from cutamp.optimization.objective.balance import functional_limits
 
     hips = torch.tensor([float("nan"), float("inf"), float("-inf"), 100.0], dtype=torch.float64)
@@ -73,7 +51,7 @@ def test_a_non_finite_hip_height_reads_as_upright():
 
 @pytest.mark.parametrize("hip,forward,sideways,backward", [(100.0, 0.407, 0.678, 0.610), (0.0, 0.187, 0.4485, 0.595)])
 def test_the_region_at_the_home_stance_ends_at_the_limits_share_of_the_way_to_each_edge(hip, forward, sideways, backward):
-    half_x, half_y, cx = SOLE_BOX[0] / 2, 0.10625 + SOLE_BOX[1] / 2, 0.0101
+    half_x, half_y, cx = SOLE_BOX[0] / 2, HOME_SOLES[0, 1].item() + SOLE_BOX[1] / 2, HOME_SOLES[0, 0].item()
     eps = 1e-4
     for direction, reach in (((1, 0), forward * half_x), ((-1, 0), backward * half_x), ((0, 1), sideways * half_y),
                              ((0, -1), sideways * half_y)):
@@ -84,16 +62,13 @@ def test_the_region_at_the_home_stance_ends_at_the_limits_share_of_the_way_to_ea
 
 
 def test_the_region_shrinks_toward_the_toes_as_the_hips_drop():
-    point = (0.0101 + 0.03, 0.0)  # 3 cm ahead of the centre
+    point = (HOME_SOLES[0, 0].item() + 0.03, 0.0)  # 3 cm ahead of the centre
     margins = [_margin(point, hip=h).item() for h in (100.0, 40.0, 20.0, 10.0, 0.0)]
     assert margins[0] > 0 and margins[-1] < 0 and margins[1] > margins[2] > margins[3] > margins[4]
 
 
 def test_the_region_is_not_empty_on_stepped_stances():
-    """Staggered, toed-out stances at random hip heights (the right foot up to 0.3 m ahead or behind, up to 0.25 m
-    further out, its toes out up to 0.6 rad): each stance's region holds some of 300 random points within 0.35 m of
-    the soles' centre, and over 5000 of the 120000 lie inside in all. An empty region would make every stepped stance
-    infeasible."""
+    """The region of random staggered, toed-out stances at random hip heights is never empty."""
     from cutamp.optimization.objective.balance import (
         functional_region_planes,
         margin_from_support_planes,
@@ -124,7 +99,7 @@ def test_the_region_moves_and_turns_with_the_stance():
 
 
 def test_the_margin_has_finite_slopes_in_the_centre_of_mass_the_stance_and_the_hip_height():
-    point = torch.tensor([0.0101 + 0.04, 0.01], dtype=torch.float64, requires_grad=True)
+    point = torch.tensor([HOME_SOLES[0, 0].item() + 0.04, 0.01], dtype=torch.float64, requires_grad=True)
     soles = HOME_SOLES.clone().requires_grad_(True)
     hip = torch.tensor(15.0, dtype=torch.float64, requires_grad=True)
     margin = _margin(point, soles, hip)
@@ -134,86 +109,84 @@ def test_the_margin_has_finite_slopes_in_the_centre_of_mass_the_stance_and_the_h
 
 
 def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
-    """cuRobo's balance cost (``ComOverAchievedStanceCost``) is ``com_barrier`` on the functional stability region of
-    the stance, each frame at its own hip height: the rule the pick and place postures are held to. By hand from the
-    paper's table: soles side by side at y = +-0.1 give a hull 0.11245 by 0.15 m about the origin, so the region ends
-    0.610 x 0.11245 = 0.0685945 m behind it upright and 0.595 x 0.11245 = 0.06690775 m at the deepest squat, and
-    0.678 x 0.15 = 0.1017 m and 0.4485 x 0.15 = 0.067275 m to each side. The barrier starts 0.02 m inside."""
+    """cuRobo's balance cost is ``com_barrier`` on the stance's functional region at each frame's own hip height."""
     from types import SimpleNamespace
 
     from curobo.types import DeviceCfg
 
     from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
 
-    soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
+    half_x, half_y = SOLE_BOX[0] / 2, 0.1 + SOLE_BOX[1] / 2
+    z = MODEL.joint_names.index("base_j_z")
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    cost = ComOverAchievedStanceCost(cfg, soles, T1, heading=0.0)
-    upright = torch.tensor(T1.home, dtype=torch.float32)
+    cost = ComOverAchievedStanceCost(cfg, torch.tensor(SIDE_BY_SIDE), MODEL, heading=0.0)
+    upright = torch.tensor(MODEL.home, dtype=torch.float32)
     deepest = upright.clone()
-    deepest[T1.joint_names.index("base_j_z")] -= hip_height(T1, upright) - HIP_HEIGHT_DEEPEST
+    deepest[z] -= hip_height(MODEL, upright) - MODEL.hip_heights[1]
     com = torch.zeros(1, 4, 4)
-    com[0, :2, 0] = -0.06  # behind the centre: upright, then at the deepest squat
-    com[0, 2:, 1] = 0.07   # to the left: upright, then at the deepest squat
+    com[0, :2, 0] = -0.06  # behind the centre, upright and then at the deepest squat
+    com[0, 2:, 1] = 0.07   # to the left, upright and then at the deepest squat
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com),
                             joint_state=SimpleNamespace(position=torch.stack([upright, deepest, upright, deepest])[None]))
-    expected = torch.tensor([(0.02 - 0.0085945) ** 2, (0.02 - 0.00690775) ** 2, 0.0, 0.002725**2 + 0.022725**2])
+    depths = (BACK_UPRIGHT * half_x - 0.06, BACK_DEEPEST * half_x - 0.06, SIDE_UPRIGHT * half_y - 0.07,
+              SIDE_DEEPEST * half_y - 0.07)
+    assert 0 < depths[0] < 0.02 and 0 < depths[1] < 0.02 and depths[2] > 0.02 and depths[3] < 0  # band, free, outside
+    expected = torch.tensor([_barrier(d) for d in depths])
     torch.testing.assert_close(cost.forward(state)[0, :, 0], expected, rtol=1e-3, atol=1e-8)
-    # The hip height carries a slope, as in the postures' constraint. Half way down (50 %: 0.521 x 0.15 = 0.07815 m
-    # to each side) the same point to the left is 8.15 mm inside, in the barrier's band, and rising widens the region
-    # sideways (0.4995 at 40 %, 0.5665 at 60 %), so the cost falls with the Trunk's height.
+    # half way down the same left point is in the barrier's band, so the cost falls as the trunk rises
     half = upright.clone()
-    half[T1.joint_names.index("base_j_z")] -= hip_height(T1, upright) - (HIP_HEIGHT_UPRIGHT + HIP_HEIGHT_DEEPEST) / 2
+    half[z] -= hip_height(MODEL, upright) - sum(MODEL.hip_heights) / 2
     half = half[None, None].requires_grad_(True)
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=com[:, 3:]),
                             joint_state=SimpleNamespace(position=half))
     penalty = cost.forward(state).sum()
-    assert penalty.item() == pytest.approx((0.02 - 0.00815) ** 2, rel=2e-3)
-    slope = torch.autograd.grad(penalty, half)[0][0, 0, T1.joint_names.index("base_j_z")]
+    depth = 0.521 * half_y - 0.07
+    assert 0 < depth < 0.02
+    assert penalty.item() == pytest.approx(_barrier(depth), rel=2e-3)
+    slope = torch.autograd.grad(penalty, half)[0][0, 0, z]
     assert torch.isfinite(slope) and slope < 0
 
 
 def _zmp_cost():
-    """trajopt's ZMP cost at weight 1, on the CPU, for soles side by side at y = +-0.1 (the support frame is tool 0)."""
+    """Return trajopt's ZMP cost at weight 1 on the CPU for :data:`SIDE_BY_SIDE`."""
     from curobo.types import DeviceCfg
 
     from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
 
-    soles = torch.tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    return ZmpOverAchievedStanceCost(cfg, soles, T1, support_tool=0, joint_names=T1.joint_names, heading=0.0)
+    return ZmpOverAchievedStanceCost(cfg, torch.tensor(SIDE_BY_SIDE), MODEL, support_tool=0,
+                                     joint_names=MODEL.joint_names, heading=0.0)
 
 
 def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
-    """The ZMP cost reads the floor's wrench from the columns of the model's base joints and the hip height by the
-    model's order, so trajopt's joints must come in the model's order: with the base joints last, the cost is not
-    built."""
+    """The ZMP cost refuses trajopt joints that are not in the model's order."""
     from curobo.types import DeviceCfg
 
     from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
 
-    names = list(T1.joint_names)
-    base_last = names[T1.base.stop:] + names[T1.base]
+    names = list(MODEL.joint_names)
+    base_last = names[MODEL.base.stop:] + names[MODEL.base]
     cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
     with pytest.raises(ValueError, match="joint order"):
-        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), T1, support_tool=0, joint_names=base_last, heading=0.0)
+        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), MODEL, support_tool=0, joint_names=base_last, heading=0.0)
 
 
 def _floor_state(fz, zmp, com):
-    """A trajopt state of ``len(fz)`` frames at the home posture whose floor wrench has upward force ``fz`` ``[T]``
-    and ZMP ``zmp`` ``[T, 2]`` (with a sideways push, so the pelvis's lever counts), its mass centre at ``com``
-    ``[T, 2]``, and its support frame level at the origin: the base torques are built from that wrench."""
+    """Return a trajopt state at home whose floor wrench has upward force ``fz`` and ZMP ``zmp``, its mass centre at
+    ``com``."""
     from types import SimpleNamespace
 
     from cutamp.motion.floor_wrench import base_axes
 
-    q = torch.tensor(T1.home, dtype=torch.float32).repeat(len(fz), 1)
+    base = list(range(len(MODEL.joint_names)))[MODEL.base]
+    q = torch.tensor(MODEL.home, dtype=torch.float32).repeat(len(fz), 1)
     force = torch.stack([torch.full_like(fz, 30.0), torch.full_like(fz, -20.0), fz], -1)
     about_origin = torch.stack([zmp[:, 1] * fz, -zmp[:, 0] * fz, torch.zeros_like(fz)], -1)
-    pelvis, pitch, roll = q[:, :3], q[:, 3], q[:, 4]
+    pelvis, pitch, roll = q[:, base[:3]], q[:, base[3]], q[:, base[4]]
     moment = about_origin - torch.linalg.cross(pelvis, force)  # about the pelvis, where base_wrench reads it
     tau = torch.zeros_like(q)
-    tau[:, :3] = force
-    tau[:, 3:6] = torch.stack([(axis * moment).sum(-1) for axis in base_axes(pitch, roll)], -1)
+    tau[:, base[:3]] = force
+    tau[:, base[3:]] = torch.stack([(axis * moment).sum(-1) for axis in base_axes(pitch, roll)], -1)
     support = SimpleNamespace(position=torch.zeros(1, len(fz), 1, 3),
                               quaternion=torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(1, len(fz), 1, 4))
     robot_com = torch.cat([com, torch.zeros(len(fz), 2)], -1)[None]
@@ -222,14 +195,7 @@ def _floor_state(fz, zmp, com):
 
 
 def test_trajopts_zmp_cost_walls_the_region_and_counts_a_lifting_floor_as_outside():
-    """cuRobo's ZMP cost (``ZmpOverAchievedStanceCost``) is ``com_barrier`` of the exact ZMP's distance past the same
-    region, plus its pull toward the depth of the plan's shallower end posture, the ZMP read from the floor's wrench (RNEA's free base torques, ``floor_wrench.base_wrench``) about the
-    support frame. Each frame's base torques are built from a wrench whose ZMP is known, with a sideways push so the
-    pelvis's lever counts. On the stance above, upright: at the centre it costs nothing, 6 cm behind it is in the
-    barrier's band, and 8 cm behind it is 0.0114055 m outside. To the barrier the cost adds ``ZMP_PULL`` times the
-    square of the metres the ZMP is nearer a side than the plan's shallower end posture is (``ends_depth``, 40 mm
-    here; the centre is 45.8 mm from its nearest side), which is what pulls a ZMP inward deeper than the band. A
-    floor that pushes with no force, or pulls, has no ZMP: the frame is outside."""
+    """cuRobo's ZMP cost is the barrier plus the pull inside ``ends_depth``, a lifting or pulling floor counting out."""
     from cutamp.optimization.objective.balance import ZMP_PULL as pull
 
     cost = _zmp_cost()
@@ -237,19 +203,20 @@ def test_trajopts_zmp_cost_walls_the_region_and_counts_a_lifting_floor_as_outsid
     fz = torch.tensor([300.0, 300.0, 300.0, 0.0, -50.0])
     zmp = torch.tensor([[0.0, 0.0], [-0.06, 0.0], [-0.08, 0.0], [0.0, 0.0], [0.0, 0.0]])
     got = cost.forward(_floor_state(fz, zmp, torch.zeros(5, 2)))[0, :, 0]
-    expected = torch.tensor([0.0, (0.02 - 0.0085945) ** 2 + pull * (0.04 - 0.0085945) ** 2,
-                             0.0114055**2 + 0.0314055**2 + pull * (0.04 + 0.0114055) ** 2])
+    back = BACK_UPRIGHT * SOLE_BOX[0] / 2
+    assert 0.407 * SOLE_BOX[0] / 2 > 0.04  # the centre's nearest side is the front, deeper than ends_depth
+    expected = torch.tensor([0.0] + [_barrier(back - x) + pull * (0.04 - (back - x)) ** 2 for x in (0.06, 0.08)])
     torch.testing.assert_close(got[:3], expected, rtol=1e-3, atol=1e-8)
     assert got[3] > 0 and got[4] > 0
 
 
 def test_curobos_success_test_fails_a_frame_whose_mass_centre_or_zmp_is_outside():
-    """The balance constraint of cuRobo's success test (``ZmpOverAchievedStanceCost.violation``): zero while both the
-    mass centre and the ZMP are inside the region, else the distance of whichever is further outside. Upright on the
-    stance above the region ends 0.0685945 m behind the centre: 8 cm behind is 0.0114055 m outside, 6 cm is inside."""
+    """cuRobo's balance success test is zero while the mass centre and ZMP are inside, else the larger distance out."""
     cost = _zmp_cost()
     fz = torch.full((4,), 300.0)
     zmp = torch.tensor([[-0.06, 0.0], [-0.08, 0.0], [-0.06, 0.0], [0.0, 0.0]])
     com = torch.tensor([[-0.06, 0.0], [-0.06, 0.0], [-0.08, 0.0], [0.0, 0.0]])
     got = cost.violation(_floor_state(fz, zmp, com))[0]
-    torch.testing.assert_close(got, torch.tensor([0.0, 0.0114055, 0.0114055, 0.0]), rtol=1e-3, atol=1e-7)
+    out = 0.08 - BACK_UPRIGHT * SOLE_BOX[0] / 2
+    assert 0.06 < BACK_UPRIGHT * SOLE_BOX[0] / 2 < 0.08
+    torch.testing.assert_close(got, torch.tensor([0.0, out, out, 0.0]), rtol=1e-3, atol=1e-7)

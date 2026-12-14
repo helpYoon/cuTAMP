@@ -1,19 +1,11 @@
-"""Physical sole hull distances and comfort at a manipulation keyframe."""
+"""Physical sole hull distances."""
 
 import math
 
 import pytest
 import torch
 
-from cutamp.optimization.objective.balance import margin_from_support_planes, physical_support_planes
-from cutamp.tests.conftest import needs_cuda
-
-
-def physical_support_margin(com_xy, soles_xyyaw, sole_box):
-    """Minimum signed clearance in metres of ``com_xy`` ``[..., 2]`` from the hull of the two soles ``soles_xyyaw``
-    ``[..., 2, 3]`` (``sole_box``: the full sole length and width). The active edge and the CoM both carry
-    derivatives; facet choices are discrete at changes of hull topology or closest-edge ties."""
-    return margin_from_support_planes(com_xy, *physical_support_planes(soles_xyyaw, sole_box))
+from cutamp.tests.conftest import physical_support_margin
 
 
 def tensor(values):
@@ -29,7 +21,7 @@ def test_margin_is_inclusive_at_five_centimeters():
 
 
 def test_rotated_staggered_stances_keep_their_own_diagonal_edge_across_batch_dimensions():
-    # A pair of squares translated along x=y. The lower-right bridge runs along x-y=0.2.
+    # Two square soles along x = y, whose lower-right bridge runs along x - y = 0.2.
     soles = tensor([[0., 0., 0.], [.2, .2, 0.]])
     com = tensor([.16, .04])
     margin = (.2 - (.16 - .04)) / math.sqrt(2)
@@ -69,56 +61,3 @@ def test_coincident_soles_and_invalid_rows():
     assert margin[0].item() == pytest.approx(.05)
     assert not (margin[1] >= 0)
 
-
-@needs_cuda
-def test_default_cost_checks_the_same_particle_at_each_fixed_stance_wrist():
-    from pathlib import Path
-
-    from curobo.types import DeviceCfg
-
-    from cutamp.optimization.objective.cost_function import CostFunction
-    from cutamp.optimization.objective.judging import CostReducer
-    from cutamp.problem.utils import get_env_dir, load_env
-    from cutamp.robots import load_container
-    from cutamp.robots.t1 import T1
-    from cutamp.optimization.loop.rollout import RolloutFunction
-    from cutamp.scripts.utils import default_constraint_to_mult
-    from cutamp.domain.domain import LeftPick, LeftPlace, RightPick
-    from cutamp.problem.tamp_world import TAMPWorld
-    from cutamp.tests.conftest import default_checker, fixed_stances
-
-    dc = DeviceCfg()
-    home = dc.to_device(T1.home)
-    env = load_env(str(Path(get_env_dir()) / "blocks.yml"))
-    world = TAMPWorld(env, dc, load_container(T1, dc), home, grasps={})
-    stance = {"sole_l": "sole0", "sole_r": "sole1", "q_stand": "left_q0"}  # the initial stance
-    skeleton = [
-        LeftPick.ground({"obj": "block3", "grasp": "g1", "q": "left_q1"} | stance),
-        LeftPlace.ground({"obj": "block3", "grasp": "g1", "placement": "p1", "surface": "goal", "q": "left_q2"}
-                         | stance),
-        RightPick.ground({"obj": "block2", "grasp": "g2", "q": "right_q1"} | stance),
-    ]
-    particles = {"left_q0": home.repeat(4, 1), "right_q0": home.repeat(4, 1),
-                 "p1": dc.to_device([.55, 0, .035, 0]).repeat(4, 1)}
-    for name in ("g1", "g2"):
-        particles[name] = dc.to_device([0, 0, 0, 1, 0, 0, 0]).repeat(4, 1)
-    wrist_confs = ("left_q1", "left_q2", "right_q1")
-    for i, name in enumerate(wrist_confs, start=1):
-        q = home.repeat(4, 1)
-        q[i, T1.joint_names.index("base_j_x")] += .16
-        particles[name] = q.requires_grad_()
-
-    rollout = RolloutFunction(skeleton, world)(particles)
-    cost_fn = CostFunction(skeleton, world)
-    costs = cost_fn(rollout, particles, achieved_stances=fixed_stances(world, particles))
-    comfort = {"FunctionalStability": costs["FunctionalStability"]}
-    checker = default_checker()
-    masks = checker.get_full_mask(comfort)["FunctionalStability"]
-    mask = torch.stack([masks[name] for name in wrist_confs], 1)
-    assert mask.tolist() == [[True, True, True], [False, True, True],
-                             [True, False, True], [True, True, False]]
-    assert checker.get_mask(comfort).tolist() == [True, False, False, False]
-    reduced = CostReducer(default_constraint_to_mult)(comfort)
-    for i, grad in enumerate(torch.autograd.grad(reduced.sum(), [particles[n] for n in wrist_confs]), start=1):
-        assert grad[i, T1.joint_names.index("base_j_x")] > 0
-        assert torch.count_nonzero(grad[mask[:, i - 1]]) == 0

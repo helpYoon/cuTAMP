@@ -86,7 +86,7 @@ def test_rerun_segment_returns_native_end_for_the_next_segment(monkeypatch):
     for count in (3, 2, 1):
         transforms = torch.eye(4).repeat(count, 1, 1)
         start = viewer.log_joint_trajectory_with_mat4x4s(
-            torch.zeros(count, 33), {"world/part": transforms}, "curobo", start, 0.125, head=torch.zeros(count, 2)
+            torch.zeros(count, 35), {"world/part": transforms}, "curobo", start, 0.125, head=torch.zeros(count, 2)
         )
     assert spans == [
         [1_000_000_000, 1_125_000_000, 1_250_000_000],

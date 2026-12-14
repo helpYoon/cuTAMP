@@ -1,5 +1,4 @@
-"""The floor's push on the planted soles: the split between the soles, the base-joint
-map, and RNEA's second pass against virtual work, on a 12-DoF biped hung from a 6-DoF virtual base."""
+"""Tests of the floor's push on the planted soles: its split, the base-joint map and RNEA's second pass."""
 
 import copy
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ import pytest
 import torch
 from scipy.spatial.transform import Rotation
 
-from cutamp.motion.floor_wrench import base_wrench, install_floor_wrench, make_floor_wrench_fn, split_between_soles
+from cutamp.motion.floor_wrench import base_wrench, make_floor_wrench_fn, split_between_soles
 from cutamp.tests.conftest import needs_cuda
 
 BASE = [("x", "X_PRISM"), ("y", "Y_PRISM"), ("z", "Z_PRISM"), ("pitch", "Y_ROT"), ("roll", "X_ROT"), ("yaw", "Z_ROT")]
@@ -52,9 +51,7 @@ def test_split_follows_the_com():
 
 
 def test_base_wrench_inverts_the_joint_map():
-    # τ_base by hand: the force along x, y, z, then the moment about P along the pitch, roll and yaw
-    # axes in the world, from scipy's rotations rather than base_wrench's formulas. Roll, the middle
-    # angle, stays inside the base's limit, clear of the singularity.
+    """base_wrench inverts a base torque built by hand from scipy's rotations, with roll inside the base's limit."""
     rng = np.random.default_rng(0)
     n = 64
     F, M, P = rng.normal(size=(3, n, 3))
@@ -93,19 +90,21 @@ def _biped_cfg(path) -> dict:
     urdf = path / "biped.urdf"
     urdf.write_text('<robot name="biped">' + "".join(links + joints) + "</robot>")
     extra, parent = {}, "world"
-    for k, (n, joint_type) in enumerate(BASE):
-        extra[f"base_link_{n}"] = dict(parent_link_name=parent, link_name=f"base_link_{n}", joint_name=f"base_j_{n}",
-                                       joint_type=joint_type, fixed_transform=[0, 0, 0, 1, 0, 0, 0],
-                                       joint_limits=[-2.0, 2.0], link_mass=0.0)
+    for n, joint_type in BASE:
+        extra[f"base_link_{n}"] = {"parent_link_name": parent, "link_name": f"base_link_{n}",
+                                   "joint_name": f"base_j_{n}", "joint_type": joint_type,
+                                   "fixed_transform": [0, 0, 0, 1, 0, 0, 0], "joint_limits": [-2.0, 2.0],
+                                   "link_mass": 0.0}
         parent = f"base_link_{n}"
     extra[parent]["child_link_name"] = "trunk"
     for s in "lr":
-        extra[f"sole_{s}"] = dict(parent_link_name=f"foot_{s}", link_name=f"sole_{s}", joint_name=f"sole_j_{s}",
-                                  joint_type="FIXED", fixed_transform=[0.03, 0, -0.05, 1, 0, 0, 0], link_mass=0.0)
+        extra[f"sole_{s}"] = {"parent_link_name": f"foot_{s}", "link_name": f"sole_{s}", "joint_name": f"sole_j_{s}",
+                              "joint_type": "FIXED", "fixed_transform": [0.03, 0, -0.05, 1, 0, 0, 0], "link_mass": 0.0}
     names = BASE_JOINTS + [f"{j}_{s}" for s in "lr" for j in ("hip", "knee", "ankle")]
-    kinematics = dict(urdf_path=str(urdf), base_link="world", tool_frames=list(SOLES), extra_links=extra,
-                      collision_spheres=None, cspace=dict(joint_names=names, default_joint_position=[0.0] * 12,
-                                  cspace_distance_weight=[1.0] * 12, null_space_weight=[1.0] * 12))
+    kinematics = {"urdf_path": str(urdf), "base_link": "world", "tool_frames": list(SOLES), "extra_links": extra,
+                  "collision_spheres": None,
+                  "cspace": {"joint_names": names, "default_joint_position": [0.0] * 12,
+                             "cspace_distance_weight": [1.0] * 12, "null_space_weight": [1.0] * 12}}
     return {"robot_cfg": {"kinematics": kinematics, "load_dynamics": True}}
 
 
@@ -124,7 +123,7 @@ def biped(tmp_path_factory):
     names = list(kp.joint_names)
     soles = tuple(kp.link_name_to_idx_map[s] for s in SOLES)
     fn = make_floor_wrench_fn([names.index(j) for j in BASE_JOINTS], (0, 1), soles, kp.num_links)
-    return SimpleNamespace(cfg=cfg, kin=kin, dyn=dyn, names=names, soles=soles, n_links=kp.num_links, fn=fn)
+    return SimpleNamespace(kin=kin, dyn=dyn, names=names, soles=soles, n_links=kp.num_links, fn=fn)
 
 
 def _q(names, legs=None, base=None) -> torch.Tensor:
@@ -150,9 +149,9 @@ def test_second_pass_matches_virtual_work_at_rest(biped, legs, base):
     from curobo._src.geom.transform import torch_quaternion_to_matrix
     from curobo.types import JointState
     js, ks, tau_free = _inputs(biped, legs, base)
-    f_ext = biped.fn(js, ks, tau_free)
+    f_ext = biped.fn(js, ks, tau_free, 0.0)
     tau2 = biped.dyn.compute_inverse_dynamics(js, f_ext=f_ext)[0, 0].clone()
-    # Statics without RNEA: gravity's generalized force minus the soles' wrenches through their Jacobians.
+    # statics without RNEA, gravity's generalized force minus the soles' wrenches through their Jacobians
     n, h = len(biped.names), 1e-2
     qq = js.position.repeat(2 * n, 1, 1)
     k = torch.arange(n)
@@ -178,7 +177,7 @@ def test_second_pass_leaves_the_base_nothing_in_motion(biped):
                     acceleration=torch.rand(q.shape, generator=g, device="cuda") * 2 - 1,
                     jerk=torch.zeros_like(q), joint_names=biped.names)
     ks = biped.kin.compute_kinematics(js).clone()
-    f_ext = biped.fn(js, ks, biped.dyn.compute_inverse_dynamics(js).clone())
+    f_ext = biped.fn(js, ks, biped.dyn.compute_inverse_dynamics(js).clone(), 0.0)
     assert f_ext.shape == (3, 5, biped.n_links, 6)
     assert biped.dyn.compute_inverse_dynamics(js, f_ext=f_ext)[..., :6].abs().max() <= 0.05
 
@@ -190,45 +189,30 @@ def test_floor_wrench_replays_in_a_cuda_graph(biped):
     side = torch.cuda.Stream()
     side.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(side):
-        biped.fn(js, ks, tau)
+        biped.fn(js, ks, tau, 0.0)
     torch.cuda.current_stream().wait_stream(side)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        out = biped.fn(js, ks, tau)
+        out = biped.fn(js, ks, tau, 0.0)
     js.position.copy_(js_b.position)
     ks.copy_(ks_b)
     tau.copy_(tau_b)
     graph.replay()
-    torch.testing.assert_close(out, biped.fn(js_b, ks_b, tau_b), atol=1e-6, rtol=0)
-
-
-@needs_cuda
-def test_install_floor_wrench_needs_dynamics(biped):
-    # A planner built without dynamics is refused. That the hook lands on every trajopt transition and only there,
-    # with the CoM on, is test_t1_motion's, on the real planner.
-    from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
-    from curobo.types import DeviceCfg
-
-    robot = copy.deepcopy(biped.cfg)
-    robot["robot_cfg"]["load_dynamics"] = False
-    cfg = MotionPlannerCfg.create(robot=robot, self_collision_check=False, device_cfg=DeviceCfg())
-    with MotionPlanner(cfg) as mp, pytest.raises(ValueError, match="load_dynamics"):
-        install_floor_wrench(mp, BASE_JOINTS, SOLES, heading=0.0)
+    torch.testing.assert_close(out, biped.fn(js_b, ks_b, tau_b, 0.0), atol=1e-6, rtol=0)
 
 
 @needs_cuda
 def test_the_floors_push_is_the_same_in_every_heading():
-    # The same moving robot written in the room's chart and in a chart turned 1.2 rad: the floor's wrench and the mass
-    # centre in the support frame, and every limb's torque, are the same; the floor leaves the base joints nothing.
+    """The floor's wrench, the support-frame mass centre and every limb's torque are the same in a turned chart."""
     from curobo.types import JointState
 
     from cutamp.motion.floor_wrench import SegmentTorques
-    from cutamp.robots import load_model
+    from cutamp.robots import load_t2
     from cutamp.robots.curobo import get_kinematics
     from cutamp.stepping.chart import rechart
 
-    t2 = load_model("t2")
-    torques = SegmentTorques(t2, get_kinematics(t2, unlock_heading=True).config)
+    t2 = load_t2()
+    torques = SegmentTorques(t2, get_kinematics(t2, unlock_heading=True).config, 0.0)
     gen = torch.Generator().manual_seed(0)
     n, dof = 20, len(t2.joint_names)
     q = torch.tensor(t2.home, dtype=torch.float64).repeat(n, 1) + 0.05 * torch.randn(n, dof, generator=gen, dtype=torch.float64)
@@ -244,4 +228,4 @@ def test_the_floors_push_is_the_same_in_every_heading():
     for a, b, scale in zip(room, turned, (300.0, 300.0, 1.0, 100.0)):
         torch.testing.assert_close(a, b, atol=1e-4 * scale, rtol=1e-4)
     assert float(turned[3][:, list(range(dof))[t2.base]].abs().max()) < 1e-2
-    assert float(room[0][:, 2].min()) > 100.0  # a real push: the robot's weight
+    assert float(room[0][:, 2].min()) > 100.0  # a real push of the robot's weight

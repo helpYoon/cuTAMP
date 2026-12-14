@@ -5,9 +5,9 @@ from dataclasses import fields
 import pytest
 import torch
 
-from cutamp.robots.t1 import T1
+from cutamp.robots.t2 import T2_STEP
 from cutamp.stepping import landing_predictor as lp
-from cutamp.tests.conftest import needs_cuda
+from cutamp.tests.conftest import landing_predictor, needs_cuda
 
 
 def _per_tick_readout(model, physical):
@@ -18,13 +18,8 @@ def _per_tick_readout(model, physical):
 @needs_cuda
 @pytest.mark.parametrize(("batch", "order"), [(1, "L"), (2, "LR")])
 def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batch, order, monkeypatch):
-    bundle = T1.step.bundle
-    if not bundle.is_file():
-        pytest.skip("Requires the exported seed-3 deployment")
-    predictor = lp.LandingPredictor(bundle)
-    context = torch.zeros(batch, 38, device=predictor.device)
-    context[:, 0] = 0.25 / 0.45
-    context[:, -5:] = -1.0
+    predictor = landing_predictor()
+    context = lp.nominal_landing_dynamics(predictor, batch, T2_STEP.lag)
     initial = predictor.standing_start(context)
     sign = 1 if order[0] == "L" else -1
     command = context.new_tensor(
@@ -40,8 +35,7 @@ def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batc
             result = predictor.rollout(initial, order, u)
             score = 0.0
             for step in result.steps:
-                # A varying signed covector covers both soles, their heights, tilts,
-                # the clock-dependent valid interval and the accumulated endpoint.
+                # A varying signed weighting over both soles, their heights, tilts and valid ticks.
                 t = torch.arange(step.sole_trace.shape[1], device=u.device, dtype=u.dtype)
                 weights = ((t + 1) * 0.07).cos()[None, :, None] * step.valid_ticks[:, :, None]
                 measure = step.sole_trace @ u.new_tensor([0.3, -0.7, 0.4]) + step.sole_height - 0.2 * step.sole_tilt
@@ -55,7 +49,8 @@ def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batc
     reference, reference_gradient = evaluate()
     assert gradient.abs().amax() > 0.01
     torch.testing.assert_close(gradient, reference_gradient, atol=2e-5, rtol=2e-4)
-    torch.testing.assert_close(actual.tracking_ok, reference.tracking_ok)
+    for key in ("final_xy_error", "final_yaw_error"):
+        torch.testing.assert_close(getattr(actual, key), getattr(reference, key), atol=2e-6, rtol=2e-5)
     for step, ref in zip(actual.steps, reference.steps):
         assert torch.equal(step.clock, ref.clock)
         if batch > 1:
@@ -70,7 +65,6 @@ def test_batched_sole_readout_preserves_frames_clocks_and_command_gradients(batc
             "xy_error",
             "yaw_error",
             "actions",
-            "tracking_ok",
         ):
             torch.testing.assert_close(getattr(step, key), getattr(ref, key), atol=2e-6, rtol=2e-5)
         for field in fields(step.phases):

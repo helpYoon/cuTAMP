@@ -5,8 +5,8 @@
 # for these tool frames and collision links, because cuRobo adds position_limit_clip (bfm_wm's soft limits) after
 # reordering the cspace and never reorders the clip itself. Speed and torque limits are the URDF's (Booster's
 # motor table); cuRobo applies velocity_scale twice, so read velocity limits from cuRobo, not from this file.
-# max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings, carried over from
-# T1: not robot limits, and not checked on the T2. The fingers are locked in the open clamp; each hand's tool
+# max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings:
+# not robot limits, and not checked. The fingers are locked in the open clamp; each hand's tool
 # frame is its grasp link (in the URDF, fixed to the palm), and the held-object link is fixed to that. Every link
 # that can hold spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain; so is
 # every other link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says

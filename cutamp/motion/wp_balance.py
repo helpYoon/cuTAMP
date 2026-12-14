@@ -1,29 +1,4 @@
-"""The balance code cuRobo's trajopt runs in every iteration, as Warp kernels with hand-written gradients.
-
-Three functions, each the kernel form of a plain PyTorch reference that stays in the repository (the balance gate and
-the tests use it):
-
-* the floor's push on the planted soles (:class:`FloorWrench`; reference ``floor_wrench.make_floor_wrench_fn``);
-* the mass centre's cost over the functional stability region (:func:`com_cost`; reference
-  ``balance.ComOverAchievedStanceCost.forward_reference``);
-* the ZMP's cost over that region (:func:`zmp_cost`; reference ``ZmpOverAchievedStanceCost.forward_reference``).
-  Both costs also return the distance outside the region, which the success test's balance constraint reads.
-
-They are written as cuRobo v0.9.0 writes its own costs (``curobo/_src/cost/wp_tool_velocity_limit.py``,
-``wp_cspace_state.py``): a kernel with Warp's own differentiation off computes the value and, by hand, its gradient
-into buffers made ahead; a ``torch.autograd.Function`` launches it on the caller's stream (cuRobo's
-``get_warp_device_stream``, the capture's stream inside a CUDA graph) with the buffers among its inputs, and its
-backward hands those gradients to autograd. The floor's push has a vector output, so its gradient is a second kernel
-that takes the output's cotangent. Warp builds the module once and loads it from its cache on disk in every later
-process (``~/.cache/warp/<version>/wp_cutamp.motion.wp_balance_<hash>``); nothing is traced or compiled by PyTorch.
-
-What is written by hand ends at the tensors cuRobo hands over: the joint positions, RNEA's first-pass torques, FK's
-tool poses and mass centre. Their own gradients (the B-spline, FK, both RNEA passes) stay cuRobo's.
-
-A kernel writes into buffers its next call of the same shape overwrites, as cuRobo's own do: each backward must run
-before that call, which a rollout's does; one that does not raises (:func:`_latest`). Inputs are float32
-``[batch, horizon, ...]``.
-"""
+"""The floor wrench and the balance costs trajopt runs, as Warp kernels with hand-written gradients."""
 
 from __future__ import annotations
 
@@ -34,40 +9,36 @@ import torch
 import warp as wp
 from curobo._src.util.warp import get_warp_device_stream, init_warp
 
-from cutamp.motion.floor_wrench import turn, turn_quaternion
+from cutamp.motion.floor_wrench import chart_com, chart_tools
 
 wp.set_module_options({"enable_backward": False})  # every gradient below is written by hand
 
-HIP_CHAIN_MAX = 4
-"""The most joints between the trunk and the hip point the kernels carry (the T2's waist has 3, the T1 none): the
-width of :class:`Hip`'s fixed-size fields."""
+HIP_CHAIN = wp.constant(3)
+"""The number of waist joints between the trunk and the hip point."""
 
 ivec6 = wp.types.vector(length=6, dtype=wp.int32)
-chain_rows = wp.types.matrix(shape=(HIP_CHAIN_MAX, 3), dtype=wp.float32)
+chain_rows = wp.types.matrix(shape=(HIP_CHAIN, 3), dtype=wp.float32)
 limit_table = wp.types.matrix(shape=(11, 3), dtype=wp.float32)
 
 
 @wp.struct
 class Hip:
-    """What a posture's hip height reads (``robots.model.hip_height_percent``), passed to a kernel by value."""
+    """The constants a posture's hip height reads, passed to a kernel by value."""
 
     joint: wp.vec4i         # the base's z, pitch, roll and yaw joints
-    chain_joint: wp.vec4i   # the joints between the trunk and the hip point, trunk first
-    chain_origin: chain_rows
-    chain_axis: chain_rows
-    n_chain: wp.int32
+    chain_joint: wp.vec3i   # the joints between the trunk and the hip point, trunk first
+    chain_origin: chain_rows  # each chain joint's origin offset
+    chain_axis: chain_rows    # each chain joint's axis
     point: wp.vec3          # the hip point in the frame the chain's last joint moves
     deepest: wp.float32     # its height in the deepest squat, metres
     scale: wp.float32       # 100 / (upright - deepest)
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# Shared pieces: each returns its value and what its gradient needs.
-# ----------------------------------------------------------------------------------------------------------------
+# Shared pieces, each returning its value and what its gradient needs.
 
 @wp.func
 def quat_to_matrix(q: wp.vec4) -> wp.mat33:
-    """cuRobo's ``torch_quaternion_to_matrix``: real part first, of any length."""
+    """Return the rotation matrix of the real-first quaternion ``q`` of any length, as cuRobo's does."""
     r = q[0]
     i = q[1]
     j = q[2]
@@ -82,8 +53,7 @@ def quat_to_matrix(q: wp.vec4) -> wp.mat33:
 
 @wp.func
 def quat_to_matrix_vjp(q: wp.vec4, g: wp.mat33) -> wp.vec4:
-    """The gradient in ``q`` of ``sum(g * quat_to_matrix(q))``. With R = I + s A, s = 2 / |q|^2 and a = sum(g * A):
-    ``s (da/dq - s a q)``."""
+    """Return the gradient in ``q`` of ``sum(g * quat_to_matrix(q))``."""
     r = q[0]
     i = q[1]
     j = q[2]
@@ -105,10 +75,8 @@ def quat_to_matrix_vjp(q: wp.vec4, g: wp.mat33) -> wp.vec4:
 
 @wp.func
 def base_moment(pitch: wp.float32, roll: wp.float32, t: wp.vec3) -> wp.vec3:
-    """``floor_wrench.base_wrench``'s moment about the pelvis point from the base's three turning joints' torques
-    ``t`` (pitch about y, roll about x, yaw about z, in series): ``[a b c]^T M = t`` solved in closed form, with the
-    axes' cross products written out (b x c = (-sp sr, -cr, -cp sr), c x a = (-cr cp, 0, cr sp), a x b = (-sp, 0,
-    -cp)) and divided by a . (b x c) = -cr."""
+    """Return ``floor_wrench.base_wrench``'s moment about the pelvis point from the base's turning-joint torques
+    ``t``."""
     sp = wp.sin(pitch)
     cp = wp.cos(pitch)
     sr = wp.sin(roll)
@@ -122,7 +90,7 @@ def base_moment(pitch: wp.float32, roll: wp.float32, t: wp.vec3) -> wp.vec3:
 
 @wp.func
 def base_moment_vjp(pitch: wp.float32, roll: wp.float32, t: wp.vec3, g: wp.vec3):
-    """:func:`base_moment`'s cotangent ``g`` carried to ``(t, pitch, roll)``."""
+    """Return :func:`base_moment`'s cotangent ``g`` carried to ``(t, pitch, roll)``."""
     sp = wp.sin(pitch)
     cp = wp.cos(pitch)
     sr = wp.sin(roll)
@@ -134,13 +102,42 @@ def base_moment_vjp(pitch: wp.float32, roll: wp.float32, t: wp.vec3, g: wp.vec3)
 
 
 @wp.func
+def base_loads(position: wp.array(dtype=wp.float32), tau: wp.array(dtype=wp.float32), row: wp.int32, base: ivec6):
+    """Return the pelvis point, force, pitch, roll and turning-joint torques of the base joints at frame ``row``."""
+    pelvis = wp.vec3(position[row + base[0]], position[row + base[1]], position[row + base[2]])
+    force = wp.vec3(tau[row + base[0]], tau[row + base[1]], tau[row + base[2]])
+    turning = wp.vec3(tau[row + base[3]], tau[row + base[4]], tau[row + base[5]])
+    return pelvis, force, position[row + base[3]], position[row + base[4]], turning
+
+
+@wp.func
+def store_base_gradient(
+    out_g_position: wp.array(dtype=wp.float32),
+    out_g_tau: wp.array(dtype=wp.float32),
+    row: wp.int32,
+    base: ivec6,
+    g_pelvis: wp.vec3,
+    g_force: wp.vec3,
+    g_turning: wp.vec3,
+    g_pitch: wp.float32,
+    g_roll: wp.float32,
+):
+    """Write the gradient in :func:`base_loads`' values into the base joints' columns of the frame at ``row``."""
+    for a in range(3):
+        out_g_position[row + base[a]] = g_pelvis[a]
+        out_g_tau[row + base[a]] = g_force[a]
+        out_g_tau[row + base[3 + a]] = g_turning[a]
+    out_g_position[row + base[3]] = g_pitch
+    out_g_position[row + base[4]] = g_roll
+    out_g_position[row + base[5]] = 0.0
+
+
+@wp.func
 def chain_point(position: wp.array(dtype=wp.float32), row: wp.int32, hip: Hip, first: wp.int32) -> wp.vec3:
-    """The hip point carried out through the chain's joints from the last to joint ``first``
-    (``robots.model._hip_point_in_trunk`` at ``first`` 0): each joint moves its child by its origin's offset then a
-    turn of its angle about its axis."""
+    """Return the hip point carried out through the chain's joints from the last down to joint ``first``."""
     p = hip.point
-    for n in range(hip.n_chain - first):
-        j = hip.n_chain - 1 - n
+    for n in range(HIP_CHAIN - first):
+        j = HIP_CHAIN - 1 - n
         a = hip.chain_axis[j]
         angle = position[row + hip.chain_joint[j]]
         c = wp.cos(angle)
@@ -151,8 +148,8 @@ def chain_point(position: wp.array(dtype=wp.float32), row: wp.int32, hip: Hip, f
 
 @wp.func
 def hip_height_percent(position: wp.array(dtype=wp.float32), row: wp.int32, hip: Hip):
-    """``robots.model.hip_height_percent`` of the frame at ``row``, its slope in the base's z, pitch, roll and yaw,
-    and its slope in each chain joint."""
+    """Return ``robots.model.hip_height_percent`` of frame ``row`` with its slopes in the base's z, pitch, roll and
+    yaw and in each chain joint."""
     pitch = position[row + hip.joint[1]]
     roll = position[row + hip.joint[2]]
     yaw = position[row + hip.joint[3]]
@@ -171,9 +168,9 @@ def hip_height_percent(position: wp.array(dtype=wp.float32), row: wp.int32, hip:
         wp.dot(wp.vec3(cp * cr * sy, cp * cr * cy, -cp * sr), p),
         wp.dot(wp.vec3(cp * sr * cy + sp * sy, sp * cy - cp * sr * sy, 0.0), p),
     )
-    d_chain = wp.vec4(0.0, 0.0, 0.0, 0.0)
+    d_chain = wp.vec3(0.0, 0.0, 0.0)
     g = up  # the height's slope in the point as joint j left it, carried inward joint by joint
-    for j in range(hip.n_chain):
+    for j in range(HIP_CHAIN):
         a = hip.chain_axis[j]
         angle = position[row + hip.chain_joint[j]]
         c = wp.cos(angle)
@@ -186,8 +183,8 @@ def hip_height_percent(position: wp.array(dtype=wp.float32), row: wp.int32, hip:
 
 @wp.func
 def functional_limits(percent: wp.float32, table: limit_table):
-    """``balance.functional_limits`` at hip height ``percent`` (forward, sideways, backward), and their slope in it:
-    linear between the table's heights, flat outside 0 to 100; a hip height that is not a number reads as upright."""
+    """Return ``balance.functional_limits`` at hip height ``percent`` and their slope in it, a NaN height read as
+    upright."""
     x = percent / 10.0
     slope = wp.float32(0.1)
     if not wp.isfinite(percent):
@@ -213,8 +210,7 @@ def side_bound(
     to_side: wp.array(dtype=wp.float32),
     to_back: wp.array(dtype=wp.float32),
 ):
-    """``balance.functional_region_bounds`` on slot ``k`` of the stance's sides, and its slope in the hip height: the
-    side its limit's share of the way from the centroid; a slot that is not a side keeps its own bound (+inf)."""
+    """Return ``balance.functional_region_bounds`` on side slot ``k`` and its slope in the hip height."""
     if not wp.isfinite(bounds[k]):
         return bounds[k], wp.float32(0.0)
     share = limits[1] + to_back[k] * (limits[2] - limits[1])
@@ -226,8 +222,8 @@ def side_bound(
 
 
 @wp.func
-def barrier(outside: wp.float32, margin: wp.float32, inside_weight: wp.float32):
-    """``balance.com_barrier`` and its slope. A distance that is not a number costs that."""
+def barrier(outside: wp.float32, margin: wp.float32):
+    """Return ``balance.com_barrier`` of ``outside`` and its slope, a NaN distance costing NaN."""
     cost = wp.float32(0.0)
     slope = wp.float32(0.0)
     if outside > 0.0:
@@ -235,16 +231,14 @@ def barrier(outside: wp.float32, margin: wp.float32, inside_weight: wp.float32):
         slope = 2.0 * outside
     band = outside + margin
     if band > 0.0:
-        cost += inside_weight * band * band
-        slope += 2.0 * inside_weight * band
+        cost += band * band
+        slope += 2.0 * band
     if wp.isnan(outside):
         cost = outside
     return cost, slope
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# The floor's push
-# ----------------------------------------------------------------------------------------------------------------
+# The floor's push.
 
 @wp.kernel
 def floor_wrench_kernel(
@@ -261,14 +255,11 @@ def floor_wrench_kernel(
     n_links: wp.int32,
     out_f_ext: wp.array(dtype=wp.float32),
 ):
-    """One frame per thread: ``floor_wrench.base_wrench`` then ``split_between_soles``, each sole's wrench turned
-    into its frame as ``[torque, force]`` on its link's row of ``out_f_ext`` (the other rows stay zero)."""
+    """Write each frame's floor wrench, split between the soles, into ``out_f_ext`` in each sole's frame."""
     f = wp.tid()
     row = f * dof
-    pelvis = wp.vec3(position[row + base[0]], position[row + base[1]], position[row + base[2]])
-    force = wp.vec3(tau[row + base[0]], tau[row + base[1]], tau[row + base[2]])
-    moment = base_moment(position[row + base[3]], position[row + base[4]],
-                         wp.vec3(tau[row + base[3]], tau[row + base[4]], tau[row + base[5]]))
+    pelvis, force, pitch, roll, turning = base_loads(position, tau, row, base)
+    moment = base_moment(pitch, roll, turning)
     left = tool_position[f * n_tools + sole_tool[0]]
     right = tool_position[f * n_tools + sole_tool[1]]
     d = wp.vec2(right[0] - left[0], right[1] - left[1])
@@ -309,15 +300,11 @@ def floor_wrench_backward_kernel(
     out_g_tool_quaternion: wp.array(dtype=wp.vec4),
     out_g_com: wp.array(dtype=wp.vec4),
 ):
-    """:func:`floor_wrench_kernel`'s cotangent ``grad_f_ext`` carried to its five inputs: the base joints' columns
-    of the positions and torques, the two soles' rows of the tool poses, and the mass centre's x and y."""
+    """Carry :func:`floor_wrench_kernel`'s cotangent ``grad_f_ext`` to its positions, torques, tool poses and mass
+    centre."""
     f = wp.tid()
     row = f * dof
-    pelvis = wp.vec3(position[row + base[0]], position[row + base[1]], position[row + base[2]])
-    force = wp.vec3(tau[row + base[0]], tau[row + base[1]], tau[row + base[2]])
-    pitch = position[row + base[3]]
-    roll = position[row + base[4]]
-    turning = wp.vec3(tau[row + base[3]], tau[row + base[4]], tau[row + base[5]])
+    pelvis, force, pitch, roll, turning = base_loads(position, tau, row, base)
     left = tool_position[f * n_tools + sole_tool[0]]
     right = tool_position[f * n_tools + sole_tool[1]]
     d = wp.vec2(right[0] - left[0], right[1] - left[1])
@@ -342,7 +329,7 @@ def floor_wrench_backward_kernel(
         o = (f * n_links + sole_link[i]) * 6
         g_torque = wp.vec3(grad_f_ext[o], grad_f_ext[o + 1], grad_f_ext[o + 2])
         g_push = wp.vec3(grad_f_ext[o + 3], grad_f_ext[o + 4], grad_f_ext[o + 5])
-        # The row is R^T (share w): its slope in R is w's outer product with the cotangent, in w it is R times it.
+        # The row is R^T (share w), so its slope in R is the outer product of share w and the cotangent.
         out_g_tool_quaternion[f * n_tools + sole_tool[i]] = quat_to_matrix_vjp(
             quat, wp.outer(share * about_soles, g_torque) + wp.outer(share * force, g_push))
         g_torque = from_sole * g_torque
@@ -358,7 +345,7 @@ def floor_wrench_backward_kernel(
     g_right = -share_right * g_lever
     g_share[0] -= wp.dot(left, g_lever)
     g_share[1] -= wp.dot(right, g_lever)
-    # The shares are 1 - u and u, u = (e . d) / (d . d) clamped to [0, 1] (its slope kept on the ends, as torch's).
+    # The shares are 1 - u and u for u = (e . d) / (d . d) clamped to [0, 1], its slope kept at the ends as torch's.
     g_u = wp.float32(0.0)
     if u >= 0.0 and u <= 1.0:
         g_u = g_share[1] - g_share[0]
@@ -368,21 +355,13 @@ def floor_wrench_backward_kernel(
     g_right += wp.vec3(g_d[0], g_d[1], 0.0)
     g_turning, g_pitch, g_roll = base_moment_vjp(pitch, roll, turning, g_about)
 
-    for a in range(3):
-        out_g_position[row + base[a]] = g_lever[a]
-        out_g_tau[row + base[a]] = g_force[a]
-        out_g_tau[row + base[3 + a]] = g_turning[a]
-    out_g_position[row + base[3]] = g_pitch
-    out_g_position[row + base[4]] = g_roll
-    out_g_position[row + base[5]] = 0.0
+    store_base_gradient(out_g_position, out_g_tau, row, base, g_lever, g_force, g_turning, g_pitch, g_roll)
     out_g_tool_position[f * n_tools + sole_tool[0]] = g_left
     out_g_tool_position[f * n_tools + sole_tool[1]] = g_right
     out_g_com[f] = wp.vec4(g_e[0], g_e[1], 0.0, 0.0)
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# The costs over the functional stability region
-# ----------------------------------------------------------------------------------------------------------------
+# The costs over the functional stability region.
 
 @wp.kernel
 def com_cost_kernel(
@@ -399,16 +378,14 @@ def com_cost_kernel(
     hip: Hip,
     table: limit_table,
     margin: wp.float32,
-    inside_weight: wp.float32,
     dof: wp.int32,
     out_cost: wp.array(dtype=wp.float32),
     out_outside: wp.array(dtype=wp.float32),
     out_g_com: wp.array(dtype=wp.vec4),
     out_g_position: wp.array(dtype=wp.float32),
 ):
-    """One frame per thread: how far the mass centre lies past the stance's functional region at the frame's hip
-    height (the largest of ``n . xy - b`` over the sides), its barrier cost, and the cost's gradient in the mass
-    centre and in the joints the hip height reads."""
+    """Write each frame's mass-centre distance past the functional region, its barrier cost and the cost's
+    gradient."""
     f = wp.tid()
     row = f * dof
     xy = wp.vec2(com[f][0], com[f][1])
@@ -428,15 +405,15 @@ def com_cost_kernel(
             outside = past
             normal = normals[k]
             d_bound = d
-    cost, slope = barrier(outside, margin, inside_weight)
+    cost, slope = barrier(outside, margin)
     out_cost[f] = weight[0] * cost
     out_outside[f] = outside
-    g = weight[0] * slope  # the cost's slope in the distance; zero inside the barrier's band
+    g = weight[0] * slope  # the cost's slope in the distance
     out_g_com[f] = wp.vec4(g * normal[0], g * normal[1], 0.0, 0.0)
     g_percent = -g * d_bound
     for i in range(4):
         out_g_position[row + hip.joint[i]] = g_percent * d_base[i]
-    for j in range(hip.n_chain):
+    for j in range(HIP_CHAIN):
         out_g_position[row + hip.chain_joint[j]] = g_percent * d_chain[j]
 
 
@@ -460,7 +437,6 @@ def zmp_cost_kernel(
     base: ivec6,
     support: wp.int32,
     margin: wp.float32,
-    inside_weight: wp.float32,
     pull: wp.float32,
     fz_floor: wp.float32,
     dof: wp.int32,
@@ -472,19 +448,11 @@ def zmp_cost_kernel(
     out_g_tool_position: wp.array(dtype=wp.vec3),
     out_g_tool_quaternion: wp.array(dtype=wp.vec4),
 ):
-    """One frame per thread: how far the exact ZMP lies past the stance's functional region at the frame's hip height
-    (``balance.ZmpOverAchievedStanceCost.outside``: the floor's wrench from the base joints' first-pass torques, its
-    moment about the support frame, each side's ``g = n . F_z (zmp - o) - (b - n . o) F_z``, the largest over
-    ``max(F_z, fz_floor)``), its cost (the barrier plus ``pull`` times the square of the metres the ZMP lies nearer
-    the side than ``ends_depth[0]``, the depth of the plan's shallower end posture), and the cost's gradient in the base joints' positions and torques, the
-    joints the hip height reads, and the support frame's pose."""
+    """Write each frame's ZMP distance past the functional region, its cost with the pull toward ``ends_depth`` and
+    the cost's gradient."""
     f = wp.tid()
     row = f * dof
-    pelvis = wp.vec3(position[row + base[0]], position[row + base[1]], position[row + base[2]])
-    force = wp.vec3(tau[row + base[0]], tau[row + base[1]], tau[row + base[2]])
-    pitch = position[row + base[3]]
-    roll = position[row + base[4]]
-    turning = wp.vec3(tau[row + base[3]], tau[row + base[4]], tau[row + base[5]])
+    pelvis, force, pitch, roll, turning = base_loads(position, tau, row, base)
     origin = tool_position[f * n_tools + support]
     quat = tool_quaternion[f * n_tools + support]
     from_support = quat_to_matrix(quat)
@@ -520,7 +488,7 @@ def zmp_cost_kernel(
     outside = largest / over
     if unknown:
         outside = wp.nan
-    cost, slope = barrier(outside, margin, inside_weight)
+    cost, slope = barrier(outside, margin)
     nearer = outside + ends_depth[0]  # metres nearer the side than the plan's shallower end posture
     if nearer > 0.0:
         cost += pull * nearer * nearer
@@ -536,7 +504,7 @@ def zmp_cost_kernel(
     g_pitch = wp.float32(0.0)
     g_roll = wp.float32(0.0)
     g_percent = wp.float32(0.0)
-    g = weight[0] * slope / over  # the cost's slope in the largest g; zero as deep as the shallower end posture
+    g = weight[0] * slope / over  # the cost's slope in the largest g
     if g != 0.0 and not unknown:
         g_fz = -g * room
         if fz >= fz_floor:  # the divisor's slope, kept on the floor itself as torch's clamp_min does
@@ -555,36 +523,28 @@ def zmp_cost_kernel(
         g_about = from_support * g_local
         g_force = from_support * wp.vec3(0.0, 0.0, g_fz) + wp.cross(g_about, lever)
         g_pelvis = wp.cross(force, g_about)
-        # The origin also moves each side's room: room = b - n . origin, and g falls by room F_z.
+        # The origin also moves each side's room, room = b - n . origin.
         g_origin = wp.vec3(g * fz * normal[0], g * fz * normal[1], 0.0) - g_pelvis
         g_turning, g_pitch, g_roll = base_moment_vjp(pitch, roll, turning, g_about)
 
     for i in range(4):
         out_g_position[row + hip.joint[i]] = 0.0
-    for a in range(3):
-        out_g_position[row + base[a]] = g_pelvis[a]
-        out_g_tau[row + base[a]] = g_force[a]
-        out_g_tau[row + base[3 + a]] = g_turning[a]
-    out_g_position[row + base[3]] = g_pitch
-    out_g_position[row + base[4]] = g_roll
-    out_g_position[row + base[5]] = 0.0
+    store_base_gradient(out_g_position, out_g_tau, row, base, g_pelvis, g_force, g_turning, g_pitch, g_roll)
     for i in range(4):
         out_g_position[row + hip.joint[i]] += g_percent * d_base[i]
-    for j in range(hip.n_chain):
+    for j in range(HIP_CHAIN):
         out_g_position[row + hip.chain_joint[j]] = g_percent * d_chain[j]
     out_g_tool_position[f * n_tools + support] = g_origin
     out_g_tool_quaternion[f * n_tools + support] = g_quat
 
 
-# ----------------------------------------------------------------------------------------------------------------
-# PyTorch's side
-# ----------------------------------------------------------------------------------------------------------------
+# PyTorch's side.
 
 _WIDTH = {wp.vec2: 2, wp.vec3: 3, wp.vec4: 4}
 
 
 def _array(tensor: torch.Tensor, dtype=wp.float32):
-    """``tensor``'s memory as a flat Warp array of ``dtype`` (a vector type takes the last axis), without a gradient."""
+    """Return ``tensor``'s memory as a flat Warp array of ``dtype`` without a gradient."""
     width = _WIDTH.get(dtype)
     flat = tensor.detach().reshape(-1) if width is None else tensor.detach().reshape(-1, width)
     return wp.from_torch(flat, dtype=dtype, requires_grad=False)
@@ -596,8 +556,7 @@ def _launch(kernel, frames: int, inputs: list, like: torch.Tensor) -> None:
 
 
 class _Scratch:
-    """One kernel's output and gradient buffers at one ``[batch, horizon]``, zero wherever the kernel never writes
-    (it writes the same entries on every call), and ``calls``, how many forwards have written them."""
+    """One kernel's output and gradient buffers at one ``[batch, horizon]``, with ``calls`` counting the forwards."""
 
     def __init__(self, like: torch.Tensor, **shapes):
         self.calls = 0
@@ -606,8 +565,7 @@ class _Scratch:
 
 
 def _scratch(store: dict, key, like: torch.Tensor, **shapes) -> _Scratch:
-    """``store``'s buffers for ``key``, made on the first call of that shape: before a capture, in the warm-up runs
-    cuRobo's ``GraphExecutor`` makes. Never freed: a captured graph keeps writing them."""
+    """Return ``store``'s buffers for ``key``, made on its first call and never freed."""
     key = (key, like.device)
     if key not in store:
         store[key] = _Scratch(like, **shapes)
@@ -621,7 +579,7 @@ def _called(ctx, scratch: _Scratch) -> None:
 
 
 def _latest(ctx) -> _Scratch:
-    """``ctx``'s buffers, if its forward is still the last to have written them."""
+    """Return ``ctx``'s buffers, raising if a later forward has overwritten them."""
     if ctx.scratch.calls != ctx.call:
         raise RuntimeError("a balance kernel's gradient buffers were overwritten by a later call of the same shape "
                            "before this backward ran")
@@ -629,20 +587,17 @@ def _latest(ctx) -> _Scratch:
 
 
 def hip_constants(model) -> Hip:
-    """``model``'s :class:`Hip`, for a cost's constructor (it also starts Warp, as cuRobo's Warp costs do in theirs).
-    Raises ``ValueError`` on a chain longer than ``HIP_CHAIN_MAX``."""
+    """Start Warp and return ``model``'s :class:`Hip`."""
     init_warp()
     names, chain = list(model.joint_names), model.hip_chain
-    if len(chain) > HIP_CHAIN_MAX:
-        raise ValueError(f"the hip chain has {len(chain)} joints; the balance kernels carry {HIP_CHAIN_MAX}")
-    pad = HIP_CHAIN_MAX - len(chain)
+    if len(chain) != HIP_CHAIN:
+        raise ValueError(f"the hip chain has {len(chain)} joints; the balance kernels carry {HIP_CHAIN}")
     upright, deepest = model.hip_heights
     hip = Hip()
-    hip.joint = wp.vec4i(*(names.index(f"base_j_{axis}") for axis in ("z", "pitch", "roll", "yaw")))
-    hip.chain_joint = wp.vec4i(*(names.index(name) for name, _, _ in chain), *([0] * pad))
-    hip.chain_origin = chain_rows(*(x for _, origin, _ in chain for x in origin), *([0.0] * 3 * pad))
-    hip.chain_axis = chain_rows(*(x for _, _, axis in chain for x in axis), *([0.0] * 3 * pad))
-    hip.n_chain = len(chain)
+    hip.joint = wp.vec4i(*(model.base_index(axis) for axis in ("z", "pitch", "roll", "yaw")))
+    hip.chain_joint = wp.vec3i(*(names.index(name) for name, _, _ in chain))
+    hip.chain_origin = chain_rows(*(x for _, origin, _ in chain for x in origin))
+    hip.chain_axis = chain_rows(*(x for _, _, axis in chain for x in axis))
     hip.point = wp.vec3(*model.hip_point)
     hip.deepest = deepest
     hip.scale = 100.0 / (upright - deepest)
@@ -680,17 +635,12 @@ class _FloorWrench(torch.autograd.Function):
 
 
 class FloorWrench:
-    """``floor_wrench.make_floor_wrench_fn``'s hook as a Warp kernel, with the same arguments and the same call:
-    ``(joint_state, kinematics_state, tau_free) -> f_ext [batch, horizon, n_links, 6]``, differentiable in the joint
-    positions, the first-pass torques, the tool poses and the mass centre. One instance per transition: its buffers
-    are that transition's."""
+    """``floor_wrench.make_floor_wrench_fn``'s hook as a differentiable Warp kernel, one instance per transition."""
 
     def __init__(self, base_joints: Sequence[int], sole_tools: tuple[int, int], sole_links: tuple[int, int],
                  n_links: int, *, heading: float):
-        init_warp()  # as cuRobo's Warp costs do in their constructors
-        # The chart the base joints are along (the heading the kinematics are locked at). The kernel reads the base's
-        # wrench along it, so the world's tool poses and mass centre are turned into it first; the answer, each
-        # sole's wrench in that sole's own frame, is the same in any chart.
+        init_warp()
+        # The heading the kinematics lock, which the tool poses and mass centre are turned into for the kernel.
         self.heading = float(heading)
         self.base = ivec6(*base_joints)
         self.sole_tools, self.sole_links, self.n_links = wp.vec2i(*sole_tools), wp.vec2i(*sole_links), n_links
@@ -704,16 +654,14 @@ class FloorWrench:
                      g_position=(batch, horizon, dof), g_tau=(batch, horizon, dof),
                      g_tool_position=(batch, horizon, tools, 3), g_tool_quaternion=(batch, horizon, tools, 4),
                      g_com=(batch, horizon, 4))
-        tool_position, tool_quaternion, com = pose.position, pose.quaternion, kin_state.robot_com
-        if self.heading:
-            tool_position, tool_quaternion = turn(tool_position, -self.heading), turn_quaternion(tool_quaternion, -self.heading)
-            com = torch.cat((turn(com[..., :3], -self.heading), com[..., 3:]), -1)
+        tool_position, tool_quaternion = chart_tools(pose, self.heading)
+        com = chart_com(kin_state.robot_com, self.heading)
         return _FloorWrench.apply(position, tau_free, tool_position, tool_quaternion, com, s.f_ext, self, s)
 
 
 @functools.lru_cache(maxsize=None)
 def _table() -> limit_table:
-    """Sugama et al.'s limits (``balance.FUNCTIONAL_LIMIT_*``), a row per hip height, passed to a kernel by value."""
+    """Return the ``balance.FUNCTIONAL_LIMIT_*`` table, a row per hip height, for a kernel."""
     from cutamp.optimization.objective import balance
 
     rows = zip(balance.FUNCTIONAL_LIMIT_FORWARD, balance.FUNCTIONAL_LIMIT_SIDEWAYS, balance.FUNCTIONAL_LIMIT_BACKWARD)
@@ -721,7 +669,7 @@ def _table() -> limit_table:
 
 
 def _sides(sides) -> list:
-    """The stance's sides (``balance.functional_region_sides``) as a kernel's seven arrays."""
+    """Return the stance's ``balance.functional_region_sides`` as a kernel's seven arrays."""
     normals, bounds, at_centre, reach, front, to_side, to_back = sides
     return [_array(normals, wp.vec2), _array(bounds), _array(at_centre), _array(reach), _array(front, wp.bool),
             _array(to_side), _array(to_back)]
@@ -730,12 +678,12 @@ def _sides(sides) -> list:
 class _ComCost(torch.autograd.Function):
     @staticmethod
     def forward(ctx, com, position, weight, out_cost, out_outside, sides, hip, scratch):
-        from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT
+        from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN
 
         batch, horizon, dof = position.shape
         _launch(com_cost_kernel, batch * horizon,
                 [_array(com, wp.vec4), _array(position), _array(weight), *_sides(sides), hip, _table(),
-                 COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT, dof, _array(out_cost), _array(out_outside),
+                 COM_INSIDE_MARGIN, dof, _array(out_cost), _array(out_outside),
                  _array(scratch.g_com, wp.vec4), _array(scratch.g_position)], position)
         _called(ctx, scratch)
         ctx.mark_non_differentiable(out_outside)
@@ -755,13 +703,13 @@ class _ZmpCost(torch.autograd.Function):
     @staticmethod
     def forward(ctx, position, tau, tool_position, tool_quaternion, weight, ends_depth, out_cost, out_outside, sides,
                 hip, base, support, scratch):
-        from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, COM_INSIDE_WEIGHT, ZMP_FZ_FLOOR, ZMP_PULL
+        from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, ZMP_FZ_FLOOR, ZMP_PULL
 
         batch, horizon, dof = position.shape
         _launch(zmp_cost_kernel, batch * horizon,
                 [_array(position), _array(tau), _array(tool_position, wp.vec3), _array(tool_quaternion, wp.vec4),
                  _array(weight), _array(ends_depth), *_sides(sides), hip, _table(), base, support, COM_INSIDE_MARGIN,
-                 COM_INSIDE_WEIGHT, ZMP_PULL, ZMP_FZ_FLOOR, dof, tool_position.shape[2], _array(out_cost),
+                 ZMP_PULL, ZMP_FZ_FLOOR, dof, tool_position.shape[2], _array(out_cost),
                  _array(out_outside),
                  _array(scratch.g_position), _array(scratch.g_tau), _array(scratch.g_tool_position, wp.vec3),
                  _array(scratch.g_tool_quaternion, wp.vec4)], position)
@@ -783,10 +731,8 @@ class _ZmpCost(torch.autograd.Function):
 
 
 def com_cost(com: torch.Tensor, position: torch.Tensor, weight: torch.Tensor, sides, hip: Hip, store: dict):
-    """``(cost [batch, horizon, 1], outside [batch, horizon])``: ``weight`` times ``balance.com_barrier`` of how far
-    the mass centre ``com`` ``[batch, horizon, 4]`` lies past the functional region of the stance ``sides`` at each
-    frame's hip height (read from ``position`` by ``hip``), and that distance in metres, which carries no gradient.
-    ``store`` keeps the buffers."""
+    """Return the weighted barrier cost of how far the mass centre ``com`` lies past the stance's functional region,
+    and that distance."""
     batch, horizon, dof = position.shape
     s = _scratch(store, ("com", batch, horizon), position, cost=(batch, horizon, 1), outside=(batch, horizon),
                  g_com=(batch, horizon, 4), g_position=(batch, horizon, dof))
@@ -796,9 +742,7 @@ def com_cost(com: torch.Tensor, position: torch.Tensor, weight: torch.Tensor, si
 def zmp_cost(position: torch.Tensor, tau: torch.Tensor, tool_position: torch.Tensor, tool_quaternion: torch.Tensor,
              weight: torch.Tensor, ends_depth: torch.Tensor, sides, hip: Hip, base: Sequence[int], support: int,
              store: dict):
-    """:func:`com_cost` on the exact ZMP: the floor's wrench from the ``base`` joints' columns of the first-pass
-    torques ``tau``, its moment about tool ``support`` of the tool poses; plus the pull that starts ``ends_depth``
-    ``[1]`` metres inside the region (``balance.ZmpOverAchievedStanceCost.forward_reference``)."""
+    """Return :func:`com_cost`'s outputs for the ZMP, with the pull that starts ``ends_depth`` inside the region."""
     batch, horizon, dof = position.shape
     tools = tool_position.shape[2]
     s = _scratch(store, ("zmp", batch, horizon), position, cost=(batch, horizon, 1), outside=(batch, horizon),

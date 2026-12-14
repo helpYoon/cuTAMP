@@ -1,4 +1,4 @@
-"""The comfort measure: horizontal metres from a hand target to the comfort region of a stance."""
+"""Tests of the comfort measure, the horizontal metres from a hand target to a stance's comfort region."""
 
 import math
 from dataclasses import replace
@@ -13,7 +13,7 @@ from cutamp.task_planning.comfort import centre_distance, in_stance, outside
 from cutamp.task_planning.reachability import stance_frame, yaw_rotation
 
 R = ComfortReach({"left": (0.0, 0.1, 1.0), "right": (0.0, -0.1, 1.0)}, 0.5, ankle_x=-0.04, low_top=0.62,
-                 spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)))
+                 spots=((0.10, 0.40, 0.12, 0.10), (0.60, 0.46, 0.09, 0.08)), turn=0.0)
 TURNED = replace(R, turn=math.radians(20.0))
 HEIGHTS = (1.0, 0.75, 0.55, 0.35, 1.6)  # the shoulder's, a slice, the band with both parts, the low part only, above
 
@@ -25,8 +25,6 @@ def one(region, arm, xy, z):
 def targets(k=400, seed=0):
     return np.random.default_rng(seed).uniform(-1.0, 1.0, (k, 2))
 
-
-# ---- The arm-alone part ---------------------------------------------------------------------------------------------
 
 def test_inside_the_front_the_measure_is_zero():
     assert one(R, "left", (0.3, 0.2), 1.0) == 0.0
@@ -61,8 +59,6 @@ def test_above_the_sphere_the_measure_is_the_distance_to_the_shoulder(region):
     assert one(region, "left", (0.0, 0.1), 1.6) == pytest.approx(0.0, abs=1e-5)
 
 
-# ---- The low part ---------------------------------------------------------------------------------------------------
-
 def test_below_the_sphere_the_low_spot_is_the_region():
     assert one(R, "left", (0.40, 0.15), 0.10) == 0.0  # within 0.10 of (-0.04 + 0.40, 0.12)
     assert one(R, "left", (0.0, 0.1), 0.10) == pytest.approx(math.hypot(0.36, 0.02) - 0.10, abs=1e-5)  # the shoulder's
@@ -88,14 +84,6 @@ def test_above_the_low_parts_top_only_the_slice_counts():
     assert one(R, "left", (0.42, 0.09), 0.62) == 0.0
 
 
-def test_a_region_without_spots_has_no_low_part():
-    bare = ComfortReach(R.shoulders, R.radius)
-    assert one(bare, "left", (0.36, 0.12), 0.10) == pytest.approx(math.hypot(0.36, 0.02), abs=1e-5)  # to the shoulder
-    assert outside(bare, "left", targets(), 1.0) == pytest.approx(outside(R, "left", targets(), 1.0))
-
-
-# ---- The waist turn -------------------------------------------------------------------------------------------------
-
 def test_a_comfortable_waist_turn_makes_a_side_target_inside():
     side = (0.3 * math.cos(math.radians(60)), 0.1 + 0.3 * math.sin(math.radians(60)))  # 60 degrees to the reaching side
     assert one(R, "left", side, 1.0) > 0.05
@@ -119,13 +107,11 @@ def test_the_low_part_is_not_swept():
     assert outside(TURNED, "left", p, 0.10) == pytest.approx(outside(R, "left", p, 0.10))
 
 
-# ---- Against the region drawn point by point ------------------------------------------------------------------------
-
 def region_points(region, z, step=0.004):
-    """The left arm's region at height ``z`` as a dense set of points of the stance frame."""
+    """Return the left arm's region at height ``z`` as dense points in the stance frame."""
     sx, sy, sz = region.shoulders["left"]
     a = math.sqrt(max(region.radius ** 2 - (sz - z) ** 2, 0.0))
-    low = bool(region.spots) and z <= region.low_top
+    low = z <= region.low_top
     parts = []
     if a > 0 or not low:
         grid = np.arange(-a, a + step, step)
@@ -152,8 +138,6 @@ def test_the_measure_matches_a_brute_force_of_the_region(region, z):
     nearest = cKDTree(region_points(region, z)).query(p)[0]
     assert np.abs(outside(region, "left", p, z) - nearest).max() < 5e-3
 
-
-# ---- numpy and torch, the centres, the frame ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("region", [R, TURNED])
 def test_numpy_and_torch_agree_and_torch_has_a_gradient(region):
@@ -211,7 +195,7 @@ def test_in_stance_matches_stance_frame():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_the_measure_and_its_gradient_replay_in_a_recorded_cuda_graph():
-    """The optimizer's step is recorded as a CUDA graph: the measure must replay on new targets and heights."""
+    """The measure and its gradient replay in a recorded CUDA graph on new targets and heights."""
     def draw(seed):
         p = torch.tensor(targets(64, seed), device="cuda", dtype=torch.float32)
         return p, torch.tensor(np.random.default_rng(seed).uniform(0.0, 1.7, 64), device="cuda", dtype=torch.float32)

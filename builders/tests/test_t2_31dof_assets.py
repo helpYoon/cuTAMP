@@ -1,10 +1,7 @@
-"""The pinned copy of Booster's T2 (the robot bfm_wm trains on, ``builders/robot_model/t2``) and the planner model
-derived from it (``cutamp/robots/assets/t2_31dof``). The meshes stay in a booster_assets checkout, so the tests that need them skip without
-one."""
+"""Tests of the pinned copy of Booster's T2 and of the planner model built from it."""
 
 import ast
 import hashlib
-import importlib.util
 import math
 import os
 import subprocess
@@ -19,26 +16,36 @@ import yourdfpy
 from scipy.spatial.transform import Rotation
 
 from cutamp.stepping.stance import UNIT_M
-from cutamp.tests.conftest import needs_cuda
+from cutamp.tests.conftest import (
+    BOOSTER,
+    ROBOT_MODEL,
+    T2,
+    build_module,
+    needs_cuda,
+    needs_meshes,
+    robot_yaml,
+    tools_module,
+)
 
-REPO = Path(__file__).resolve().parents[2]
-T2 = REPO / "cutamp" / "robots" / "assets" / "t2_31dof"
-ROBOT_MODEL = REPO / "builders" / "robot_model"
 INPUTS = ROBOT_MODEL / "t2"
-BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
 needs_booster = pytest.mark.skipif(not (BOOSTER / "robots" / "T2").is_dir(), reason="needs booster_assets")
 SPHERE_COUNT = 133  # the approved layout: 81 on the body, 26 on each hand
-needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
-                                  reason="needs booster_assets' T2 meshes")
-# Booster's "prepare" pose, the planner's home: booster_deploy 7bb1462, booster_deploy/robots/t2.py lines 109-116.
+# Booster's "prepare" pose, the planner's home, from booster_deploy's robots/t2.py.
 PREPARE = {"left_shoulder_pitch_joint": 0.2, "left_shoulder_roll_joint": -1.3, "left_elbow_yaw_joint": -0.5,
            "right_shoulder_pitch_joint": 0.2, "right_shoulder_roll_joint": 1.3, "right_elbow_yaw_joint": 0.5,
            "left_knee_pitch_joint": 0.23, "left_ankle_pitch_joint": -0.18,
            "right_knee_pitch_joint": 0.23, "right_ankle_pitch_joint": -0.18}
+# bfm_wm's robot/t2.py DEFAULT_JOINT_POS, the joints not named at 0.
+DEFAULT_POSE = {
+    "left_shoulder_pitch_joint": 0.2, "left_shoulder_roll_joint": -1.3, "left_elbow_yaw_joint": -0.5,
+    "right_shoulder_pitch_joint": 0.2, "right_shoulder_roll_joint": 1.3, "right_elbow_yaw_joint": 0.5,
+    "left_hip_pitch_joint": -0.2, "left_knee_pitch_joint": 0.4, "left_ankle_pitch_joint": -0.2,
+    "right_hip_pitch_joint": -0.2, "right_knee_pitch_joint": 0.4, "right_ankle_pitch_joint": -0.2,
+}
 DEPLOY = Path("~/booster_deploy/booster_deploy/robots/t2.py").expanduser()
 BFM_WM = Path("/home/yoonwoo/bfm_wm")
 WXYZ_TO_XYZW = [1, 2, 3, 0]
-# bfm_wm 19f7588 robot/t2.py lines 26-37, copied: the T2's 31 body joints in bfm_wm's order.
+# The T2's 31 body joints in bfm_wm's order, copied from bfm_wm's robot/t2.py.
 T2_JOINT_NAMES = [
     "aa_head_yaw_joint", "head_pitch_joint",
     "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_elbow_pitch_joint", "left_elbow_yaw_joint",
@@ -61,32 +68,11 @@ def _provenance() -> dict:
     return yaml.safe_load((INPUTS / "PROVENANCE.yml").read_text())
 
 
-def _module(name: str):
-    spec = importlib.util.spec_from_file_location(name, ROBOT_MODEL / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _build_module():
-    """``build_t2.py``, the generator."""
-    return _module("build_t2")
-
-
-def _body_joints() -> list:
-    """The T2's 31 body joints (the fingers' are not among them)."""
-    return list(T2_JOINT_NAMES)
-
-
-def _robot_yaml() -> dict:
-    return yaml.safe_load((T2 / "t2_31dof.yml").read_text())
-
-
-# bfm_wm 19f7588 robot/t2.py lines 54-69, copied: Booster's T2 motors (effort [N m], top speed [rpm]), the
-# linkage-driven waist and ankles as ratios of a B6025 (effort then speed, each pitch then roll), and each joint's
-# motor (side and "_joint" dropped).
+# Booster's T2 motors as (effort [N m], top speed [rpm]), copied from bfm_wm's robot/t2.py.
 MOTORS = {"B4522": (22.0, 177), "B6030": (74.0, 224), "B6025": (60.0, 227), "B7629": (135.0, 200)}
+# The linkage-driven waist and ankles as B6025 ratios of (effort, speed), each as (pitch, roll).
 PARALLEL = {"waist": ((2.3, 2.4), (0.5, 0.4)), "ankle": ((2.2, 1.2), (0.7, 1.0))}
+# Each body joint's motor, keyed by its name without side or "_joint".
 JOINT_MOTOR = {
     "aa_head_yaw": "B4522", "head_pitch": "B4522",
     "shoulder_pitch": "B6030", "shoulder_roll": "B6025", "elbow_pitch": "B6025", "elbow_yaw": "B6025",
@@ -98,7 +84,7 @@ JOINT_MOTOR = {
 
 
 def _motor(joint: str) -> tuple[float, float]:
-    """A body joint's effort [N m] and top speed [rad/s] by bfm_wm's motor table."""
+    """Return a body joint's effort [N m] and top speed [rad/s] from the motor table."""
     motor = JOINT_MOTOR[joint.removeprefix("left_").removeprefix("right_").removesuffix("_joint")]
     rpm = 2 * math.pi / 60
     if isinstance(motor, str):
@@ -108,17 +94,11 @@ def _motor(joint: str) -> tuple[float, float]:
     return efforts[i] * MOTORS["B6025"][0], speeds[i] * MOTORS["B6025"][1] * rpm
 
 
-def _tools_module():
-    """``sphere_tools.py``: the meshes and the coverage measures."""
-    return _module("sphere_tools")
-
-
 def _kin(lock_joints=None, tool_frames=None):
-    """A cuRobo Kinematics straight from ``t2_31dof.yml``, with the mass centre on, its paths resolved against its
-    folder; ``lock_joints`` replaces the file's locked joint values and ``tool_frames`` its tool frames."""
+    """Return cuRobo Kinematics with the mass centre on from ``t2_31dof.yml``, with optional locks and tool frames."""
     from curobo.kinematics import Kinematics, KinematicsCfg
     from curobo.types import DeviceCfg
-    cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
+    cfg = robot_yaml()
     kinematics = cfg["robot_cfg"]["kinematics"]
     for key in ("urdf_path", "collision_spheres", "asset_root_path"):
         kinematics[key] = str(T2 / kinematics[key])
@@ -129,32 +109,31 @@ def _kin(lock_joints=None, tool_frames=None):
 
 
 def _link_spheres_in_trunk(kin, q, link) -> np.ndarray:
-    """``[n, 4]``: where cuRobo puts ``link``'s spheres at the conf ``q``, in the trunk's frame (the model's root)."""
+    """Return ``link``'s ``[n, 4]`` spheres at the conf ``q`` in the trunk's frame."""
     from curobo.types import JointState
     spheres = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).robot_spheres.reshape(-1, 4)
     return spheres[kin.kinematics_config.get_sphere_index_from_link_name(link)].cpu().numpy()
 
 
 def _q(kin, pose: dict):
-    """The conf with the joints of ``pose`` (by name) at its angles and the rest at 0, in ``kin``'s joint order."""
+    """Return the conf in ``kin``'s joint order with the joints named in ``pose`` at its angles and the rest at 0."""
     import torch
     return torch.tensor([pose.get(j, 0.0) for j in kin.joint_names], device=kin.device_cfg.device, dtype=torch.float32)
 
 
 def _self_collision(kin, q) -> float:
-    """cuRobo's self-collision cost at ``q``, as cuTAMP's cost function builds it (test_t1_model.py)."""
-    from curobo._src.cost.cost_self_collision import SelfCollisionCost
-    from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
+    """Return cuRobo's self-collision cost at ``q`` as cuTAMP's cost function builds it."""
     from curobo.types import JointState
-    cost = SelfCollisionCost(SelfCollisionCostCfg(weight=kin.device_cfg.to_device([1.0]), device_cfg=kin.device_cfg,
-                                                  self_collision_kin_config=kin.get_self_collision_config()))
+
+    from cutamp.robots.curobo import self_collision_cost
+    cost = self_collision_cost(kin)
     spheres = kin.compute_kinematics(JointState.from_position(q.view(1, 1, -1))).robot_spheres
     cost.setup_batch_tensors(1, 1)
     return float(cost.forward(spheres).sum())
 
 
 def _canon(element):
-    """An XML element as nested tuples (tag, attributes, text, children), whitespace aside."""
+    """Return an XML element as nested (tag, attributes, text, children) tuples, ignoring whitespace."""
     return element.tag, sorted(element.attrib.items()), (element.text or "").strip(), [_canon(c) for c in element]
 
 
@@ -181,7 +160,7 @@ def test_provenance_matches_booster_assets():
 
 
 def test_planner_urdf_is_the_vendor_file_with_bfm_wm_ankles():
-    build = _build_module()
+    build = build_module()
     vendor, planner = ET.parse(build.VENDOR_URDF).getroot(), ET.parse(T2 / build.PLANNER_URDF).getroot()
     world, joint = planner[0], planner[1]  # cuRobo cannot float a file's root, so the trunk hangs from a world link
     assert (world.tag, world.attrib, len(world)) == ("link", {"name": "world"}, 0)
@@ -218,7 +197,7 @@ def _ry(a):
 
 
 def test_mirror_correction_is_identity_except_two_fingers():
-    build = _build_module()
+    build = build_module()
     fix = build.mirror_correction(build.build_urdf())
     turned = {"right_middle_distal_link", "right_ring_distal_link"}
     for link in (f"right_{n}" for n in (*build.ARM, *build.HAND, *build.LEG, build.FOOT)):
@@ -227,7 +206,7 @@ def test_mirror_correction_is_identity_except_two_fingers():
 
 
 def test_mirror_spheres():
-    build = _build_module()
+    build = build_module()
     root = build.build_urdf()
     s = {"center": [0.01, 0.002, 0.02], "radius": 0.008}
     out = build.mirror_spheres({"trunk": [{"center": [0.05, 0.03, 0.1], "radius": 0.04},
@@ -243,7 +222,7 @@ def test_mirror_spheres():
 
 
 def test_skip_list_reasons():
-    build = _build_module()
+    build = build_module()
     root = build.build_urdf()
     one = [{"center": [0.0, 0.0, 0.0], "radius": 0.01}]
     left = ["shoulder_roll_link", "elbow_pitch_link", "base_link", "index_proximal_link", "index_distal_link",
@@ -284,13 +263,13 @@ def test_planner_model_regenerates_byte_identical_without_a_gpu(tmp_path):
 
 
 def test_grasp_frame_is_the_clamps():
-    build = _build_module()
+    build = build_module()
     root = build.build_urdf()
     pads = build.pad_points(root, "left", build.OPEN_CLAMP)
     thumb, fingers = pads[0], pads[1:].mean(0)
     assert abs(np.linalg.norm(fingers - thumb) - 0.0807) < 1e-4                    # thumb pad to finger pads, 80.7 mm
     closed = build.pad_points(root, "left", build.CLOSED_CLAMP)
-    assert np.linalg.norm(closed[1:].mean(0) - closed[0]) < 0.006  # the pads meet (4.3 mm between origins)
+    assert np.linalg.norm(closed[1:].mean(0) - closed[0]) < 0.006  # the pads meet
     tool = build.grasp_frame(root, "left")
     approach, closing = tool[:3, 0], tool[:3, 1]
     np.testing.assert_allclose(closing, (fingers - thumb) / np.linalg.norm(fingers - thumb), atol=1e-12)
@@ -307,7 +286,7 @@ def test_grasp_frame_is_the_clamps():
 
 
 def test_right_grasp_frame_is_the_lefts_mirror():
-    build = _build_module()
+    build = build_module()
     root = build.build_urdf()
     left, right = build.grasp_frame(root, "left"), build.grasp_frame(root, "right")
     assert abs(np.linalg.det(right[:3, :3]) - 1.0) < 1e-12                         # a rotation, not a reflection
@@ -321,11 +300,10 @@ def test_right_grasp_frame_is_the_lefts_mirror():
     for side in build.SIDES:
         tool = build.grasp_frame(root, side)
         in_tool[side] = (build.pad_points(root, side, build.OPEN_CLAMP) - tool[:3, 3]) @ tool[:3, :3]
-    # the right hand's own pads sit where the left's do, the across axis turned back (Booster's hands differ by ~1 mm)
+    # the right hand's pads sit where the left's do with the across axis turned back
     tol = 0.002
     assert np.abs(in_tool["right"] * [1.0, 1.0, -1.0] - in_tool["left"]).max() < tol
-    # +y closes on the right hand too. The left's thumb-to-fingers line is its +y (grasp_frame); the match above moves
-    # each coordinate of the right's by under 2 tol, so the right's lies within this cosine of +y.
+    # the right hand's thumb-to-fingers line points along +y within the match's tolerance
     line = {side: pads[1:].mean(0) - pads[0] for side, pads in in_tool.items()}
     along = np.linalg.norm(line["left"]) - 2 * tol
     assert line["right"][1] / np.linalg.norm(line["right"]) > along / np.hypot(along, 2 * tol * np.sqrt(2))
@@ -333,8 +311,8 @@ def test_right_grasp_frame_is_the_lefts_mirror():
 
 @needs_meshes
 def test_grasp_origin_is_where_the_approach_leaves_the_palm():
-    """GRASP_ORIGIN_DEPTH is pinned in the generator, which reads no meshes: measured again here on the palm's."""
-    build, tools = _build_module(), _tools_module()
+    """GRASP_ORIGIN_DEPTH is where the approach line through the open gap leaves the palm's mesh."""
+    build, tools = build_module(), tools_module()
     root = build.build_urdf()
     pads = build.pad_points(root, "left", build.OPEN_CLAMP)
     middle = (pads[0] + pads[1:].mean(0)) / 2                                      # the middle of the open gap
@@ -345,7 +323,7 @@ def test_grasp_origin_is_where_the_approach_leaves_the_palm():
 
 
 def test_pad_sweeps_run_from_the_open_clamp_to_the_closed():
-    build, fewer = _build_module(), _build_module()
+    build, fewer = build_module(), build_module()
     fewer.PAD_SWEEP_SAMPLES -= 1
     root = build.build_urdf()
 
@@ -353,12 +331,11 @@ def test_pad_sweeps_run_from_the_open_clamp_to_the_closed():
         return np.linalg.norm(np.diff(sweeps, axis=1), axis=-1).max()
 
     for side in build.SIDES:
-        sweeps = np.array(_robot_yaml()["cutamp"]["pad_sweeps"][side])
+        sweeps = np.array(robot_yaml()["cutamp"]["pad_sweeps"][side])
         assert sweeps.shape == (5, build.PAD_SWEEP_SAMPLES, 3)
         np.testing.assert_allclose(sweeps, build.pad_sweeps(root, side), atol=1e-6)
         tool = build.grasp_frame(root, side)
-        # each sample: the pads' origins in the tool frame at an even step of the clamp, the first at OPEN_CLAMP and
-        # the last at CLOSED_CLAMP (np.linspace puts both ends exactly)
+        # each sample holds the pads' origins in the tool frame at an even step from the open clamp to the closed
         for k, shape in enumerate(np.linspace(build.OPEN_CLAMP, build.CLOSED_CLAMP, build.PAD_SWEEP_SAMPLES)):
             want = (build.pad_points(root, side, tuple(shape)) - tool[:3, 3]) @ tool[:3, :3]
             np.testing.assert_allclose(sweeps[:, k], want, atol=1e-6)
@@ -369,7 +346,7 @@ def test_pad_sweeps_run_from_the_open_clamp_to_the_closed():
 @needs_cuda
 def test_tool_frames_are_the_grasp_frames():
     from curobo.types import JointState
-    build, block = _build_module(), _robot_yaml()["cutamp"]
+    build, block = build_module(), robot_yaml()["cutamp"]
     root, home = build.build_urdf(), dict(zip(block["joint_order"], block["home"]))
     kin = _kin(tool_frames=[*build.GRASP_FRAMES, "left_base_link", "right_base_link"])
     poses = kin.compute_kinematics(JointState.from_position(_q(kin, home).view(1, 1, -1))).tool_poses
@@ -389,16 +366,16 @@ def test_tool_frames_are_the_grasp_frames():
 
 
 def test_foot_spheres_keep_the_sole_clearance():
-    tools = _tools_module()
-    spheres = yaml.safe_load((T2 / "t2_31dof_spheres.yml").read_text())["collision_spheres"]
+    build, tools = build_module(), tools_module()
+    spheres = _spheres()
     for side in ("left", "right"):
         foot = spheres[f"{side}_ankle_roll_link"]
         assert len({s["radius"] for s in foot}) == 1                       # equal spheres
-        assert min(s["center"][2] - s["radius"] for s in foot) >= tools.SOLE_Z + tools.SOLE_CLEARANCE - 1e-6
+        assert min(s["center"][2] - s["radius"] for s in foot) >= build.SOLE_OFFSET[2] + tools.SOLE_CLEARANCE - 1e-6
 
 
 def test_skip_reasons_cover_every_skipped_pair():
-    cfg = yaml.safe_load((T2 / "t2_31dof.yml").read_text())
+    cfg = robot_yaml()
     ignore = cfg["robot_cfg"]["kinematics"]["self_collision_ignore"]
     pairs = {"|".join(sorted((a, b))) for a, others in ignore.items() for b in others}
     assert pairs == set(cfg["cutamp"]["skip_reasons"])
@@ -410,7 +387,7 @@ def _spheres() -> dict:
 
 @needs_meshes
 def test_hand_spheres_keep_the_pad_side_limit():
-    tools = _tools_module()
+    tools = tools_module()
     over = tools.pad_overhang(_spheres())
     assert set(over) >= {"left_index_distal_link", "right_pinky_proximal_link", "left_base_link"}
     assert max(over.values()) <= tools.PAD_LIMIT + 1e-6, max(over, key=over.get)
@@ -418,11 +395,10 @@ def test_hand_spheres_keep_the_pad_side_limit():
 
 @needs_cuda
 def test_the_whole_robot_clears_itself():
-    tools = _tools_module()
     spheres = _spheres()
     assert spheres["left_index_distal_link"] and spheres["right_thumb_proximal_link"] and spheres["left_base_link"]
     kin = _kin()
-    for pose in ({}, tools.DEFAULT_POSE):
+    for pose in ({}, DEFAULT_POSE):
         assert _self_collision(kin, _q(kin, pose)) == 0.0, pose
     placed = _link_spheres_in_trunk(kin, _q(kin, {}), "trunk")
     from curobo.types import JointState
@@ -432,19 +408,15 @@ def test_the_whole_robot_clears_itself():
 
 @needs_cuda
 def test_self_collision_fires_when_the_legs_cross():
-    """The zeros above mean something only if the model can report a collision: with the left hip rolled inward at
-    the default pose, the left shank passes through the right thigh."""
-    tools = _tools_module()
+    """The model reports a collision when the left hip rolls inward and the left shank passes the right thigh."""
     kin = _kin()
-    assert _self_collision(kin, _q(kin, {**tools.DEFAULT_POSE, "left_hip_roll_joint": -0.5})) > 0.0
+    assert _self_collision(kin, _q(kin, {**DEFAULT_POSE, "left_hip_roll_joint": -0.5})) > 0.0
 
 
 @needs_cuda
 def test_spheres_follow_a_locked_curl():
-    """Fingers locked at 0.5 rad: each coupled joint follows its driver (the URDF's mimic tags), the finger spheres
-    move with their links, and cuRobo reports no collision. cuRobo never checks one hand's links against each other
-    (the skip list's "hand" reason), so this does not say that curled fingers clear each other: their spheres overlap."""
-    build = _build_module()
+    """With the fingers locked at 0.5 rad the finger spheres follow their mimic-driven links without a collision."""
+    build = build_module()
     lock = {j: (0.5 if "thumb" in j or "proximal" in j else 0.0) for j in build.LOCK_JOINTS}
     kin = _kin(lock_joints=lock)
     q = _q(kin, {})
@@ -460,24 +432,24 @@ def test_spheres_follow_a_locked_curl():
 
 
 def test_right_is_the_left_mirrored_and_the_count_is_recorded():
-    build = _build_module()
+    build = build_module()
     source = yaml.safe_load((INPUTS / "t2_spheres_source.yml").read_text())["collision_spheres"]
     spheres = {link: rows for link, rows in _spheres().items() if link not in build.MASS_ONLY}
     assert spheres == build.mirror_spheres(source, build.build_urdf())
     assert not any(k.startswith("right_") for k in source)
-    assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total, written here
+    assert sum(map(len, spheres.values())) == SPHERE_COUNT          # the approved layout's total
 
 
 def test_home_is_boosters_prepare_pose_standing_flat():
-    build = _build_module()
+    build = build_module()
     assert build.HOME_POSE == PREPARE
     home, mid_sole, sole_y = build.home(build.build_urdf())
     base = [home[j] for j in build.BASE_JOINTS]
     np.testing.assert_allclose(base, [-0.037032, 0.0, 0.974646, -0.05, 0.0, 0.0], atol=1e-6)
     np.testing.assert_allclose(mid_sole, [0.042485, 0.0, 0.0], atol=1e-6)
     assert abs(sole_y - 0.099997) < 1e-6
-    assert set(home) == set(build.BASE_JOINTS) | {j for j in _body_joints() if j not in build.LOCK_JOINTS}
-    # an independent FK: with that base, both soles are flat, straight, and on the floor
+    assert set(home) == set(build.BASE_JOINTS) | {j for j in T2_JOINT_NAMES if j not in build.LOCK_JOINTS}
+    # by an independent FK, both soles at that base are flat, straight and on the floor
     u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
     u.update_cfg({j: home.get(j, 0.0) for j in u.actuated_joint_names})
     world = np.eye(4)
@@ -489,17 +461,15 @@ def test_home_is_boosters_prepare_pose_standing_flat():
 
 
 def test_home_refuses_a_pose_whose_soles_are_not_flat(monkeypatch):
-    build = _build_module()
-    crouch = {f"{s}_{j}_joint": v for s in build.SIDES
-              for j, v in (("hip_pitch", -0.2), ("knee_pitch", 0.4), ("ankle_pitch", -0.2))}
-    monkeypatch.setattr(build, "HOME_POSE", crouch)   # bfm_wm's T1-style crouch: the canted hip tips each foot
+    build = build_module()
+    monkeypatch.setattr(build, "HOME_POSE", DEFAULT_POSE)   # bfm_wm's crouch, whose canted hips tip each foot
     with pytest.raises(ValueError, match="flat"):
         build.home(build.build_urdf())
 
 
 @needs_booster
 def test_sole_numbers_are_boosters_foot_box():
-    build = _build_module()
+    build = build_module()
     xml = ET.parse(BOOSTER / "robots/T2/T2_31dof_Revo2Hand/T2_31dof_Revo2Hand.xml").getroot()
     for side in build.SIDES:
         (geom,) = [g for g in xml.iter("geom") if g.get("name") == f"{side}_ankle_collision"]
@@ -513,39 +483,32 @@ def test_sole_numbers_are_boosters_foot_box():
 
 @pytest.mark.skipif(not DEPLOY.is_file(), reason="needs booster_deploy")
 def test_home_pose_is_boosters_file():
-    """HOME_POSE against prepare_state.joint_pos of booster_deploy's T2 config, read with ast (no import)."""
+    """HOME_POSE matches prepare_state.joint_pos in booster_deploy's T2 config, read with ast."""
     (call,) = [node.value for node in ast.parse(DEPLOY.read_text()).body
                if isinstance(node, ast.Assign) and node.targets[0].id == "T2_31DOF_CFG"]
     keywords = {k.arg: k.value for k in call.keywords}
     names = ast.literal_eval(keywords["joint_names"])
     prepare = {k.arg: k.value for k in keywords["prepare_state"].keywords}
     angles = ast.literal_eval(prepare["joint_pos"])
-    assert names == _body_joints() and len(angles) == 31
-    assert {n: a for n, a in zip(names, angles) if a != 0.0} == PREPARE == _build_module().HOME_POSE
+    assert names == T2_JOINT_NAMES and len(angles) == 31
+    assert {n: a for n, a in zip(names, angles) if a != 0.0} == PREPARE == build_module().HOME_POSE
     source = _provenance()["sources"]["home_pose"]
     assert _sha1(DEPLOY) == source["sha1"] and source["path"] == "booster_deploy/robots/t2.py"
 
 
-# The hip point's height over the soles, metres, at home and in the deepest flat-footed squat: the robot file's
-# cutamp.hip_heights as the generator wrote it, checked below by yourdfpy and by a search of the test's
-# own. Home is the URDF's offsets: the trunk at 0.9746 m leaning back 0.05 rad, the pelvis 0.2566 m below it. The
-# squat has the trunk 0.6 rad forward, the knees at their limit and the hip pitch at its own, the hips 0.25 m behind
-# the sole centre and 0.13 m below the knees.
+# The hip point's height in metres over the soles at home and in the deepest flat-footed squat.
 HIP_HEIGHTS = (0.7214, 0.2272)
 
 
 def test_hip_point_and_heights():
-    """The hip point is midway between the two hip pitch joints, in the pelvis (waist_yaw_link) they hang from, at the
-    end of the waist's three joints. Its height over the soles, by yourdfpy's FK and not the generator's: at home, and
-    in the deepest squat (deepest_squat, T1's rule: both soles flat on their home poses, the knees at their upper soft
-    limit, every leg joint inside its soft range, the trunk and so the pelvis pitched forward by T1's deep-squat
-    hinge, unrolled and unturned)."""
+    """The hip point lies midway between the hip pitch joints, and its height by yourdfpy's FK matches the file at
+    home and in the deepest squat."""
     from builders.reach_map.sampler import POSTURES
-    build = _build_module()
-    assert build.SQUAT_TRUNK_PITCH == POSTURES["deep_squat_hinge"].trunk_pitch  # the generator holds T1's literal
+    build = build_module()
+    assert build.SQUAT_TRUNK_PITCH == POSTURES["deep_squat_hinge"].trunk_pitch
     hinge = _ry(build.SQUAT_TRUNK_PITCH)
     root = build.build_urdf()
-    block = _robot_yaml()["cutamp"]
+    block = robot_yaml()["cutamp"]
     assert block["hip_point"] == build.hip_point(root) == [0.0, 0.0, -0.090904]
     assert block["hip_chain"] == build.hip_chain(root)
     assert [joint[0] for joint in block["hip_chain"]] == list(build.WAIST_JOINTS)
@@ -557,7 +520,7 @@ def test_hip_point_and_heights():
     sole[:3, 3] = build.SOLE_OFFSET
 
     def in_trunk(q: dict):
-        """The pelvis's pose and each sole's, in the trunk's frame, at ``q``."""
+        """Return the pelvis's pose and each sole's in the trunk's frame at ``q``."""
         u.update_cfg({j: q.get(j, 0.0) for j in u.actuated_joint_names})
         return u.get_transform(build.HIP_LINK, "trunk"), {s: u.get_transform(f"{s}_ankle_roll_link", "trunk") @ sole
                                                            for s in build.SIDES}
@@ -583,20 +546,18 @@ def test_hip_point_and_heights():
 
 
 def test_urdf_speed_and_torque_are_the_motor_table():
-    """Booster's URDF already holds bfm_wm's motor table on all 31 body joints, the linkage-driven waist and ankles
-    included, so the planner needs no cap of its own (T1 needed one on ankle pitch)."""
+    """The URDF's speed and torque limits on all 31 body joints are the motor table's."""
     limits = {j.get("name"): j.find("limit") for j in ET.parse(T2 / "t2_planner.urdf").getroot().findall("joint")}
-    for joint in _body_joints():
+    for joint in T2_JOINT_NAMES:
         effort, speed = _motor(joint)
         assert abs(float(limits[joint].get("effort")) - effort) < 1e-6, joint
         assert abs(float(limits[joint].get("velocity")) - speed) < 1e-6, joint
 
 
 def test_every_link_with_mass_is_kept():
-    """cuRobo keeps only tool frames, collision links and the parents of extra links, and drops every other link's
-    mass. The logo and the ten fingertip touch pads (21 g) hold no spheres, so they are listed as collision links."""
-    build = _build_module()
-    kin = _robot_yaml()["robot_cfg"]["kinematics"]
+    """Every link with mass is a collision link, so cuRobo keeps its mass, with the sphereless ones listed last."""
+    build = build_module()
+    kin = robot_yaml()["robot_cfg"]["kinematics"]
     root = ET.parse(T2 / "t2_planner.urdf").getroot()
     heavy = {link.get("name") for link in root.findall("link") if link.find("inertial") is not None}
     assert heavy <= set(kin["collision_link_names"])
@@ -606,8 +567,8 @@ def test_every_link_with_mass_is_kept():
 
 @pytest.mark.parametrize("joint,value", [("knee_pitch_joint", 0.1), ("ankle_pitch_joint", -0.62)])
 def test_a_home_outside_its_limits_is_refused(tmp_path, monkeypatch, joint, value):
-    """The knee's soft range starts at 0.1292 rad and the ankle pitch's at -0.5969."""
-    build = _build_module()
+    """A home pose with the knee or ankle pitch outside its soft range is refused and nothing is written."""
+    build = build_module()
     other = {"knee_pitch_joint": "ankle_pitch_joint", "ankle_pitch_joint": "knee_pitch_joint"}[joint]
     total = build.HOME_POSE["left_knee_pitch_joint"] + build.HOME_POSE["left_ankle_pitch_joint"]
     pose = dict(build.HOME_POSE)
@@ -621,21 +582,20 @@ def test_a_home_outside_its_limits_is_refused(tmp_path, monkeypatch, joint, valu
 
 @needs_cuda
 def test_joint_order_is_curobos():
-    """cuRobo orders the cspace by walking the tool frames and collision links, then adds position_limit_clip (the
-    soft limits) without reordering it, so the file must list the cspace in cuRobo's own order already."""
-    build, cfg = _build_module(), _robot_yaml()
+    """The robot file lists the cspace in the order cuRobo builds it."""
+    build, cfg = build_module(), robot_yaml()
     names = list(_kin().joint_names)
     assert names == build.JOINT_ORDER == cfg["robot_cfg"]["kinematics"]["cspace"]["joint_names"]
     assert names == cfg["cutamp"]["joint_order"] and names[:6] == build.BASE_JOINTS and len(names) == 35
-    assert sorted(names[6:]) == sorted(j for j in _body_joints() if j not in build.LOCK_JOINTS)
-    # T1's layout: the two arms together (6-20), then the waist and legs as one block (20-35)
+    assert sorted(names[6:]) == sorted(j for j in T2_JOINT_NAMES if j not in build.LOCK_JOINTS)
+    # the two arms together (6-20), then the waist and legs as one block (20-35)
     assert names[6:20] == [f"{s}_{n}_joint" for s in build.SIDES for n in build.ARM_JOINTS]
     assert names[20:23] == list(build.WAIST_JOINTS)
 
 
 @needs_cuda
 def test_limits_are_the_middle_ninety_percent():
-    cfg = _robot_yaml()
+    cfg = robot_yaml()
     kin = _kin()
     names = list(kin.joint_names)
     lo, hi = kin.get_joint_limits().position.double().cpu().numpy()
@@ -656,8 +616,8 @@ def test_limits_are_the_middle_ninety_percent():
 
 @needs_cuda
 def test_curobo_speed_and_torque_are_the_motor_table():
-    """Read back from cuRobo, which applies velocity_scale twice: with every scale at 1 the URDF's values survive."""
-    build = _build_module()
+    """cuRobo's speed and torque limits, read back with every velocity scale at 1, are the motor table's."""
+    build = build_module()
     kin = _kin()
     names = list(kin.joint_names)
     limits = kin.get_joint_limits()
@@ -674,7 +634,7 @@ def test_curobo_speed_and_torque_are_the_motor_table():
 def test_home_stands_flat_on_the_floor():
     import torch
     from curobo.types import JointState
-    cfg = _robot_yaml()
+    cfg = robot_yaml()
     block, cspace = cfg["cutamp"], cfg["robot_cfg"]["kinematics"]["cspace"]
     assert cspace["default_joint_position"] == block["home"] and cspace["joint_names"] == block["joint_order"]
     home = dict(zip(block["joint_order"], block["home"]))
@@ -698,16 +658,13 @@ def test_home_stands_flat_on_the_floor():
     assert abs(np.linalg.norm(soles[0] - soles[1]) - 2 * block["sole_y"]) < 1e-5
 
 
-# ---- The simulator cross-check: builders/mujoco_fixture/t2.py runs once on bfm_wm's own MuJoCo and stores its view of
-# bfm_wm's t2.xml in mujoco_fixture.npz; the planner model, which reads Booster's URDF, is held to it.
-
 def _fixture():
+    """Return the view of bfm_wm's t2.xml that builders/mujoco_fixture/t2.py stored from MuJoCo."""
     return np.load(T2 / "mujoco_fixture.npz")
 
 
 def _joint_state(kin, fx):
-    """The fixture's confs in ``kin``'s joint order, ``[n, 1, dof]``: the base joints at 0 put the trunk at the world
-    origin, where MuJoCo's free joint at the identity puts it. The head, which the planner locks at 0, is 0 there."""
+    """Return the fixture's confs as a ``[n, 1, dof]`` JointState in ``kin``'s joint order with the base joints at 0."""
     from curobo.types import JointState
     names, fx_names, confs = list(kin.joint_names), [str(j) for j in fx["joint_names"]], fx["confs"]
     assert not confs[:, [fx_names.index(h) for h in ("aa_head_yaw_joint", "head_pitch_joint")]].any()
@@ -721,9 +678,7 @@ def _joint_state(kin, fx):
 
 
 def _welded(fx) -> dict:
-    """``{MuJoCo body: [URDF links with mass that it holds]}``, in the fixture's body order. bfm_wm's t2.xml welds
-    each fixed link into its parent (the palm into the hand base, each touch pad into its fingertip, the logo into the
-    trunk), so a link belongs to the nearest link at or above it that the file keeps as a body."""
+    """Return each MuJoCo body's URDF links with mass, each link held by the nearest kept body at or above it."""
     root = ET.parse(T2 / "t2_planner.urdf").getroot()
     parent = {j.find("child").get("link"): j.find("parent").get("link") for j in root.findall("joint")}
     held = {str(body): [] for body in fx["body_names"]}
@@ -741,19 +696,18 @@ def test_fixture_is_bfm_wms_t2_xml():
     assert str(fx["t2_xml_sha1"]) == source["sha1"] == "c9bb094c8f8e704ae51e33b145ff07ca09a8a03a"
     if (BFM_WM / source["path"]).is_file():
         assert _sha1(BFM_WM / source["path"]) == source["sha1"]  # a changed t2.xml: write the fixture again
-    assert [str(j) for j in fx["joint_names"]] == _body_joints()
+    assert [str(j) for j in fx["joint_names"]] == T2_JOINT_NAMES
     assert fx["confs"].shape == (22, 31) and len(fx["body_names"]) == 54 and str(fx["body_names"][0]) == "trunk"
     urdf = {j.get("name"): j.find("limit") for j in ET.parse(T2 / "t2_planner.urdf").getroot().findall("joint")}
-    # bfm_wm's soft limits on its MJCF ranges are the planner's on the URDF's. Booster's MJCF prints each range to six
-    # digits where its URDF prints nine, so they agree to 1e-5 rad, not exactly (the largest difference is 3.9e-6).
-    for k, joint in enumerate(_body_joints()):
+    # bfm_wm's soft limits match the planner's to 1e-5 rad, the MJCF printing six digits where the URDF prints nine
+    for k, joint in enumerate(T2_JOINT_NAMES):
         lower, upper = float(urdf[joint].get("lower")), float(urdf[joint].get("upper"))
         mid, half = (lower + upper) / 2, (upper - lower) / 2
         assert abs(fx["soft_lower"][k] - (mid - 0.9 * half)) < 1e-5, joint
         assert abs(fx["soft_upper"][k] - (mid + 0.9 * half)) < 1e-5, joint
-    block = _robot_yaml()["cutamp"]
+    block = robot_yaml()["cutamp"]
     home = dict(zip(block["joint_order"], block["home"]))
-    np.testing.assert_allclose(fx["confs"][0], [home.get(j, 0.0) for j in _body_joints()], atol=1e-12)  # home first
+    np.testing.assert_allclose(fx["confs"][0], [home.get(j, 0.0) for j in T2_JOINT_NAMES], atol=1e-12)  # home first
     assert not fx["confs"][1].any()                                                                       # then zero
 
 
@@ -761,7 +715,7 @@ def test_fixture_is_bfm_wms_t2_xml():
 def test_fk_matches_mujoco():
     fx = _fixture()
     bodies = [str(b) for b in fx["body_names"]]
-    build = _build_module()
+    build = build_module()
     kin = _kin(lock_joints=dict.fromkeys(build.LOCK_JOINTS, 0.0), tool_frames=bodies)  # bfm_wm's hand, welded flat open
     assert list(kin.tool_frames) == bodies
     poses = kin.compute_kinematics(_joint_state(kin, fx)).tool_poses
@@ -776,7 +730,7 @@ def test_fk_matches_mujoco():
 @needs_cuda
 def test_masses_and_com_match_mujoco():
     fx = _fixture()
-    build = _build_module()
+    build = build_module()
     kin = _kin(lock_joints=dict.fromkeys(build.LOCK_JOINTS, 0.0))  # bfm_wm's hand, welded flat open
     kp = kin.kinematics_config
     mass = {name: float(kp.link_masses_com[i, 3]) for name, i in kp.link_name_to_idx_map.items()}
@@ -786,25 +740,15 @@ def test_masses_and_com_match_mujoco():
     counted = {link for links in welded.values() for link in links}
     assert all(m == 0.0 for name, m in mass.items() if name not in counted)  # the extra links weigh nothing
     assert abs(sum(mass.values()) - 42.2354) < 1e-3
-    # The largest difference is 0.72 mm, nearly all of it the two hand bases, whose mass Booster's two files place
-    # 46 mm apart (test_inertias_match_mujoco).
+    # the tolerance covers the hand bases, whose mass centres Booster's two files place apart
     com = kin.compute_kinematics(_joint_state(kin, fx)).robot_com[..., :3].reshape(-1, 3).double().cpu().numpy()
     assert np.abs(com - fx["com"]).max() < 1e-3
 
 
 @needs_cuda
 def test_inertias_match_mujoco():
-    """Each MuJoCo body's mass centre and inertia about it, in the body's frame, against the links welded into it:
-    their mass centres weighted by mass, and their inertias moved to the common centre by the parallel-axis rule.
-
-    The 42 bodies that are one URDF link agree, and so does the trunk with its logo. Booster's two files DISAGREE on
-    the other twelve, and the test holds the disagreement as measured, so that a change either way shows:
-    each hand base (wrist roll link plus palm, 0.394 kg) has its mass centre 46 mm from where the URDF's two links
-    put it, and each fingertip (distal link plus touch pad, 11 or 12 g) 1.6 to 5.3 mm. The masses agree. The URDF's
-    composition follows its own joint origins, which the FK test confirms against MuJoCo's. For the hand bases the
-    meshes settle which file is right: the MJCF's mass centre lies outside the body
-    (test_the_hand_base_mass_centre_is_inside_its_meshes_by_the_urdf_only), so the planner's side is the sound one
-    and the simulator's is not. The fingertips are not settled."""
+    """Each MuJoCo body's mass centre and inertia match its welded URDF links, except the hand bases and fingertips,
+    whose mass centres Booster's two files place a held distance apart."""
     fx = _fixture()
     kp = _kin().kinematics_config
     u = yourdfpy.URDF.load(str(T2 / "t2_planner.urdf"), load_meshes=False, build_scene_graph=True)
@@ -837,11 +781,8 @@ def test_inertias_match_mujoco():
 
 @needs_meshes
 def test_the_hand_base_mass_centre_is_inside_its_meshes_by_the_urdf_only():
-    """Booster's URDF and MJCF place the hand base's mass 46 mm apart (test_inertias_match_mujoco). The body is the
-    wrist roll link and the palm, and both meshes lie within 25 mm of the wrist roll frame's z = 0 plane, so its mass
-    centre must too. The URDF's two links put it 3 mm from that plane. The MJCF, which bfm_wm's t2.xml copies, puts it
-    38 mm away: outside the body, which no mass distribution inside those meshes can give."""
-    tools, fx = _tools_module(), _fixture()
+    """The hand base's mass centre lies within its meshes' height span by the URDF and outside it by the MJCF."""
+    tools, fx = tools_module(), _fixture()
     root = ET.parse(T2 / "t2_planner.urdf").getroot()
     bodies = [str(b) for b in fx["body_names"]]
 
