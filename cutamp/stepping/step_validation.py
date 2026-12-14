@@ -247,7 +247,8 @@ class HoldPrediction:
 
 
 def obb_gap(A, ah, B, bh):
-    """Signed separating-axis gap of two oriented boxes in 3D (positive = separated)."""
+    """Signed separating-axis gap of two oriented boxes in 3D (positive = separated). The poses broadcast, and ``bh``
+    is one box's half extents ``[3]`` or each second box's ``[..., 3]``."""
     # world_from_box; axes are the rotation matrix's columns.
     ar, br = torch.broadcast_tensors(A[..., :3, :3].transpose(-1, -2), B[..., :3, :3].transpose(-1, -2))
     cross = torch.linalg.cross(ar[..., :, None, :], br[..., None, :, :], dim=-1).flatten(-3, -2)
@@ -255,7 +256,7 @@ def obb_gap(A, ah, B, bh):
     length = axes.norm(dim=-1)
     unit = axes / length.clamp_min(1.0e-8)[..., None]
     a_radius = (unit @ ar.transpose(-1, -2)).abs() @ ah
-    b_radius = (unit @ br.transpose(-1, -2)).abs() @ bh
+    b_radius = ((unit @ br.transpose(-1, -2)).abs() @ bh[..., None]).squeeze(-1)
     delta = (A[..., :3, 3] - B[..., :3, 3])[..., None, :]
     return ((unit * delta).sum(-1).abs() - a_radius - b_radius).masked_fill(length < 1.0e-6, -torch.inf).amax(-1)
 
@@ -490,6 +491,9 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     the peaks then speak for those ticks alone: a row a little away from one already checked keeps its peaks near the
     same ticks, and its clearances cost a few frames instead of the whole step. A HOLD is read at every tick.
 
+    A tick's checks are computed together: every object's box and both feet against all of them in one box test, and
+    every check's depth in one table per step, so a scene's object count adds no operations.
+
     `held` maps an arm to (object name, world-tool-frame-relative object pose).
     Check the carried rigid object's geometry against the scene, every other movable
     and the robot outside its holding hand. The model contains no payload dynamics.
@@ -504,7 +508,8 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
 
     held = dict(held or {})
     carried = {name: arm for arm, (name, _) in held.items()}
-    poses = {obj.name: world.get_object_pose(obj) for obj in world.movables + world.statics}
+    objects = world.movables + world.statics
+    poses = {obj.name: world.get_object_pose(obj) for obj in objects}
     poses.update(object_poses or {})
     B = len(prediction.tracking_ok)
     kp = world.kinematics.kinematics_config
@@ -517,7 +522,13 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     like = world.q_init
     physical_limits = like.new_tensor(_physical_joint_limits(adapter.robot, adapter.names))
     half = like.new_tensor(foot_half_extents(world.model))
-    objects = world.movables + world.statics
+    # Every object's box in its own frame and its pose on every row, each as one tensor ([O, 3] and [B, O, 4, 4]; a
+    # carried object's pose is written tick by tick below): a tick's objects are boxed and met by the feet together.
+    column = {obj.name: k for k, obj in enumerate(objects)}
+    local = [_local_box(obj, like) for obj in objects]
+    centres, halves = (torch.stack([box[k] for box in local]) if local else like.new_zeros(0, 3) for k in (0, 1))
+    placed = (torch.stack([poses[obj.name].reshape(-1, 4, 4).expand(B, -1, -1) for obj in objects], 1)
+              if objects else like.new_zeros(B, 0, 4, 4))
     local_spheres = {obj.name: world.get_collision_spheres(obj) for obj in objects
                      if obj in world.movables or obj.name in carried}
     # Bound the largest batched sphere-pair temporary (self, robot/object, payload/object).
@@ -525,7 +536,8 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
     max_pairs = max(1, world.kinematics.get_self_collision_config().collision_pairs.shape[0],
                     kp.link_sphere_idx_map.numel() * sphere_count, sphere_count ** 2)
     validation_chunk = max(1, min(16384, (32 << 20) // max_pairs))
-    totals = {}
+    soles = world.model.sole_frames
+    names, totals = [], None
     passed = torch.ones_like(prediction.tracking_ok)
     peak_ticks = []
     for index, step in enumerate(prediction.steps):
@@ -535,11 +547,7 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
         if ticks is not None and step.side != "HOLD":
             chosen = (torch.arange(B, device=q.device)[:, None] * T + ticks[index]).flatten().unique()
 
-        def at(poses, rows):
-            poses = poses.reshape(-1, 4, 4)
-            return poses.expand(B, -1, -1)[rows]
-
-        peaks, per_tick = {}, {}
+        per_tick = None  # [checks, B * T]: every whole-body check's depth at every tick read
         moments = []
         for start in range(0, len(chosen), validation_chunk):
             frames = chosen[start:start + validation_chunk]
@@ -554,26 +562,26 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
                 return state.tool_poses.get_link_pose(name, make_contiguous=True).get_matrix().reshape(-1, 4, 4)
 
             spheres = fk.robot_spheres.reshape(len(qpart), -1, 4)
-            sphere_poses, boxes = {}, {}
             actual_joints = step.trajectory[4].flatten(0, 1)[frames]
             if head_moves:
                 p, R = (v.flatten(0, 1)[frames] for v in step.trajectory[:2])
                 spheres = _moving_head(spheres, p, R, actual_joints[:, adapter.columns], head)
-            pen = {"joint_hard_limit_rad": torch.maximum(
-                physical_limits[:, 0] - actual_joints, actual_joints - physical_limits[:, 1]
-            ).amax(-1).clamp_min(0.)}
-            for obj in objects:
-                if obj.name in carried:
-                    arm = carried[obj.name]
-                    body_pose = link(world.tool_frame_for_arm(arm)) @ at(held[arm][1], rows)
-                else:
-                    body_pose = at(poses[obj.name], rows)
-                boxes[obj.name] = object_box(obj, body_pose)
-                if obj.name in local_spheres:
-                    sphere_poses[obj.name] = transform_spheres(local_spheres[obj.name], body_pose)
+            body_poses = placed[rows]  # [F, O, 4, 4]
+            for name, arm in carried.items():
+                grasp = held[arm][1].reshape(-1, 4, 4).expand(B, -1, -1)[rows]
+                body_poses[:, column[name]] = link(world.tool_frame_for_arm(arm)) @ grasp
+            boxes = body_poses.clone()  # each object's box centre: object_box, every object at once
+            boxes[..., :3, 3] += (boxes[..., :3, :3] @ centres[..., None]).squeeze(-1)
+            sphere_poses = {name: transform_spheres(local, body_poses[:, column[name]])
+                            for name, local in local_spheres.items()}
             fixed = [s for name, s in sphere_poses.items() if name not in carried]
-            pen["robot_collision_m"] = collision_penetration(world, spheres, torch.cat(fixed, 1) if fixed else None)
-            pen["body_floor_m"] = (spheres[..., 3] - spheres[..., 2]).amax(-1).clamp_min(0)
+            pen = {
+                "joint_hard_limit_rad": torch.maximum(
+                    physical_limits[:, 0] - actual_joints, actual_joints - physical_limits[:, 1]
+                ).amax(-1).clamp_min(0.),
+                "robot_collision_m": collision_penetration(world, spheres, torch.cat(fixed, 1) if fixed else None),
+                "body_floor_m": (spheres[..., 3] - spheres[..., 2]).amax(-1).clamp_min(0),
+            }
             for name, arm in carried.items():
                 obj_s = sphere_poses[name]
                 # Only suppress the grasping hand, never the opposite arm or torso.
@@ -583,50 +591,54 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
                 if others:
                     pen["payload_movables_" + arm] = sphere_to_sphere_overlap(obj_s, torch.cat(others, 1))
                 pen["payload_floor_" + arm] = (obj_s[..., 3] - obj_s[..., 2]).amax(1).clamp_min(0)
-            # Both physical URDF foot boxes at each tick, including the swing over floor objects, against the floor,
-            # the objects, each other and the body. The feet's collision spheres are in the checks above too.
-            feet = []
-            for instr in world.model.sole_frames:
-                foot = link(instr).clone()
-                foot[..., :3, 3] += foot[..., :3, 2] * half[2]
-                feet.append(foot)
-                bottom = foot[..., 2, 3] - (foot[..., 2, :3].abs() * half).sum(-1)
-                pen[f"{instr}_floor_m"] = (-0.005 - bottom).clamp_min(0)
-                for obj in objects:
-                    box, oh = boxes[obj.name]
-                    # Floor boxes entirely at/below the support plane are accounted
-                    # by the 5 mm contact band below. Elevated objects stay active.
-                    top = box[..., 2, 3] + (box[..., 2, :3].abs() * oh).sum(-1)
-                    overlap = -obb_gap(foot, half, box, oh)
-                    pen[f"{instr}_{obj.name}"] = torch.where(top <= 1e-6, 0.0, overlap).clamp_min(0)
-            pen["foot_to_foot_m"] = (-obb_gap(feet[0], half, feet[1], half)).clamp_min(0)
-            for arm, box in zip(("left", "right"), feet):
+            # Both physical URDF foot boxes at each tick ([F, 2, 4, 4]), including the swing over floor objects,
+            # against the floor, the objects, each other and the body. The feet's collision spheres are in the checks
+            # above too.
+            feet = torch.stack([link(instr) for instr in soles], 1)
+            feet[..., :3, 3] += feet[..., :3, 2] * half[2]
+            bottom = feet[..., 2, 3] - (feet[..., 2, :3].abs() * half).sum(-1)
+            foot_floor = (-0.005 - bottom).clamp_min(0)
+            # Floor boxes entirely at/below the support plane are accounted
+            # by the 5 mm contact band below. Elevated objects stay active.
+            top = boxes[..., 2, 3] + (boxes[..., 2, :3].abs() * halves).sum(-1)
+            overlap = -obb_gap(feet[:, :, None], half, boxes[:, None], halves)  # [F, 2, O]
+            foot_objects = torch.where(top[:, None] <= 1e-6, 0.0, overlap).clamp_min(0)
+            foot_checks = [(-obb_gap(feet[:, 0], half, feet[:, 1], half)).clamp_min(0)]
+            for k, arm in enumerate(("left", "right")):
                 # Mated ankle/leg is exempt; all upper body, opposite leg and arm
                 # poses use actual spheres. Transform those sphere centers into foot.
                 body = spheres.index_select(1, foot_body_ids[arm])
-                rel = ((body[..., :3] - box[:, None, :3, 3]) @ box[..., :3, :3]).abs() - half
+                rel = ((body[..., :3] - feet[:, k, None, :3, 3]) @ feet[:, k, :3, :3]).abs() - half
                 dist = rel.clamp_min(0.0).norm(dim=-1) + rel.amax(-1).clamp_max(0.0)
-                pen["foot_body_" + arm] = (body[..., 3] - dist).clamp_min(0).amax(-1)
-            for name, value in pen.items():
-                if name not in peaks:
-                    peaks[name] = q.new_zeros(B)
-                    per_tick[name] = q.new_zeros(B * T)
-                per_tick[name][frames] = value.masked_fill(~valid, 0.0)
-                peaks[name] = peaks[name].scatter_reduce(0, rows, per_tick[name][frames], reduce="amax")
-        peak_ticks.append(torch.stack([v.reshape(B, T).argmax(1) for v in per_tick.values()], 1))
+                foot_checks.append((body[..., 3] - dist).clamp_min(0).amax(-1))
+            # Every check's depth on these frames as one [checks, F] table, in the order of ``names``.
+            depths = [torch.stack(tuple(pen.values()))]
+            for k in range(len(soles)):
+                depths += [foot_floor[None, :, k], foot_objects[:, k].T]
+            depths = torch.cat((*depths, torch.stack(foot_checks))).masked_fill(~valid, 0.0)
+            if per_tick is None:
+                per_tick = q.new_zeros(len(depths), B * T)
+                if not names:
+                    names += pen
+                    for instr in soles:
+                        names += [f"{instr}_floor_m"] + [f"{instr}_{obj.name}" for obj in objects]
+                    names += ["foot_to_foot_m", "foot_body_left", "foot_body_right",
+                              "floor_penetration_m", "landed_height_m", "landed_tilt_rad"]
+            per_tick[:, frames] = depths
+        per_tick = per_tick.reshape(len(per_tick), B, T)
+        peak_ticks.append(per_tick.argmax(2).T.contiguous())
         # The two feet stay within the 5 mm sole contact band throughout and finish
         # flat on the floor to the same tolerance that joins a supported arm motion.
-        peaks["floor_penetration_m"] = (
-            (-step.sole_height - 0.005).masked_fill(~step.valid_ticks[:, :, None], 0.0).amax((1, 2)).clamp_min(0.0)
-        )
-        peaks["landed_height_m"] = (step.sole_height[:, -1].abs() - 0.005).amax(-1).clamp_min(0.0)
-        peaks["landed_tilt_rad"] = (step.sole_tilt[:, -1] - 0.05).amax(-1).clamp_min(0.0)
-        violations = torch.stack(tuple(peaks.values()), dim=1).amax(1)
+        peaks = torch.cat((per_tick.amax(2), torch.stack((  # [len(names), B]: no depth is below zero
+            (-step.sole_height - 0.005).masked_fill(~step.valid_ticks[:, :, None], 0.0).amax((1, 2)).clamp_min(0.0),
+            (step.sole_height[:, -1].abs() - 0.005).amax(-1).clamp_min(0.0),
+            (step.sole_tilt[:, -1] - 0.05).amax(-1).clamp_min(0.0),
+        ))))
         # Measured slight penetration is admissible at ground contact within the
         # same positional tolerance used by planted-sole cuRobo trajectories.
         ground_ok = ((step.sole_height >= -0.005) | ~step.valid_ticks[:, :, None]).all((1, 2))
         landed = (step.sole_height[:, -1].abs() <= 0.005).all(-1) & (step.sole_tilt[:, -1] <= 0.05).all(-1)
-        ok = (violations <= 1e-6) & ground_ok & landed
+        ok = (peaks.amax(0) <= 1e-6) & ground_ok & landed
         if step.side == "HOLD":
             ok &= step.tracking_ok
             ok &= (step.sole_height.abs() <= 0.005).all((1, 2)) & (step.sole_tilt <= 0.05).all((1, 2))
@@ -642,10 +654,9 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
         else:
             p = step.phases
             ok &= p.deadline_ok & p.support_ok & p.hold_ok
-        for name, value in peaks.items():
-            totals[name] = torch.maximum(totals.get(name, torch.zeros_like(value)), value)
+        totals = peaks if totals is None else torch.maximum(totals, peaks)
         passed &= ok
-    return {"valid": passed, "penetration": totals, "peak_ticks": peak_ticks}
+    return {"valid": passed, "penetration": dict(zip(names, totals)), "peak_ticks": peak_ticks}
 
 
 def model_step_record(adapter, initial, step, command, row=0, *, preparation=None):

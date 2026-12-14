@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import roma
 import torch
 
 from cutamp.robots.t1 import T1
@@ -286,6 +287,40 @@ def test_swing_geometry_clearance(rollout_scene):
     held = {"left": ("block2", body_at_trunk)}
     loaded = validate_step_geometry(world, adapter, result, held=held)
     assert "payload_robot_left" in loaded["penetration"] and "payload_robot_right" not in loaded["penetration"]
+
+
+def test_a_box_gap_takes_a_row_of_second_boxes_each_with_its_own_size():
+    """One call gives the gap of a box to each of a row of boxes, each with its own half extents: what a call for
+    each gives."""
+    from cutamp.stepping.step_validation import obb_gap
+
+    torch.manual_seed(0)
+    foot = torch.eye(4).repeat(5, 1, 1)
+    foot[:, :3, :3] = roma.random_rotmat(5)
+    foot[:, :3, 3] = torch.randn(5, 3) * 0.2
+    boxes = torch.eye(4).repeat(5, 4, 1, 1)
+    boxes[..., :3, :3] = roma.random_rotmat(20).reshape(5, 4, 3, 3)
+    boxes[..., :3, 3] = torch.randn(5, 4, 3) * 0.2
+    half, sizes = torch.tensor([0.11, 0.05, 0.02]), torch.rand(4, 3) * 0.3 + 0.01
+    together = obb_gap(foot[:, None], half, boxes, sizes)
+    one_by_one = torch.stack([obb_gap(foot, half, boxes[:, k], sizes[k]) for k in range(4)], 1)
+    assert together.shape == (5, 4) and (together < 0).any() and (together > 0).any()
+    torch.testing.assert_close(together, one_by_one, atol=1.0e-6, rtol=0)
+
+
+@needs_cuda
+def test_the_feet_meet_every_object_in_one_box_test(rollout_scene, monkeypatch):
+    """However many objects the scene has, a step's ticks take two box tests: both feet against every object, and
+    one foot against the other."""
+    import cutamp.stepping.step_validation as validation
+
+    p, adapter, world, _, start, command = rollout_scene
+    result = p.rollout(start, "L", command)
+    tests, gap = [], validation.obb_gap
+    monkeypatch.setattr(validation, "obb_gap", lambda *a: (tests.append(1), gap(*a))[1])
+    checked = validation.validate_step_geometry(world, adapter, result)
+    assert len(world.movables + world.statics) > 1 and len(tests) == 2 * len(result.steps)
+    assert checked["valid"].all() and "left_sole_link_block2" in checked["penetration"]
 
 
 @needs_cuda
