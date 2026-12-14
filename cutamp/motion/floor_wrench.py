@@ -135,6 +135,8 @@ class SegmentTorques:
         self._locked, kin_names = locked, list(self.kin.joint_names)
         kp = config.kinematics_config
         self.dyn = Dynamics(DynamicsCfg(kinematics_config=kp, device_cfg=config.device_cfg))
+        # The floor pass's own Dynamics, since RNEA's backward reads its own pass's forward cache.
+        self.floor_dyn = Dynamics(DynamicsCfg(kinematics_config=kp, device_cfg=config.device_cfg))
         tools = list(self.kin.tool_frames)
         self.base = [self.joint_names.index(j) for j in model.joint_names[model.base]]
         # The joints outside the base, as a device tensor so indexing needs no host copy.
@@ -164,13 +166,18 @@ class SegmentTorques:
         return js, self.dyn.compute_inverse_dynamics(js).clone(), self.kin.compute_kinematics(js).clone()
 
     def __call__(self, plan_js: JointState, *, heading) -> torch.Tensor:
-        """Return the second RNEA pass's torques ``[T, dof]`` of ``plan_js``'s frames in ``model.joint_names`` order."""
+        """Return the second RNEA pass's torques ``[T, dof]`` of ``plan_js``'s frames in ``model.joint_names`` order,
+        differentiable in its postures."""
         from cutamp.robots.curobo import strip_heading
 
-        with torch.no_grad():
-            js, tau_free, ks = self._free_pass(plan_js, heading)
-            tau = self.dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free, heading))[0]
-            return strip_heading(self.kin, tau).clone()
+        js, tau_free, ks = self._free_pass(plan_js, heading)
+        dyn, frames = self.floor_dyn, js.position.shape[1]
+        dyn.setup_batch_size(1, frames)
+        # cuRobo sizes this buffer lazily; sized on every call, a recorded step keeps it in its graph's pool.
+        dyn._grad_f_ext_buffer = torch.zeros((frames, dyn._n_links, 6), device=dyn._tau_buffer.device,
+                                             dtype=torch.float32)
+        tau = dyn.compute_inverse_dynamics(js, f_ext=self.fn(js, ks, tau_free, heading))[0]
+        return strip_heading(self.kin, tau).clone()
 
     def floor(self, plan_js: JointState, *, heading):
         """Return the floor's force, its moment and the CoM ``[T, 3]`` each, in the support frame about its origin."""

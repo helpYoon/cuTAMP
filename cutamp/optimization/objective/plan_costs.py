@@ -46,28 +46,14 @@ def forward_lean(q: Tensor, stance: Tensor, model, *, heading) -> Tensor:
 
 
 def joint_effort(world, q: Tensor, *, heading) -> Tensor:
-    """``[n, H]``: the sum over non-base joints of (static torque / limit)² for postures ``q`` ``[n, H, dof]``, with a
-    central-difference gradient when ``q`` requires one."""
-    torques, dof, h = world.segment_torques, q.shape[-1], 1e-3
-    joints = torques.limbs
-    flat = q.detach().reshape(-1, dof)
-    rows = flat
-    charts = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(q.shape[:-1]).reshape(-1)
-    if q.requires_grad:
-        nudge = torch.eye(dof, device=q.device, dtype=q.dtype) * h
-        rows = torch.cat((flat, (flat[:, None] + nudge).flatten(0, 1), (flat[:, None] - nudge).flatten(0, 1)))
-        charts = torch.cat((charts, charts.repeat_interleave(dof).repeat(2)))
-    rows = rows.contiguous()
+    """``[n, H]``: the sum over non-base joints of (static torque / limit)² for postures ``q`` ``[n, H, dof]``."""
+    torques = world.segment_torques
+    rows = q.reshape(-1, q.shape[-1]).contiguous()
     rest = torch.zeros_like(rows)
+    charts = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(q.shape[:-1]).reshape(-1)
     tau = torques(JointState(position=rows, velocity=rest, acceleration=rest.clone(),
                              joint_names=list(world.model.joint_names)), heading=charts)
-    effort = (tau[:, joints] / torques.effort[joints]).square().sum(-1)
-    value = effort[:len(flat)].reshape(q.shape[:-1])
-    if not q.requires_grad:
-        return value
-    up, down = effort[len(flat):].reshape(2, *q.shape)
-    slope = (up - down) / (2 * h)
-    return value.detach() + ((q - q.detach()) * slope).sum(-1)
+    return (tau[:, torques.limbs] / torques.effort[torques.limbs]).square().sum(-1).reshape(q.shape[:-1])
 
 
 def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
