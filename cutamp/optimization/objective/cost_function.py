@@ -146,15 +146,14 @@ class CostFunction:
             ).squeeze(-1),
         }, {"retract_sole_pos_err": sole_pos.flatten(1), "retract_sole_rot_err": sole_rot.flatten(1)}
 
-    def stable_placement_costs(
-        self, rollout: Rollout, obj_to_spheres: Dict[str, torch.Tensor]  # each [b, t, n, 4]
-    ) -> dict:
+    def stable_placement_costs(self, rollout: Rollout) -> dict:
         """Per surface, each placed object's distance outside its xy box and its bottom's gap to the surface."""
         support_vals = {}
         for surface, placements in self.surface_to_placements.items():
             # Each object's spheres at its placement time step.
             surface_spheres = [
-                obj_to_spheres[obj][:, rollout["action_to_pose_ts"][placement]]
+                transform_spheres(self.world.get_collision_spheres(obj),
+                                  rollout["obj_to_pose"][obj][:, rollout["action_to_pose_ts"][placement]])
                 for obj, placement in placements
             ]
             counts = self.surface_to_sphere_counts[surface]
@@ -262,18 +261,9 @@ class CostFunction:
         fk = kin.compute_kinematics(self.world.joint_state(q.flatten(0, 1), heading=charts.flatten(), kin=kin))
         fk_stances = torch.stack([achieved_stances[name] for name in names], dim=1)
 
-        # Each movable's collision spheres along the rollout.
-        obj_to_spheres = {}
-        for obj in self.world.movables:
-            if obj.name in obj_to_spheres:
-                raise RuntimeError(f"Object {obj.name} already in obj_to_spheres")
-            obj_pose = rollout["obj_to_pose"][obj.name]
-            obj_spheres = transform_spheres(self.world.get_collision_spheres(obj), obj_pose)
-            obj_to_spheres[obj.name] = obj_spheres
-
         cost_dict = {Collision.type: self.stepped_scene_costs(particles, fk)}
         if self.surface_to_placements:
-            cost_dict[StablePlacement.type] = self.stable_placement_costs(rollout, obj_to_spheres)
+            cost_dict[StablePlacement.type] = self.stable_placement_costs(rollout)
 
         stances = torch.stack([achieved_stances[name] for name in rollout["conf_params"]], dim=1)
         cost_dict[Motion.type] = self.motion_costs(rollout, stances)
