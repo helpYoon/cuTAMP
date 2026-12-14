@@ -149,10 +149,10 @@ def loss(rows, curve: dict) -> float:
 
 def reach_world(model: RobotModel, height: float = 0.2):
     """Return the blocks scene on ``model`` at home, with no grasps and its table lowered to ``height``."""
-    from cutamp.problem.tamp_world import home_world
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
 
-    return home_world(model, raise_surface_height(load_env(resolve_env_path("blocks")), height))
+    return TAMPWorld(raise_surface_height(load_env(resolve_env_path("blocks")), height), model)
 
 
 def with_model(world, model: RobotModel):
@@ -160,7 +160,7 @@ def with_model(world, model: RobotModel):
     if model is world.model:
         return world
     trial = copy.copy(world)
-    trial.robot_container = dataclasses.replace(world.robot_container, model=model)
+    trial.model = model
     return trial
 
 

@@ -10,6 +10,7 @@ from cutamp.optimization.ik.projection import (
     GN_COM_MARGIN,
     GN_DAMPING,
     _balanced_step,
+    _null_space_off,
     _null_space_step,
     _rotmat_to_rotvec,
     _row_layout,
@@ -221,7 +222,7 @@ def test_the_side_lean_row_reads_the_heading():
     stance = torch.zeros(B, 2, 3)
     stance[..., 2] = heading[:, None]
     rows, target = _side_lean_row(q, torch.ones(B, dof), heading, T2)
-    d = _null_space_step(torch.zeros(B, 1, dof), torch.zeros(B, 6, dof), rows, target).to(q.dtype)
+    d = _null_space_step(_null_space_off(torch.zeros(B, 1, dof), torch.zeros(B, 6, dof)), rows, target).to(q.dtype)
     before, after = side_lean(q, stance, T2, heading=0.0).abs(), side_lean(q + d, stance, T2, heading=0.0).abs()
     assert bool((after < 0.2 * before).all())
     assert float(d[0, UPRIGHT[0]]) == 0 and float(d[0, UPRIGHT[1]]) < 0
@@ -266,19 +267,25 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     assert float(after(step)[centred].norm(dim=-1).median()) < float(after(step3)[centred].norm(dim=-1).median())
 
     # Level 5 alone: the whole step against the same call with the posture step zeroed.
-    real, calls = projection._posture_step, []
+    real_off, real_posture, extras, calls = projection._null_space_off, projection._posture_step, {}, []
 
-    def spy(ja, jac, target, extra=None):
-        out = real(ja, jac, target, extra)
-        calls.append((extra, out))
+    def off_spy(ja, jac, extra=None):
+        off = real_off(ja, jac, extra)
+        extras[off] = extra
+        return off
+
+    def posture_spy(off, target):
+        out = real_posture(off, target)
+        calls.append((extras[off], out))
         return out
 
-    with mock.patch.object(projection, "_posture_step", spy):
+    with (mock.patch.object(projection, "_null_space_off", off_spy),
+          mock.patch.object(projection, "_posture_step", posture_spy)):
         assert torch.equal(_step(stack, heading=heading, scale=scale)[0], step)
     extra, dq5 = calls[-1]                                   # the last active-set round's step, the one returned
     assert extra.shape[1] == 3
     assert float((extra @ dq5.unsqueeze(-1)).abs().max()) < 1e-6
-    with mock.patch.object(projection, "_posture_step", lambda ja, jac, target, extra=None: torch.zeros_like(target)):
+    with mock.patch.object(projection, "_posture_step", lambda off, target: torch.zeros_like(target)):
         step4 = _step(stack, heading=heading, scale=scale)[0]
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
@@ -306,8 +313,9 @@ def test_posture_step_is_the_null_space_step_with_identity_rows():
     s = torch.linalg.svdvals(torch.cat([ja, jac, extra], 1)).amin(-1)             # [B]
     assert bool((s >= 0.1).all())
     d = GN_DAMPING + (t * t).sum(-1)
-    want = _null_space_step(ja, jac, torch.diag_embed(keep), t, extra)
-    got = _posture_step(ja, jac, t, extra)
+    off = _null_space_off(ja, jac, extra)
+    want = _null_space_step(off, torch.diag_embed(keep), t)
+    got = _posture_step(off, t)
     assert bool(((got - want).abs().amax(-1) <= 10 * 1e-9 / (s ** 2 * d)).all())  # ten times the eps leak
     assert not bool(got[:, 14:].any())
 
@@ -364,7 +372,7 @@ def test_the_upright_rows_go_the_short_way_round():
     assert float(rows[0, 0, pitch]) == pytest.approx(1.0, abs=1e-9)
     rows, target = _upright_rows(q, torch.zeros_like(q), zero, standing, T2)
     none = torch.zeros(1, 1, len(names)), torch.zeros(1, 6, len(names))
-    assert not _null_space_step(*none, rows, target, damping=GN_DAMPING).any()
+    assert not _null_space_step(_null_space_off(*none), rows, target, damping=GN_DAMPING).any()
 
 
 @pytest.mark.parametrize("seed", [0, 1])

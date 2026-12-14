@@ -178,14 +178,14 @@ def test_line_motion_restores_the_row(world, planner):
                    for (frames, stack), (_, old) in zip(rows, before)
                    for i, frame in enumerate(frames) if frame != hand for name in stack)
 
-    with _line_motion(planner, "left", frame=hand):
+    with _line_motion(planner, frame=hand):
         inside = criteria_rows(planner)
         assert not row_is(inside, hand, default) and others_unchanged(inside)
         assert row_is(inside, hand, ToolPoseCriteria.linear_motion(axis="x", device_cfg=planner.device_cfg))
     assert row_is(criteria_rows(planner), hand, default)
 
     with pytest.raises(ValueError, match="inside the block"):
-        with _line_motion(planner, "left", torch.tensor([0.0, 0.0, 1.0]), frame=hand):
+        with _line_motion(planner, torch.tensor([0.0, 0.0, 1.0]), frame=hand):
             inside = criteria_rows(planner)
             assert not row_is(inside, hand, default) and others_unchanged(inside)
             raise ValueError("inside the block")
@@ -320,7 +320,7 @@ def test_a_fallback_that_failed_inside_curobo_is_built_again(world, zero_plan, m
     used = holder.fallback_planner(_scene(world), {})
     with pytest.raises(RuntimeError, match="the gate rejects"):
         _plans(used, obj, start, goals[:1])
-        raise ms._gate_error("zmp", "the gate rejects the first try")
+        raise ms.GateError("zmp", "the gate rejects the first try")
     assert _preview(world, planners).fallback_planner(_scene(world), {}) is used
 
     def launch_error(*args, **kwargs):

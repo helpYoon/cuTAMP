@@ -104,9 +104,9 @@ def entrypoint():
     )
     parser.add_argument(
         "--surface_height", type=float, default=0.0,
-        help="Elevate the manipulation surface (boxes + goal pad) by this many METRES. "
-             "0.0 = ground variant (default). cuTAMP is kinematic, so objects sit at the "
-             "new z with no support geometry added.",
+        help="Raise the movables and Surfaces by this many metres onto an added static table top under them (0.0 "
+             "leaves the scene as it is); a scene with a static object other than the floor and its Surfaces is "
+             "refused.",
     )
 
     parser.add_argument(

@@ -112,13 +112,14 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
     """cuRobo's balance cost is ``com_barrier`` on the stance's functional region at each frame's own hip height."""
     from types import SimpleNamespace
 
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
     from curobo.types import DeviceCfg
 
-    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost
 
     half_x, half_y = SOLE_BOX[0] / 2, 0.1 + SOLE_BOX[1] / 2
     z = MODEL.joint_names.index("base_j_z")
-    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
+    cfg = BaseCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
     cost = ComOverAchievedStanceCost(cfg, torch.tensor(SIDE_BY_SIDE), MODEL, heading=0.0)
     upright = torch.tensor(MODEL.home, dtype=torch.float32)
     deepest = upright.clone()
@@ -149,26 +150,13 @@ def test_trajopts_balance_cost_walls_the_region_at_each_frames_hip_height():
 
 def _zmp_cost():
     """Return trajopt's ZMP cost at weight 1 on the CPU for :data:`SIDE_BY_SIDE`."""
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
     from curobo.types import DeviceCfg
 
-    from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
+    from cutamp.optimization.objective.balance import ZmpOverAchievedStanceCost
 
-    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    return ZmpOverAchievedStanceCost(cfg, torch.tensor(SIDE_BY_SIDE), MODEL, support_tool=0,
-                                     joint_names=MODEL.joint_names, heading=0.0)
-
-
-def test_the_zmp_cost_refuses_trajopt_frames_in_another_joint_order():
-    """The ZMP cost refuses trajopt joints that are not in the model's order."""
-    from curobo.types import DeviceCfg
-
-    from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
-
-    names = list(MODEL.joint_names)
-    base_last = names[MODEL.base.stop:] + names[MODEL.base]
-    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
-    with pytest.raises(ValueError, match="joint order"):
-        ZmpOverAchievedStanceCost(cfg, HOME_SOLES.float(), MODEL, support_tool=0, joint_names=base_last, heading=0.0)
+    cfg = BaseCostCfg(weight=[1.0], device_cfg=DeviceCfg(device=torch.device("cpu")))
+    return ZmpOverAchievedStanceCost(cfg, torch.tensor(SIDE_BY_SIDE), MODEL, support_tool=0, heading=0.0)
 
 
 def _floor_state(fz, zmp, com):

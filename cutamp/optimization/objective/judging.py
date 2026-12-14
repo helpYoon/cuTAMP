@@ -122,22 +122,15 @@ def all_satisfied(mask_dict: dict[str, dict[str, torch.Tensor]]) -> torch.Tensor
 
 
 class IKTol(NamedTuple):
-    """The checker's tolerances on the hand's and the soles' pose errors that an IK conf must meet."""
+    """The checker's tolerances on the hand's pose errors that an IK conf must meet."""
     pos: float
     rot: float
-    sole_pos: float
-    sole_rot: float
 
     @classmethod
     def from_checker(cls, checker: ConstraintChecker) -> "IKTol":
         kc = KinematicConstraint.type
-        return cls(*(checker.get_tol(kc, n) for n in ("pos_err", "rot_err", "sole_pos_err", "sole_rot_err")))
+        return cls(*(checker.get_tol(kc, n) for n in ("pos_err", "rot_err")))
 
     def met(self, pos, rot):
         """Elementwise whether the hand's position and rotation errors are within ``pos`` and ``rot``, NaN failing."""
         return (pos <= self.pos) & (rot <= self.rot)
-
-    def soles_met(self, pos, rot):
-        """Elementwise whether a sole's position and rotation errors are within ``sole_pos`` and ``sole_rot``, NaN
-        failing."""
-        return (pos <= self.sole_pos) & (rot <= self.sole_rot)

@@ -227,7 +227,7 @@ support's centre, then fewer steps, then the lower preference cost.
      and the step model runs on its own graph. The refresh and the Adam update run eagerly. `--no_cuda_graphs` runs
      everything eagerly.
    - The idle arm keeps its joints: the IK projection leaves them out and Adam's gradient is masked
-     (`adam_loop.idle_arm_masks`), so the idle hand rides with the trunk.
+     (`PlanOptimization.transfer_gradients`), so the idle hand rides with the trunk.
 
    The **IK projection** ([`cutamp/optimization/ik/projection.py`](cutamp/optimization/ik/projection.py),
    `gn_project_balanced`, called by `PlanOptimization.project`) is the hierarchical Gauss–Newton projection of
@@ -450,7 +450,7 @@ volumes, the posture files, the step set and region and the reach map are writte
 - [`cutamp/config.py`](cutamp/config.py): `TAMPConfiguration` and its checks.
 - [`cutamp/_curobo_internals.py`](cutamp/_curobo_internals.py): everything cuTAMP changes in cuRobo.
 - [`cutamp/robots/`](cutamp/robots/): the robot.
-  - `__init__.py`: `load_t2` and `load_container`, the robot's kinematics with each hand's tool transform.
+  - `__init__.py`: `load_t2`, `RobotModel` and the cuRobo and Rerun loaders, re-exported.
   - `model.py`: `RobotModel` and `StepFacts`, and what is read from a model alone: a posture's trunk pose and hip
     height, each hand's tool transform and spheres, the posture weights, the cut and the comfort region.
   - `t2.py`: the robot's model and step facts.

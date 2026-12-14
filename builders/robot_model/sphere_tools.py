@@ -50,18 +50,9 @@ def _joint_pose(joint, angle: float = 0.0) -> np.ndarray:
     return pose
 
 
-def _chain(link: str) -> list:
-    """Return the joints from the root down to ``link``."""
-    joints = []
-    while link in _parents():
-        link, joint = _parents()[link]
-        joints.append(joint)
-    return joints[::-1]
-
-
 def _path(a: str, b: str) -> tuple:
     """Return the joints from link ``a`` up to the two links' common ancestor, and from there down to ``b``."""
-    up, down = _chain(a), _chain(b)
+    up, down = build._chain(_parents(), a), build._chain(_parents(), b)
     shared = next((i for i, (x, y) in enumerate(zip(up, down)) if x is not y), min(len(up), len(down)))
     return up[shared:], down[shared:]
 
@@ -225,13 +216,8 @@ def pad_overhang(spheres: dict) -> dict:
 
 def link_pose(link: str, pose: dict) -> np.ndarray:
     """Return ``link``'s ``[4, 4]`` pose in the trunk's frame at the joint angles ``pose``, with mimic joints."""
-    out = np.eye(4)
-    for joint in _chain(link):
-        mimic = joint.find("mimic")
-        if mimic is not None:
-            angle = float(mimic.get("multiplier", 1)) * pose.get(mimic.get("joint"), 0.0) + float(mimic.get("offset", 0))
-        else:
-            angle = pose.get(joint.get("name"), 0.0)
+    out, path = np.eye(4), build._chain(_parents(), link)
+    for joint, angle in zip(path, build._angles(path, pose)):
         out = out @ _joint_pose(joint, angle)
     return out
 

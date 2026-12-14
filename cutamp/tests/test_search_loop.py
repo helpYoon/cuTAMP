@@ -214,16 +214,10 @@ def test_plan_search_prefers_the_nearer_arm_that_reaches(harness, monkeypatch, s
     world.get_object = lambda name: SimpleNamespace(
         name=name, dims=(.1, .1, .1), pose=(*(pick if name == "block" else pad), 1., 0., 0., 0.)
     )
-    soles = ((0., .1, 0.), (0., -.1, 0.))
-    atlas = ReachMap(.01, {"home_soles": soles})
-    layers = []
+    atlas = ReachMap(.01)
     for arm in homes:
         dx = -1.2 if arm == near_arm and not near_can_reach else 0.
-        layers.append({
-            "arm": arm, "posture": "stand",
-            "points": [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)],
-        })
-    atlas.add_stance(soles, layers)
+        atlas.add(arm, [(pick[0] + dx, side, .5), (pad[0] + dx, side, .55)])
     search = ReachabilityTests(atlas)
     monkeypatch.setattr(reachability_tests, "load_reachability_tests", lambda *args, **kwargs: (search, {}))
     # Always declare the expected winner last, so declaration order alone cannot pass.
@@ -269,7 +263,7 @@ def test_pose_still_ranks_both_hands_when_object_reach_bounds_are_unknown(harnes
 
 
 @pytest.mark.parametrize("orders", [("L", "none"), ("none", "none")])  # a plan without steps needs the model too
-def test_missing_predictor_never_marks_model_feasible_or_draws_grasps(harness, monkeypatch, tmp_path, orders):
+def test_a_missing_predictor_raises_before_any_grasps_are_drawn(harness, monkeypatch, tmp_path, orders):
     from dataclasses import replace
 
     from cutamp.tests.conftest import only_schedule
@@ -279,10 +273,8 @@ def test_missing_predictor_never_marks_model_feasible_or_draws_grasps(harness, m
     load = alg._load_predictor  # the loader on a model whose step model file is missing
     monkeypatch.setattr(alg, "_load_predictor", lambda config, model: load(
         config, replace(model, step=replace(model.step, bundle=tmp_path / "no-checkpoint"))))
-    _, n, m = run()
-    assert n == 0 and not m["found_solution"] and m["status"] == "unavailable"
-    assert m["step_attempts"][0]["status"] == "unavailable"
-    assert "bundle" in m["step_attempts"][0]["reason"].lower()
+    with pytest.raises(FileNotFoundError, match="bundle"):
+        run()
     assert "generate" not in seen
 
 
@@ -420,6 +412,8 @@ def test_logs_only_the_final_accepted_rows_model_evidence(harness, monkeypatch, 
 
     monkeypatch.setattr(alg, "setup_cutamp", recording_setup)
     monkeypatch.setattr(alg, "_load_predictor", lambda *a: object())
+    monkeypatch.setattr("cutamp.optimization.loop.plan_result.model_evidence",
+                        lambda side, predictions: evidence_calls.append(side) or {"side": side})
 
     def refine(proposal, *args, **kwargs):
         if proposal.orders[1] != "none" or proposal.orders[0] not in costs:
@@ -428,7 +422,7 @@ def test_logs_only_the_final_accepted_rows_model_evidence(harness, monkeypatch, 
         row = PlanRow(2, {}, costs[side], {"com_center_distances_m": [.04], 
                                            "human_cost": 8., "score": 8., "rank": 8.,
                                            "joint_effort": costs[side]},
-                      evidence=lambda: evidence_calls.append(side) or {"side": side})
+                      motion_inputs=(side, {}))
         return PlanResult([row], None, "model_feasible")
 
     monkeypatch.setattr(alg, "_refine_step_schedule", refine)
@@ -486,12 +480,11 @@ def test_rank_assets_are_reused_and_regeneration_invalidates_cache(tmp_path):
     path.write_bytes(b"not an archive")
     with pytest.raises(ValueError, match="Reach map"):
         reachability_tests.load_reachability_tests(model)
-    home = [[0, 0.1, 0], [0, -0.1, 0]]
-    ReachMap(0.01, {"home_soles": home}).save(path)
+    ReachMap(0.01).save(path)
     first, info = reachability_tests.load_reachability_tests(model)
     assert info == {"map": str(path)}
     assert reachability_tests.load_reachability_tests(model)[0] is first
-    ReachMap(0.01, {"home_soles": home}).save(tmp_path / "regenerated.npz")
+    ReachMap(0.01).save(tmp_path / "regenerated.npz")
     os.replace(tmp_path / "regenerated.npz", path)
     second, _ = reachability_tests.load_reachability_tests(model)
     assert second is not first

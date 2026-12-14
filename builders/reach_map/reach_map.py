@@ -11,15 +11,13 @@ from cutamp.robots import load_t2
 from cutamp.task_planning.reachability import ReachMap, canonical_stance
 
 
-def build_map(path, model, samples, seed, voxel_size, device):
+def build_map(path, model, samples, seed):
     from builders.reach_map.sampler import GROWTH_VOXEL_M, HandMapSampler
 
-    multiple = round(voxel_size / GROWTH_VOXEL_M)
-    if multiple < 1 or not np.isclose(voxel_size, multiple * GROWTH_VOXEL_M):
-        raise ValueError(f"the saved cells must be a multiple of the growth's {GROWTH_VOXEL_M} m, or the map has holes")
-    sampler = HandMapSampler(model, samples=samples, seed=seed, device=device)
+    sampler = HandMapSampler(model, samples=samples, seed=seed)
     home = np.asarray(sampler.home_soles)
-    atlas = ReachMap(voxel_size, metadata=dict(sampler.metadata, home_soles=home.tolist()))
+    # the saved cells are two growth cells on a side, a whole multiple so that the map has no holes
+    atlas = ReachMap(2 * GROWTH_VOXEL_M, metadata=dict(sampler.metadata, home_soles=home.tolist()))
     start = time.perf_counter()
     local = canonical_stance(home)[0]
     draws = sampler.map_stance(local)
@@ -32,7 +30,8 @@ def build_map(path, model, samples, seed, voxel_size, device):
     grown = sampler.grow(local, draws)
     cells = {row["arm"]: len(row["points"]) for row in grown}
     print(f"Grown to {cells} cells of {GROWTH_VOXEL_M} m", flush=True)
-    atlas.add_stance(local, grown)
+    for row in grown:
+        atlas.add(row["arm"], row["points"])
     atlas.metadata["stance_samples"] = [{"local_soles": local.tolist(), "accepted_samples": counts}]
     atlas.metadata["growth"] = {
         "voxel_m": GROWTH_VOXEL_M, "cells": cells,
@@ -51,13 +50,10 @@ def main():
     build = commands.add_parser("build", help="Sample the robot's configurations offline")
     build.add_argument("--samples", type=int, default=65536, help="Samples per arm, stance and posture")
     build.add_argument("--seed", type=int, default=7)
-    build.add_argument("--voxel-size", type=float, default=0.03,
-                       help="Edge of the saved cells in meters, a multiple of 0.015")
-    build.add_argument("--device", default="cuda", help="CUDA device for offline FK sampling")
     build.add_argument("--map", type=Path, default=None, help="Output NPZ (default: the shipped map the planner reads)")
     args = parser.parse_args()
     model = load_t2()
-    build_map(args.map or model.step.reach_map, model, args.samples, args.seed, args.voxel_size, args.device)
+    build_map(args.map or model.step.reach_map, model, args.samples, args.seed)
 
 
 if __name__ == "__main__":

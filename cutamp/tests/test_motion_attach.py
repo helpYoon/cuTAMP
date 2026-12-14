@@ -14,12 +14,12 @@ def _cup_world():
     """Return the cup scene at 0.5 m with the blocks scene's block3 added on the floor, built without grasps."""
     from cutamp.problem.utils import load_env, raise_surface_height, resolve_env_path
     from cutamp.robots import load_t2
-    from cutamp.problem.tamp_world import home_world
+    from cutamp.problem.tamp_world import TAMPWorld
     env = raise_surface_height(load_env(resolve_env_path("cup")), 0.5)
     block = next(o for o in load_env(resolve_env_path("blocks")).movables if o.name == "block3")
     env.movables.append(block)
     env.type_to_objects["Movable"].append(block)
-    return home_world(load_t2(), env)
+    return TAMPWorld(env, load_t2())
 
 
 def _enabled(planner) -> dict:

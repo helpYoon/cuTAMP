@@ -412,7 +412,7 @@ def test_movable_spheres_are_where_the_rollout_puts_the_objects(world, zero_plan
     rollout = RolloutFunction(skeleton, world)(particles)
     spheres = torch.cat([transform_spheres(world.get_collision_spheres(obj), rollout["obj_to_pose"][obj.name])
                          for obj in world.movables], dim=2)
-    ops = [(idx, op) for idx, op in enumerate(skeleton) if not op.operator.metadata.is_motion]
+    ops = [(idx, op) for idx, op in enumerate(skeleton) if op.operator.metadata.action_type not in (None, "retract")]
     assert any(op.operator.metadata.action_type == "place" for _, op in ops)
     for ts, (idx, _) in enumerate(ops):
         torch.testing.assert_close(movable_spheres_fn(world, skeleton, idx)(particles),

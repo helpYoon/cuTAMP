@@ -17,12 +17,10 @@ from cutamp.stepping.step_set import load_step_set
 def build_step_region(model: RobotModel, out_path) -> None:
     """Compute ``model``'s step region, the step commands its step model accepts from standing, and write it."""
     from curobo.scene import Cuboid
-    from curobo.types import DeviceCfg
 
     from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
     from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.problem.utils import TAMPEnvironment
-    from cutamp.robots import load_container
     from cutamp.sampling.steps import reachable_step
     from cutamp.stepping.landing_predictor import (
         LandingPredictor, LandingState, nominal_landing_dynamics, prediction_precision)
@@ -38,7 +36,6 @@ def build_step_region(model: RobotModel, out_path) -> None:
     # cells on a face of the step range move a hair inside it so that float32 rounding keeps them in
     cells = torch.tensor(np.clip(np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3), lo + 1e-6, hi - 1e-6))
 
-    dc = DeviceCfg()
     predictor = LandingPredictor(f.bundle)
     adapter = StepStateAdapter(predictor, model)
     with torch.no_grad(), prediction_precision():
@@ -47,13 +44,13 @@ def build_step_region(model: RobotModel, out_path) -> None:
     floor = Cuboid(name="floor", dims=[4.0, 4.0, 0.2], pose=[0.0, 0.0, -0.101, 1.0, 0.0, 0.0, 0.0])
     env = TAMPEnvironment("step_region", [], [floor], {"Movable": [], "Surface": []}, frozenset(),
                           robot_start="synthetic_standing")
-    world = TAMPWorld(env=env, device_cfg=dc, robot=load_container(model, dc), q_init=q_init)
+    world = TAMPWorld(env, model, q_init)
     home = planar(world.stance_soles).detach().to("cpu", torch.float64)[None]
 
     def judge(foot, commands):
         """Return, per left-swing command, whether ``foot``'s one-step plan passes the step tests."""
         k = len(commands)
-        u = (commands * MIRROR if foot == "R" else commands).to(dc.device, torch.float32)[:, None]
+        u = (commands * MIRROR if foot == "R" else commands).to(world.device, torch.float32)[:, None]
         rep = lambda t: t.repeat(k, *([1] * (t.ndim - 1)))  # noqa: E731
         observed = LandingState(tuple(rep(t) for t in standing.tensors), rep(standing.dynamics), standing.history_source)
         with torch.no_grad(), prediction_precision():
@@ -61,8 +58,8 @@ def build_step_region(model: RobotModel, out_path) -> None:
                                        observed=observed, world=world, heading=ROOM)
             pred = predictor.rollout(first.state, foot, u)
             feet = predictor.model.feet(first.state.tensors[:6])[0]
-            rows, hard = landing_constraint_rows(predictor, feet, foot, u, pred, model)
-            ok = first.compatible & hard & (torch.cat([v.reshape(k, -1) for v in rows.values()], 1) <= 0).all(1)
+            rows = landing_constraint_rows(predictor, feet, foot, u, pred, model)
+            ok = first.compatible & (torch.cat([v.reshape(k, -1) for v in rows.values()], 1) <= 0).all(1)
             ok &= validate_step_geometry(world, adapter, pred)["valid"]
         return ok.cpu()
 

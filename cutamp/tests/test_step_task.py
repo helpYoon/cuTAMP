@@ -94,7 +94,7 @@ def test_no_map_answer_counts_as_in_reach_and_sets_the_flag():
 def test_the_heuristic_is_zero_in_reach_and_one_out_of_reach():
     task = make_step_task(block=(0.45, 0.0, 0.55))
     root = task.initial_node
-    assert root.h == 1 and task.heuristic(root) == 1
+    assert root.h == 1
     step = follow(task, root, "LeftStep")
     assert step.h == 0 and step.stances is None  # not built yet, so counted as 0
     moved = follow(task, step, "LeftMoveFree")
@@ -126,9 +126,9 @@ def test_the_approach_carries_the_palm_to_each_yawed_stance_of_the_anchor():
 
 def test_two_arms_to_the_same_goal_are_two_plans():
     first, second = islice(astar(make_step_task()), 2)
-    arms = [{op.operator.metadata.arm for op in node.extract_solution() if op.operator.metadata.is_actionable}
-            for node in (first, second)]
-    assert sorted(map(tuple, arms)) == [("left",), ("right",)] and first.key != second.key
+    arms = [{op.operator.metadata.arm for op in node.extract_solution()
+             if op.operator.metadata.action_type in ("pick", "place")} for node in (first, second)]
+    assert sorted(map(tuple, arms)) == [("left",), ("right",)]
     assert first.steps_taken == second.steps_taken == 0 and first.g == second.g  # in reach from home, so no step
 
 
@@ -216,7 +216,8 @@ def test_a_stepped_plans_names_are_those_of_steps_inserted_into_the_plan_without
     task = make_step_task(block=(0.45, 0.0, 0.55))
     world = task.world
     for plan in islice(astar(task), 8):
-        actions = [(op.operator.name, op.arg("obj")) for op in plan.extract_solution() if op.operator.metadata.is_actionable]
+        actions = [(op.operator.name, op.arg("obj")) for op in plan.extract_solution()
+                   if op.operator.metadata.action_type in ("pick", "place")]
         blocks = {i: order for i, order in enumerate(plan.foot_orders()) if order != "none"}
         bare = skeleton_through(world.initial_state, world.goal_state, *actions)
         expected = with_steps(bare, blocks, world.initial_state, world.goal_state)
@@ -300,8 +301,8 @@ def test_among_tied_plans_the_one_with_more_surviving_paths_comes_first(monkeypa
     assert first.foot_orders() == ("R", "none") and first.reach_counts() == (2, 2)
     assert second.foot_orders() == ("L", "none") and second.reach_counts() == (1, 1)
     assert first.g == second.g and first.approach == second.approach  # they tie on everything before the margin
-    arms = [{op.operator.metadata.arm for op in node.extract_solution() if op.operator.metadata.is_actionable}
-            for node in (first, second)]
+    arms = [{op.operator.metadata.arm for op in node.extract_solution()
+             if op.operator.metadata.action_type in ("pick", "place")} for node in (first, second)]
     assert arms == [{"right"}, {"right"}]
 
 

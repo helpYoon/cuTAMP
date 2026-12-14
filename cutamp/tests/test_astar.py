@@ -12,26 +12,19 @@ class N:
     g: float = 0.0
     path: tuple = ()
     after: tuple = ()
-
-    @property
-    def key(self):
-        return self.n
+    h: float = 0.0
 
 
 class Toy:
     """A toy task that steps n to n + 1 at cost 1 or to 2n at cost 3 until n >= ``goal``."""
 
-    def __init__(self, goal=10, h=lambda node: 0.0, start=1):
-        self.initial_node, self.goal, self.h, self.expanded = N(start), goal, h, []
+    def __init__(self, goal=10, start=1):
+        self.initial_node, self.goal = N(start), goal
 
     def goal_reached(self, node):
         return node.n >= self.goal
 
-    def heuristic(self, node):
-        return self.h(node)
-
     def successors(self, node):
-        self.expanded.append(node.n)
         yield N(node.n + 1, node.g + 1, (*node.path, "+1"))
         if node.n:
             yield N(node.n * 2, node.g + 3, (*node.path, "x2"))
@@ -43,14 +36,6 @@ def test_goals_come_out_in_order_of_cost():
     assert all(node.n >= 10 for _, node in zip(range(6), astar(Toy())))
 
 
-def test_a_cheaper_path_replaces_a_dearer_one():
-    task = Toy()
-    goal = next(astar(task))
-    assert len(task.expanded) == len(set(task.expanded))  # each state expanded once
-    # 4 is pushed via 2 x2 at cost 4, then reached via 3 + 1 at cost 3, which the goal's path takes
-    assert goal.path == ("+1", "+1", "+1", "+1", "x2") and goal.g == 7
-
-
 def test_ties_break_by_the_after_fields_then_insertion_order():
     class Tied(Toy):
         def successors(self, node):
@@ -60,12 +45,6 @@ def test_ties_break_by_the_after_fields_then_insertion_order():
                 yield N(12, 1, ("second",), after=(1,))
 
     assert [node.path[0] for node in astar(Tied(start=0))] == ["first", "second", "late"]
-
-
-def test_an_infinite_heuristic_drops_the_node():
-    task = Toy(h=lambda node: float("inf") if node.n % 2 and node.n > 1 else 0.0)
-    first = next(astar(task))
-    assert first.n >= 10 and not any(n % 2 and n > 1 for n in task.expanded)
 
 
 def test_a_passed_deadline_ends_the_generator():

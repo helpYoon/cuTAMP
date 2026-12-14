@@ -11,7 +11,6 @@ from cutamp.robots import load_t2
 from cutamp.stepping.landing_predictor import LandingPredictor, nominal_landing_dynamics
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD
 from cutamp.stepping.stance import wrap as stance_wrap
-from cutamp.stepping.step_validation import CONTROL_DT
 
 
 def wrap(a):
@@ -133,7 +132,7 @@ def main():
             print(f"     {label:18s} {source:9s} {ok.sum():3d} of {n}")
 
     # ---- 2. The planner's step checks at the planner's lag, against the simulator's verdict.
-    left = np.round(lost_s / CONTROL_DT)  # ticks after the deadline at which the simulator left the stance, or inf
+    left = np.round(lost_s / p.control_dt)  # ticks after the deadline at which the simulator left the stance, or inf
     groups = {
         "held (simulator)": held,
         "not held (simulator)": ~held,
@@ -150,7 +149,7 @@ def main():
         for key, _ in checks:
             arrays[f"lag_hold{hold}_{key}"] = r[key]
         arrays[f"lag_hold{hold}_hold_xy_m"], arrays[f"lag_hold{hold}_hold_yaw_rad"] = r["hold_xy_m"], r["hold_yaw_rad"]
-        print(f"   final hold {hold} ticks ({hold * CONTROL_DT:g} s):")
+        print(f"   final hold {hold} ticks ({hold * p.control_dt:g} s):")
         print(f"   {'group':32s} {'n':>4s} " + " ".join(f"{label:>8s}" for _, label in checks)
               + f" {'hold drift median, cm / deg':>28s}")
         for name, mask in groups.items():

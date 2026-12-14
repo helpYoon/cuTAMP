@@ -55,61 +55,33 @@ def canonical_stance(soles):
     return local, frame
 
 
-def stance_key(soles):
-    """A hashable key of the soles in their stance frame, rounded to absorb float roundoff."""
-    local, _ = canonical_stance(soles)
-    return tuple(np.round(local.ravel(), 7))
-
-
 class ReachMap:
-    """The occupied hand cells per arm, posture and relative sole pair."""
+    """The occupied hand cells of each arm, in the frame of the home stance the map was sampled at."""
 
     def __init__(self, voxel_size, metadata=None):
         self.voxel_size = float(voxel_size)
         if not np.isfinite(self.voxel_size) or self.voxel_size <= 0:
             raise ValueError("voxel_size must be finite and positive")
         self.metadata = dict(metadata or {})
-        self._stances = {}
+        self.cells = {}  # arm -> [n, 3] int32 cell indices, sorted and unique
 
-    def add_stance(self, soles, batches):
-        """Store, for the stance ``soles``, the cells that hold the stance-frame points of each of ``batches``."""
-        key = stance_key(soles)
-        if key in self._stances:
-            raise ValueError("stance has already been added")
-        layers = []
-        seen = set()
-        for batch in batches:
-            arm, posture = batch["arm"], batch["posture"]
-            points = np.asarray(batch["points"], dtype=np.float64)
-            if points.shape != (len(points), 3):
-                raise ValueError("wrong FK batch dimensions")
-            if not np.isfinite(points).all():
-                raise ValueError("nonfinite FK sample")
-            if (arm, posture) in seen:
-                raise ValueError("duplicate arm/posture batch in this stance")
-            seen.add((arm, posture))
-            ijk = np.unique(np.floor(points / self.voxel_size).astype(np.int32), axis=0)
-            layers.append({"arm": arm, "posture": posture, "ijk": ijk})
-        self._stances[key] = layers
-
-    def layers(self, soles, arm):
-        return [layer for layer in self._stances.get(stance_key(soles), ()) if layer["arm"] == arm]
+    def add(self, arm, points):
+        """Store as ``arm``'s cells those that hold its stance-frame ``points`` ``[n, 3]``."""
+        points = np.asarray(points, dtype=np.float64)
+        if points.shape != (len(points), 3):
+            raise ValueError("wrong FK batch dimensions")
+        if not np.isfinite(points).all():
+            raise ValueError("nonfinite FK sample")
+        self.cells[arm] = np.unique(np.floor(points / self.voxel_size).astype(np.int32), axis=0)
 
     def save(self, path):
         """Write the map to ``path`` atomically as a compressed npz with a JSON manifest, without pickle."""
-        info = {"version": 1, "voxel_size": self.voxel_size, "metadata": self.metadata, "stances": []}
-        arrays = {}
-        for i, (key, layers) in enumerate(self._stances.items()):
-            desc = {"soles": np.asarray(key).reshape(2, 3).tolist(), "layers": []}
-            for j, layer in enumerate(layers):
-                desc["layers"].append([layer["arm"], layer["posture"]])
-                arrays[f"{i}_{j}_ijk"] = layer["ijk"]
-            info["stances"].append(desc)
+        info = {"version": 2, "voxel_size": self.voxel_size, "metadata": self.metadata}
         path = Path(path)
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, suffix=".tmp", delete=False) as out:
             tmp = Path(out.name)
             try:
-                np.savez_compressed(out, manifest=json.dumps(info), **arrays)
+                np.savez_compressed(out, manifest=json.dumps(info), **self.cells)
                 out.close()
                 tmp.replace(path)
             finally:
@@ -120,14 +92,10 @@ class ReachMap:
         """Read a map that :meth:`save` wrote."""
         with np.load(path, allow_pickle=False) as data:
             info = json.loads(data["manifest"].item())
-            if info["version"] != 1:
+            if info["version"] != 2:
                 raise ValueError("unsupported reach map format")
             atlas = cls(info["voxel_size"], info["metadata"])
-            for i, desc in enumerate(info["stances"]):
-                layers = []
-                for j, (arm, posture) in enumerate(desc["layers"]):
-                    layers.append({"arm": arm, "posture": posture, "ijk": data[f"{i}_{j}_ijk"]})
-                atlas._stances[tuple(np.asarray(desc["soles"]).ravel())] = layers
+            atlas.cells = {arm: data[arm] for arm in data.files if arm != "manifest"}
         return atlas
 
 

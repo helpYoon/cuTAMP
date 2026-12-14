@@ -40,38 +40,10 @@ from cutamp.domain.constraints import NoLeanBack, StepCommand, StepTests
 from cutamp.utils.common import check_deadline
 
 
-def _batch(value, stop, tail, like):
-    x = torch.as_tensor(value, dtype=like.dtype, device=like.device)
-    if x.shape[1:] != tail or (len(x) != 1 and len(x) < stop):
-        raise ValueError(f"Expected particle rows of shape {tail}; got {tuple(x.shape)}")
-    return x.expand(stop, *tail) if len(x) == 1 else x[:stop]
-
-
-def targets_of_values(groups, world, pools, values, *, project=True, poses=None):
-    """``(objects, wrists, held_before)`` of a plan's ``values``, each placement put on its support if ``project``."""
-    grasps = {}
-
-    def grasp_of(op):
-        grasp = op.arg("grasp")
-        if op.operator.metadata.action_type == "pick":
-            grasps[grasp] = pools[grasp].grasps[values[grasp + "_idx"]]
-        return grasps[grasp]
-
-    def placement_of(op, g):
-        pose = values[op.arg("placement")]
-        if not project:
-            return pose
-        return project_supported_placement(pose, world.get_collision_spheres(op.arg("obj")),
-                                           world.get_aabb(op.arg("surface")))
-
-    return walk_targets(groups, world, len(values["left_q0"]), grasp_of, placement_of, poses)
-
-
 def landing_constraint_rows(predictor, incoming, order, u, pred, model):
-    """``(rows, hard)``: each step's command, phase and stance checks as excess per unit, and the hard checks' pass."""
+    """Each step's command, phase and stance checks as excess per unit."""
     before = incoming
     rows = {}
-    hard = torch.ones(len(u), dtype=torch.bool, device=u.device)
     for j, side in enumerate(order):
         prefix = f"step{j + 1}_"
         step = pred.steps[j]
@@ -88,9 +60,8 @@ def landing_constraint_rows(predictor, incoming, order, u, pred, model):
             ("hold_yaw", UNIT_RAD),
         ):
             rows[prefix + key] = (getattr(ph, key) - getattr(profile, key)) / unit
-        hard = hard & ph.deadline_ok & ph.hold_ok & ph.support_ok
         before = pair
-    return rows, hard
+    return rows
 
 
 def _block_final(local_model, j, before, u):
@@ -147,7 +118,7 @@ class PlanOptimization:
 
     def __init__(self, proposal, world, config, predictor, initial_state, checker, *, reducer):
         """Read the plan's structure from the skeleton, with no values until :meth:`start`."""
-        self.world, self.config, self.predictor, self.pools = world, config, predictor, None
+        self.world, self.config, self.predictor = world, config, predictor
         self.skeleton = list(proposal.skeleton)
         self.arm_skeleton = [op for op in self.skeleton if op.operator.metadata.action_type != "step"]
         self.groups, self.orders, self.command_names = proposal.groups, proposal.step_orders, proposal.command_names
@@ -185,34 +156,28 @@ class PlanOptimization:
         self._retract_of, self._initial_state = retract_of, initial_state
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
 
-    def settle(self, values, objects, held, *, deadline=None):
-        """``[n, 2, 3]``: the feet the first step starts from, after the first block's hold when it has steps."""
-        world, n, like = self.world, self.config.num_particles, self.world.q_init
+    def start(self, sampled, *, deadline=None):
+        """Take the sampled values as the plan's particles, settle the feet the first step starts from, and run the
+        starting pass and IK projection."""
+        world, n, particles = self.world, self.config.num_particles, sampled.values
         observed = None
         d = nominal_landing_dynamics(self.predictor, n, world.model.step.lag)
         if self._initial_state is not None:
             full = self._initial_state
-            ts = tuple(_batch(x, n, tuple(x.shape[1:]), like) for x in full.tensors)
-            observed = LandingState(ts, _batch(full.dynamics, n, (self.predictor.context_dim,), like),
-                                    full.history_source)
+            observed = LandingState(tuple(x.expand(n, *x.shape[1:]) for x in full.tensors),
+                                    full.dynamics.expand(n, *full.dynamics.shape[1:]), full.history_source)
             d = observed.dynamics
         self._dynamics = d
         check_deadline(deadline, "step refinement exceeded the planner deadline")
-        self._first = None
         self.incoming = planar(world.stance_soles).expand(n, -1, -1).clone()
-        if self.groups[0][0]:
-            rest, heading = values["left_q0"], values[chart_key("left_q0")]
+        if self.groups[0][0]:  # the first step starts after the first block's hold
+            rest, heading = particles["left_q0"], particles[chart_key("left_q0")]
             qd = (self.adapter.planner(observed.tensors[:6], heading=heading)[1] if observed is not None
                   else torch.zeros_like(rest))
-            self._first = self.adapter.initialize(rest, d, qd, observed=observed, world=world, object_poses=objects,
-                                                  held=held, heading=heading)
+            self._first = self.adapter.initialize(rest, d, qd, observed=observed, world=world,
+                                                  object_poses=sampled.objects[0], held=sampled.held_before[0],
+                                                  heading=heading)
             self.incoming = self.predictor.model.feet(self._first.state.tensors[:6])[0]
-        return self.incoming
-
-    def start(self, sampled, *, deadline=None):
-        """Take the sampled values as the plan's particles and run the starting pass and IK projection."""
-        particles = sampled.values
-        self.pools = sampled.pools
         ok = self._starting_pass(sampled, deadline)
         if self.command_names and not ok.any():
             ok = self._later_paths(sampled, deadline)
@@ -313,7 +278,7 @@ class PlanOptimization:
         def per_copy(x):
             return x.repeat(sets, *[1] * (x.ndim - 1))
 
-        # The rows whose rollout stayed finite, the others zeroed where the batched solve reads them.
+        # The rows whose rollout stayed finite, the others zeroed so the landings and checks read finite states.
         finite = torch.stack([finite_rows(s.trajectory) & finite_rows(s.terminal.tensors[:6])
                               for s in copies.steps]).all(0)
         own = finite[:n]
@@ -329,8 +294,8 @@ class PlanOptimization:
             _write(particles, step.arg("sole_to"), landed.achieved[:, "LR".index(order[k])])
         self.last[j] = (start.state, refreshed.commands, prediction, start.preparation)
         feet = self.predictor.model.feet(start.state.tensors[:6])[0]
-        rows, hard = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies,
-                                             self.world.model)
+        rows = landing_constraint_rows(self.predictor, per_copy(feet), order, refreshed.copy_commands, copies,
+                                       self.world.model)
 
         def check(chosen, ticks=None):
             # The step geometry of the chosen rollout rows, each in its own particle's scene.
@@ -341,7 +306,7 @@ class PlanOptimization:
             )
 
         valid, penetration = _clearances(check, n, sets, u.device)
-        passed = start.compatible & hard[:n] & (torch.cat([v[:n].reshape(n, -1) for v in rows.values()], 1) <= 0).all(1)
+        passed = start.compatible & (torch.cat([v[:n].reshape(n, -1) for v in rows.values()], 1) <= 0).all(1)
         passed &= valid
         self._set_checks(j, rows, penetration, refreshed, finite)
         after = _block_final(self.local_model, j, before, u)
@@ -380,7 +345,7 @@ class PlanOptimization:
         slopes and running the IK projection only if ``slopes``."""
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
-            objects, _, held_before = targets_of_values(self.groups, self.world, self.pools, particles)
+            objects, _, held_before = self.targets(particles)
             ok, head, before = torch.ones(n, dtype=torch.bool, device=self.incoming.device), None, self.incoming
             for j, (steps, _) in enumerate(self.groups):
                 if steps:  # else it stands on the pair before it
@@ -429,10 +394,24 @@ class PlanOptimization:
         """Posture name to the ``[n, 2, 3]`` sole pair it stands on under the local landing model."""
         return self._stances(particles)[0]
 
+    def targets(self, values: dict, *, project: bool = True):
+        """``(objects, wrists, held_before)`` of ``values``, each placement put on its support if ``project``."""
+        world = self.world
+
+        def placement_of(op, g):
+            pose = values[op.arg("placement")]
+            if not project:
+                return pose
+            return project_supported_placement(pose, world.get_collision_spheres(op.arg("obj")),
+                                               world.get_aabb(op.arg("surface")))
+
+        poses = {name: pose for name, (pose, _) in self.cost_function._movables.items()}
+        return walk_targets(self.groups, world, len(values["left_q0"]), lambda op: values[op.arg("grasp")],
+                            placement_of, poses)
+
     def hand_targets(self, particles: dict) -> list[torch.Tensor]:
         """Per block, the hand's ``[n, 4, 4]`` target with the placements as Adam holds them."""
-        poses = {name: pose for name, (pose, _) in self.cost_function._movables.items()}
-        return targets_of_values(self.groups, self.world, self.pools, particles, project=False, poses=poses)[1]
+        return self.targets(particles, project=False)[1]
 
     def human_costs(self, particles: dict, table: dict) -> dict[str, torch.Tensor]:
         """Each pick and place posture's human posture cost ``[n]`` on its stance in ``table``, by name."""
@@ -498,7 +477,6 @@ class PlanOptimization:
         tensors = [self.tests_ok, self.incoming, *self.weights.weight.values(), *self.weights.violated.values()]
         # The constraint projection's Jacobians and constants.
         tensors += [*self.constraint_jac.values(), self.world.joint_limits]
-        tensors += [pool for pool, _ in self.pools.values()]
         tensors += [pose for pose, _ in self.cost_function._movables.values()]
         for j in self.command_names:
             tensors += [self.local_model.relative[j], self.local_model.slope[j], self.local_model.at[j]]
@@ -510,12 +488,14 @@ class PlanOptimization:
                          self.world.kinematics_jac]
 
     def transfer_gradients(self, particles: dict) -> None:
-        """Keep in each posture's gradient only the part that moves neither its hand nor its feet, and pass the rest to
-        the commands and placements."""
+        """Hold each posture's idle arm, keep in its gradient only the part that moves neither its hand nor its feet,
+        and pass the rest to the commands and placements."""
         mus = {}
         for name, jac in self.constraint_jac.items():
             grad = particles[name].grad
             if grad is not None:
+                # The idle arm's gradient times zero, so a NaN there still holds its row in the Adam step.
+                grad[:, self.world.model.other_arm(self.groups[self.block_of[name]][1].operator.metadata.arm)].mul_(0)
                 kept, mus[name] = pose_constraints.decompose_gradient(grad, jac)
                 grad.copy_(kept)
         places = [op.arg("placement") for _, op in self.groups if op.operator.metadata.action_type == "place"]
@@ -620,7 +600,6 @@ def start_optimization(proposal, world, config, predictor, initial_state, checke
     with torch.no_grad(), prediction_precision():
         sampled = sample_particles(proposal, world, config.num_particles, tol=IKTol.from_checker(checker),
                                    deadline=deadline, lift_cut=lift_cut)
-        plan.settle(sampled.values, sampled.objects[0], sampled.held_before[0], deadline=deadline)
         plan.stats["grasp_choice"] = sampled.grasp_choice
         plan.start(sampled, deadline=deadline)
     return plan

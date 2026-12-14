@@ -5,7 +5,7 @@ from functools import cache, lru_cache
 import torch
 
 from cutamp.stepping.stance import STEP_KIN_MARGIN, rel_pose, wrap
-from cutamp.stepping.step_set import StepSetGrid, rho, sole_half
+from cutamp.stepping.step_set import StepSetGrid, load_step_set, rho, sole_half
 
 MIRROR = torch.tensor([1.0, -1.0, -1.0], dtype=torch.float64)  # a left-swing command times this is the right swing
 
@@ -63,11 +63,7 @@ class StepBound:
         self.lo = torch.tensor([xs[0], ys[0], ps[0]], device=device, dtype=dtype)
         self.hi = torch.tensor([xs[-1], ys[-1], ps[-1]], device=device, dtype=dtype)
         self.metric = torch.tensor([1.0, 1.0, self.rho], device=device, dtype=dtype)
-        self.margin = STEP_KIN_MARGIN
         self.sign = MIRROR.to(device=device, dtype=dtype)
-
-    def _mirror(self, c):
-        return c * self.sign
 
     def _interp(self, cc):
         """The signed distance at ``cc``, trilinearly interpolated by grid_sample, whose last coordinate indexes x."""
@@ -85,21 +81,19 @@ class StepBound:
         c = torch.cat([c_left[:, :2], wrap(c_left[:, 2:3])], -1)
         cc = torch.minimum(torch.maximum(c, self.lo), self.hi)
         kin = self._interp(cc) + ((c - cc) * self.metric).norm(dim=-1)  # outside the grid it keeps growing
-        return kin + self.margin
+        return kin + STEP_KIN_MARGIN
 
     def g(self, c: torch.Tensor, swing_left: torch.Tensor) -> torch.Tensor:
         """At most 0 where the command ``c`` of the foot ``swing_left`` names lands in the step range on a stance
         either foot can swing from."""
-        cl = torch.where(swing_left.unsqueeze(-1), c, self._mirror(c))
-        kin = torch.maximum(self._kin(cl), self._kin(self._mirror(rel_pose(cl, torch.zeros_like(cl)))))
+        cl = torch.where(swing_left.unsqueeze(-1), c, c * self.sign)
+        kin = torch.maximum(self._kin(cl), self._kin(rel_pose(cl, torch.zeros_like(cl)) * self.sign))
         return torch.maximum(kin, step_range(cl, self.facts, self.half, self.rho))
 
 
 @lru_cache(maxsize=8)
 def planner_step_bound(model, device, dtype=torch.float32):
     """``model``'s cached :class:`StepBound` on its step set."""
-    from cutamp.stepping.step_set import load_step_set
-
     return StepBound(load_step_set(model), model, device, dtype)
 
 

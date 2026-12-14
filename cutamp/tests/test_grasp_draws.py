@@ -93,7 +93,7 @@ def test_candidates_are_clear_of_the_real_scene(world, monkeypatch):
     sunk[2, 3] -= 0.03
     monkeypatch.setattr(world, "get_object_pose", lambda o: sunk)
     monkeypatch.setattr(world, "_grasp_candidates", {})
-    monkeypatch.setattr(world, "_grasp_counts", {})
+    monkeypatch.setattr(world, "grasp_counts", {})
     grasps, hand = world.grasps[(obj, arm)], world.hand_spheres(arm)
     obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
     tool = world.tool_from_ee[world.tool_frame_for_arm(arm)]
@@ -117,7 +117,7 @@ def test_an_object_given_no_grasps_has_no_candidates(world, monkeypatch):
     grasps = world.grasps[(obj, arm)]
     monkeypatch.setitem(world.grasps, (obj, arm), GraspSet(grasps.grasps[:0], grasps.scores[:0]))
     monkeypatch.setattr(world, "_grasp_candidates", {})
-    monkeypatch.setattr(world, "_grasp_counts", {})
+    monkeypatch.setattr(world, "grasp_counts", {})
     assert len(world.grasp_candidates(obj, arm).grasps) == 0
     assert world.grasp_counts[(obj, arm)] == (0, 0, 0, 0)
 
@@ -156,7 +156,7 @@ def test_no_grasp_left_names_the_rules(world, monkeypatch):
     touching = [_moved(yaw=a) @ top for a in (math.pi / 4, 3 * math.pi / 4, -3 * math.pi / 4)]
     bad = GraspSet(mat4x4_to_grasp_7dof(torch.stack(below + touching)).to(world.device),
                    torch.full((5,), 0.9, device=world.device))
-    monkeypatch.setattr(world, "_grasps", {name: bad for name in world.grasps})
+    monkeypatch.setattr(world, "grasps", {name: bad for name in world.grasps})
     monkeypatch.setattr(world, "_grasp_candidates", {})
     skeleton, obj, arm = _first_plan(world)
     with pytest.raises(NoGraspCandidates) as err:

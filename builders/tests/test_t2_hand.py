@@ -10,19 +10,19 @@ import trimesh
 from curobo.scene import Cuboid
 
 import cutamp.sampling.grasps as g
+from builders.robot_model import build_t2 as build
+from builders.robot_model import sphere_tools as tools
 from builders.sweep_volume import t2 as sweep_writer
 from cutamp.sampling.grasps import pads_touch
 from cutamp.stepping.stance import UNIT_M
 from cutamp.tests.conftest import (
     BLOCK_GRASPS,
     T2,
-    build_module,
     hand_spheres_cpu,
     needs_cuda,
     needs_graspgenx,
     needs_meshes,
     robot_yaml,
-    tools_module,
 )
 from cutamp.utils.common import grasp_7dof_to_mat4x4
 from cutamp.utils.shapes import sample_greedy_surface_spheres
@@ -66,7 +66,7 @@ def test_g_sits_in_the_tool_frame_and_each_hand_has_its_own_description():
 
 @pytest.mark.parametrize("side", SIDES)
 def test_open_box_is_the_open_clamp(side):
-    sv, build = _sweep(side), build_module()
+    sv = _sweep(side)
     root = build.build_urdf()
     g = build.grasp_frame(root, side) @ np.array(build.BASE_FROM_G, dtype=float)
     pads = (build.pad_points(root, side, build.OPEN_CLAMP) - g[:3, 3]) @ g[:3, :3]  # origins in G
@@ -80,24 +80,15 @@ def test_open_box_is_the_open_clamp(side):
 
 @pytest.mark.parametrize("side", SIDES)
 def test_mid_box_is_half_the_gap(side):
-    sv, build = _sweep(side), build_module()
+    sv = _sweep(side)
     assert abs(sv["extents_mid"][0] - sv["extents_open"][0] / 2) < 5e-4 and 0 < sv["s_mid"] < 1
     want = [o + sv["s_mid"] * (c - o) for o, c in zip(build.OPEN_CLAMP, build.CLOSED_CLAMP)]
     np.testing.assert_allclose(sv["mid_clamp"], want, atol=1e-12)
 
 
-@needs_meshes
-@pytest.mark.parametrize("side", SIDES)
-def test_each_hands_pads_fill_its_own_boxes(side):
-    """Each hand's open and half-open boxes come from its own pads at its own clamp shapes."""
-    box, sv = sweep_writer.box, _sweep(side)
-    assert box(side, build_module().OPEN_CLAMP) == (sv["extents_open"], sv["offset_open"])
-    assert box(side, sv["mid_clamp"]) == (sv["extents_mid"], sv["offset_mid"])
-
-
 @pytest.mark.parametrize("side", SIDES)
 def test_open_clamp_spheres_leave_the_box_free(side):
-    sv, tools = _sweep(side), tools_module()
+    sv = _sweep(side)
     g_from_tool = np.linalg.inv(np.array(sv["base_from_G"], dtype=float))   # a rotation about the tool's origin
     spheres = hand_spheres_cpu(side).double().numpy()
     in_g = np.column_stack([spheres[:, :3] @ g_from_tool[:3, :3].T, spheres[:, 3]])

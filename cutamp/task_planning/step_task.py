@@ -5,6 +5,7 @@ from functools import cache, cached_property
 from itertools import takewhile
 from math import ceil, inf
 from statistics import fmean
+from time import monotonic
 
 import numpy as np
 import torch
@@ -42,7 +43,6 @@ class SearchNode(_Node):
     reach_distance: float | None = None  # the metres to that target from the nearest kept stance
     h: float = 0.0  # the heuristic
     margin: float = inf  # on a finished plan, the mean number of stances its picks and places kept, else inf
-    key: tuple = field(default=(), repr=False)  # the search state's identity for A*
     reach_tests: dict = field(default_factory=dict, repr=False)  # the memo of ``stances``'s reach tests by target
 
     @property
@@ -82,11 +82,6 @@ class SearchNode(_Node):
 def _unpicked(state):
     """The objects ``state`` has not picked up yet."""
     return {a.values[0] for a in state if a.name == "HasNotPickedUp"}
-
-
-def _search_key(state):
-    """The facts of ``state`` that tell search states apart."""
-    return frozenset(atom for atom in state if atom.fluent.tells_states_apart)
 
 
 class StepTask:
@@ -199,18 +194,15 @@ class StepTask:
         return _replace(node, stances=stances)
 
     def _scored(self, node):
-        """``node`` with its duplicate key, its heuristic ``h`` and, on a finished plan, its reach ``margin``."""
+        """``node`` with its heuristic ``h`` and, on a finished plan, its reach ``margin``."""
         targets = self.next_targets(node.state)
         # a step must come first only where no stance of a built set reaches a next target
         kept = node.stances is None or not targets or any(self._allowed(node, t)[0].any() for t in targets)
-        return _replace(node, h=0.0 if kept else 1.0, key=(_search_key(node.state), node.history),
+        return _replace(node, h=0.0 if kept else 1.0,
                         margin=fmean(node.reach_counts() or (1,)) if self.goal_reached(node) else inf)
 
     def goal_reached(self, node):
         return self.goal.issubset(node.state)
-
-    def heuristic(self, node):
-        return node.h
 
     def successors(self, node):
         """Every action applicable in ``node``, as the node it leads to, a step's set built first."""
@@ -220,8 +212,10 @@ class StepTask:
             return
         since = sum(1 for _ in takewhile(lambda name: name in _FOOT.values(), reversed(node.history)))
         room = None  # whether one more step may follow, decided at the first step
-        for op in sorted(get_valid_ground_operators(node, self.operators, deadline=self.deadline),
-                         key=lambda op: op.name):
+        ops = sorted(get_valid_ground_operators(node, self.operators), key=lambda op: op.name)
+        if self.deadline is not None and monotonic() >= self.deadline:
+            return
+        for op in ops:
             meta = op.operator.metadata
             state = op.apply(node.state)
             if meta.action_type == "step":
@@ -233,7 +227,7 @@ class StepTask:
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + 1, stances=None,
                     history=(*node.history, side), target=None, answered=None, count=None, reach_distance=None))
-            elif meta.is_actionable:
+            elif meta.action_type in ("pick", "place"):
                 name, pick = op.arg("obj"), meta.action_type == "pick"
                 if pick:
                     target = self.pick_target(meta.arm, name)

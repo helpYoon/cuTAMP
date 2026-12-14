@@ -349,12 +349,14 @@ def test_dense_collision_chunks_keep_each_particles_peaks(rollout_scene):
 
 @needs_cuda
 def test_supported_motion_optimizer_moves_cost_with_realized_stance(rollout_scene):
-    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
+
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost
 
     _, _, world, _, _, _ = rollout_scene
     q = world.q_init
     s = q.new_tensor([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
-    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=world.device_cfg)
+    cfg = BaseCostCfg(weight=[1.0], device_cfg=world.device_cfg)
     cost = ComOverAchievedStanceCost(cfg, s, world.model, heading=0.0)
     state = SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=q.new_zeros(1, 1, 4)),
                             joint_state=SimpleNamespace(position=q.reshape(1, 1, -1)))
@@ -410,7 +412,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
         action = op.ground({p.name: p.name for p in op.parameters} | {"obj": "block2"} | stance)
         posture = q[0].clone()
         particle = {"q": posture, chart_key("q"): q.new_zeros(()), "grasp": grasp.clone(), "placement": q.new_zeros(4)}
-        pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
+        pre, post, _, _ = motion.approach(action, particle, IKTol(0.005, 0.05))
         assert particle["q"] is posture and torch.equal(posture, q[0])
         for pose in (pre, post):
             soles = predictor.model.feet(adapter.physical(pose[None], heading=0.0))[0][0]
@@ -421,7 +423,7 @@ def test_approach_takes_the_posture_and_solves_its_approach_postures_on_the_land
     try:
         world.collision_fn = lambda spheres: scene(spheres) + 1.0
         with pytest.raises(ValueError, match="in collision"):
-            motion.approach(action, particle, IKTol(0.005, 0.05, 0.005, 0.05))
+            motion.approach(action, particle, IKTol(0.005, 0.05))
     finally:
         world.collision_fn = scene
 
@@ -468,7 +470,7 @@ def _approach_case(rollout_scene, object_along_hand=0.20):
         raise AssertionError("the approach read the object's pose from the world")
 
     world.get_object_pose = no_world_pose
-    return motion, world, q, wrist, IKTol(0.005, 0.05, 0.005, 0.05), make
+    return motion, world, q, wrist, IKTol(0.005, 0.05), make
 
 
 def _box(frame, lo, hi):
@@ -639,7 +641,7 @@ def test_approach_fails_named_where_guiding_cannot_help(rollout_scene):
 
 @needs_cuda
 def test_selected_model_evidence_replays_synthetic_preparation_from_its_true_first_frame(rollout_scene):
-    from cutamp.optimization.loop.plan_result import _evidence, _take
+    from cutamp.optimization.loop.plan_result import _take, model_evidence
     from cutamp.stepping.landing_predictor import prediction_precision
 
     predictor, adapter, world, context, _, command = rollout_scene
@@ -651,7 +653,7 @@ def test_selected_model_evidence_replays_synthetic_preparation_from_its_true_fir
         cmds = command.expand(2, -1, -1)
         result = predictor.rollout(start.state, "L", cmds)
         selected = _take((start.state, cmds, result, start.preparation), 1, "cpu")
-        record = _evidence(adapter, {1: selected})()["1"][0]
+        record = model_evidence(adapter, {1: selected})["1"][0]
         prep = record["preparation"]
         assert prep["history_source"] == "synthetic_hold_issue"
         assert prep["hold_ticks"] == 50 and len(prep["actions"]) == 50 and len(prep["sole_trace"]) == 51

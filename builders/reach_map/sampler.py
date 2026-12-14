@@ -15,14 +15,14 @@ from yourdfpy import URDF
 
 from cutamp.optimization.objective.balance import functional_region_planes, hand_poses, margin_from_support_planes
 from cutamp.optimization.ik.projection import _sole_residual_and_jacobian, gn_project_balanced, sole_indices
-from cutamp.problem.tamp_world import home_world
+from cutamp.problem.tamp_world import TAMPWorld
 from cutamp.problem.utils import TAMPEnvironment, load_env, resolve_env_path
 from cutamp.robots import curobo_cfg, get_kinematics
 from cutamp.robots.curobo import self_collision_cost, source_urdf
 from cutamp.robots.model import HEADING_JOINT, joint_span, hip_height_percent, load_sweep_volume
 from cutamp.stepping.chart import ROOM
 from cutamp.stepping.step_validation import leg_joints
-from cutamp.utils.common import sole_matrices
+from cutamp.utils.common import action_4dof_to_mat4x4, sole_matrices
 
 
 class PostureSeed(NamedTuple):
@@ -45,15 +45,6 @@ GROWTH_VOXEL_M = 0.015  # the edge of the growth's cells
 GROWTH_EXTENT_M = 2.4   # how far the growth's grid reaches from the stance origin on x and y, and how high
 GROWTH_BATCH = 4096     # hand targets per IK call
 LEAN_ROUNDING_RAD = 1e-4
-
-
-def _sole_transforms(soles):
-    transforms = np.tile(np.eye(4), (2, 1, 1))
-    for mat, (x, y, yaw) in zip(transforms, soles):
-        c, s = np.cos(yaw), np.sin(yaw)
-        mat[:2, :2] = [[c, -s], [s, c]]
-        mat[:2, 3] = [x, y]
-    return transforms
 
 
 def _hand_hulls(model, locked_joints):
@@ -82,18 +73,18 @@ def _hand_hulls(model, locked_joints):
 def floor_world(model):
     """Return ``model`` at home over nothing but the floor and without grasps, the world the growth's IK reads."""
     floor = [obj for obj in load_env(resolve_env_path("blocks")).statics if obj.name == "floor"]
-    return home_world(model, TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()))
+    return TAMPWorld(TAMPEnvironment("floor", [], floor, {"Movable": [], "Surface": []}, frozenset()), model)
 
 
 class HandMapSampler:
     """Samples a robot's arm and waist joints about planted standing and crouched poses, keeping both soles in place."""
 
-    def __init__(self, model, samples, seed, device="cuda"):
+    def __init__(self, model, samples, seed):
         if int(samples) != samples or samples < 1:
             raise ValueError("samples must be a positive integer")
         self.samples = int(samples)
-        self.device = torch.device(device)
-        if self.device.type != "cuda" or not torch.cuda.is_available():
+        self.device = torch.device("cuda")
+        if not torch.cuda.is_available():
             raise ValueError("Offline hand map sampling requires cuRobo on a CUDA device.")
         self.model = model
         self.cfg = DeviceCfg(device=self.device)
@@ -263,7 +254,8 @@ class HandMapSampler:
         soles = np.asarray(soles, dtype=float)
         if soles.shape != (2, 3) or not np.isfinite(soles).all():
             raise ValueError("soles must contain finite left/right x, y, yaw")
-        return self.cfg.to_device(_sole_transforms(soles)), self.cfg.to_device(soles)
+        frames = action_4dof_to_mat4x4(torch.as_tensor(np.insert(soles, 2, 0.0, axis=1)))
+        return self.cfg.to_device(frames), self.cfg.to_device(soles)
 
     @torch.no_grad()
     def map_stance(self, soles):

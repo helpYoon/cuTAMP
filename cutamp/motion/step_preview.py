@@ -19,10 +19,9 @@ from cutamp.utils.common import check_deadline
 from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
 from cutamp.optimization.loop.plan_result import _take
-from cutamp.optimization.objective.balance import fk_state, hand_poses
+from cutamp.optimization.objective.balance import fk_state, hand_poses, soles_planted
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.stepping.step_validation import (
-    CONTROL_DT,
     StepStateAdapter,
     boundary_joins,
     validate_step_geometry,
@@ -95,8 +94,8 @@ def set_stance_base_limits(cfg, soles, model, *, heading):
 def _check_issued_landings(predictor, initial, order, commands, prediction, model):
     """Raise ``ValueError`` unless the issued commands meet the controller domain and the phase and landing limits."""
     before = predictor.model.feet(initial.tensors[:6])[0]
-    rows, phase_ok = landing_constraint_rows(predictor, before, order, commands, prediction, model)
-    if not phase_ok.all() or not (torch.cat([v.flatten() for v in rows.values()]) <= 0).all():
+    rows = landing_constraint_rows(predictor, before, order, commands, prediction, model)
+    if not (torch.cat([v.flatten() for v in rows.values()]) <= 0).all():
         raise ValueError("Reissued commands violate the controller domain, phase or landing limits")
 
 
@@ -121,8 +120,7 @@ class PredictedSteppedMotion:
         # The chart the current stance's arm motions are planned in: its heading.
         self.heading = self.world.locked_heading = float(chart_heading(self.stance[None])[0])
         # Kinematics with the heading locked at the start stance's, as the cuRobo planner's are.
-        self.world.robot_container = replace(
-            world.robot_container, kinematics=get_kinematics(world.model, world.device_cfg, heading=self.heading))
+        self.world.kinematics = get_kinematics(world.model, world.device_cfg, heading=self.heading)
         self.neutral_world = world
         self.by_op = {}
         self.last_state = None
@@ -158,8 +156,8 @@ class PredictedSteppedMotion:
         return JointState(position=q, velocity=v, acceleration=a, joint_names=plan.joint_names)
 
     def initial_velocity(self):
-        initial, _, _, *preparations = self.inputs[0]
-        source = preparations[0].initial if preparations and preparations[0] is not None else initial
+        start, _, _, prep = self.inputs[0]
+        source = start if prep is None else prep.initial
         return self.adapter.planner(source.tensors[:6], heading=self.heading)[1]
 
     def approach(self, op, particle, ik_tol):
@@ -189,7 +187,7 @@ class PredictedSteppedMotion:
             # Per posture: the hand's, the left sole's and the right sole's position and rotation misses.
             miss = pose_constraints.residuals(world, linked, stances, targets, arm,
                                               heading=self.heading)[0].reshape(2, 3, 2, 3).norm(dim=-1)
-            reached = ik_tol.met(miss[:, 0, 0], miss[:, 0, 1]) & ik_tol.soles_met(miss[:, 1:, 0], miss[:, 1:, 1]).all(1)
+            reached = ik_tol.met(miss[:, 0, 0], miss[:, 0, 1]) & soles_planted(miss[:, 1:, 0], miss[:, 1:, 1]).all(1)
             if not reached.all():
                 raise ValueError("Actual stance cannot reach manipulation pre/post keyframes")
             spheres = fk_state(world, linked.contiguous(), heading=self.heading).robot_spheres
@@ -251,11 +249,6 @@ class PredictedSteppedMotion:
         params.link_spheres = params.link_spheres.clone()
         self.kinematics = Kinematics(replace(cfg, kinematics_config=params), compute_com=True)
         self.attachment_manager = AttachmentManager(self.kinematics, self.scene_collision_checker, self.world.device_cfg)
-
-    def set_support_stance(self, stance):
-        self.stance = stance
-        if self._fallback is not None:
-            self._fallback.set_support_stance(stance)
 
     def fallback_planner(self, object_poses, held):
         """Return the cuRobo fallback planner for the current stance with ``object_poses`` and ``held`` set in its
@@ -325,9 +318,7 @@ class PredictedSteppedMotion:
         # The joined trajectory starts at the controller's terminal state, so it is bounded by the URDF's own ranges.
         kin_cfg["cspace"]["position_limit_clip"] = [0.0] * len(kin_cfg["cspace"]["joint_names"])
         kin = get_kinematics(world.model, world.device_cfg, robot_cfg=physical_cfg, heading=self.heading)
-        world.robot_container = replace(
-            world.robot_container, kinematics=kin, joint_limits=kin.get_joint_limits().position
-        )
+        world.kinematics, world.joint_limits = kin, kin.get_joint_limits().position
         world._kinematics_jac = world._segment_torques = None
         world._site_kinematics.clear()
         self.physical_cfg = physical_cfg
@@ -355,12 +346,12 @@ class PredictedSteppedMotion:
         plan = JointState(
             position=q,
             velocity=v,
-            acceleration=torch.gradient(v, spacing=CONTROL_DT, dim=0)[0].contiguous(),
+            acceleration=torch.gradient(v, spacing=self.adapter.predictor.control_dt, dim=0)[0].contiguous(),
             joint_names=list(self.world.model.joint_names),
         )
         return plan, dict(
             phase=phase,
-            dt=CONTROL_DT,
+            dt=self.adapter.predictor.control_dt,
             source="frozen_policy_world_model",
             head=trace[4][0, :, self.adapter.columns].detach(),
             head_velocity=trace[5][0, :, self.adapter.columns].detach(),
@@ -441,12 +432,12 @@ def head_series(plan, world):
     """Set each entry of ``plan``'s ``head`` to its frames' head angles ``[T, 2]``, a step's as predicted and an arm
     segment's brought to rest by :func:`head_stop`."""
     # ponytail: the stop is not clamped to the head joints' range, which matters only if a step ends at that limit.
-    limits = world.robot_container.kinematics.get_joint_limits()
+    limits = world.kinematics.get_joint_limits()
     head = rate = acceleration = world.q_init.new_zeros(2)
     for entry in plan:
         if "step" in entry:
             series, rates = entry["step"].pop("head"), entry["step"].pop("head_velocity")
-            head, rate, acceleration = series[-1], rates[-1], (rates[-1] - rates[-2]) / CONTROL_DT
+            head, rate, acceleration = series[-1], rates[-1], (rates[-1] - rates[-2]) / entry["dt"]
         else:
             count = entry["plan"].position.reshape(-1, entry["plan"].position.shape[-1]).shape[0]
             series = head_stop(head, rate, acceleration, count, entry["dt"],
@@ -458,8 +449,6 @@ def head_series(plan, world):
 
 def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, timer, ik_tol, deadline, planners):
     """Return a stepped plan's checked motion and its metrics, or None and the rejection reason."""
-    from cutamp.optimization.loop.plan_result import _evidence
-
     bindings = dict(row.particle)  # each posture in its stance's chart, with its heading entry
     motion = PredictedSteppedMotion(skeleton, bindings, predictions, adapter, world, deadline, planners)
     try:
@@ -475,18 +464,13 @@ def plan_predicted_step_motion(skeleton, row, predictions, adapter, world, *, ti
         block = dict(record, op_idx=idx, center_distance_m=centers[i], margin_m=margins[i], steps=[])
         if i in motion.replayed:
             _, commands, pred, _ = motion.replayed[i]
-            block.update(
-                commands=commands[0].tolist(),
-                final_xy_error_m=pred.final_xy_error[0].tolist(),
-                final_yaw_error_deg=pred.final_yaw_error[0].rad2deg().tolist(),
-            )
+            block["commands"] = commands[0].tolist()
             block["steps"] = [
                 dict(foot=s.side, xy_error_m=s.xy_error[0].tolist(), yaw_error_deg=s.yaw_error[0].rad2deg().tolist())
                 for s in pred.steps
             ]
         connected.append(block)
     row.particle.update(bindings)
-    row.evidence = _evidence(motion.adapter, motion.replayed)
     return plan, {
         **metrics,
         "motion_validation": "model_predicted",
@@ -513,16 +497,12 @@ def _validate_motion_rows(rows, attempt, *, deadline):
     """Try ``attempt`` on ``rows`` in ``row.order`` until one passes, ``MOTION_PLAN_TRIES`` or the deadline, and
     return the attempt count and failures."""
     diagnostics = {"motion_plan_attempts": 0, "motion_plan_failures": []}
-    if not rows or (deadline is not None and monotonic() >= deadline):
-        return diagnostics
-    for rank, row in enumerate(sorted(rows, key=lambda row: row.order)):
-        if diagnostics["motion_plan_attempts"] >= MOTION_PLAN_TRIES:
-            break
+    for rank, row in enumerate(sorted(rows, key=lambda row: row.order)[:MOTION_PLAN_TRIES]):
         if deadline is not None and monotonic() >= deadline:
             break
         row.motion_plan, info = attempt(row)
         row.metrics.update(info)
-        diagnostics["motion_plan_attempts"] += 1
+        diagnostics["motion_plan_attempts"] = rank + 1
         if row.motion_plan is not None:
             row.metrics["motion_plan_rank"] = rank
             break

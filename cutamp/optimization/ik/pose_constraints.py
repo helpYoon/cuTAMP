@@ -27,9 +27,9 @@ def residuals(world, q: torch.Tensor, stance: torch.Tensor, target: torch.Tensor
     every = torch.ones_like(q)
     frames, sole_idx = _tool_indices(world, kin)
     r, jac = _sole_residual_and_jacobian(state, sole_idx, stance_sole_goals(stance.to(q)), every)
-    r, jac = r.to(torch.float64, copy=True), jac.to(torch.float64, copy=True)  # The kinematics reuses its buffers.
+    r, jac = r.to(torch.float64), jac.to(torch.float64)
     if target is not None:
-        is_left = torch.full((len(q),), world.tool_frame_for_arm(arm) == frames[0][0], device=q.device)
+        is_left = torch.full((len(q),), arm == "left", device=q.device)
         r_hand, jac_hand = _pose_residual_and_jacobian(state, frames, target.to(q), every, is_left)
         r, jac = torch.cat((r_hand.double(), r), 1), torch.cat((jac_hand.double(), jac), 1)
     return r, jac

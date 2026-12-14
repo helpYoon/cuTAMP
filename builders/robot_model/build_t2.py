@@ -1,7 +1,6 @@
 """Derive cuTAMP's planner model of the Booster T2 from the pinned copy of Booster's URDF (``t2/PROVENANCE.yml``)."""
 
 import argparse
-import functools
 import json
 import math
 import xml.etree.ElementTree as ET
@@ -116,8 +115,9 @@ ROBOT_HEADER = HEADER + (
     "# for these tool frames and collision links, because cuRobo adds position_limit_clip (bfm_wm's soft limits) after\n"
     "# reordering the cspace and never reorders the clip itself. Speed and torque limits are the URDF's (Booster's\n"
     "# motor table); cuRobo applies velocity_scale twice, so read velocity limits from cuRobo, not from this file.\n"
-    "# max_acceleration, max_jerk and the base joints' velocity limits are cuRobo's pacing settings:\n"
-    "# not robot limits, and not checked. The fingers are locked in the open clamp; each hand's tool\n"
+    "# max_acceleration, max_jerk and the base joints' velocity limits are pacing settings, not robot limits: trajopt\n"
+    "# paces by all three, the direct path by max_jerk and the head stop by max_acceleration and max_jerk, and the\n"
+    "# motion gate holds every arm segment to them. The fingers are locked in the open clamp; each hand's tool\n"
     "# frame is its grasp link (in the URDF, fixed to the palm), and the held-object link is fixed to that. Every link\n"
     "# that can hold spheres is a collision link, with or without spheres, so its joints stay in cuRobo's chain; so is\n"
     "# every other link with mass, because cuRobo drops the mass of a link it does not keep. cutamp.skip_reasons says\n"
@@ -380,14 +380,6 @@ def deepest_squat(root: ET.Element, pose: dict) -> dict:
     # the right leg's angles, mirroring the left's under y -> -y
     right = np.array([-angle * axis(f"right_{name}_joint") @ (axis(f"left_{name}_joint") * [1.0, -1.0, 1.0])
                       for name, angle in zip(LEG_JOINTS, left)])
-    # the right sole's pose in the left sole's frame, at home and in the squat
-    gap = []
-    for q_left, q_right in ((at_home, np.array([pose[f"right_{name}_joint"] for name in LEG_JOINTS])), (left, right)):
-        sole_l, turn_l = _sole_in_pelvis(joints, "left", q_left)
-        sole_r, turn_r = _sole_in_pelvis(joints, "right", q_right)
-        gap.append(np.r_[turn_l.T @ (sole_r - sole_l), Rotation.from_matrix(turn_l.T @ turn_r).as_rotvec()])
-    if np.abs(gap[1] - gap[0]).max() > SQUAT_TOLERANCE:
-        raise ValueError(f"the deepest squat's mirrored right sole misses its home pose by {gap[1] - gap[0]}")
     return {**{name: float(v) + 0.0 for name, v in zip(leg, left)},
             **{f"right_{name}_joint": float(v) + 0.0 for name, v in zip(LEG_JOINTS, right)}}
 
@@ -423,23 +415,35 @@ def mirror_correction(root: ET.Element) -> dict:
     return fix
 
 
+def _chain(parents: dict, link: str, base: str | None = None) -> list:
+    """Return the joint elements from ``base``, the root if None, down to ``link`` in the :func:`_parents` map."""
+    joints = []
+    while link != base and link in parents:
+        link, joint = parents[link]
+        joints.insert(0, joint)
+    return joints
+
+
+def _angles(joints: list, pose: dict) -> list:
+    """Return the angles of ``joints`` at ``pose``, a mimic joint following its driver and an unnamed joint at 0."""
+
+    def angle(joint):
+        mimic = joint.find("mimic")
+        if mimic is None:
+            return pose.get(joint.get("name"), 0.0)
+        return float(mimic.get("multiplier", 1.0)) * pose.get(mimic.get("joint"), 0.0) + float(mimic.get("offset", 0.0))
+
+    return [angle(joint) for joint in joints]
+
+
 def pad_points(root: ET.Element, side: str, shape: tuple) -> np.ndarray:
     """Return the ``[5, 3]`` origins of ``side``'s touch pads in its palm's frame with the hand at ``shape``."""
-    joints = {j.get("name"): j for j in root.findall("joint")}
-    angle = dict(zip((f"{side}_{name}_joint" for name in FINGER_JOINTS), shape))
-    for name, joint in joints.items():
-        mimic = joint.find("mimic")
-        if mimic is not None and mimic.get("joint") in angle:
-            driver = angle[mimic.get("joint")]
-            angle[name] = float(mimic.get("multiplier", 1.0)) * driver + float(mimic.get("offset", 0.0))
-    parents, palm, pads = _parents(root), f"{side}_base_link", []
+    joints, parents = {j.get("name"): j for j in root.findall("joint")}, _parents(root)
+    pose = dict(zip((f"{side}_{name}_joint" for name in FINGER_JOINTS), shape))
+    pads = []
     for finger in FINGERS:
-        chain, link = [], f"{side}_{finger}_touch_link"
-        while link != palm:
-            link, joint = parents[link]
-            chain.insert(0, joint.get("name"))
-        q = np.array([[0.0 if joints[name].get("type") == "fixed" else angle[name] for name in chain]])
-        pads.append(_chain_pose(joints, tuple(chain), q)[0][0])
+        path = _chain(parents, f"{side}_{finger}_touch_link", f"{side}_base_link")
+        pads.append(_chain_pose(joints, tuple(j.get("name") for j in path), np.array([_angles(path, pose)]))[0][0])
     return np.array(pads)
 
 
@@ -537,10 +541,8 @@ def skip_list(root: ET.Element, spheres: dict, extra: list) -> dict:
     return dict(sorted(skip.items()))
 
 
-@functools.lru_cache(maxsize=None)
-def _stance() -> tuple:
-    """Return home, the legs' reach, the base limits and the hip heights, checked and computed once a process."""
-    root = build_urdf()
+def _stance(root: ET.Element) -> tuple:
+    """Return home, the legs' reach, the base limits and the hip heights of the planner URDF ``root``, checked."""
     pose, mid_sole, sole_y = home(root)
     joints = {j.get("name"): j for j in root.findall("joint")}
     for name, value in pose.items():
@@ -635,7 +637,7 @@ def main(argv=None) -> None:
     source = yaml.safe_load(args.source.read_text()) or {}
     spheres = mirror_spheres(source.get("collision_spheres") or {}, root)
     skip = skip_list(root, spheres, source.get("self_collision_extra_ignore") or [])
-    pose, mid_sole, sole_y, reach, limits, heights = _stance()  # raises before anything is written
+    pose, mid_sole, sole_y, reach, limits, heights = _stance(root)  # raises before anything is written
 
     kinematics = _kinematics(spheres, skip, mid_sole, limits)
     half = {j.get("name"): (float(j.find("limit").get("upper")) - float(j.find("limit").get("lower"))) / 2

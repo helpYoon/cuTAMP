@@ -12,7 +12,7 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import torch
 from torch.optim import Adam
@@ -25,20 +25,8 @@ from cutamp.optimization.objective.judging import CostReducer
 from cutamp.optimization.loop.rollout import get_conf_to_arm
 from cutamp.stepping.chart import chart_key, to_room
 from cutamp.utils.timer import TorchTimer
-from cutamp.utils.visualizer import Visualizer
 
 _log = logging.getLogger(__name__)
-
-
-def idle_arm_masks(plan_skeleton, confs: Dict[str, torch.Tensor], model) -> Dict[int, torch.Tensor]:
-    """Per arm posture in ``confs``, a gradient mask keyed by ``id`` that is 0 on the idle arm and 1 elsewhere."""
-    masks = {}
-    for name, posture in confs.items():
-        arm = next((op.operator.metadata.arm for op in plan_skeleton if name in op.values), None)
-        if arm in ("left", "right"):
-            masks[id(posture)] = torch.ones(posture.shape[-1], device=posture.device, dtype=posture.dtype)
-            masks[id(posture)][model.other_arm(arm)] = 0.0
-    return masks
 
 
 def _adam_param_groups(params: List[Tuple[torch.Tensor, bool]], conf_lr: float) -> List[dict]:
@@ -148,7 +136,6 @@ class _StepBody:
     cost_reducer: CostReducer
     get_mask: Callable[..., torch.Tensor]
     params: List[torch.Tensor]
-    grad_masks: Dict[int, torch.Tensor]
     keep_vis: bool
     archive: _FeasibleArchive
     #: Whether the archive judges this step, a 0-dim bool tensor the loop sets before each step.
@@ -167,9 +154,6 @@ class _StepBody:
         # The satisfying count, loss and min cost in one tensor, for one device-to-host copy.
         packed = torch.stack([satisfying_mask.sum().to(costs.dtype), loss, min_cost]).detach()
         loss.backward()
-        for p in self.params:
-            if id(p) in self.grad_masks and p.grad is not None:
-                p.grad.mul_(self.grad_masks[id(p)])
         self.plan.transfer_gradients(self.particles)
         return packed, ((rollout, cost_dict, costs, satisfying_mask) if self.keep_vis else None)
 
@@ -235,7 +219,7 @@ def _capture_step(body: _StepBody) -> cuda_graphs.CapturedGraph:
     return cuda_graphs.CapturedGraph("G_step", body, warmup, ptrs=ptrs)
 
 
-def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfying: int, loss_val: float) -> None:
+def _visualize_step(visualizer, step: int, vis: tuple, num_satisfying: int, loss_val: float) -> None:
     """Log the best particle's last conf and object poses, the cost dict and the loss, from the step's ``vis``."""
     rollout, cost_dict, costs, satisfying_mask = vis
     # The best satisfying particle if any, else the lowest-cost one.
@@ -257,7 +241,7 @@ def _visualize_step(visualizer: Visualizer, step: int, vis: tuple, num_satisfyin
     visualizer.log_scalar("loss", loss_val)
 
 
-def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_idx: int) -> None:
+def _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx: int) -> None:
     """Step the viewer through row ``best_idx`` of ``rollout``: postures, grippers, hand poses, spheres and objects."""
     conf_to_arm = get_conf_to_arm(plan_skeleton)
     rr_robot = getattr(visualizer, "robot", None)
@@ -287,7 +271,7 @@ def _show_rollout(visualizer: Visualizer, world, plan_skeleton, rollout, best_id
 
 
 def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, constraint_checker: ConstraintChecker,
-                  timer: TorchTimer, visualizer: Visualizer, *, deadline=None) -> Tuple[dict, bool]:
+                  timer: TorchTimer, visualizer, *, deadline=None) -> Tuple[dict, bool]:
     """Optimize ``plan``'s particles with Adam and periodic refreshes, returning ``(opt_metrics, time_exceeded)``."""
     particles, world, plan_skeleton = plan.particles, plan.world, plan.arm_skeleton
     get_satisfying_mask = constraint_checker.get_mask
@@ -298,30 +282,24 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
         particles[name].requires_grad = True
     optimizer = Adam(params=_adam_param_groups([(particles[name], posture) for name, posture in variables],
                                                config.conf_lr), lr=config.lr)
-
-    # Per-posture gradient masks that hold the idle arm still.
-    grad_masks = idle_arm_masks(plan_skeleton, {name: particles[name] for name, posture in variables if posture},
-                                  world.model)
-
     timer.stop("setup_optimizer")
     opt_metrics = {"num_satisfying": []}
 
     vis_every = 10  # Adam steps between drawings
     num_steps = config.num_opt_steps
 
-    # The cost at the starting values.
-    with torch.no_grad():
-        init_cost_dict = plan(plan.rollout(particles), particles)
+    plan.project_constraints(particles)  # every posture on its constraints before the first step
 
     pbar = tqdm(range(num_steps))
     time_exceeded = False
     early_stop = _EarlyStop()
-    archive = _FeasibleArchive(archived(particles), *_quality(init_cost_dict))
+    archive = _FeasibleArchive(archived(particles), *torch.full((4, len(particles["left_q0"])), float("inf"),
+                                                                dtype=torch.float64, device=world.device))
     body = _StepBody(
         particles, plan, cost_reducer, get_satisfying_mask,
-        params=[p for g in optimizer.param_groups for p in g["params"]], grad_masks=grad_masks,
-        # The base Visualizer is a no-op, so only a subclass keeps the step's rollout.
-        keep_vis=type(visualizer) is not Visualizer, archive=archive,
+        params=[p for g in optimizer.param_groups for p in g["params"]],
+        # Only a run with a visualizer keeps the step's rollout.
+        keep_vis=visualizer is not None, archive=archive,
         judge=torch.zeros((), dtype=torch.bool, device=world.device),
     )
     step_graph = None

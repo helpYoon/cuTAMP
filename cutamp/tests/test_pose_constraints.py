@@ -4,7 +4,6 @@ import torch
 from cutamp.optimization.ik import pose_constraints
 from cutamp.stepping.chart import chart_key
 from cutamp.stepping.stance import UNIT_M, stance_joint_limits
-from cutamp.optimization.loop.plan_optimization import targets_of_values
 from cutamp.tests.conftest import make_plan, needs_cuda
 
 
@@ -13,7 +12,7 @@ def pick(plan):
     p, op = plan.particles, plan.groups[0][1]
     name = op.arg("q")
     stance = plan.stance_table(p)[name].detach().clone()
-    target = targets_of_values(plan.groups, plan.world, plan.pools, p, project=False)[1][0]
+    target = plan.targets(p)[1][0]
     return name, op.operator.metadata.arm, stance, target, p[chart_key(name)].detach().clone()
 
 

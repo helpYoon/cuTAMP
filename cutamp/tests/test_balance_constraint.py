@@ -192,16 +192,15 @@ def test_kinematic_constraint_checks_the_soles(world, zero_plan):
     import torch
     from cutamp.optimization.objective.cost_function import CostFunction
     from cutamp.optimization.loop.rollout import RolloutFunction
-    from cutamp.scripts.utils import default_constraint_to_tol
     from cutamp.domain.constraints import KinematicConstraint
 
     kc = KinematicConstraint.type
-    assert {n: default_constraint_to_tol[kc][n] for n in ("sole_pos_err", "sole_rot_err")} == {
+    checker = default_checker()
+    assert {n: checker.get_tol(kc, n) for n in ("sole_pos_err", "sole_rot_err")} == {
         "sole_pos_err": POS_TOL, "sole_rot_err": ROT_TOL}
 
     skeleton, particles = zero_plan
     rollout_fn, cost_fn = RolloutFunction(skeleton, world), CostFunction(skeleton, world)
-    checker = default_checker()
     _, conf, _ = first_pick(world, zero_plan)
     t = rollout_fn.conf_params.index(conf)
     n = len(particles[conf])
@@ -236,7 +235,6 @@ def test_retract_confs_join_the_motion_constraints(world, zero_plan):
     import torch
     from cutamp.optimization.objective.cost_function import CostFunction
     from cutamp.optimization.loop.rollout import RolloutFunction
-    from cutamp.scripts.utils import default_constraint_to_tol
     from cutamp.domain.constraints import FunctionalStability, Motion
     skeleton, particles = zero_plan
     retracts = [op.values[-1] for op in skeleton if op.operator.metadata.action_type == "retract"]
@@ -257,5 +255,5 @@ def test_retract_confs_join_the_motion_constraints(world, zero_plan):
     others = torch.ones_like(joint_limit, dtype=torch.bool)
     others[:2, 0] = False
     assert not bool(joint_limit[others].any()) and not bool(self_collision[others].any())
-    tols = {k: default_constraint_to_tol[Motion.type][k] for k in values}
+    tols = {k: default_checker().get_tol(Motion.type, k) for k in values}
     assert tols == dict.fromkeys(tols, 0.0)

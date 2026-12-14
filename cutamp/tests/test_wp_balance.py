@@ -73,20 +73,18 @@ def _state(q, tau, position, quaternion, com):
 
 def _costs(model, stance, dtype, device, heading=0.0):
     """Returns the CoM and ZMP costs on ``stance`` at trajopt's weights."""
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
     from curobo.types import DeviceCfg
 
-    from cutamp.optimization.objective.balance import (
-        ComOverAchievedStanceCost,
-        ComOverStanceCostCfg,
-        ZmpOverAchievedStanceCost,
-    )
-    from cutamp.robots.curobo import TRAJOPT_ZMP_WEIGHT
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
+    from cutamp.robots.curobo import TRAJOPT_BALANCE_WEIGHT
 
     soles = torch.tensor(STANCES[stance], dtype=dtype, device=device)
     dc = DeviceCfg(device=torch.device(device))
-    com = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=dc), soles, model, heading=heading)
-    zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=dc), soles, model,
-                                    SUPPORT_TOOL, model.joint_names, heading=heading)
+    com = ComOverAchievedStanceCost(BaseCostCfg(weight=[TRAJOPT_BALANCE_WEIGHT], device_cfg=dc), soles, model,
+                                    heading=heading)
+    zmp = ZmpOverAchievedStanceCost(BaseCostCfg(weight=[TRAJOPT_BALANCE_WEIGHT], device_cfg=dc), soles, model,
+                                    SUPPORT_TOOL, heading=heading)
     zmp.ends_depth.fill_(0.04)  # a plan whose shallower end posture stands 40 mm inside the region
     return com, zmp
 

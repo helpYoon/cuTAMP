@@ -32,6 +32,7 @@ def controller_facts(metadata):
         "nominal_raw": raw,
         "clock_range": tuple(metadata["clock_range"]),
         "standing": (metadata["standing"]["height"], metadata["standing"]["pitch"]),
+        "control_dt": float(metadata["control_dt"]),
     }
 
 
@@ -135,10 +136,7 @@ class _HoldTickGraph:
 def _hold_trace(predictor, state, dynamics, counts, ticks):
     """The final state, post-tick physical states and actions of holding ``state``, each row frozen after ``counts``."""
     cache = getattr(predictor, "_hold_graphs", None)
-    if cache is not None and not torch.is_autocast_enabled() and all(
-        x.dtype == torch.float32 and x.device == predictor.device and not x.requires_grad
-        and torch.autograd.forward_ad.unpack_dual(x).tangent is None for x in (*state, dynamics)
-    ):
+    if cache is not None and not any(x.requires_grad for x in (*state, dynamics)):
         capacity = max(ticks, predictor.clock_range[1] + predictor.hold_ticks)
         shapes = tuple(x.shape for x in (*state, dynamics))
         key = (torch.cuda.current_stream(dynamics.device).cuda_stream, torch.is_inference_mode_enabled(),

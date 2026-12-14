@@ -15,8 +15,6 @@ from cutamp.stepping.landing_predictor import LandingState, _sole_trajectory, la
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, atan2_wrap
 from cutamp.stepping.step_set import UrdfJoint, hard_joint_limits, urdf_joints
 
-CONTROL_DT = 0.02  # s, the step controller's tick.
-
 
 @dataclass
 class StepStart:
@@ -103,7 +101,7 @@ class StepStateAdapter:
         """The planner coordinates and rates, in the chart of ``heading``, of ``physical`` states."""
         p, R, v, w, joint, joint_vel = physical
         angle = trunk_angles(R)
-        rates = torch.linalg.solve(angular_axes(angle), w.unsqueeze(-1)).squeeze(-1)
+        rates = torch.linalg.solve_ex(angular_axes(angle), w.unsqueeze(-1))[0].squeeze(-1)
         return from_room(
             torch.cat((p, angle, joint[..., self.bfm_columns]), -1), heading,
             torch.cat((v, rates, joint_vel[..., self.bfm_columns]), -1),
@@ -513,10 +511,8 @@ def validate_step_geometry(world, adapter, prediction, *, object_poses=None, hel
             (step.sole_height[:, -1].abs() - UNIT_M).amax(-1).clamp_min(0.0),
             (step.sole_tilt[:, -1] - UNIT_RAD).amax(-1).clamp_min(0.0),
         ))))
-        # A sole may sink up to UNIT_M into the floor.
-        ground_ok = ((step.sole_height >= -UNIT_M) | ~step.valid_ticks[:, :, None]).all((1, 2))
-        landed = (step.sole_height[:, -1].abs() <= UNIT_M).all(-1) & (step.sole_tilt[:, -1] <= UNIT_RAD).all(-1)
-        ok = (peaks.amax(0) <= 1e-6) & ground_ok & landed
+        # The soles' floor and landing rows accept no depth.
+        ok = (peaks[:-3].amax(0) <= 1e-6) & (peaks[-3:] == 0).all(0)
         if step.side == "HOLD":
             ok &= step.tracking_ok
             ok &= (step.sole_height.abs() <= UNIT_M).all((1, 2)) & (step.sole_tilt <= UNIT_RAD).all((1, 2))
@@ -562,7 +558,7 @@ def model_step_record(adapter, initial, step, command, *, preparation=None):
     record = {
         "foot": step.side,
         "command": array(command[0]),
-        "dt_s": CONTROL_DT,
+        "dt_s": model.control_dt,
         "step_ticks": int(step.clock[0]),
         "hold_ticks": ticks - int(step.clock[0]),
         "joint_names": list(adapter.names),
@@ -587,7 +583,7 @@ def model_step_record(adapter, initial, step, command, *, preparation=None):
         record["preparation"] = {
             "mode": "HOLD",
             "hold_ticks": frames - 1,
-            "dt_s": CONTROL_DT,
+            "dt_s": model.control_dt,
             "history_source": preparation.initial.history_source,
             "initial": snapshot(preparation.initial),
             "terminal": record["initial"],

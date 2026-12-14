@@ -1,12 +1,10 @@
 """Tests of GPU memory across planning runs in one process."""
 
-import gc
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-import torch
 
 from cutamp.tests.conftest import needs_cuda, needs_graspgenx
 
@@ -74,64 +72,3 @@ def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
     lines = run.stdout.splitlines()
     assert "BUILDS 1" in lines, run.stdout[-500:]
-
-
-@needs_cuda
-def test_the_workspaces_stay_while_a_captured_graph_lives():
-    """While a captured graph is alive, the workspace clear frees nothing and the graph still replays right."""
-    from cutamp.algorithm import free_cublas_workspaces
-
-    a, b = torch.randn(64, 3, 3, device="cuda"), torch.randn(64, 3, 1, device="cuda")
-    side = torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):
-        a @ b  # the warm-up allocates the stream's workspace
-    torch.cuda.current_stream().wait_stream(side)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph, stream=side):
-        out = a @ b
-    torch.cuda.synchronize()
-    gc.unfreeze()
-    gc.collect()  # collects an earlier test's garbage so it does not count as freed
-    before = torch.cuda.memory_allocated()
-    assert free_cublas_workspaces() is False
-    assert torch.cuda.memory_allocated() == before
-    a.copy_(torch.randn_like(a))
-    graph.replay()
-    torch.testing.assert_close(out, a @ b)
-
-
-def test_a_failed_run_raises_its_own_error_when_the_clear_fails(monkeypatch):
-    """When the end-of-run clear fails, a run that raised surfaces its own error and a run that returned the clear's."""
-    from types import SimpleNamespace
-
-    import cutamp.algorithm as alg
-
-    def sticky():
-        raise RuntimeError("CUDA error: an illegal memory access was encountered")
-
-    def failed_run(*args, **kwargs):
-        raise ValueError("the run's own")
-
-    monkeypatch.setattr(alg, "free_cublas_workspaces", sticky)
-    monkeypatch.setattr(alg, "_run_planner", failed_run)
-    config = SimpleNamespace(curobo_plan=False)
-    with pytest.raises(ValueError, match="the run's own"):
-        alg.run_cutamp(None, config, None, None, experiment_id="x")
-    monkeypatch.setattr(alg, "_run_planner", lambda *args, **kwargs: "plan")
-    with pytest.raises(RuntimeError, match="illegal memory access"):
-        alg.run_cutamp(None, config, None, None, experiment_id="x")
-
-
-@needs_cuda
-def test_the_graph_scan_warns_nothing():
-    """The scan for a live CUDA graph raises no warning."""
-    import warnings
-
-    import torch.distributed  # noqa: F401  (puts reduce_op on the heap)
-
-    from cutamp.algorithm import free_cublas_workspaces
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        free_cublas_workspaces()

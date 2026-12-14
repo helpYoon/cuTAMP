@@ -91,21 +91,6 @@ def test_posture_cut_is_the_assets():
     assert m.posture_cut == json.loads(record_file(m).read_text())["cut"]
 
 
-def test_a_cut_measured_on_other_weights_is_refused(tmp_path):
-    from cutamp.robots.model import read_posture_cut
-
-    m = load_t2()
-    for source in (m.posture_path, record_file(m)):
-        shutil.copy(source, tmp_path / source.name)
-    path = tmp_path / m.posture_path.name
-    assert read_posture_cut(path) == m.posture_cut
-    data = json.loads(path.read_text())
-    next(iter(data["groups"].values()))["weight"] *= 2
-    path.write_text(json.dumps(data, indent=1) + "\n")
-    with pytest.raises(ValueError, match="posture_sha1.*builders.posture_weights.fit --keep-weights"):
-        read_posture_cut(path)
-
-
 POSTURE_FILES = ("human_posture.json", "human_posture_fit.json")
 
 
@@ -229,30 +214,21 @@ def test_a_record_without_the_deepest_bow_stops_the_model_from_loading(tmp_path,
         model_from(monkeypatch, folder)
 
 
-def test_a_record_without_the_ankles_does_not_load(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["missing", "unreadable", "no_shoulders", "no_height", "no_ankles"])
+def test_a_record_without_the_comfort_region_stops_the_model_from_loading(tmp_path, monkeypatch, case):
     folder = asset_copy(tmp_path)
     record = folder / "human_posture_fit.json"
-    data = json.loads(record.read_text())
-    del data["ankle_x_m"]
-    record.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="human_posture_fit.json: no comfort region.*ankle_x_m.*git restore"):
-        model_from(monkeypatch, folder)
-
-
-@pytest.mark.parametrize("case", ["missing", "unreadable", "no_shoulders", "no_height"])
-def test_without_shoulders_in_the_record_the_model_does_not_load(tmp_path, monkeypatch, case):
-    folder = asset_copy(tmp_path)
-    record = folder / "human_posture_fit.json"
-    if case in ("no_shoulders", "no_height"):
+    removed = {"no_shoulders": "shoulders_m", "no_ankles": "ankle_x_m"}.get(case, "")  # the key the refusal names
+    if case in ("missing", "unreadable"):
+        spoil(folder, case)
+    else:
         data = json.loads(record.read_text())
         if case == "no_height":  # shoulders without a height
             data["shoulders_m"] = {arm: xyz[:2] for arm, xyz in data["shoulders_m"].items()}
         else:
-            del data["shoulders_m"]
+            del data[removed]
         record.write_text(json.dumps(data))
-    else:
-        spoil(folder, case)
-    with pytest.raises(ValueError, match="human_posture_fit.json: no comfort region.*git restore"):
+    with pytest.raises(ValueError, match=f"human_posture_fit.json: no comfort region.*{removed}.*git restore"):
         model_from(monkeypatch, folder)
 
 

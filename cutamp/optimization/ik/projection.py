@@ -10,9 +10,17 @@ import torch
 
 
 from cutamp._curobo_internals import sphere_position_vjp
-from cutamp.optimization.objective.balance import plane_violations
+from cutamp.optimization.objective.balance import (
+    functional_region_bounds,
+    functional_region_sides,
+    physical_support_centroid,
+    plane_violations,
+    support_region_sides,
+)
 from cutamp.optimization.objective.plan_costs import side_lean_at, trunk_up
 from cutamp.optimization.objective.posture_cost import posture_offset, posture_scale, standing_posture
+from cutamp.robots.model import hip_height_percent
+from cutamp.stepping.stance import stance_heading, stance_joint_limits
 
 # ponytail: a fixed schedule for mm-scale drift, to revisit if refreshes leave many rows unconverged.
 GN_ITERS = 3
@@ -91,11 +99,10 @@ def sole_indices(kin, model) -> Tuple[int, int]:
 
 
 def _tool_indices(world, kin):
-    """Return both tool frames with their Jacobian indices, and the soles' indices among ``kin``'s tool frames."""
+    """Return the left and right arms' tool-frame indices and the soles' indices among ``kin``'s tool frames."""
     tools = list(kin.tool_frames)
-    frames = tuple((frame, tools.index(frame))
-                   for frame in (world.tool_frame_for_arm("left"), world.tool_frame_for_arm("right")))
-    return frames, sole_indices(kin, world.model)
+    arms = tuple(tools.index(world.tool_frame_for_arm(arm)) for arm in ("left", "right"))
+    return arms, sole_indices(kin, world.model)
 
 
 def _setup(world, q_full: torch.Tensor, arms: tuple[str, ...]):
@@ -136,17 +143,13 @@ def _rotmat_to_rotvec(R: torch.Tensor) -> torch.Tensor:
     return (scale[:, None] * quat[:, :3]).reshape(R.shape[:-2] + (3,))
 
 
-def _row_tool_pose(state, left: str, right: str, is_left):
-    """Return each row's own arm's tool position and wxyz quaternion, from ``left`` where ``is_left`` and else
-    ``right``."""
-    N = is_left.shape[0]
-    pose_l = state.tool_poses.get_link_pose(left)
-    pose_r = state.tool_poses.get_link_pose(right)
-    row = is_left.view(N, 1)
-    return (
-        torch.where(row, pose_l.position.reshape(N, 3), pose_r.position.reshape(N, 3)),
-        torch.where(row, pose_l.quaternion.reshape(N, 4), pose_r.quaternion.reshape(N, 4)),
-    )
+def _row_tool_pose(state, frames, is_left):
+    """Return each row's own arm's tool position and wxyz quaternion, from the tool frame ``frames[0]`` where
+    ``is_left`` and else ``frames[1]``."""
+    left, right = frames
+    poses, row = state.tool_poses, is_left.view(-1, 1)
+    return (torch.where(row, poses.position[:, 0, left], poses.position[:, 0, right]),
+            torch.where(row, poses.quaternion[:, 0, left], poses.quaternion[:, 0, right]))
 
 
 def _pose_residual(pos, quat, goal):
@@ -162,8 +165,7 @@ def _pose_residual(pos, quat, goal):
 def _pose_residual_and_jacobian(state, frames, world_from_ee, col_mask, is_left):
     """Return the world-frame pose residual ``[N, 6]`` and column-masked tool Jacobian ``[N, 6, dof]`` of each row's
     arm."""
-    (left, _), (right, _) = frames
-    pos, quat = _row_tool_pose(state, left, right, is_left)
+    pos, quat = _row_tool_pose(state, frames, is_left)
     return _pose_residual(pos, quat, world_from_ee), _row_tool_jacobian(state, frames, col_mask, is_left)
 
 
@@ -174,9 +176,9 @@ def _model_columns(jacs, col_mask):
 
 def _row_tool_jacobian(state, frames, col_mask, is_left):
     """Return each row's own arm's column-masked world-frame tool Jacobian ``[N, 6, dof]``, linear rows first."""
-    (_, left_idx), (_, right_idx) = frames
+    left, right = frames
     jacs = _model_columns(state.tool_jacobians[:, 0], col_mask)
-    jac = torch.where(is_left.view(-1, 1, 1), jacs[:, left_idx], jacs[:, right_idx])
+    jac = torch.where(is_left.view(-1, 1, 1), jacs[:, left], jacs[:, right])
     return jac * col_mask.unsqueeze(1)
 
 
@@ -250,34 +252,32 @@ def _null_space_off(ja, jac, extra=None):
     return off
 
 
-def _null_space_step(ja, jac, rows, target, extra=None, damping=None):
-    """Return the float64 damped least-squares step of ``rows`` toward ``target`` in the null space of ``ja``, ``jac``
-    and, if given, ``extra``."""
+def _null_space_step(off, rows, target, damping=None):
+    """Return the float64 damped least-squares step of ``rows`` toward ``target`` in the null space that the projector
+    ``off`` of :func:`_null_space_off` keeps."""
     f64 = torch.float64
     rows0, target = rows.to(f64), target.to(f64)
-    off = _null_space_off(ja, jac, extra)
     rows = off(rows0)
     if damping is None:
         damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
     else:
         rows = off(rows)
-    eye = torch.eye(rows.shape[1], device=jac.device, dtype=f64)
+    eye = torch.eye(rows.shape[1], device=rows.device, dtype=f64)
     y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye, target.unsqueeze(-1))[0]
     return (rows.mT @ y).squeeze(-1)
 
 
-def _posture_step(ja, jac, target, extra):
-    """Return level 5's least-posture-cost step toward ``target``, projected off level 1, the hand and ``extra``."""
+def _posture_step(off, target):
+    """Return level 5's least-posture-cost step toward ``target``, projected by ``off`` off the levels above."""
     t = target.to(torch.float64)
     d = GN_DAMPING + (t * t).sum(-1, keepdim=True)
-    return _null_space_off(ja, jac, extra)(t.unsqueeze(1)).squeeze(1) / (1 + d)
+    return off(t.unsqueeze(1)).squeeze(1) / (1 + d)
 
 
 def _centring_step(ja, jac, jac_com, com_lin, extra):
     """Return the step of the CoM toward the support's centre in the null space of level 1, the hand and, if given,
     ``extra``."""
-    f64 = torch.float64
-    return _null_space_step(ja, jac, jac_com.to(f64), -com_lin.to(f64), extra=extra).to(jac_com.dtype)
+    return _null_space_step(_null_space_off(ja, jac, extra), jac_com, -com_lin)
 
 
 def _side_lean_row(q, free, heading, model):
@@ -335,34 +335,31 @@ def _add_scaled(q, step, dq, lower, upper):
     return step + f * dq
 
 
-def _scaled_step(q, dq1, dq2, lower, upper, *below):
-    """Return levels 1-2's step and those of the levels ``below``, each in priority order the largest fraction that
-    fits the ``GN_STEP_CLAMP`` box and the joint limits."""
+def _scaled_step(q, dq1, dq2, lower, upper):
+    """Return levels 1-2's step, each level in priority order the largest fraction that fits the ``GN_STEP_CLAMP`` box
+    and the joint limits."""
     f1 = torch.minimum(_fraction_that_fits(torch.zeros_like(dq1), dq1), _fraction_in_limits(q, dq1, lower, upper))
-    step = f1 * dq1
-    for dq in (dq2, *below):
-        step = _add_scaled(q, step, dq, lower, upper)
-    return step
+    return _add_scaled(q, f1 * dq1, dq2, lower, upper)
 
 
 def _crossing_joints(q, dq1, dq2, lower, upper):
-    """Return the joints that levels 1-2's box-scaled step would carry past a limit."""
+    """Return the joints that levels 1-2's box-scaled step would carry past a limit, and that box-scaled step."""
     s1 = _fraction_that_fits(torch.zeros_like(dq1), dq1) * dq1
     s2 = _fraction_that_fits(s1, dq2) * dq2
     p1, p2 = q + s1, q + s1 + s2
-    return ((p1 > upper) & (s1 > 0)) | ((p1 < lower) & (s1 < 0)) | ((p2 > upper) & (s2 > 0)) | ((p2 < lower) & (s2 < 0))
+    crossing = ((p1 > upper) & (s1 > 0)) | ((p1 < lower) & (s1 < 0))
+    crossing |= ((p2 > upper) & (s2 > 0)) | ((p2 < lower) & (s2 < 0))
+    return crossing, s1 + s2
 
 
-def _lower_level_blocked(q, above, dq, lower, upper):
-    """Return the joints that a lower level's step ``dq`` pushes outward at or past a limit, after the box-scaled steps
-    of the levels ``above``."""
-    s = _fraction_that_fits(torch.zeros_like(above[0]), above[0]) * above[0]
-    for d in above[1:]:
-        s = s + _fraction_that_fits(s, d) * d
+def _lower_level_blocked(q, s, dq, lower, upper):
+    """Return the joints that a lower level's step ``dq`` pushes outward at or past a limit after the box-scaled step
+    ``s`` of the levels above, and ``s`` with ``dq``'s box-scaled share added."""
+    move = _fraction_that_fits(s, dq) * dq
     p = q + s
-    p_new = p + _fraction_that_fits(s, dq) * dq
+    p_new = p + move
     up = ((p >= upper - 1e-5) | (p_new > upper)) & (dq > 0)
-    return up | (((p <= lower + 1e-5) | (p_new < lower)) & (dq < 0))
+    return up | (((p <= lower + 1e-5) | (p_new < lower)) & (dq < 0)), s + move
 
 
 def _sole_closing_step(state, frames, sole_idx, goals, q, lower, upper, col_mask, is_left):
@@ -384,11 +381,11 @@ def _sole_closing_step(state, frames, sole_idx, goals, q, lower, upper, col_mask
         jn = h - (h @ a_pinv) @ a                                         # [N, 6, dof]
         dq2 = jn.mT @ torch.linalg.solve_ex(jn @ jn.mT + eye6, -(h @ dq1))[0]
         dq1, dq2 = dq1.squeeze(-1).to(q.dtype), dq2.squeeze(-1).to(q.dtype)
-        free = free * ~_crossing_joints(q, dq1, dq2, lower, upper)
+        free = free * ~_crossing_joints(q, dq1, dq2, lower, upper)[0]
     return _scaled_step(q, dq1, dq2, lower, upper)
 
 
-def _region_balance_rows(normals, bounds, seen, at_com, jac_com):
+def _region_balance_rows(normals, seen, at_com, jac_com):
     """Return level 1's two balance rows on the region's two most violated planes, their violations at the CoM and
     whether each is held."""
     k1 = seen.argmax(-1, keepdim=True)                                                       # [N, 1]
@@ -419,8 +416,8 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         coll_target = (-GN_COLL_MARGIN - pen) * in_contact
         jac_pen = jac_pen * in_contact.unsqueeze(-1)
     # The lean-back limit's level-1 row, held where the trunk is or would step past ``GN_LEAN_BACK``.
-    lean_row, lean = _forward_lean_row(q, torch.ones_like(q), heading, model)
-    lean_row, lean = (lean_row * col_mask.unsqueeze(1)).to(jac.dtype), lean.to(jac.dtype).unsqueeze(-1)
+    lean_row, lean = _forward_lean_row(q, col_mask, heading, model)
+    lean_row, lean = lean_row.to(jac.dtype), lean.to(jac.dtype).unsqueeze(-1)
     lean_held = lean < -GN_LEAN_BACK
 
     def lean_after(s):
@@ -434,86 +431,83 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     def com_after(s):
         return com + (jac_com @ s.unsqueeze(-1)).squeeze(-1)
 
-    def steps():
-        """Return the step a row takes, that step without the last two preference levels, levels 1-2's step and every
-        level's step."""
-        step12 = _scaled_step(q, dq1, dq2, lower, upper)
-        if not centre:
-            return step12, step12, step12, step12
-        step = _scaled_step(q, dq1, dq2, lower, upper, dq3)
-
-        def leaves(s):
-            """Return whether ``s`` carries the CoM past a plane, or the trunk past its lean limit, where levels 1-2's
-            step does not."""
-            past = plane_violations(normals, bounds, com_after(s)) > 0
-            past &= plane_violations(normals, bounds, com_after(step12)) <= 0
-            past = past.any(-1, keepdim=True)
-            return past | ((lean_after(s) < -GN_LEAN_BACK) & (lean_after(step12) >= -GN_LEAN_BACK))
-
-        skip = in_contact | leaves(step)
-        step3 = torch.where(skip, step12, step)
-        step4 = _add_scaled(q, _add_scaled(q, step, dq4, lower, upper), dq5, lower, upper)
-        skip = in_contact | leaves(step4)
-        return torch.where(skip, step3, step4), step3, step12, step4
+    def leaves(s):
+        """Return whether ``s`` carries the CoM past a plane, or the trunk past its lean limit, where the round's
+        levels 1-2 step ``step12`` does not."""
+        past = plane_violations(normals, bounds, com_after(s)) > 0
+        past &= plane_violations(normals, bounds, com_after(step12)) <= 0
+        past = past.any(-1, keepdim=True)
+        return past | ((lean_after(s) < -GN_LEAN_BACK) & (lean_after(step12) >= -GN_LEAN_BACK))
 
     f64 = torch.float64
     # The joints levels 1-2, 3, 4 and 5 may move.
     free = torch.ones_like(q)
     free3 = free4 = free5 = free
-    # Three rounds that grow the held planes, the lean row and the frozen joints.
-    for _ in range(3):
+    # Rounds that grow the held planes, the lean row and the frozen joints, the last one's steps returned.
+    rounds = 3
+    for k in range(rounds):
         fc = free.unsqueeze(1)
         lean_j = cols(lean_row * fc) * lean_held.unsqueeze(-1)
         lean_t = (GN_LEAN_MARGIN - GN_LEAN_BACK - lean) * lean_held
         row_coll = (lean_j, lean_t) if coll is None else (torch.cat([cols(jac_pen * fc), lean_j], 1),
                                                           torch.cat([coll_target, lean_t], 1))
-        rows, v, held = _region_balance_rows(normals, bounds, seen, at_com, jac_com)
+        rows, v, held = _region_balance_rows(normals, seen, at_com, jac_com)
         dq1, dq2, ja = _prioritized_step(cols(rows * fc), v, held, -GN_COM_MARGIN, cols(jac * fc), r, damping,
                                          cols(jac_sole * fc), r_sole, *row_coll)
         dq1, dq2 = cols(dq1), cols(dq2)
         dq = dq1 + dq2
         com_lin = com + (jac_com @ dq.unsqueeze(-1)).squeeze(-1)
+        # The step a row takes, that step without the last two preference levels, levels 1-2's step and every level's.
+        taken = step3 = step12 = whole = _scaled_step(q, dq1, dq2, lower, upper)
         if centre:
             # Level 3 is the side lean and level 4 the CoM toward the centre.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
-            q12 = q + _scaled_step(q, dq1, dq2, lower, upper)
+            q12 = q + step12
             if standing is None:  # Level 4 alone, toward ``com_goal``.
                 dq3, lean4 = torch.zeros_like(dq), None
             else:
                 lean3, aim3 = _side_lean_row(q12, free3, heading, model)
-                dq3 = cols(_null_space_step(ja * f3c, cols((jac * f3c).to(f64)), cols(lean3), aim3)).to(jac.dtype)
+                off3 = _null_space_off(ja * f3c, cols((jac * f3c).to(f64)))
+                dq3 = cols(_null_space_step(off3, cols(lean3), aim3)).to(jac.dtype)
                 lean4 = cols(_side_lean_row(q12, free4, heading, model)[0])
             dq4 = cols(_centring_step(ja * f4c, cols((jac * f4c).to(f64)), cols((jac_com * f4c).to(f64)),
                                       com_lin + (jac_com @ dq3.unsqueeze(-1)).squeeze(-1), extra=lean4))
             dq4 = dq4.to(jac.dtype)
+            step123 = _add_scaled(q, step12, dq3, lower, upper)
+            step1234 = _add_scaled(q, step123, dq4, lower, upper)
             # Level 5 is the trunk's bow and turn with ``upright_last``, else the least human posture cost.
             dq5 = torch.zeros_like(dq4)
             if standing is not None:
                 f5c = free5.unsqueeze(1)
-                q4 = q + _scaled_step(q, dq1, dq2, lower, upper, dq3, dq4)
+                q4 = q + step1234
                 above = torch.cat([_side_lean_row(q12, free5, heading, model)[0], (jac_com * f5c).to(f64)], 1)
-                above5 = ja * f5c, cols((jac * f5c).to(f64))
+                off5 = _null_space_off(ja * f5c, cols((jac * f5c).to(f64)), cols(above))
                 if upright_last:
                     rows5, aim5 = _upright_rows(q4, free5, heading, standing, model)
-                    dq5 = _null_space_step(*above5, cols(rows5), aim5, extra=cols(above), damping=GN_DAMPING)
+                    dq5 = _null_space_step(off5, cols(rows5), aim5, damping=GN_DAMPING)
                 aim = -posture_offset(q4, standing, model) * (free5 * col_mask) / scale
-                posture = _posture_step(*above5, aim, extra=cols(above))
+                posture = _posture_step(off5, aim)
                 # The upright form only on rows that bow deeper than ``model.deepest_bow``.
                 dq5 = torch.where(-aim5[:, :1] > model.deepest_bow, dq5, posture) if upright_last else posture
                 dq5 = cols(dq5).to(jac.dtype)
+            whole = _add_scaled(q, step1234, dq5, lower, upper)
+            step3 = torch.where(in_contact | leaves(step123), step12, step123)
+            taken = torch.where(in_contact | leaves(whole), step3, whole)
+        if k == rounds - 1:
+            return taken, step3, step12
         blocked = ((q >= upper - 1e-5) & (dq > 0)) | ((q <= lower + 1e-5) & (dq < 0))
-        blocked |= _crossing_joints(q, dq1, dq2, lower, upper)
+        crossing, path = _crossing_joints(q, dq1, dq2, lower, upper)
+        blocked |= crossing
         blocked &= free.bool()
         seen = torch.maximum(seen, plane_violations(normals, bounds, com_lin))
-        taken, _, _, whole = steps()
         lean_held = lean_held | (torch.minimum(lean_after(taken), lean_after(whole)) < -GN_LEAN_BACK)
         free = free * ~blocked
         if centre:
-            free3 = free3 * free * ~_lower_level_blocked(q, (dq1, dq2), dq3, lower, upper)
-            free4 = free4 * free3 * ~_lower_level_blocked(q, (dq1, dq2, dq3), dq4, lower, upper)
-            free5 = free5 * free4 * ~_lower_level_blocked(q, (dq1, dq2, dq3, dq4), dq5, lower, upper)
-
-    return steps()[:3]
+            frozen, path = _lower_level_blocked(q, path, dq3, lower, upper)
+            free3 = free3 * free * ~frozen
+            frozen, path = _lower_level_blocked(q, path, dq4, lower, upper)
+            free4 = free4 * free3 * ~frozen
+            free5 = free5 * free4 * ~_lower_level_blocked(q, path, dq5, lower, upper)[0]
 
 
 #: The most recordings :func:`_replayed_step` keeps, the least recently used dropped first.
@@ -596,10 +590,6 @@ def gn_project_balanced(
 ) -> torch.Tensor:
     """Return ``q_full`` projected toward the hand targets ``world_from_ee`` by balance-first hierarchical Gauss-Newton,
     each row on its stance and inside the joint limits."""
-    from cutamp.optimization.objective.balance import functional_region_planes, physical_support_centroid, support_region_sides
-    from cutamp.robots.model import hip_height_percent
-    from cutamp.stepping.stance import stance_heading, stance_joint_limits
-
     N = q_full.shape[0]
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     hand = world_from_ee is not None
@@ -614,13 +604,16 @@ def gn_project_balanced(
         hold = com_goal is not None
         if hold:  # Level 4 pulls the CoM toward ``com_goal``.
             centroid = com_goal.to(centroid)
-        scale, standing = posture_scale(world.model, q.device), standing_posture(world.model, stances, heading=chart)
+        scale = posture_scale(world.model, q.device)
+        standing = None if hold else standing_posture(world.model, stances, heading=chart)
         if weights is not None:
             scale = weights.to(device=q.device, dtype=torch.float64).rsqrt()
         if not hand:
             r = torch.zeros(N, 6, device=q.device, dtype=q.dtype)
             jac = torch.zeros(N, 6, q.shape[1], device=q.device, dtype=q.dtype)
-        if not balance:  # One unbounded plane, so level 1 holds no CoM row.
+        if balance:  # The region's part that the hip height does not change.
+            sides = functional_region_sides(stances, world.model.sole_box)
+        else:  # One unbounded plane, so level 1 holds no CoM row.
             no_region = (torch.zeros(N, 1, 2, device=q.device, dtype=q.dtype),
                          torch.full((N, 1), float("inf"), device=q.device, dtype=q.dtype), centroid)
 
@@ -629,9 +622,8 @@ def gn_project_balanced(
         if not balance:
             return no_region
         with torch.no_grad():
-            normals, bounds = functional_region_planes(stances, world.model.sole_box,
-                                                       hip_height_percent(world.model, q_now))
-            return normals, support_region_sides(normals, bounds), centroid
+            bounds = functional_region_bounds(sides, hip_height_percent(world.model, q_now))
+            return sides[0], support_region_sides(sides[0], bounds), centroid
 
     def in_contact_at(q_end):
         spheres = kin.compute_kinematics(world.joint_state(q_end, heading=chart, kin=kin)).robot_spheres
@@ -661,8 +653,7 @@ def gn_project_balanced(
             centre = collision and it < iters - 1
             step, step3, step12 = balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
                                                 region, coll=coll, centre=centre, heading=heading, scale=scale,
-                                                standing=None if hold else standing, model=world.model,
-                                                upright_last=upright_last and not hold)
+                                                standing=standing, model=world.model, upright_last=upright_last)
             if centre:
                 # Fall back to a higher level's step where a lower level's step ends in contact.
                 hit3 = in_contact_at((q + step3).clamp(lower, upper))
@@ -684,7 +675,7 @@ POSTURE_REFRESHES = 12
 def between(start, target, fraction):
     """Return the pose ``fraction`` of the way from ``start`` to ``target``, the position on a line and the rotation
     about one axis."""
-    turn = roma.rotmat_to_rotvec(start[..., :3, :3].mT @ target[..., :3, :3])
+    turn = _rotmat_to_rotvec(start[..., :3, :3].mT @ target[..., :3, :3])
     position = torch.lerp(start[..., :3, 3], target[..., :3, 3], fraction)
     pose = target.expand(*position.shape[:-1], 4, 4).clone()
     pose[..., :3, 3] = position

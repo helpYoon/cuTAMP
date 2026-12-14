@@ -1,13 +1,9 @@
 """Tests of the stance-conditioned hand reach map."""
 
-import json
-
 import numpy as np
 import pytest
 
-from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, canonical_stance, stance_key
-
-HOME = np.array([[0.0, 0.1, 0.0], [0.0, -0.1, 0.0]])
+from cutamp.task_planning.reachability import ReachMap, _box_gaps_rows, canonical_stance
 
 
 def placed(soles, dx, dy, yaw):
@@ -22,48 +18,27 @@ def test_stance_frames():
     destination = np.array([[0.33, 0.38, 0.0], [0.0, -0.1, 0.0]])  # the left sole 0.33 m ahead, 0.48 m to the left
     local, frame = canonical_stance(destination)
     np.testing.assert_allclose(frame, [0.165, 0.14, 0])
-    assert stance_key(local) == stance_key(placed(destination, -2, 3, 3.9))
+    np.testing.assert_allclose(canonical_stance(placed(destination, -2, 3, 3.9))[0], local, rtol=0, atol=1e-9)
     turned = np.array([[0.0, 0.18, np.deg2rad(50)], [0.0, -0.1, np.deg2rad(70)]])
     assert np.rad2deg(canonical_stance(turned)[1][2]) == pytest.approx(60)
 
 
-def test_map_roundtrip_keeps_one_cell_per_posture(tmp_path):
+def test_map_roundtrip_keeps_one_row_per_cell(tmp_path):
     atlas = ReachMap(0.02, metadata={"q_names": ["a", "b"]})
-    atlas.add_stance(
-        HOME,
-        [
-            dict(arm="left", posture="standing", points=[[0.091, 0.011, 0.301]]),
-            dict(arm="left", posture="crouch_40", points=[[0.091, 0.011, 0.201], [0.092, 0.012, 0.202]]),
-        ],
-    )
+    atlas.add("left", [[0.091, 0.011, 0.301], [0.091, 0.011, 0.201], [0.092, 0.012, 0.202]])
     path = tmp_path / "map.npz"
     atlas.save(path)
     saved = ReachMap.load(path)
-    assert saved.metadata == atlas.metadata
-    standing, crouch = saved.layers(HOME, "left")
-    assert (standing["posture"], crouch["posture"]) == ("standing", "crouch_40")
-    assert set(crouch) == {"arm", "posture", "ijk"}
-    assert len(crouch["ijk"]) == 1
+    assert saved.metadata == atlas.metadata and list(saved.cells) == ["left"]
+    assert saved.cells["left"].tolist() == [[4, 0, 10], [4, 0, 15]]  # the two lower points share a cell
 
 
 def test_a_coarse_cell_is_in_exactly_when_a_fine_cell_inside_it_is():
     points = np.random.default_rng(0).uniform(-0.3, 0.3, (500, 3))  # points on both sides of the origin
     coarse, fine = ReachMap(0.03), ReachMap(0.015)
     for atlas in (coarse, fine):
-        atlas.add_stance(HOME, [dict(arm="left", posture="grown", points=points)])
-    (coarse,), (fine,) = coarse.layers(HOME, "left"), fine.layers(HOME, "left")
-    assert {tuple(c) for c in coarse["ijk"]} == {tuple(c) for c in fine["ijk"] // 2}
-
-
-def test_a_map_saved_with_postures_still_loads(tmp_path):
-    ijk = np.array([[3, -4, 5]], dtype=np.int32)
-    manifest = {"version": 1, "voxel_size": 0.015, "metadata": {"seed": 7},
-                "stances": [{"soles": np.asarray(stance_key(HOME)).reshape(2, 3).tolist(), "layers": [["right", "standing"]]}]}
-    path = tmp_path / "old.npz"
-    np.savez_compressed(path, manifest=json.dumps(manifest), **{
-        "0_0_ijk": ijk, "0_0_points": np.zeros((1, 3)), "0_0_q": np.zeros((1, 29)), "0_0_margin": np.zeros(1)})
-    (layer,) = ReachMap.load(path).layers(HOME, "right")
-    np.testing.assert_array_equal(layer["ijk"], ijk)
+        atlas.add("left", points)
+    assert {tuple(c) for c in coarse.cells["left"]} == {tuple(c) for c in fine.cells["left"] // 2}
 
 
 def test_rotated_cell_to_box_distance():

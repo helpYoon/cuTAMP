@@ -43,7 +43,8 @@ def test_every_pick_and_place_order(pick, place):
             if held:
                 assert held in state
             continue
-        assert [op.arg("sole_l"), op.arg("sole_r"), op.arg("q_stand")] == [*soles, rest]
+        assert {domain.LeftSoleAt.ground(soles[0]), domain.RightSoleAt.ground(soles[1]),
+                domain.StandingAt.ground(rest)} <= op.preconditions
         if meta.action_type is None:
             seen.append(pending)
             pending = ""
@@ -93,7 +94,7 @@ def test_empty_schedule_preserves_multi_object_arms_bindings_and_names():
         if op.operator.metadata.action_type == "pick":
             obj, grasp, conf = op.values
             assert (obj, grasp, conf) == tuple(op.arg(n) for n in ("obj", "grasp", "q"))
-        assert op.arg("sole_l") == "sole0" and op.arg("sole_r") == "sole1"
+        assert {domain.LeftSoleAt.ground("sole0"), domain.RightSoleAt.ground("sole1")} <= op.preconditions
     assert not any(op.metadata.action_type == "step" for op in domain.ARM_OPERATORS)
 
 

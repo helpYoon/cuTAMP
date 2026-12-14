@@ -9,8 +9,7 @@ import torch
 
 def test_a_landing_far_from_its_command_is_still_issued(monkeypatch):
     from cutamp.motion import step_preview
-    monkeypatch.setattr(step_preview, "landing_constraint_rows",
-                        lambda *a: ({"row": torch.zeros(1)}, torch.ones(1, dtype=torch.bool)))
+    monkeypatch.setattr(step_preview, "landing_constraint_rows", lambda *a: {"row": torch.zeros(1)})
     predictor = SimpleNamespace(model=SimpleNamespace(feet=lambda tensors: (torch.zeros(1, 2, 3),)))
     start = SimpleNamespace(tensors=(None,) * 6)
     step_preview._check_issued_landings(predictor, start, "LR", None,
@@ -128,19 +127,18 @@ def test_a_moving_head_does_not_refuse_the_arm_motion():
 
 
 def test_the_arm_segment_after_a_step_carries_the_heads_stop_and_the_others_hold_the_head():
-    from cutamp.motion.step_preview import CONTROL_DT, head_series
+    from cutamp.motion.step_preview import head_series
 
     angles = torch.tensor([[0.022, -0.0094], [0.02, -0.01]]).double()
     rates = torch.tensor([[-0.087, -0.030], [-0.107, -0.030]]).double()  # the yaw joint ends at -1 rad/s^2
     limits = SimpleNamespace(acceleration=torch.tensor([[-15.0] * 3, [15.0, 20.0, 15.0]]),
                              jerk=torch.tensor([[-100.0] * 3, [100.0, 100.0, 300.0]]))
-    world = SimpleNamespace(q_init=torch.zeros(3).double(), robot_container=SimpleNamespace(
-        kinematics=SimpleNamespace(get_joint_limits=lambda: limits)))
+    world = SimpleNamespace(q_init=torch.zeros(3).double(), kinematics=SimpleNamespace(get_joint_limits=lambda: limits))
 
     def arm(frames, dt):
         return {"plan": SimpleNamespace(position=torch.zeros(frames, 3)), "dt": dt}
 
-    step = {"plan": None, "dt": CONTROL_DT, "step": {"head": angles, "head_velocity": rates, "foot": "L"}}
+    step = {"plan": None, "dt": 0.02, "step": {"head": angles, "head_velocity": rates, "foot": "L"}}
     plan = [arm(5, 0.025), step, arm(1001, 0.001), arm(6, 0.025)]
     head_series(plan, world)
     assert torch.equal(plan[0]["head"], torch.zeros(5, 2).double())  # held at zero before any step

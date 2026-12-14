@@ -131,11 +131,11 @@ def _difference(functional, knots, d, eps):
 @needs_cuda
 def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
     # On a shifted, turned stance, the cost's ZMP and distance outside match the gate's frame by frame.
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
     from curobo.types import JointState
 
     from cutamp.optimization.objective.balance import (
         ZMP_FZ_FLOOR,
-        ComOverStanceCostCfg,
         ZmpOverAchievedStanceCost,
         fk_state,
         com_zmp_in_support,
@@ -151,8 +151,8 @@ def test_the_costs_zmp_and_its_distance_are_the_gates(eager):
     turned[:, 2] += yaw
     names = list(e.planner.trajopt_solver.joint_names)
     support = list(e.planner.trajopt_solver.tool_frames).index(e.model.support_link)
-    cost = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg), turned,
-                                     e.model, support, names, heading=0.0)
+    cost = ZmpOverAchievedStanceCost(BaseCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg), turned, e.model,
+                                     support, heading=0.0)
     with torch.no_grad():
         state = e.rollout.evaluate_action(e.knots).state
         js = state.joint_state
@@ -185,14 +185,16 @@ def test_a_planned_segment_is_inside_the_region_by_the_gates_measure(eager):
 @needs_cuda
 def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager):
     # The stance is moved 0.3 m ahead so every frame's ZMP lies past the region's back side alone.
-    from cutamp.optimization.objective.balance import ComOverStanceCostCfg, ZmpOverAchievedStanceCost
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
+
+    from cutamp.optimization.objective.balance import ZmpOverAchievedStanceCost
 
     e = eager
     ahead = e.soles.clone()
     ahead[:, 0] += 0.3
-    cfg = ComOverStanceCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg)
+    cfg = BaseCostCfg(weight=[1.0], device_cfg=e.rollout.device_cfg)
     support = list(e.planner.trajopt_solver.tool_frames).index(e.model.support_link)
-    cost = ZmpOverAchievedStanceCost(cfg, ahead, e.model, support, e.planner.trajopt_solver.joint_names, heading=0.0)
+    cost = ZmpOverAchievedStanceCost(cfg, ahead, e.model, support, heading=0.0)
     weights = None
 
     def functional(x):
@@ -211,22 +213,21 @@ def test_the_zmp_costs_slope_through_the_knots_matches_finite_differences(eager)
 @needs_cuda
 def test_the_kernels_slopes_through_the_knots_are_the_references(eager):
     # With the stance moved and turned, each kernel's value and knot gradient are its PyTorch reference's.
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
+
     from cutamp.motion.floor_wrench import make_floor_wrench_fn
     from cutamp.motion.wp_balance import FloorWrench
-    from cutamp.optimization.objective.balance import (
-        ComOverAchievedStanceCost,
-        ComOverStanceCostCfg,
-        ZmpOverAchievedStanceCost,
-    )
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
+    from cutamp.robots.curobo import TRAJOPT_BALANCE_WEIGHT
 
     e = eager
     stance = e.soles.clone()
     stance[:, 0] += 0.08
     stance[:, 2] += 0.4
-    cfg = ComOverStanceCostCfg(weight=[5.0e5], device_cfg=e.rollout.device_cfg)
+    cfg = BaseCostCfg(weight=[TRAJOPT_BALANCE_WEIGHT], device_cfg=e.rollout.device_cfg)
     names, tools = list(e.planner.trajopt_solver.joint_names), list(e.planner.trajopt_solver.tool_frames)
     com = ComOverAchievedStanceCost(cfg, stance, e.model, heading=0.0)
-    zmp = ZmpOverAchievedStanceCost(cfg, stance, e.model, tools.index(e.model.support_link), names, heading=0.0)
+    zmp = ZmpOverAchievedStanceCost(cfg, stance, e.model, tools.index(e.model.support_link), heading=0.0)
     kp = e.rollout.transition_model.robot_dynamics.kinematics_config
     hook = ([names.index(j) for j in e.model.joint_names[e.model.base]],
             tuple(tools.index(f) for f in e.model.sole_frames),

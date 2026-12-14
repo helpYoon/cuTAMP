@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from functools import lru_cache
-from typing import Tuple, Type
+from typing import Tuple
 
 import torch
 
 from curobo._src.cost.cost_base import BaseCost
-from curobo._src.cost.cost_base_cfg import BaseCostCfg
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
 from cutamp.motion.floor_wrench import chart_com, chart_tools, turn
-from cutamp.stepping.chart import chart_key, into_chart
-from cutamp.stepping.stance import UNIT_M, UNIT_RAD, stance_heading
+from cutamp.stepping.chart import chart_key
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD, into_chart, stance_heading
 
 
 COM_INSIDE_MARGIN = 0.02             # width in metres of the barrier's band inside the region's side
@@ -25,11 +23,6 @@ COM_TOL = COM_INSIDE_MARGIN**2  # the barrier's penalty on the region's side
 def soles_planted(pos_err: torch.Tensor, rot_err: torch.Tensor) -> torch.Tensor:
     """Elementwise whether a sole's pose error against the stance is within ``UNIT_M`` and ``UNIT_RAD``, NaN failing."""
     return (pos_err <= UNIT_M) & (rot_err <= UNIT_RAD)
-
-
-@dataclass
-class ComOverStanceCostCfg(BaseCostCfg):
-    class_type: Type = None  # set after ComOverAchievedStanceCost's definition below
 
 
 def com_barrier(outside: torch.Tensor) -> torch.Tensor:
@@ -67,11 +60,8 @@ class ComOverAchievedStanceCost(BaseCost):
         return chart_tools(state.cuda_robot_model_state.tool_poses, self.heading)
 
     def _joints(self, state) -> torch.Tensor:
-        """``[B, H, dof]``: each frame's joints, which must be in the model's joint order."""
-        q = state.joint_state.position
-        if q.shape[-1] != len(self.model.joint_names):
-            raise ValueError(f"trajopt's frames have {q.shape[-1]} joints, the model {len(self.model.joint_names)}")
-        return q
+        """``[B, H, dof]``: each frame's joints, in the model's joint order."""
+        return state.joint_state.position
 
     def outside(self, state) -> torch.Tensor:
         """``[B, H]``: how far each frame's CoM lies past the region in metres, negative inside."""
@@ -95,8 +85,6 @@ class ComOverAchievedStanceCost(BaseCost):
         return self._kernel(state, self._buffers)[0]
 
 
-ComOverStanceCostCfg.class_type = ComOverAchievedStanceCost
-
 ZMP_FZ_FLOOR = 1.0
 """Newtons: the least floor force the ZMP cost divides by."""
 
@@ -108,10 +96,7 @@ class ZmpOverAchievedStanceCost(ComOverAchievedStanceCost):
     """cuRobo trajopt cost on each frame's exact ZMP over the CoM cost's region, by the same barrier plus a pull
     from the plan's shallower end posture."""
 
-    def __init__(self, cfg, initial_soles, model, support_tool: int, joint_names, *, heading: float, sides=None):
-        if tuple(joint_names) != tuple(model.joint_names):
-            raise ValueError("trajopt's joint order is not the model's: the ZMP cost reads the base joints at "
-                             f"{model.base} and the hip height by the model's order")
+    def __init__(self, cfg, initial_soles, model, support_tool: int, *, heading: float, sides=None):
         super().__init__(cfg, initial_soles, model, heading=heading)
         if sides is not None:
             self.sides = sides
@@ -383,18 +368,12 @@ FUNCTIONAL_LIMIT_SIDEWAYS = (0.4485, 0.5195, 0.4965, 0.4935, 0.4995, 0.521, 0.56
 FUNCTIONAL_LIMIT_BACKWARD = (0.595, 0.565, 0.571, 0.599, 0.572, 0.570, 0.616, 0.650, 0.621, 0.628, 0.610)
 
 
-_FUNCTIONAL_TABLES: dict = {}
-
-
+@lru_cache(maxsize=None)
 def _functional_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     """``[11, 3]``: the limits forward, sideways and backward at 0, 10, ..., 100% hip height, cached per device and
     dtype for captured graphs."""
-    key = (device, dtype)
-    if key not in _FUNCTIONAL_TABLES:
-        _FUNCTIONAL_TABLES[key] = torch.tensor(
-            [FUNCTIONAL_LIMIT_FORWARD, FUNCTIONAL_LIMIT_SIDEWAYS, FUNCTIONAL_LIMIT_BACKWARD], device=device,
-            dtype=dtype).T.contiguous()
-    return _FUNCTIONAL_TABLES[key]
+    return torch.tensor([FUNCTIONAL_LIMIT_FORWARD, FUNCTIONAL_LIMIT_SIDEWAYS, FUNCTIONAL_LIMIT_BACKWARD], device=device,
+                        dtype=dtype).T.contiguous()
 
 
 def functional_limits(hip_percent: torch.Tensor) -> torch.Tensor:

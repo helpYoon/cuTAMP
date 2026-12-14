@@ -7,7 +7,7 @@ import torch
 from torch import Tensor
 
 from cutamp.motion.floor_wrench import base_axes
-from cutamp.stepping.stance import stance_heading, wrap
+from cutamp.stepping.stance import stance_heading
 
 #: The chart heading of room coordinates: the world frame itself.
 ROOM = 0.0
@@ -31,28 +31,14 @@ def room_postures(particles: dict) -> dict:
     return out
 
 
-def heading_of(particles: dict, name: str) -> Tensor:
-    """The chart heading of posture ``name`` in ``particles``."""
-    return particles[chart_key(name)]
-
-
 def charted(particles: dict, name: str, heading):
     """Posture ``name`` of ``particles`` rewritten in the chart of ``heading``."""
-    return rechart(particles[name], heading_of(particles, name), heading)
+    return rechart(particles[name], particles[chart_key(name)], heading)
 
 
 def chart_heading(stances: Tensor) -> Tensor:
     """The chart heading of a posture standing on ``stances`` ``[..., 2, 3]``, which is the soles' mean heading."""
     return stance_heading(stances[..., 2])
-
-
-def into_chart(planar: Tensor, heading: Tensor) -> Tensor:
-    """The world floor pose ``planar`` in the chart of ``heading``, turned by ``-heading`` about the origin."""
-    heading = torch.as_tensor(heading, dtype=planar.dtype, device=planar.device)
-    c, s = heading.cos(), heading.sin()
-    x, y = planar[..., 0], planar[..., 1]
-    yaw = torch.where(heading == 0, planar[..., 2], wrap(planar[..., 2] - heading))
-    return torch.stack((c * x + s * y, -s * x + c * y, yaw), -1)
 
 
 def angular_axes(angles: Tensor) -> Tensor:

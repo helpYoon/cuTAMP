@@ -14,7 +14,6 @@ ASSETS = REPO / "cutamp" / "robots" / "assets" / "t2_31dof"
 PROVENANCE = REPO / "builders" / "robot_model" / "t2" / "PROVENANCE.yml"
 OUT = ASSETS / "mujoco_fixture.npz"
 XML = Path("assets/t2/t2_description/mjcf/t2.xml")  # relative to bfm_wm's checkout
-HEAD = ("aa_head_yaw_joint", "head_pitch_joint")
 NUM_RANDOM = 20
 
 
@@ -58,7 +57,7 @@ def main() -> None:
     rng = np.random.default_rng(0)
     confs = np.concatenate([np.array([[home.get(j, 0.0) for j in joint_names]]), np.zeros((1, len(joint_names))),
                             rng.uniform(soft_lower, soft_upper, size=(NUM_RANDOM, len(joint_names)))])
-    confs[:, [joint_names.index(h) for h in HEAD]] = 0.0
+    confs[:, [joint_names.index(h) for h in block["head_joints"]]] = 0.0
 
     body_pos = np.zeros((len(confs), len(body_names), 3))
     body_quat = np.zeros((len(confs), len(body_names), 4))

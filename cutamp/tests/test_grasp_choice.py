@@ -22,8 +22,8 @@ def test_free_placement_projection_matches_the_final_rotated_footprint_and_suppo
     moved = transform_spheres(spheres, action_4dof_to_mat4x4(projected))
     cost = SimpleNamespace(surface_to_placements={"pad": [("part", "p")]},
                            surface_to_aabb={"pad": bounds[:, :2]}, surface_to_target_z={"pad": .1 + PLACEMENT_SUPPORT_GAP_M},
-                           surface_to_sphere_counts={"pad": (2,)}, surface_to_sphere_idx_map={"pad": torch.zeros(2, dtype=torch.long)})
-    rollout = {"num_particles": 3, "action_to_pose_ts": {"p": 0}}
+                           surface_to_sphere_counts={"pad": (2,)})
+    rollout = {"action_to_pose_ts": {"p": 0}}
     checked = CostFunction.stable_placement_costs(cost, rollout, {"part": moved[:, None]})["values"]
     assert checked["pad_in_xy"][:2].max() < 1e-6
     assert checked["pad_in_xy"][2] > .07  # rotating the long axis onto the narrow side cannot fit
@@ -41,13 +41,12 @@ def _gated_world(scores, monkeypatch):
     grasps = GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]).repeat(n, 1), torch.tensor(scores))
     mesh = SimpleNamespace(bounds=torch.zeros(2, 3).numpy())
     world = SimpleNamespace(
-        _grasp_candidates={}, _grasp_counts={}, grasps={("obj", "left"): grasps},
+        _grasp_candidates={}, grasp_counts={}, grasps={("obj", "left"): grasps},
         hand_spheres=lambda arm: torch.tensor([[0.0, 0, 0, 0.01]]), get_collision_spheres=lambda obj: None,
         get_object=lambda obj: SimpleNamespace(get_trimesh_mesh=lambda: mesh),
         get_object_pose=lambda obj: torch.eye(4), collision_fn=lambda spheres: spheres.new_zeros(spheres.shape[:2]),
         tool_from_ee={"tool": torch.eye(4)}, tool_frame_for_arm=lambda arm: "tool",
         model=SimpleNamespace(pad_sweeps={"left": ()}))
-    world.grasp_counts = world._grasp_counts
     monkeypatch.setattr(tamp_world, "drop_grasps", lambda *a, **k: torch.ones(n, dtype=torch.bool))
     monkeypatch.setattr(tamp_world, "pads_touch", lambda obj_from_G, *a: torch.ones(len(obj_from_G), dtype=torch.bool))
     return world, TAMPWorld
@@ -57,7 +56,7 @@ def test_the_gate_keeps_0_7_and_drops_below(monkeypatch):
     world, cls = _gated_world([0.95, 0.7, 0.69, 0.2], monkeypatch)
     got = cls.grasp_candidates(world, "obj", "left")
     assert got.scores.tolist() == [torch.tensor(0.95).item(), torch.tensor(0.7).item()]
-    assert world._grasp_counts[("obj", "left")] == (4, 2, 2, 2)
+    assert world.grasp_counts[("obj", "left")] == (4, 2, 2, 2)
 
 
 def test_a_grasp_whose_hand_touches_the_scene_is_dropped(monkeypatch):
@@ -83,7 +82,7 @@ def test_a_grasp_whose_hand_touches_the_scene_is_dropped(monkeypatch):
     world.collision_fn = box
     got = cls.grasp_candidates(world, "obj", "left")
     assert got.grasps[:, 0].tolist() == [0.0, 2.0]
-    assert world._grasp_counts[("obj", "left")] == (4, 3, 2, 2)  # given, over the gate, by the spheres, kept
+    assert world.grasp_counts[("obj", "left")] == (4, 3, 2, 2)  # given, over the gate, by the spheres, kept
     assert seen == [((4, 1, 1, 4), torch.float32)]  # one call for every grasp, in cuRobo's float32
 
 

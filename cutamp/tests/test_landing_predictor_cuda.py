@@ -49,7 +49,7 @@ def test_the_action_scale_is_read_when_a_file_records_it():
     """A file's ``action_scale`` is read, and one of the wrong length or not finite and positive is refused."""
     record = {"format": 3, "joint_names": ["a", "b", "c"], "nominal_raw": [1.0], "clock_range": [40, 70],
               "context": {"center": [0.75], "scale": [0.45], "slices": {"friction": [0, 1]}},
-              "standing": {"height": 0.984, "pitch": -0.05}}
+              "standing": {"height": 0.984, "pitch": -0.05}, "control_dt": 0.02}
     assert controller_facts({**record, "action_scale": [0.3, 0.25, 0.2]})["action_scale"] == (0.3, 0.25, 0.2)
     with pytest.raises(ValueError, match=r"2 numbers for 3 joints"):
         controller_facts({**record, "action_scale": [0.3, 0.25]})

@@ -31,6 +31,15 @@ def atan2_wrap(a, xp=torch):
     return xp.arctan2(xp.sin(a), xp.cos(a))
 
 
+def into_chart(planar: torch.Tensor, heading: torch.Tensor) -> torch.Tensor:
+    """The world floor pose ``planar`` in the chart of ``heading``, turned by ``-heading`` about the origin."""
+    heading = torch.as_tensor(heading, dtype=planar.dtype, device=planar.device)
+    c, s = heading.cos(), heading.sin()
+    x, y = planar[..., 0], planar[..., 1]
+    yaw = torch.where(heading == 0, planar[..., 2], wrap(planar[..., 2] - heading))
+    return torch.stack((c * x + s * y, -s * x + c * y, yaw), -1)
+
+
 def rel_pose(planted: torch.Tensor, sole: torch.Tensor) -> torch.Tensor:
     """``sole``'s floor pose ``[N, 3]`` in ``planted``'s frame, with the yaw wrapped."""
     d = sole[:, :2] - planted[:, :2]
@@ -64,8 +73,6 @@ def _base_reach(path, device, dtype):
 def stance_joint_limits(soles, lower, upper, model, *, heading):
     """The joint limits of a posture in the chart of ``heading`` on ``soles``, its base x, y box the two legs' reach
     boxes intersected."""
-    from cutamp.stepping.chart import into_chart  # imported here because chart imports this module
-
     center, radius, padding = _base_reach(model.asset_root / "sole_base_reach.json", soles.device, soles.dtype)
     soles = into_chart(soles, torch.as_tensor(heading, dtype=soles.dtype, device=soles.device)[..., None])
     yaw = soles[..., 2]

@@ -29,10 +29,10 @@ from cutamp.utils.common import (
 
 
 def get_conf_parameters(plan_skeleton: PlanSkeleton) -> List[str]:
-    """Configuration parameter names appearing in actionable operators."""
+    """Configuration parameter names appearing in picks and places."""
     conf_params = []
     for ground_op in plan_skeleton:
-        if ground_op.operator.metadata.is_actionable:
+        if ground_op.operator.metadata.action_type in ("pick", "place"):
             conf_idx = [i for i, p in enumerate(ground_op.operator.parameters) if p.type == Conf]
             conf_params.extend([ground_op.values[i] for i in conf_idx])
     return list(dict.fromkeys(conf_params))
@@ -166,7 +166,7 @@ class RolloutFunction:
             metadata = ground_op.operator.metadata
             arm = metadata.arm
 
-            if metadata.is_motion:
+            if metadata.action_type in (None, "retract"):
                 continue
 
             if metadata.action_type == "pick":

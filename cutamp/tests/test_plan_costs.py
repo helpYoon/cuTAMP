@@ -3,12 +3,13 @@ import torch
 
 from cutamp.optimization.objective.judging import ConstraintChecker
 from cutamp.optimization.objective.judging import CostReducer
+from cutamp.scripts.utils import default_constraint_to_mult
 from cutamp.stepping.stance import UNIT_M
 from cutamp.optimization.objective.plan_costs import GROWTH, WEIGHT_CAP, RequirementWeights, start_weight
 
 
 def make():
-    reducer = CostReducer({"FunctionalStability": {"default": 10.0}})
+    reducer = CostReducer(default_constraint_to_mult)
     checker = ConstraintChecker({"Collision": {"default": 1e-3},
                                  "FunctionalStability": {"default": 4e-4}, "KinematicConstraint": {"pos_err": 0.005},
                                  "Motion": {"self_collision": 0.0}})

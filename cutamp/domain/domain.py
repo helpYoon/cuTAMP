@@ -54,7 +54,7 @@ LeftSoleAt = Fluent("LeftSoleAt", [Parameter("sole", Sole)])
 RightSoleAt = Fluent("RightSoleAt", [Parameter("sole", Sole)])
 LeftFootFresh = Fluent("LeftFootFresh")
 RightFootFresh = Fluent("RightFootFresh")
-StandingAt = Fluent("StandingAt", [Parameter("q", Conf)], tells_states_apart=False)
+StandingAt = Fluent("StandingAt", [Parameter("q", Conf)])
 
 # Every fluent, each arm fluent left then right, then the arm-free ones.
 FLUENTS = [f for pair in zip(_LEFT.values(), _RIGHT.values()) for f in pair] + [
@@ -93,9 +93,8 @@ sole_planted = Parameter("sole_planted", Sole)
 sole_to = Parameter("sole_to", Sole)
 q_left_at = Parameter("q_left_at", Conf)
 q_right_at = Parameter("q_right_at", Conf)
-# The stance literals every arm operator requires, and their parameter names.
+# The stance literals every arm operator requires.
 _STANCE =[LeftSoleAt(sole_l), RightSoleAt(sole_r), StandingAt(q_stand)]
-_STANCE_NAMES = (sole_l.name, sole_r.name, q_stand.name)
 
 
 def _arm_operators(arm: str) -> list[Operator]:
@@ -113,8 +112,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q_start), empty(), can_move(), other_can_move()] + _STANCE,
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_motion=True, arm=arm),
+        metadata=OperatorMetadata(arm=arm),
     )
     move_holding = Operator(
         f"{s}MoveHolding",
@@ -122,8 +120,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q_start), holding(obj), holding_grasp(obj, grasp), can_move(), other_can_move()] + _STANCE,
         add_effects=[at(q_end), just_moved()],
         del_effects=[at(q_start), can_move(), other_can_move()],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_motion=True, arm=arm),
+        metadata=OperatorMetadata(arm=arm),
     )
     pick = Operator(
         f"{s}Pick",
@@ -131,8 +128,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q), empty(), IsMovable(obj), just_moved(), HasNotPickedUp(obj)] + _STANCE,
         add_effects=[holding(obj), holding_grasp(obj, grasp), just_picked(), LeftFootFresh(), RightFootFresh()],  # JustPicked triggers the retract
         del_effects=[empty(), just_moved(), HasNotPickedUp(obj)],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_actionable=True, action_type="pick", arm=arm),
+        metadata=OperatorMetadata(action_type="pick", arm=arm),
     )
     place = Operator(
         f"{s}Place",
@@ -140,8 +136,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q), holding(obj), holding_grasp(obj, grasp), IsSurface(surface), just_moved()] + _STANCE,
         add_effects=[empty(), just_placed(), On(obj, surface), LeftFootFresh(), RightFootFresh()],  # JustPlaced triggers the retract
         del_effects=[holding(obj), holding_grasp(obj, grasp), just_moved()],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_actionable=True, action_type="place", arm=arm),
+        metadata=OperatorMetadata(action_type="place", arm=arm),
     )
     # Retracts move the arm back towards home after a pick or place.
     retract_holding = Operator(
@@ -150,8 +145,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q_start), holding(obj), holding_grasp(obj, grasp), just_picked()] + _STANCE,
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_picked(), StandingAt(q_stand)],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
+        metadata=OperatorMetadata(action_type="retract", arm=arm),
     )
     retract_free = Operator(
         f"{s}RetractFree",
@@ -159,8 +153,7 @@ def _arm_operators(arm: str) -> list[Operator]:
         preconditions=[at(q_start), empty(), just_placed()] + _STANCE,
         add_effects=[at(q_retract), can_move(), other_can_move(), StandingAt(q_retract)],
         del_effects=[at(q_start), just_placed(), StandingAt(q_stand)],
-        context=_STANCE_NAMES,
-        metadata=OperatorMetadata(is_motion=True, action_type="retract", arm=arm),
+        metadata=OperatorMetadata(action_type="retract", arm=arm),
     )
     return [move_free, move_holding, pick, place, retract_holding, retract_free]
 

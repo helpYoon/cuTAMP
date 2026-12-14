@@ -12,11 +12,9 @@
 import itertools
 from collections import defaultdict
 from functools import cached_property
-from typing import Dict, Tuple, Union
+from typing import Dict, Tuple
 
 import torch
-from curobo._src.cost.cost_self_collision import SelfCollisionCost
-from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
 
 from cutamp.optimization.ik.projection import stance_sole_errors
 from cutamp.optimization.objective.balance import functional_stability_penalties
@@ -25,6 +23,7 @@ from cutamp.utils.collision import sphere_to_sphere_overlap
 from cutamp.stepping.stance import stance_joint_limits
 from cutamp.optimization.loop.rollout import Rollout, get_retract_parameters
 from cutamp.problem.tamp_world import TAMPWorld
+from cutamp.robots.curobo import self_collision_cost
 from cutamp.stepping.chart import chart_key
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.plan_structure import obj_from_tool
@@ -66,16 +65,10 @@ class CostFunction:
         self.retract_info = get_retract_parameters(plan_skeleton)
         self._body_ids: dict[str, torch.Tensor] = {}  # per arm, the body sphere indices (_body_spheres)
 
-        # The whole robot's self-collision cost, with use_grad_input so that its weight applies.
-        self_collision_config = SelfCollisionCostCfg(
-            weight=self.world.device_cfg.to_device([1.0]),
-            device_cfg=self.world.device_cfg,
-            self_collision_kin_config=self.world.kinematics.get_self_collision_config(),
-            use_grad_input=True,
-        )
-        self.self_collision_cost_fn = SelfCollisionCost(self_collision_config)
+        # The whole robot's self-collision cost.
+        self.self_collision_cost_fn = self_collision_cost(world.kinematics)
         # The retract confs' own self-collision cost, since an instance rewrites its buffers on every call.
-        self.retract_self_collision_cost_fn = SelfCollisionCost(self_collision_config) if self.retract_info else None
+        self.retract_self_collision_cost_fn = self_collision_cost(world.kinematics) if self.retract_info else None
 
         # Per surface the plan places on: its xy box, its target z and its (object, placement) pairs.
         self.surface_to_aabb = {}
@@ -98,17 +91,13 @@ class CostFunction:
             target_z = surface_z + PLACEMENT_SUPPORT_GAP_M
             self.surface_to_target_z[surface] = target_z
 
-        # Per surface: each placed object's sphere count and each sphere's object index.
-        self.surface_to_sphere_idx_map = {}
-        self.surface_to_sphere_counts: Dict[str, Tuple[int, ...]] = {}
-        for surface, placements in self.surface_to_placements.items():
-            counts = tuple(world.get_collision_spheres(obj).shape[0] for obj, _ in placements)
-            self.surface_to_sphere_counts[surface] = counts
-            self.surface_to_sphere_idx_map[surface] = torch.tensor(
-                [o_idx for o_idx, n in enumerate(counts) for _ in range(n)], dtype=torch.int64, device=world.device
-            )
+        # Per surface: each placed object's sphere count.
+        self.surface_to_sphere_counts: Dict[str, Tuple[int, ...]] = {
+            surface: tuple(world.get_collision_spheres(obj).shape[0] for obj, _ in placements)
+            for surface, placements in self.surface_to_placements.items()
+        }
 
-    def kinematic_costs(self, rollout: Rollout, stance_xyyaw) -> Union[dict, None]:
+    def kinematic_costs(self, rollout: Rollout, stance_xyyaw) -> dict:
         """The hand's pose errors against its targets and both soles' errors ``[N, 2H]`` against the stance at every
         conf."""
         pos_errs, rot_errs = curobo_pose_error(rollout["world_from_ee"], rollout["world_from_ee_desired"])
@@ -117,13 +106,12 @@ class CostFunction:
         values["sole_pos_err"], values["sole_rot_err"] = sole_pos.flatten(1), sole_rot.flatten(1)
         return {"type": "constraint", "values": values}
 
-    def motion_costs(self, rollout: Rollout, achieved_stances) -> Union[dict, None]:
-        """The joint-limit violation and self-collision cost of the rollout's confs."""
+    def motion_costs(self, rollout: Rollout, stance_xyyaw) -> dict:
+        """The joint-limit violation and self-collision cost of the rollout's confs on the stances ``stance_xyyaw``."""
         confs = rollout["confs"]
         robot_spheres = rollout["robot_spheres"]
 
-        soles = torch.stack([achieved_stances[name] for name in rollout["conf_params"]], dim=1)
-        joint_limits = stance_joint_limits(soles, *self.world.joint_limits, model=self.world.model,
+        joint_limits = stance_joint_limits(stance_xyyaw, *self.world.joint_limits, model=self.world.model,
                                            heading=rollout["conf_headings"])
         dist_from_joint_lims = dist_from_bounds_jit(confs, *joint_limits)
 
@@ -156,12 +144,8 @@ class CostFunction:
 
     def stable_placement_costs(
         self, rollout: Rollout, obj_to_spheres: Dict[str, torch.Tensor]  # each [b, t, n, 4]
-    ) -> Union[dict, None]:
+    ) -> dict:
         """Per surface, each placed object's distance outside its xy box and its bottom's gap to the surface."""
-        if not self.surface_to_placements:
-            return None
-
-        num_particles = rollout["num_particles"]
         support_vals = {}
         for surface, placements in self.surface_to_placements.items():
             # Each object's spheres at its placement time step.
@@ -169,22 +153,18 @@ class CostFunction:
                 obj_to_spheres[obj][:, rollout["action_to_pose_ts"][placement]]
                 for obj, placement in placements
             ]
-            sphere_idx_map = self.surface_to_sphere_idx_map[surface]
-            sphere_idx_map_expand = sphere_idx_map[None].expand(num_particles, -1)
+            counts = self.surface_to_sphere_counts[surface]
 
             spheres = torch.cat(surface_spheres, dim=1)
             spheres_xy = spheres[..., :2]
 
             # Each object's summed sphere distance outside the surface's xy box.
             in_goal_xy = dist_from_bounds_jit(spheres_xy, *self.surface_to_aabb[surface])
-            support_vals[f"{surface}_in_xy"] = _per_object_sum(in_goal_xy, self.surface_to_sphere_counts[surface])
+            support_vals[f"{surface}_in_xy"] = _per_object_sum(in_goal_xy, counts)
 
             # Each object's lowest sphere bottom against the surface's target z.
             spheres_bottom = spheres[..., 2] - spheres[..., 3]
-            obj_bottom = torch.full(
-                (num_particles, len(placements)), float("inf"), dtype=spheres_bottom.dtype, device=spheres_bottom.device
-            )
-            obj_bottom.scatter_reduce_(1, sphere_idx_map_expand, spheres_bottom, reduce="amin")
+            obj_bottom = torch.stack([block.amin(-1) for block in spheres_bottom.split(counts, dim=1)], dim=1)
             target_z = self.surface_to_target_z[surface]
             support_vals[f"{surface}_support"] = torch.abs(obj_bottom - target_z)
 
@@ -279,12 +259,7 @@ class CostFunction:
 
     def __call__(self, rollout: Rollout, particles: Dict[str, torch.Tensor], *, achieved_stances) -> Dict[str, dict]:
         """The cost dict of ``particles``, each conf standing on its stance ``achieved_stances[name]`` ``[N, 2, 3]``."""
-        cost_dict = {}
         self._particles = particles
-
-        def add_cost(k_, v_):
-            if v_ is not None:
-                cost_dict[k_] = v_
 
         # Each movable's collision spheres along the rollout.
         obj_to_spheres = {}
@@ -295,23 +270,17 @@ class CostFunction:
             obj_spheres = transform_spheres(self.world.get_collision_spheres(obj), obj_pose)
             obj_to_spheres[obj.name] = obj_spheres
 
-        collision_cost = self.stepped_scene_costs(particles)
-        add_cost(Collision.type, collision_cost)
-
-        stable_placement_cost = self.stable_placement_costs(rollout, obj_to_spheres)
-        add_cost(StablePlacement.type, stable_placement_cost)
-
-        motion_cost = self.motion_costs(rollout, achieved_stances)
-        add_cost(Motion.type, motion_cost)
+        cost_dict = {Collision.type: self.stepped_scene_costs(particles)}
+        if self.surface_to_placements:
+            cost_dict[StablePlacement.type] = self.stable_placement_costs(rollout, obj_to_spheres)
 
         stances = torch.stack([achieved_stances[name] for name in rollout["conf_params"]], dim=1)
-        kinematic_cost = self.kinematic_costs(rollout, stances)
-        add_cost(KinematicConstraint.type, kinematic_cost)
+        cost_dict[Motion.type] = self.motion_costs(rollout, stances)
+        cost_dict[KinematicConstraint.type] = self.kinematic_costs(rollout, stances)
         if self.retract_info:
             motion, kinematic = self._retract_values(achieved_stances)
-            motion_cost["values"].update(motion)
-            kinematic_cost["values"].update(kinematic)
+            cost_dict[Motion.type]["values"].update(motion)
+            cost_dict[KinematicConstraint.type]["values"].update(kinematic)
 
-        add_cost(FunctionalStability.type, self.functional_stability_constraint(achieved_stances))
-
+        cost_dict[FunctionalStability.type] = self.functional_stability_constraint(achieved_stances)
         return cost_dict

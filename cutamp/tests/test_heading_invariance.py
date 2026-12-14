@@ -15,8 +15,8 @@ from cutamp.optimization.loop.plan_result import PlanResult
 from cutamp.optimization.objective.balance import fk_state
 from cutamp.robots import load_t2
 from cutamp.robots.curobo import model_frames
-from cutamp.stepping.chart import chart_heading, chart_key, into_chart
-from cutamp.stepping.stance import planar
+from cutamp.stepping.chart import chart_heading, chart_key
+from cutamp.stepping.stance import into_chart, planar
 from cutamp.tests.conftest import default_checker, default_reducer, make_plan, needs_cuda, needs_graspgenx
 
 

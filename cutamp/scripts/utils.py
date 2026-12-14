@@ -28,13 +28,15 @@ from cutamp.optimization.objective.balance import COM_TOL
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD
 
 
-# Each constraint type's loss weights by cost name, where "default" covers every name of that type.
+# Each constraint type's starting loss weights by cost name, where "default" covers every name of that type and a name
+# the table does not cover starts at 1.
 default_constraint_to_mult = {
-    # KinematicConstraint has no entry because the IK projection holds its rows.
+    # The hand's and soles' rows, held by the IK projection and not added to the loss.
+    KinematicConstraint.type: {"default": 0.0},
+    # The self-collision rows, the retract confs' included.
+    Motion.type: {"*self_collision": 1 / UNIT_M},
     StablePlacement.type: {"*_support": 2.0},
     FunctionalStability.type: {"default": 10.0},
-    # A stepped plan's travel range and step bound rows.
-    StepCommand.type: {"default": 1.0},
     # The learned model's pass-or-fail step tests, read by the checker and not added to the loss.
     StepTests.type: {"refresh_tests": 0.0},
     # The trunk's lean back past its limit, held by the IK projection and not added to the loss.
@@ -45,18 +47,10 @@ default_constraint_to_mult = {
 # Each constraint type's tolerances by cost name, where "default" covers every name of that type.
 default_constraint_to_tol = {
     Collision.type: {"default": 1e-3},
-    # The hand's and soles' tolerances, at cuRobo v0.9.0's MotionPlannerCfg.create defaults.
-    KinematicConstraint.type: {
-        "pos_err": UNIT_M, "rot_err": UNIT_RAD, "sole_pos_err": UNIT_M, "sole_rot_err": UNIT_RAD,
-        "retract_sole_pos_err": UNIT_M, "retract_sole_rot_err": UNIT_RAD,
-    },
-    # The retract_* names are the retract confs' rows.
-    Motion.type: {
-        "joint_limit": 0.0,
-        "self_collision": 0.0,
-        "retract_joint_limit": 0.0,
-        "retract_self_collision": 0.0,
-    },
+    # The hand's and soles' tolerances, at cuRobo v0.9.0's MotionPlannerCfg.create defaults, matched by suffix.
+    KinematicConstraint.type: {"*pos_err": UNIT_M, "*rot_err": UNIT_RAD},
+    # The joint-limit and self-collision rows, the retract confs' included.
+    Motion.type: {"default": 0.0},
     StablePlacement.type: {
         # Matched by suffix, so every support surface shares them.
         "*_in_xy": 1e-3,

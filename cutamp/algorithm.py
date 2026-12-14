@@ -19,7 +19,6 @@ from time import monotonic
 from typing import List, Optional
 
 import torch
-from curobo.types import DeviceCfg
 
 from cutamp.config import TAMPConfiguration, validate_tamp_config
 from cutamp.optimization.objective.judging import ConstraintChecker
@@ -28,7 +27,7 @@ from cutamp.problem.utils import TAMPEnvironment
 from cutamp.utils.experiment_logger import ExperimentLogger
 from cutamp.sampling.grasps import GRASP_PROPOSALS, grasp_sets, start_sampler_load, wait_for_sampler_load
 from cutamp.motion.motion_solver import play_curobo_motion
-from cutamp.robots import load_container, load_t2
+from cutamp.robots import load_t2
 from cutamp.robots.model import RobotModel, load_sweep_volume
 from cutamp.domain.domain import ARM_OPERATORS
 from cutamp.stepping.chart import ROOM, room_postures
@@ -37,7 +36,7 @@ from cutamp.problem.tamp_world import TAMPWorld, check_tamp_world_not_in_collisi
 from cutamp.task_planning import PlanSkeleton
 from cutamp.utils.common import file_version
 from cutamp.utils.timer import TorchTimer
-from cutamp.utils.visualizer import RerunVisualizer, Visualizer
+from cutamp.utils.visualizer import RerunVisualizer
 
 _log = logging.getLogger(__name__)
 # Unfreeze the heap at exit so frozen garbage is freed before module teardown.
@@ -65,7 +64,8 @@ def setup_cutamp(
     experiment_id: str,
     model: RobotModel,
 ):
-    """Return the run's experiment logger, visualizer, timer and world on ``model``, starting at ``q_init`` or home."""
+    """Return the run's experiment logger, visualizer (None when off), timer and world on ``model``, starting at
+    ``q_init`` or home."""
     # Freeze the heap so the gc.collect() cuRobo runs before each CUDA graph capture skips it.
     gc.unfreeze()
     gc.collect()
@@ -74,33 +74,18 @@ def setup_cutamp(
     exp_logger = ExperimentLogger(name=experiment_id, config=config)
     exp_logger.save_env(env)
 
-    device_cfg = DeviceCfg()
-    robot_container = load_container(model, device_cfg=device_cfg)
-
-    if q_init is None:
-        q_init = model.home
-    q_init = device_cfg.to_device(q_init)
-
     # The world starts with no grasps, which run_cutamp makes for each skeleton.
     timer = TorchTimer()
     with timer.time("load_tamp_world", log_callback=_log.info):
-        world = TAMPWorld(
-            env=env,
-            device_cfg=device_cfg,
-            robot=robot_container,
-            q_init=q_init,
-            cuda_graphs=config.cuda_graphs,
-        )
+        world = TAMPWorld(env, model, q_init, cuda_graphs=config.cuda_graphs)
         check_tamp_world_not_in_collision(world)
     gc.collect()
     gc.freeze()  # freeze the world too, before the first graph capture
 
-    visualizer = (
-        RerunVisualizer(q_init, application_id=env.name, recording_id=experiment_id, model=model)
-        if config.enable_visualizer
-        else Visualizer(None)
-    )
-    visualizer.log_tamp_world(world)
+    visualizer = None
+    if config.enable_visualizer:
+        visualizer = RerunVisualizer(world.q_init, application_id=env.name, recording_id=experiment_id, model=model)
+        visualizer.log_tamp_world(world)
     return exp_logger, visualizer, timer, world
 
 
@@ -119,33 +104,14 @@ def run_cutamp(
     if preload:
         # Load the grasp sampler in the background during world setup and search.
         start_sampler_load()
-    raised = True
     try:
-        result = _run_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
-        raised = False
-        return result
+        return _run_planner(env, config, cost_reducer, constraint_checker, experiment_id, seed=seed)
     finally:
         if preload:
             wait_for_sampler_load()  # also when no skeleton was reached or setup raised
-        try:
-            free_cublas_workspaces()  # frees nothing while a captured graph is alive
-        except Exception:
-            if not raised:
-                raise
-            # The run's own error is the one to surface, so this one is only logged.
-            _log.warning("Freeing cuBLAS workspaces failed after the run raised", exc_info=True)
-
-
-def free_cublas_workspaces() -> bool:
-    """Free torch's cuBLAS workspaces and return True if no captured CUDA graph is alive, else return False."""
-    gc.unfreeze()
-    gc.collect()
-    # type() avoids isinstance's __class__ read, which warns on torch.distributed.reduce_op.
-    if any(issubclass(type(obj), torch._C._CUDAGraph) for obj in gc.get_objects()):
-        return False
-    torch.cuda.synchronize()
-    torch._C._cuda_clearCublasWorkspaces()
-    return True
+        # Unfreeze and collect the run's garbage so its GPU tensors are released before the next run.
+        gc.unfreeze()
+        gc.collect()
 
 
 _PREDICTOR_CACHE = local()  # each worker thread's landing predictor, since its graph's buffers are its own
@@ -189,7 +155,7 @@ def _refine_step_schedule(proposal, world, config, reducer, checker, *, initial_
 def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     """Search and refine plans, and return the winning motion, its plan's accepted row count and the metrics."""
     start = monotonic()
-    from cutamp.optimization.loop.plan_result import PlanResult, furthest_endpoint
+    from cutamp.optimization.loop.plan_result import furthest_endpoint, model_evidence
 
     validate_tamp_config(config)
     model = load_t2()
@@ -241,9 +207,8 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         return row.max_center_distance_m, step_count, row.soft_cost
 
     winning_motion = None
-    winning_evidence = None
+    winning_inputs = None
     selected_metrics = {}
-    unavailable = None
 
     def make_grasps(skeleton):
         # Make each hand's grasps for the objects it picks and has none of.
@@ -302,35 +267,29 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         }
         metrics["step_attempts"].append(attempt)
         # Every plan needs the landing model.
-        if predictor is None and unavailable is None:
-            try:
-                predictor = _load_predictor(config, model)
-            except (FileNotFoundError, RuntimeError, ValueError, KeyError, OSError) as e:
-                unavailable = str(e)
-        if unavailable is not None:
-            result = PlanResult([], None, "unavailable", unavailable)
-        else:
-            if deadline is not None and monotonic() >= deadline:
-                attempt["status"] = "budget_exhausted"
-                break
-            make_grasps(proposal.skeleton)
-            if deadline is not None and monotonic() >= deadline:
-                attempt["status"] = "budget_exhausted"
-                break
-            metrics["num_optimized_plans"] += 1
-            result = _refine_step_schedule(
-                proposal,
-                world,
-                config,
-                reducer,
-                checker,
-                initial_state=initial_state,
-                predictor=predictor,
-                timer=timer,
-                visualizer=visualizer,
-                deadline=deadline,
-                lift_cut=lift_cut,
-            )
+        if predictor is None:
+            predictor = _load_predictor(config, model)
+        if deadline is not None and monotonic() >= deadline:
+            attempt["status"] = "budget_exhausted"
+            break
+        make_grasps(proposal.skeleton)
+        if deadline is not None and monotonic() >= deadline:
+            attempt["status"] = "budget_exhausted"
+            break
+        metrics["num_optimized_plans"] += 1
+        result = _refine_step_schedule(
+            proposal,
+            world,
+            config,
+            reducer,
+            checker,
+            initial_state=initial_state,
+            predictor=predictor,
+            timer=timer,
+            visualizer=visualizer,
+            deadline=deadline,
+            lift_cut=lift_cut,
+        )
         attempt.update(
             status=result.status,
             reason=result.reason,
@@ -341,11 +300,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
         if config.curobo_plan:
             metrics["motion_plan_attempts"] += result.diagnostics.get("motion_plan_attempts", 0)
             metrics["motion_plan_failures"] += result.diagnostics.get("motion_plan_failures", [])
-        accepted = [
-            row
-            for row in result.rows
-            if result.status == "model_feasible" and (not config.curobo_plan or row.motion_plan is not None)
-        ]
+        accepted = [row for row in result.rows if not config.curobo_plan or row.motion_plan is not None]
         attempt["accepted_rows"] = len(accepted)
         if not accepted:
             choice = result.diagnostics.get("adam", {}).get("grasp_choice", {})
@@ -365,7 +320,7 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
                 metrics["time_to_first_accepted_s"] = monotonic() - start
             incumbent = key
             winning_motion = row.motion_plan
-            winning_evidence = row.evidence
+            winning_inputs = row.motion_inputs
             selected = {
                 name: value.detach().cpu().tolist() if torch.is_tensor(value) else value
                 for name, value in room_postures(row.particle).items()  # the saved plan's format
@@ -393,15 +348,11 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
     search_end = monotonic()
     timer.stop("start_optimization")
     metrics.update(selected_metrics)
-    if winning_evidence is not None:
-        artifact = logger.log_dict("model_evidence", winning_evidence())
+    if winning_inputs is not None:
+        artifact = logger.log_dict("model_evidence", model_evidence(*winning_inputs))
         metrics["model_evidence_path"] = str(artifact.resolve())
-        del winning_evidence
+        del winning_inputs
     metrics["time_limit_reached"] = deadline is not None and search_end >= deadline
-    if not metrics["time_limit_reached"] and metrics["step_attempts"] and all(
-        a["status"] == "unavailable" for a in metrics["step_attempts"]
-    ):
-        metrics["status"] = "unavailable"
     metrics["search_elapsed_s"] = search_end - start
     if world.grasp_counts:  # each (object, arm)'s grasp counts
         metrics["grasp_candidates"] = {f"{obj}:{arm}": list(n) for (obj, arm), n in world.grasp_counts.items()}

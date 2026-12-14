@@ -9,7 +9,7 @@
 #
 # Modifications copyright (c) 2026 Yoonwoo Kim.
 
-from typing import Dict, Optional, Union
+from typing import Dict, Union
 
 import numpy as np
 import rerun as rr
@@ -18,62 +18,19 @@ from curobo.scene import Mesh
 
 from cutamp.robots import RobotModel, load_rerun
 from cutamp.problem.tamp_world import TAMPWorld
-from cutamp.utils.rerun_utils import log_curobo_pose_to_rerun, curobo_to_rerun, log_curobo_mesh_to_rerun, AXIS_LENGTH
+from cutamp.utils.rerun_utils import AXIS_LENGTH, trimesh_to_rerun
 
 
-class Visualizer:
-    """A visualizer that does nothing, used when visualization is off and as the base class."""
-
-    def __init__(self, q_init: Optional[torch.Tensor]):
-        if q_init is not None:
-            self.set_joint_positions(q_init)
-
-    def set_time_sequence(self, timeline: str, val: int):
-        pass
-
-    def set_time_seconds(self, timeline: str, val: float):
-        pass
-
-    def set_joint_positions(self, q: Union[torch.Tensor, np.ndarray, list]):
-        pass
-
-    def log_joint_trajectory_with_mat4x4s(
-        self,
-        traj: torch.Tensor,
-        mat4x4s: Dict[str, torch.Tensor],
-        timeline: str,
-        start_time: float,
-        dt: float,
-        *, head=None,
-    ):
-        pass
-
-    def log_tamp_world(self, world: TAMPWorld):
-        pass
-
-    def log_mat4x4(self, name: str, mat4x4: Union[torch.Tensor, np.ndarray]):
-        pass
-
-    def log_spheres(self, name: str, spheres: torch.Tensor):
-        pass
-
-    def log_scalar(self, name: str, value: float):
-        pass
-
-    def log_cost_dict(self, cost_dict: dict):
-        pass
-
-
-class RerunVisualizer(Visualizer):
+class RerunVisualizer:
     """A visualizer that logs the robot ``model``, the world and the plan to a spawned rerun viewer."""
 
     def __init__(self, q_init: torch.Tensor, application_id: str, recording_id: str, model: RobotModel):
         rr.init(application_id, recording_id=recording_id, spawn=True)
         self.robot = load_rerun(model)
-        super().__init__(q_init)
+        self.set_joint_positions(q_init)
 
     def set_time_sequence(self, timeline: str, val: int):
-        rr.set_time_sequence(timeline, val)
+        rr.set_time(timeline, sequence=val)
 
     def set_time_seconds(self, timeline: str, val: float):
         rr.set_time(timeline, duration=val)
@@ -90,7 +47,7 @@ class RerunVisualizer(Visualizer):
         dt: float,
         *, head=None,
     ):
-        """Log each native motion frame and return the time of the shared segment endpoint."""
+        """Log each native motion frame."""
         for key, mat in mat4x4s.items():
             if traj.shape[0] != mat.shape[0]:
                 raise ValueError(f"Trajectory and mat4x4 for {key} must have the same length.")
@@ -108,13 +65,14 @@ class RerunVisualizer(Visualizer):
 
         for key, columns in key_to_columns.items():
             rr.send_columns(key, indexes=times, columns=columns)
-        return float(frame_times[-1]) if len(frame_times) else start_time
 
     def log_tamp_world(self, world: TAMPWorld):
         """Log the movables with their meshes and collision spheres, and the statics."""
         for obj in world.movables:
-            log_curobo_pose_to_rerun(f"world/{obj.name}", obj, static_transform=False, log_arrows=True)
-            rr.log(f"world/{obj.name}/mesh", curobo_to_rerun(obj.get_mesh()), static=True)
+            p = obj.pose
+            rr.log(f"world/{obj.name}",
+                   rr.Transform3D(translation=p[:3], quaternion=[*p[4:], p[3]], axis_length=AXIS_LENGTH))
+            rr.log(f"world/{obj.name}/mesh", trimesh_to_rerun(obj.get_trimesh_mesh()), static=True)
 
             # The object's average color, given to its spheres.
             if isinstance(obj, Mesh):
@@ -130,7 +88,9 @@ class RerunVisualizer(Visualizer):
             )
 
         for obj in world.statics:
-            log_curobo_mesh_to_rerun(f"world/{obj.name}", obj.get_mesh(), static_transform=True)
+            p = obj.pose
+            rr.log(f"world/{obj.name}", rr.Transform3D(translation=p[:3], quaternion=[*p[4:], p[3]]), static=True)
+            rr.log(f"world/{obj.name}", trimesh_to_rerun(obj.get_trimesh_mesh()), static=True)
 
     def log_mat4x4(self, name: str, mat4x4: Union[torch.Tensor, np.ndarray]):
         if isinstance(mat4x4, torch.Tensor):

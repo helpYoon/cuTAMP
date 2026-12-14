@@ -137,8 +137,6 @@ def test_missing_graspgenx_names_the_platform(monkeypatch, tmp_path):
 
 def test_missing_model_names_the_readme(monkeypatch, tmp_path):
     blocks = _blocks()
-    # A warm cache, which the check must not skip.
-    monkeypatch.setattr(g, "_SETS", {g.mesh_sha256(b): g.GraspSet(torch.zeros(0, 7), torch.zeros(0)) for b in blocks})
     monkeypatch.setenv("GRASPGENX_CHECKPOINT_DIR", str(tmp_path / "missing"))
     monkeypatch.setenv("GRASPGENX_GRIPPER_CFG_DIR", str(tmp_path))
     before = _trap_graspgenx(monkeypatch)

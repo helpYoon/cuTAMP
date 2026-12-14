@@ -5,6 +5,7 @@ import pytest
 
 from cutamp.robots import load_t2
 from cutamp.task_planning.reachability_tests import TargetRegion, load_reachability_tests
+from cutamp.tests.conftest import home_stance
 
 SIDE = {"left": 1.0, "right": -1.0}
 
@@ -12,8 +13,9 @@ SIDE = {"left": 1.0, "right": -1.0}
 @pytest.fixture
 def reaches():
     """Returns whether ``arm`` reaches a 5 cm box ``x`` ahead of the home feet, ``out`` to its side, ``z`` high."""
-    options = load_reachability_tests(load_t2())[0]
-    home = np.asarray(options.home)
+    model = load_t2()
+    options = load_reachability_tests(model)[0]
+    home = home_stance(model).numpy()
     middle = home[:, :2].mean(0)
     return lambda arm, x, out, z: bool(options.reaches(home[None], TargetRegion(
         arm, (middle[0] + x, middle[1] + SIDE[arm]*out, z), (0.05, 0.05, 0.05)))[0])

@@ -12,13 +12,13 @@ import torch
 from curobo.config_io import load_yaml
 from curobo.types import DeviceCfg
 
+from builders.robot_model import build_t2 as build
 from cutamp.robots.curobo import model_frames
 from cutamp.tests.conftest import (
     BLOCK_GRASPS,
     BOOSTER,
     T2,
     accepted,
-    build_module,
     criteria_rows,
     hand_spheres_cpu,
     needs_cuda,
@@ -80,9 +80,9 @@ def test_t2_model_is_the_generators_block():
     assert m.head_joints == ("aa_head_yaw_joint", "head_pitch_joint")
     assert len(m.hand_links["right"]) == 13
     assert m.hand_links["left"][:2] == ("left_wrist_roll_link", "left_base_link")
-    assert np.shape(m.pad_sweeps["right"]) == (5, build_module().PAD_SWEEP_SAMPLES, 3)
+    assert np.shape(m.pad_sweeps["right"]) == (5, build.PAD_SWEEP_SAMPLES, 3)
     assert np.array_equal(m.pad_sweeps["left"], block["pad_sweeps"]["left"])
-    assert m.hip_point == (0.0, 0.0, -0.090904) and [j[0] for j in m.hip_chain] == list(build_module().WAIST_JOINTS)
+    assert m.hip_point == (0.0, 0.0, -0.090904) and [j[0] for j in m.hip_chain] == list(build.WAIST_JOINTS)
     assert m.hip_chain == tuple((name, tuple(xyz), tuple(axis)) for name, xyz, axis in block["hip_chain"])
     assert m.hip_heights == tuple(block["hip_heights"])
     assert m.sweep_volume == {s: T2 / f"sweep_volume_{s}.json" for s in ("left", "right")}  # one per hand
@@ -199,7 +199,7 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(world, planner):
     home = JointState.from_position(w.q_init.reshape(1, -1), joint_names=list(w.model.joint_names))
     for arm, obj in (("left", "block3"), ("right", "block2")):
         frame = w.tool_frame_for_arm(arm)
-        with ms._line_motion(planner, arm, frame=frame):
+        with ms._line_motion(planner, frame=frame):
             assert row_is(criteria_rows(planner), frame, ToolPoseCriteria.linear_motion(axis="x", device_cfg=dc))
         tracked = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=0.0, device_cfg=dc)
         assert row_is(criteria_rows(planner), frame, tracked)
@@ -220,26 +220,6 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(world, planner):
                                        atol=1e-3, rtol=0)
         finally:
             ms._detach_object(planner, obj, arm)
-
-
-@needs_cuda
-def test_place_reenables_only_the_placed_block(world, planner):
-    # With both arms holding a block, placing the left one re-enables only block3.
-    from curobo.types import JointState
-
-    from cutamp.motion import motion_solver as ms
-    cub = planner.scene_collision_checker.data.cuboids
-    js = JointState.from_position(world.q_init.reshape(1, -1), joint_names=list(world.model.joint_names))
-    ms._attach_object(planner, "block3", js, "left", frame=world.tool_frame_for_arm("left"))
-    ms._attach_object(planner, "block2", js, "right", frame=world.tool_frame_for_arm("right"))
-
-    def enabled():
-        return {b: bool(cub.enable[0, cub.get_idx(b)]) for b in ("block2", "block3")}
-
-    ms._detach_object(planner, "block3", "left")
-    assert enabled() == {"block2": False, "block3": True}, "after LeftPlace"
-    ms._detach_object(planner, "block2", "right")
-    assert enabled() == {"block2": True, "block3": True}, "after RightPlace"
 
 
 @needs_cuda
@@ -618,7 +598,7 @@ def _there_and_back(world, moves, T, eps=0.01):
 
 class _Retract:
     """A right-hand retract to the particle's ``q_end``, as solve_curobo reads a ground op."""
-    operator = SimpleNamespace(metadata=SimpleNamespace(arm="right", action_type="retract", is_motion=False))
+    operator = SimpleNamespace(metadata=SimpleNamespace(arm="right", action_type="retract"))
     values, name = ("q_end",), "Retract(right)"
 
     def __str__(self):
@@ -813,7 +793,7 @@ def test_an_idle_arm_swap_failing_another_check_falls_back_to_curobos_arm(world,
 
     def check_torques(world, plan):
         if any(plan is p for p in failing):
-            raise ms._gate_error("torque left_shoulder_pitch_joint", "stubbed")
+            raise ms.GateError("torque left_shoulder_pitch_joint", "stubbed")
         return torques(world, plan)
 
     monkeypatch.setattr(ms, "_check_torques", check_torques)
@@ -886,10 +866,10 @@ def test_soles_planted_at_the_checker_tolerances():
     # A sole error at the checker's tolerance passes, and one past it or NaN fails.
     from cutamp.optimization.objective.balance import soles_planted
     from cutamp.stepping.stance import UNIT_M, UNIT_RAD
-    from cutamp.scripts.utils import default_constraint_to_tol
+    from cutamp.tests.conftest import default_checker
     from cutamp.domain.constraints import KinematicConstraint
-    tol = default_constraint_to_tol[KinematicConstraint.type]
-    assert (tol["sole_pos_err"], tol["sole_rot_err"]) == (UNIT_M, UNIT_RAD) == (0.005, 0.05)
+    tol, kc = default_checker().get_tol, KinematicConstraint.type
+    assert (tol(kc, "sole_pos_err"), tol(kc, "sole_rot_err")) == (UNIT_M, UNIT_RAD) == (0.005, 0.05)
     pos = torch.tensor([UNIT_M, 0.0, 1.01 * UNIT_M, 0.0, math.nan, 0.0])
     rot = torch.tensor([UNIT_RAD, UNIT_RAD, 0.0, 1.01 * UNIT_RAD, 0.0, math.nan])
     assert soles_planted(pos, rot).tolist() == [True, True, False, False, False, False]

@@ -51,8 +51,7 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
                 "soft": soft}
 
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
-                        lambda cost: torch.zeros(3, dtype=torch.bool), params=[x],
-                        grad_masks={}, keep_vis=False,
+                        lambda cost: torch.zeros(3, dtype=torch.bool), params=[x], keep_vis=False,
                         archive=op._FeasibleArchive({"x": x}, *torch.zeros(3, 3)), judge=torch.tensor(True))
     assert body()[0][2] == 0.25                     # the published total, skipping the NaN row
 
@@ -69,8 +68,8 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
 
     archive = op._FeasibleArchive({"x": x}, *torch.zeros(4, 3))
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
-                        lambda cost: torch.tensor([True, False, True]), params=[x],
-                        grad_masks={}, keep_vis=False, archive=archive, judge=torch.tensor(False))
+                        lambda cost: torch.tensor([True, False, True]), params=[x], keep_vis=False,
+                        archive=archive, judge=torch.tensor(False))
     body()
     assert archive.keys[1].isinf().all() and archive.keys[-1].isinf().all()   # not judged: nothing is kept
     body.judge.fill_(True)
@@ -132,7 +131,7 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(world, monkeypatch):
     monkeypatch.setattr(CapturedGraph, "replay", spy)
     run_optimizer(steps, plan.config)
     assert steps.refreshes == 3            # after steps 4 and 9, then the last one after the restore
-    assert steps.projections == 5            # three warm-ups, the empty recording and the last
+    assert steps.projections == 6            # the opening one, three warm-ups, the empty recording and the last
     assert [k for k, on in enumerate(judged) if on] == [0, 5, 10]   # the record is taken on these replays only
     particles = plan.particles
     assert particles["step_commands_0"].requires_grad
@@ -164,8 +163,26 @@ def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(world, mo
                         lambda self, *a: (stops.append(a[0]), should_stop(self, *a))[1])
     run_optimizer(steps, plan.config)
     assert len(made) == 1 and len(observed) == 12 and stops == [0, 5, 10]   # a record per step, masked unless judged
-    for keys in made + observed:
+    for keys in observed:
         assert any(all(a is b for a, b in zip(keys, row, strict=True)) for row in published)
+
+
+@needs_cuda
+def test_every_posture_holds_its_idle_arm(world):
+    """On the two-arm blocks plan, the gradient transfer zeroes each pick, place and retract posture's idle arm only."""
+    plan = zero_step_plan(world, enable_visualizer=False)
+    p, model = plan.particles, world.model
+    postures = {op.arg("q_retract" if op.operator.metadata.action_type == "retract" else "q"): op.operator.metadata.arm
+                for op in plan.arm_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")}
+    assert set(postures) == set(plan.block_of) and set(postures.values()) == {"left", "right"}
+    plan.rollout(p)  # every posture projected, its J kept
+    for name in postures:
+        p[name].requires_grad_()
+        p[name].grad = torch.ones_like(p[name])
+    plan.transfer_gradients(p)
+    for name, arm in postures.items():
+        idle, own = (model.right_arm, model.left_arm) if arm == "left" else (model.left_arm, model.right_arm)
+        assert not p[name].grad[:, idle].any() and p[name].grad[:, own].any(), name
 
 
 @needs_cuda
@@ -197,7 +214,7 @@ def test_rollout_viewer_takes_the_conf_and_the_gripper_state(world):
     want = [(dof, (hand_open, hand_open))]
     for action in skeleton:
         metadata = action.operator.metadata
-        if metadata.is_actionable:
+        if metadata.action_type in ("pick", "place"):
             state[metadata.arm] = hand_closed if metadata.action_type == "pick" else hand_open
             want.append((dof, (state["left"], state["right"])))
     assert len(want) > 2 and vis.shown == want

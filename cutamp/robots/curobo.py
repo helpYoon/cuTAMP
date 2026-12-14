@@ -21,10 +21,10 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 import rerun as rr
 import torch
-import trimesh
 from yourdfpy import URDF
 
-from curobo.config_io import load_yaml
+from curobo.config_io import join_path, load_yaml
+from curobo.content import get_task_configs_path
 from curobo.kinematics import Kinematics, KinematicsCfg
 from curobo.motion_planner import MotionPlanner, MotionPlannerCfg
 from curobo.scene import Scene
@@ -32,7 +32,7 @@ from curobo.types import DeviceCfg
 
 from cutamp.robots.model import HEADING_JOINT, RobotModel, trunk_pose_from_q
 from cutamp.utils.common import file_version
-from cutamp.utils.rerun_utils import clean_rerun_path, log_scene
+from cutamp.utils.rerun_utils import log_scene, scene_nodes
 
 _log = logging.getLogger(__name__)
 
@@ -61,12 +61,11 @@ def _check_joint_order(model: RobotModel, joint_names, heading: bool = False) ->
 
 
 def heading_index(kin) -> Optional[int]:
-    """Return the heading joint's column in ``kin``'s joint order, or None where it is locked, cached on ``kin``."""
-    if not hasattr(kin, "_heading_index"):
-        names = list(kin.joint_names)
-        kin._heading_index = names.index(HEADING_JOINT) if HEADING_JOINT in names else None
-        kin._joint_name_list = names
-    return kin._heading_index
+    """Return the heading joint's column in ``kin``'s joint order, 0 where it is free and None where it is locked, with
+    the joint names cached on ``kin``."""
+    if not hasattr(kin, "_joint_name_list"):
+        kin._joint_name_list = list(kin.joint_names)
+    return 0 if kin._joint_name_list[0] == HEADING_JOINT else None
 
 
 def joint_state(kin, q: torch.Tensor, heading, *, locked: Optional[float], velocity=None, acceleration=None):
@@ -85,7 +84,7 @@ def joint_state(kin, q: torch.Tensor, heading, *, locked: Optional[float], veloc
     else:
         h = torch.as_tensor(heading, dtype=q.dtype, device=q.device).expand(q.shape[:-1])[..., None]
         rest = torch.zeros_like(h)
-        cols = [None if x is None else torch.cat((x[..., :i], first, x[..., i:]), -1)
+        cols = [None if x is None else torch.cat((first, x), -1)
                 for x, first in ((q, h), (velocity, rest), (acceleration, rest))]
     if velocity is None and acceleration is None:
         return JointState.from_position(cols[0], joint_names=names)
@@ -94,10 +93,7 @@ def joint_state(kin, q: torch.Tensor, heading, *, locked: Optional[float], veloc
 
 def strip_heading(kin, x: torch.Tensor) -> torch.Tensor:
     """Return ``x`` ``[..., kin's joints]`` without the free heading joint's column, if ``kin`` has one."""
-    i = heading_index(kin)
-    if i is None:
-        return x
-    return x[..., 1:] if i == 0 else torch.cat((x[..., :i], x[..., i + 1:]), -1)
+    return x if heading_index(kin) is None else x[..., 1:]
 
 
 def hand_tracking(device_cfg: DeviceCfg):
@@ -175,12 +171,14 @@ def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg
 
 
 def self_collision_cost(kin: Kinematics):
-    """Return cuRobo's self-collision cost of ``kin``'s spheres at weight 1."""
+    """Return cuRobo's self-collision cost of ``kin``'s spheres at weight 1, with use_grad_input so that a weight on
+    its output reaches its gradient."""
     from curobo._src.cost.cost_self_collision import SelfCollisionCost
     from curobo._src.cost.cost_self_collision_cfg import SelfCollisionCostCfg
 
     return SelfCollisionCost(SelfCollisionCostCfg(weight=kin.device_cfg.to_device([1.0]), device_cfg=kin.device_cfg,
-                                                  self_collision_kin_config=kin.get_self_collision_config()))
+                                                  self_collision_kin_config=kin.get_self_collision_config(),
+                                                  use_grad_input=True))
 
 
 TRAJOPT_POSITION_BOUND_WEIGHT = 1e6
@@ -190,31 +188,11 @@ TRAJOPT_INITIAL_ITERS = 100
 """L-BFGS iterations in trajopt's first solve, cuRobo v0.8's budget."""
 
 
-TRAJOPT_ZMP_WEIGHT = 5.0e5
-"""Weight of trajopt's ZMP cost, the CoM cost's own."""
+TRAJOPT_BALANCE_WEIGHT = 5.0e5
+"""Weight of trajopt's CoM and ZMP barrier costs."""
 
 MOTION_INTERPOLATION_DT = 0.025
 """Seconds per supported motion frame, shared by the direct path and cuRobo trajectory interpolation."""
-
-
-def _trajopt_optimizer_dict() -> dict:
-    """Return cuRobo's trajopt optimizer config with its position bound weighted ``TRAJOPT_POSITION_BOUND_WEIGHT``."""
-    from curobo.config_io import join_path, resolve_config
-    from curobo.content import get_task_configs_path
-
-    d = resolve_config(join_path(get_task_configs_path(), "trajopt/lbfgs_bspline_trajopt.yml"))
-    d["rollout"]["cost_cfg"]["cspace_cfg"]["weight"][0] = TRAJOPT_POSITION_BOUND_WEIGHT  # the position weight
-    return d
-
-
-def _trajopt_metrics_dict() -> dict:
-    """Return cuRobo's metrics config for trajopt's success test, without its torque bound."""
-    from curobo.config_io import join_path, resolve_config
-    from curobo.content import get_task_configs_path
-
-    d = resolve_config(join_path(get_task_configs_path(), "metrics_base.yml"))
-    d["rollout"]["constraint_cfg"]["cspace_cfg"]["weight"][4] = 0.0  # the torque weight, where 0 skips the bound
-    return d
 
 
 def get_motion_planner(
@@ -230,6 +208,12 @@ def get_motion_planner(
     """Return ``model``'s MotionPlanner at ``heading``, keeping the CoM and ZMP in ``initial_soles``' region."""
     cfg_dict = _at_heading(curobo_cfg(model) if robot_cfg is None else robot_cfg, heading)
     cfg_dict["robot_cfg"]["load_dynamics"] = True
+    trajopt = load_yaml(join_path(get_task_configs_path(), "trajopt/lbfgs_bspline_trajopt.yml"))
+    # Trajopt's joint-position bound, weighted ``TRAJOPT_POSITION_BOUND_WEIGHT``.
+    trajopt["rollout"]["cost_cfg"]["cspace_cfg"]["weight"][0] = TRAJOPT_POSITION_BOUND_WEIGHT
+    metrics = load_yaml(join_path(get_task_configs_path(), "metrics_base.yml"))
+    # The success test's torque weight, where 0 skips the torque bound.
+    metrics["rollout"]["constraint_cfg"]["cspace_cfg"]["weight"][4] = 0.0
     cfg = MotionPlannerCfg.create(
         robot=cfg_dict,
         scene_model=scene,
@@ -238,8 +222,8 @@ def get_motion_planner(
         # The optimizers' collision margin, from cuRobo's lbfgs_bspline_trajopt.yml.
         optimizer_collision_activation_distance=0.0025,
         device_cfg=device_cfg,
-        trajopt_optimizer_configs=[_trajopt_optimizer_dict()],
-        trajopt_metrics_rollout=_trajopt_metrics_dict(),
+        trajopt_optimizer_configs=[trajopt],
+        trajopt_metrics_rollout=metrics,
         # Keeps trajopt's own timing, since cuRobo's timeopt retimes without the floor's push.
         enable_timeopt=False,
         # cuRobo's GPU bidirectional RRT seeds the graph-seeded attempts.
@@ -258,6 +242,8 @@ def get_motion_planner(
     criteria = {frame: hand_tracking(planner.device_cfg) for frame in planner.kinematics.tool_frames}
     criteria[model.support_link] = ToolPoseCriteria.disabled()
     planner.update_tool_pose_criteria(criteria)
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
+
     from cutamp._curobo_internals import (
         add_extra_cost,
         add_success_constraint,
@@ -266,23 +252,18 @@ def get_motion_planner(
         skip_pathless_rrt,
         time_moving_starts,
     )
-    from cutamp.optimization.objective.balance import (
-        ComOverAchievedStanceCost,
-        ComOverStanceCostCfg,
-        ZmpOverAchievedStanceCost,
-    )
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ZmpOverAchievedStanceCost
 
     # A barrier keeping the trajectory's CoM inside the stance's functional stability region.
     rollout_device_cfg = planner.trajopt_solver.optimizer_rollouts[0].device_cfg
-    cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[5.0e5], device_cfg=rollout_device_cfg),
+    cost = ComOverAchievedStanceCost(BaseCostCfg(weight=[TRAJOPT_BALANCE_WEIGHT], device_cfg=rollout_device_cfg),
                                      initial_soles, model, heading=heading)
     planner.set_support_stance = cost.set_stance
     add_extra_cost(planner, "com_polygon", cost)
     # The same barrier on the ZMP, on the CoM cost's stance so that set_support_stance moves both.
     support = list(planner.trajopt_solver.tool_frames).index(model.support_link)
-    zmp = ZmpOverAchievedStanceCost(ComOverStanceCostCfg(weight=[TRAJOPT_ZMP_WEIGHT], device_cfg=rollout_device_cfg),
-                                    initial_soles, model, support, planner.trajopt_solver.joint_names,
-                                    heading=heading, sides=cost.sides)
+    zmp = ZmpOverAchievedStanceCost(BaseCostCfg(weight=[TRAJOPT_BALANCE_WEIGHT], device_cfg=rollout_device_cfg),
+                                    initial_soles, model, support, heading=heading, sides=cost.sides)
     add_extra_cost(planner, "zmp_polygon", zmp)
     # Every cspace plan first gives the ZMP cost its two end postures.
     plan_cspace, curve = planner.plan_cspace, []
@@ -307,30 +288,6 @@ def get_motion_planner(
         samples, step, shares, lows, highs, rrt.config.max_iterations, *curve))
     skip_pathless_rrt(planner)
     return planner
-
-
-def _get_scene_transforms(scene: trimesh.Scene, root_node: str, root_path: str) -> Dict[str, np.ndarray]:
-    """Return each link's transform in ``scene``, keyed by its Rerun path."""
-    stack = [(root_node, root_path)]
-    path_to_transform = {}
-
-    while stack:
-        node, path = stack.pop()
-        rerun_path = clean_rerun_path(f"{path}/{node}")
-
-        parent = scene.graph.transforms.parents.get(node)
-        children = scene.graph.transforms.children.get(node)
-        node_data = scene.graph.get(frame_to=node, frame_from=parent)
-
-        if node_data and parent:
-            assert rerun_path not in path_to_transform
-            path_to_transform[rerun_path] = node_data[0]
-
-        if children:
-            for child in children:
-                stack.append((child, rerun_path))
-
-    return path_to_transform
 
 
 class RerunRobot:
@@ -405,21 +362,16 @@ class RerunRobot:
             cols = [self.urdf.actuated_joint_names.index(n) for n in self.model.head_joints]
             joint_positions[:, cols] = torch.as_tensor(head, dtype=joint_positions.dtype, device="cpu")
         path_to_tforms = {}
-
         for q in joint_positions:
             self.urdf.update_cfg(q.numpy())
-            for path, tform in _get_scene_transforms(self.urdf.scene, self.urdf.base_link, self.name).items():
-                if path not in path_to_tforms:
-                    path_to_tforms[path] = []
-                path_to_tforms[path].append(tform)
-        path_to_tforms = {k: np.stack(v) for k, v in path_to_tforms.items()}
-
-        path_to_components = {}
-        for path, tforms in path_to_tforms.items():
-            components = rr.Transform3D.columns(mat3x3=tforms[:, :3, :3], translation=tforms[:, :3, 3])
-            path_to_components[path] = components
-        path_to_components[self.name] = base_columns
-        return path_to_components
+            for path, tform, _ in scene_nodes(self.urdf.scene, self.urdf.base_link, self.name):
+                if tform is not None:
+                    path_to_tforms.setdefault(path, []).append(tform)
+        stacked = {path: np.stack(tforms) for path, tforms in path_to_tforms.items()}
+        columns = {path: rr.Transform3D.columns(mat3x3=m[:, :3, :3], translation=m[:, :3, 3])
+                   for path, m in stacked.items()}
+        columns[self.name] = base_columns
+        return columns
 
 
 def load_rerun(model: RobotModel, load_mesh: bool = True) -> RerunRobot:

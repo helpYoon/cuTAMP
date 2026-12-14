@@ -15,13 +15,12 @@ import re
 import itertools
 from collections import defaultdict
 from dataclasses import dataclass
-from time import monotonic
 from typing import Optional, Sequence
 
 from .base_structs import Atom, GroundOperator, Operator
 
-# the stem of the fresh names made for each parameter type
-_BASE_NAMES = {"conf": "q", "traj": "traj", "pose": "pose", "grasp": "grasp", "sole": "sole"}
+# the stem of a parameter type's fresh names, where it is not the type's own name
+_BASE_NAMES = {"conf": "q"}
 
 
 @dataclass(frozen=True)
@@ -72,93 +71,43 @@ def _extract_prefix(s: str, param_type: str) -> str:
     idx = s.find(base)
     return s[:idx] if idx > 0 else ""
 
-def get_valid_ground_operators(
-    node: _Node,
-    operators: Sequence[Operator],
-    *,
-    deadline: float | None = None,
-) -> list[GroundOperator]:
+
+def _fresh(literals: dict[str, set[str]], param_type: str, prefix: str) -> str:
+    """A new name of ``param_type`` with ``prefix``, numbered one past the largest such name in ``literals``, which
+    it joins."""
+    used = literals.setdefault(param_type, set())
+    number = max((_extract_number(lit) for lit in used if _extract_prefix(lit, param_type) == prefix), default=0) + 1
+    name = f"{prefix}{_BASE_NAMES.get(param_type, param_type)}{number}"
+    used.add(name)
+    return name
+
+
+def get_valid_ground_operators(node: _Node, operators: Sequence[Operator]) -> list[GroundOperator]:
     """The ground operators that apply in ``node``'s state, with fresh names for parameters no precondition binds."""
-    ground_ops = []
-    state = node.state
-
-    # the state's atoms by fluent name
-    fluent_to_atoms: dict[str, set[Atom]] = defaultdict(set)
+    state, ground_ops = node.state, []
+    atoms_of: dict[str, list[Atom]] = defaultdict(list)  # the state's atoms by fluent name
     for atom in state:
-        fluent_to_atoms[atom.name].add(atom)
-
-    # the literals on the path, copied per operator so one operator's fresh names do not reach the next
-    base_param_type_to_literals = node.parameters()
-
+        atoms_of[atom.name].append(atom)
+    path = node.parameters()
     for operator in operators:
-        param_type_to_literals: dict[str, set[str]] = defaultdict(set)
-        for param_type, literals in base_param_type_to_literals.items():
-            param_type_to_literals[param_type] = set(literals)
-
-        # the prefix of fresh conf names, ``left_`` or ``right_`` for Left* and Right* operators
-        op_name = operator.name
-        arm_prefix = ""
-        if op_name.startswith("Left"):
-            arm_prefix = "left_"
-        elif op_name.startswith("Right"):
-            arm_prefix = "right_"
-        
-        def _sample_param_type(param_type: str) -> str:
-            base = _BASE_NAMES[param_type]
-            if param_type not in param_type_to_literals:
-                return f"{base}1"
-            prefix = arm_prefix if param_type == "conf" else ""
-            numbers = [_extract_number(lit) for lit in param_type_to_literals[param_type]
-                       if _extract_prefix(lit, param_type) == prefix]
-            return f"{prefix}{base}{max(numbers, default=-1) + 1}"
-
-        def sample_param_type(param_type: str) -> str:
-            new_sample = _sample_param_type(param_type)
-            param_type_to_literals[param_type].add(new_sample)
-            return new_sample
-
-        # each parameter's candidate values, from the state's atoms of the precondition fluents
-        param_to_literals: dict[str, set[str]] = defaultdict(set)
-        pre_check = True
-        for pre_fluent in operator.preconditions:
-            if pre_fluent.name not in fluent_to_atoms:
-                pre_check = False
-                break
-
-            atoms = fluent_to_atoms[pre_fluent.name]
-            for atom in atoms:
-                if len(atom.values) != len(pre_fluent.parameters):
-                    raise RuntimeError(
-                        f"Number of values in atom {atoms} does not match number of parameters in {pre_fluent}"
-                    )
-                for param, value in zip(pre_fluent.parameters, atom.values):
-                    param_to_literals[param.name].add(value)
-
-        if not pre_check:
+        if any(fluent.name not in atoms_of for fluent in operator.preconditions):
             continue
-
-        # a parameter no precondition binds gets a fresh name
-        for param in operator.parameters:
-            if param.name not in param_to_literals:
-                sampled_value = sample_param_type(param.type)
-                param_to_literals[param.name].add(sampled_value)
-
-        if len(param_to_literals) != len(operator.parameters) + len(operator.context):
-            raise RuntimeError(
-                f"Number of parameter bindings {len(param_to_literals)} "
-                f"does not match number of parameters in {operator}"
-            )
-
+        # the literals on the path, copied so one operator's fresh names do not reach the next
+        literals = {param_type: set(names) for param_type, names in path.items()}
+        # the prefix of fresh conf names, ``left_`` or ``right_`` for Left* and Right* operators
+        prefix = "left_" if operator.name.startswith("Left") else "right_" if operator.name.startswith("Right") else ""
+        # each parameter's candidate values, from the state's atoms of the precondition fluents
+        candidates: dict[str, set[str]] = defaultdict(set)
+        for fluent in operator.preconditions:
+            for atom in atoms_of[fluent.name]:
+                for param, value in zip(fluent.parameters, atom.values):
+                    candidates[param.name].add(value)
+        for param in operator.parameters:  # a parameter no precondition binds gets a fresh name
+            if param.name not in candidates:
+                candidates[param.name].add(_fresh(literals, param.type, prefix if param.type == "conf" else ""))
         # ground every combination of candidate values, keeping those whose preconditions hold
-        param_names = list(param_to_literals.keys())
-        for combo in itertools.product(*param_to_literals.values()):
-            if deadline is not None and monotonic() >= deadline:
-                return []
-            substitutions = dict(zip(param_names, combo))
-            ground_op = operator.ground(substitutions)
-
+        for combo in itertools.product(*candidates.values()):
+            ground_op = operator.ground(dict(zip(candidates, combo)))
             if ground_op.preconditions.issubset(state):
                 ground_ops.append(ground_op)
-
     return ground_ops
-

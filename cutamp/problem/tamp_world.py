@@ -23,9 +23,8 @@ from curobo.types import DeviceCfg, JointState
 from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
-from cutamp.robots import RobotContainer, load_container
-from cutamp.robots.curobo import joint_state, strip_heading
-from cutamp.robots.model import RobotModel
+from cutamp.robots.curobo import get_kinematics, joint_state, strip_heading
+from cutamp.robots.model import RobotModel, tool_from_ee
 from cutamp.stepping.chart import ROOM
 from cutamp.domain.domain import get_initial_state
 from cutamp.task_planning import State
@@ -45,35 +44,31 @@ _log = logging.getLogger(__name__)
 #: The Adam loop's FK sites, each on its own Kinematics (``TAMPWorld.site_kinematics``).
 FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
 
-#: A key of ``TAMPWorld.grasps``: (object name, arm).
-GraspKey = Tuple[str, str]
-
 
 class TAMPWorld:
     """A TAMPEnvironment with the robot's kinematics, collision scene, starting posture and grasps."""
 
-    def __init__(
-        self,
-        env: TAMPEnvironment,
-        device_cfg: DeviceCfg,
-        robot: RobotContainer,
-        q_init: torch.Tensor,
-        cuda_graphs: bool = False,
-    ):
+    def __init__(self, env: TAMPEnvironment, model: RobotModel, q_init=None, cuda_graphs: bool = False):
         self.env = env
-        self.device_cfg = device_cfg
+        self.device_cfg = DeviceCfg()
+        self.device = self.device_cfg.device
+        # The planning model, its kinematics over every tool frame with the heading joint free, the [2, dof] position
+        # limits without the heading, and each tool frame's [4, 4] ``G_from_tool`` by name.
+        self.model = model
+        self.kinematics = get_kinematics(model, self.device_cfg, unlock_heading=True)
+        self.joint_limits = strip_heading(self.kinematics, self.kinematics.get_joint_limits().position)
+        self.tool_from_ee = tool_from_ee(model, self.device_cfg)
+        # The starting posture, ``model.home`` unless given.
+        self.q_init = self.device_cfg.to_device(model.home if q_init is None else q_init)
         # Whether the planner records and replays CUDA graphs.
         self.cuda_graphs = cuda_graphs
-        self._grasps: Dict[GraspKey, GraspSet] = {}
+        # GraspGenX's grasps by (object, arm), for the movables picked so far.
+        self.grasps: Dict[Tuple[str, str], GraspSet] = {}
 
         self._name_to_obj = {obj.name: obj for obj in env.movables + env.statics}
 
         # The static scene's collision cost, the movables being handled as sphere overlaps.
-        self.collision_fn = WorldCollisionCost(get_world_cfg(env, include_movables=False), device_cfg)
-
-        # The robot's kinematics, joint limits, tool frames and gripper spheres.
-        self.robot_container = robot
-        self._q_init = q_init
+        self.collision_fn = WorldCollisionCost(get_world_cfg(env, include_movables=False), self.device_cfg)
 
         self._kinematics_jac = None
         self._segment_torques = None
@@ -83,13 +78,13 @@ class TAMPWorld:
 
         # Each movable's surface spheres in its own frame.
         self._obj_to_spheres: Dict[str, torch.Tensor] = {
-            obj.name: sample_greedy_surface_spheres(obj).to(device_cfg.device)
+            obj.name: sample_greedy_surface_spheres(obj).to(self.device)
             for obj in self.movables
         }
 
         self._obj_to_aabb: Dict[str, torch.Tensor] = {}  # each object's AABB, made at first use
 
-        home_js = self.joint_state(self._q_init.to(self.kinematics.device_cfg.device).unsqueeze(0), heading=ROOM)
+        home_js = self.joint_state(self.q_init.to(self.kinematics.device_cfg.device).unsqueeze(0), heading=ROOM)
         home_ks = self.kinematics.compute_kinematics(home_js)
         # Each arm's tool-frame position in the world at q_init.
         self.arm_home_ee_world: Dict[str, torch.Tensor] = {
@@ -99,8 +94,8 @@ class TAMPWorld:
             for arm in ("left", "right")
         }
 
-        # Both soles' world poses at q_init.
-        self._stance_soles: torch.Tensor = sole_matrices(home_ks.tool_poses, self.model.sole_frames).detach()
+        # Both soles' [2, 4, 4] world poses at q_init.
+        self.stance_soles: torch.Tensor = sole_matrices(home_ks.tool_poses, self.model.sole_frames).detach()
 
         kp = self.kinematics.kinematics_config
         # Each arm's hand spheres in its tool frame.
@@ -113,21 +108,13 @@ class TAMPWorld:
             hand = transform_spheres(home_ks.robot_spheres.reshape(-1, 4)[idx].double(),
                                      torch.linalg.inv(world_from_tool.double()))
             self._hand_spheres[arm] = hand.float()
-        # Each (object, arm)'s grasp candidates and their counts, made at first use.
+        # Each (object, arm)'s grasp candidates, made at first use.
         self._grasp_candidates: Dict[Tuple[str, str], GraspSet] = {}
-        self._grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int, int]] = {}
+        # Per (object, arm), the grasps given, over ``GRASP_GATE``, kept by the spheres and scene, and kept after
+        # ``pads_touch``.
+        self.grasp_counts: Dict[Tuple[str, str], Tuple[int, int, int, int]] = {}
         # Each standing pick's grasp costs by ``grasp_choice.cost_key``, made at first use.
         self._grasp_costs: dict = {}
-
-    @property
-    def model(self) -> RobotModel:
-        """The planning model: joint names, slices, home and support region."""
-        return self.robot_container.model
-
-    @property
-    def kinematics(self) -> Kinematics:
-        """The robot's kinematics, covering all tool frames."""
-        return self.robot_container.kinematics
 
     def joint_state(self, q: torch.Tensor, *, heading, kin: Kinematics | None = None) -> JointState:
         """Return the JointState of postures ``q`` ``[..., dof]`` in the chart of ``heading``, for ``kin`` (default
@@ -142,28 +129,6 @@ class TAMPWorld:
     def tool_frame_for_arm(self, arm: str) -> str:
         """Return the tool-frame name of ``arm``, "left" or "right"."""
         return self.model.tool_frames[arm]
-
-    @property
-    def tool_from_ee(self) -> Dict[str, torch.Tensor]:
-        """Each tool frame's ``G_from_tool`` ``[4, 4]``, by tool-frame name."""
-        return self.robot_container.tool_from_ee
-
-    @property
-    def joint_limits(self) -> torch.Tensor:
-        return self.robot_container.joint_limits
-
-    @property
-    def device(self) -> torch.device:
-        return self.device_cfg.device
-
-    @property
-    def q_init(self) -> torch.Tensor:
-        return self._q_init
-
-    @property
-    def stance_soles(self) -> torch.Tensor:
-        """``[2, 4, 4]`` world poses of the soles at ``q_init``."""
-        return self._stance_soles
 
     @property
     def movables(self) -> List[Obstacle]:
@@ -185,11 +150,6 @@ class TAMPWorld:
     def get_collision_spheres(self, obj: Union[Obstacle, str]) -> torch.Tensor:
         obj_name = obj.name if isinstance(obj, Obstacle) else obj
         return self._obj_to_spheres[obj_name]
-
-    @property
-    def grasps(self) -> Dict[GraspKey, GraspSet]:
-        """GraspGenX's grasps by ``(object, arm)``, for the movables picked so far."""
-        return self._grasps
 
     def hand_spheres(self, arm: str) -> torch.Tensor:
         """Return the ``[n, 4]`` spheres of ``arm``'s hand links in its tool frame."""
@@ -217,16 +177,10 @@ class TAMPWorld:
             sweeps = torch.tensor(self.model.pad_sweeps[arm], dtype=torch.float64)
             keep[idx] = pads_touch(obj_from_G[idx], sweeps, mesh, G_from_tool)
             self._grasp_candidates[key] = GraspSet(grasps.grasps[keep], grasps.scores[keep])
-            self._grasp_counts[key] = (len(keep), int(confident.sum()), by_spheres, int(keep.sum()))
-            _log.debug(f"{obj_name}, {arm} hand: {self._grasp_counts[key][3]} of {len(keep)} grasps kept "
-                       f"({self._grasp_counts[key][1]} over {GRASP_GATE}, {by_spheres} by the spheres)")
+            self.grasp_counts[key] = (len(keep), int(confident.sum()), by_spheres, int(keep.sum()))
+            _log.debug(f"{obj_name}, {arm} hand: {self.grasp_counts[key][3]} of {len(keep)} grasps kept "
+                       f"({self.grasp_counts[key][1]} over {GRASP_GATE}, {by_spheres} by the spheres)")
         return self._grasp_candidates[key]
-
-    @property
-    def grasp_counts(self) -> Dict[Tuple[str, str], Tuple[int, int, int, int]]:
-        """Per (object, arm), the grasps given, over ``GRASP_GATE``, kept by the spheres and scene, and kept after
-        ``pads_touch``."""
-        return self._grasp_counts
 
     def get_aabb(self, obj: Union[Obstacle, str]) -> torch.Tensor:
         obj_name = obj.name if isinstance(obj, Obstacle) else obj
@@ -267,13 +221,6 @@ class TAMPWorld:
         if name not in self._site_kinematics:
             self._site_kinematics[name] = Kinematics(self.kinematics.config, compute_com=True)
         return self._site_kinematics[name]
-
-
-def home_world(model: RobotModel, env: TAMPEnvironment) -> TAMPWorld:
-    """Return a world with ``model`` at home in ``env`` and no grasps."""
-    cfg = DeviceCfg()
-    return TAMPWorld(env=env, device_cfg=cfg, robot=load_container(model, cfg),
-                     q_init=torch.as_tensor(model.home, dtype=torch.float32, device=cfg.device))
 
 
 def check_tamp_world_not_in_collision(world: TAMPWorld):

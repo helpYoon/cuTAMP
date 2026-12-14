@@ -21,11 +21,6 @@ from cutamp.task_planning.reachability import (
 from cutamp.utils.common import file_version
 
 
-
-def _tuples(rows):
-    return tuple(tuple(float(v) for v in row) for row in rows)
-
-
 def local_bounds(geometry):
     """The ``[2, 3]`` local-frame bounds of a cuRobo geometry, scale included, or None where unknown."""
     if geometry is None:
@@ -157,16 +152,10 @@ def reach_distance(pairs, target, mask, comfort):
 class _HandIndex:
     """A k-d tree of one arm's occupied cell centres that tests boxes against the cells exactly."""
 
-    def __init__(self, layers, voxel_size):
+    def __init__(self, cells, voxel_size):
         self.voxel = voxel_size
         self._scaled = lru_cache()(self._scaled)
-        self.layers = [layer for layer in layers if len(layer["ijk"])]
-        if not self.layers:
-            self.tree = None
-            return
-        cells = np.concatenate([layer["ijk"] for layer in self.layers])
-        unique = np.unique(cells, axis=0)
-        self.tree = cKDTree((unique + 0.5) * self.voxel)
+        self.tree = cKDTree((cells + 0.5) * self.voxel) if len(cells) else None
 
     def within(self, centers, half, yaws):
         """Per row, whether some cell touches or overlaps the box of half extents ``half`` at ``centers``, turned by
@@ -199,11 +188,7 @@ class ReachabilityTests:
     """One immutable hand-reach map, shared by all queries in a planning run."""
 
     def __init__(self, atlas):
-        meta = atlas.metadata
-        if "home_soles" not in meta:
-            raise ValueError("a transported map requires the nominal home_soles in its metadata")
-        self.home = _tuples(meta["home_soles"])
-        self.hands = {arm: _HandIndex(atlas.layers(self.home, arm), atlas.voxel_size) for arm in ("left", "right")}
+        self.hands = {arm: _HandIndex(atlas.cells.get(arm, ()), atlas.voxel_size) for arm in ("left", "right")}
 
     def _answers(self, target):
         """Whether the hand map can answer for ``target``, which needs its box and a non-empty map for its arm."""

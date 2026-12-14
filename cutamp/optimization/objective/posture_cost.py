@@ -5,8 +5,7 @@ from functools import lru_cache
 import torch
 
 from cutamp.robots.model import RobotModel
-from cutamp.stepping.chart import into_chart
-from cutamp.stepping.stance import stance_heading, wrap
+from cutamp.stepping.stance import into_chart, stance_heading, wrap
 
 
 @lru_cache(maxsize=8)

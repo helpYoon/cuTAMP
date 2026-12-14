@@ -36,7 +36,7 @@ class TAMPConfiguration:
     # Plan the arm motions with cuRobo after optimization.
     curobo_plan: bool = True
 
-    # Use the Rerun visualizer, else a no-op one.
+    # Use the Rerun visualizer, else none.
     enable_visualizer: bool = True
 
     # Root directory for experiment logs.

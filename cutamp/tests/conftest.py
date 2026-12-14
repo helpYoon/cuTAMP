@@ -60,26 +60,26 @@ def skeleton_through(initial, goal, *actions):
 
     from cutamp.domain.domain import ARM_OPERATORS
     from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
-    from cutamp.task_planning.step_task import _search_key
 
     def through_motions(node):
         """Return the nodes reached from ``node`` by arm motions alone that end in a pick, a place or the goal."""
-        found, frontier, seen = [], deque([node]), {_search_key(node.state)}
+        found, frontier, seen = [], deque([node]), {node.state}
         while frontier:
             at = frontier.popleft()
             for op in sorted(get_valid_ground_operators(at, ARM_OPERATORS), key=lambda op: op.name):
                 child = _Node(op.apply(at.state), at, op)
-                if op.operator.metadata.is_actionable or goal.issubset(child.state):
+                if op.operator.metadata.action_type in ("pick", "place") or goal.issubset(child.state):
                     found.append(child)
-                elif _search_key(child.state) not in seen:
-                    seen.add(_search_key(child.state))
+                elif child.state not in seen:
+                    seen.add(child.state)
                     frontier.append(child)
         return found
 
     node = _Node(initial, None, None)
     for name, obj in actions:
         (node,) = [n for n in through_motions(node)
-                   if n.operator.operator.metadata.is_actionable and (n.operator.operator.name, n.operator.arg("obj")) == (name, obj)]
+                   if n.operator.operator.metadata.action_type in ("pick", "place")
+                   and (n.operator.operator.name, n.operator.arg("obj")) == (name, obj)]
     if not goal.issubset(node.state):
         (node,) = through_motions(node)  # the closing motions, when the goal also asks for free hands
     assert goal.issubset(node.state)
@@ -102,7 +102,7 @@ def with_steps(skeleton, blocks, initial, goal):
             raise ValueError(f"Invalid step block {block}: {order!r}; expected a manipulation index and feet L, R")
         approach = actions[block] - 1
         meta = skeleton[approach].operator.metadata if approach >= 0 else None
-        if meta is None or not meta.is_motion or meta.action_type is not None:
+        if meta is None or meta.action_type is not None:
             raise ValueError(f"Manipulation {block} must follow an approach")
         prefixes[approach] = tuple(STEP_OF[foot] for foot in order)
 
@@ -148,13 +148,13 @@ def make_world():
     """Return :func:`blocks_env`'s T2 world at home with each hand's GraspGenX grasps, or skip without GraspGenX."""
     if not HAS_GRASPGENX:
         pytest.skip(_NO_GRASPGENX)
-    from cutamp.problem.tamp_world import home_world
+    from cutamp.problem.tamp_world import TAMPWorld
     from cutamp.robots import load_t2
     from cutamp.robots.model import load_sweep_volume
     from cutamp.sampling.grasps import grasp_sets
 
     model, env = load_t2(), blocks_env()
-    world = home_world(model, env)
+    world = TAMPWorld(env, model)
     for arm, path in model.sweep_volume.items():
         sets = grasp_sets(env.movables, world.device_cfg.device, max_grasps=TAMPConfiguration().num_particles,
                           sweep_volume=load_sweep_volume(path), counts={})
@@ -307,7 +307,8 @@ def only_schedule(monkeypatch, orders, arm):
 
     def matching(*args, **kwargs):
         for proposal in skeletons(*args, **kwargs):
-            arms = {op.operator.metadata.arm for op in proposal.skeleton if op.operator.metadata.is_actionable}
+            arms = {op.operator.metadata.arm for op in proposal.skeleton
+                    if op.operator.metadata.action_type in ("pick", "place")}
             if proposal.orders == tuple(orders) and arms == {arm}:
                 yield proposal
 
@@ -368,12 +369,12 @@ def ik_check(world, q, world_from_ee, arms, movables, tol):
 
     from cutamp.optimization.objective.balance import fk_state
     from cutamp.utils.common import curobo_pose_error
-    from cutamp.optimization.ik.projection import _row_layout, _row_tool_pose, collision_penetration
+    from cutamp.optimization.ik.projection import _row_layout, _row_tool_pose, _tool_indices, collision_penetration
 
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     _, is_left = _row_layout(world.model, arms, q.shape[0], q.shape[1], q.device, q.dtype)
     state = fk_state(world, q, heading=0.0)
-    pos, quat = _row_tool_pose(state, world.tool_frame_for_arm("left"), world.tool_frame_for_arm("right"), is_left)
+    pos, quat = _row_tool_pose(state, _tool_indices(world, world.kinematics)[0], is_left)
     pos_err, rot_err = curobo_pose_error(
         Pose(position=pos.contiguous(), quaternion=quat.contiguous()).get_matrix(), world_from_ee,
     )
@@ -575,9 +576,10 @@ def _unbalanceable(model, soles, planner):
     """Return home, home with both arms raised forward, and a stance on which only home is balanced."""
     from types import SimpleNamespace
 
+    from curobo._src.cost.cost_base_cfg import BaseCostCfg
     from curobo.types import DeviceCfg, JointState
 
-    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost, ComOverStanceCostCfg
+    from cutamp.optimization.objective.balance import ComOverAchievedStanceCost
 
     names = list(planner.trajopt_solver.joint_names)
     home = torch.tensor(model.home, device=soles.device)[None]
@@ -585,7 +587,7 @@ def _unbalanceable(model, soles, planner):
     forward[0, [names.index(j) for j in names if "shoulder_pitch" in j.lower()]] -= 1.5
 
     def outside(q, stance):  # the mass centre's distance past the region, at rest
-        cost = ComOverAchievedStanceCost(ComOverStanceCostCfg(weight=[1.0], device_cfg=DeviceCfg()), stance, model, heading=0.0)
+        cost = ComOverAchievedStanceCost(BaseCostCfg(weight=[1.0], device_cfg=DeviceCfg()), stance, model, heading=0.0)
         ks = planner.kinematics.compute_kinematics(JointState.from_position(q, joint_names=names))
         return float(cost.outside(SimpleNamespace(cuda_robot_model_state=SimpleNamespace(robot_com=ks.robot_com[None]),
                                                   joint_state=SimpleNamespace(position=q[None]))))
@@ -632,8 +634,9 @@ def atlas(points=((0.005, 0.005, 0.505),), arms=("left",)):
     """A hand reach map in which each of ``arms`` reaches the cells of ``points`` from :data:`HOME_SOLES`."""
     from cutamp.task_planning.reachability import ReachMap
 
-    m = ReachMap(0.01, {"home_soles": HOME_SOLES})
-    m.add_stance(HOME_SOLES, [{"arm": arm, "posture": "stand", "points": points} for arm in arms])
+    m = ReachMap(0.01)
+    for arm in arms:
+        m.add(arm, points)
     return m
 
 
@@ -743,8 +746,7 @@ def run_optimizer(plan, config, optimizer=None, visualizer=None, timer=None) -> 
     """Return ``(opt_metrics, timer)`` of one run of ``optimizer`` on ``plan``, by default the default Adam loop."""
     from cutamp.optimization.loop.adam_loop import run_adam_loop
     from cutamp.utils.timer import TorchTimer
-    from cutamp.utils.visualizer import Visualizer
-    timer, visualizer = timer or TorchTimer(), visualizer or Visualizer(None)
+    timer = timer or TorchTimer()
     if optimizer is None:
         opt_metrics, _ = run_adam_loop(plan, config, default_reducer(), default_checker(), timer, visualizer)
     else:
@@ -777,10 +779,7 @@ def twin_body(body):
     """Return ``body`` on fresh clones of its particles sharing its FK sites, to run before ``body``'s own step."""
     clones = clone_particles(body.particles)
     clone_of = {id(body.particles[name]): clone for name, clone in clones.items()}
-    return dataclasses.replace(
-        body, particles=clones, params=[clone_of[id(p)] for p in body.params],
-        grad_masks={id(clone_of[i]): m for i, m in body.grad_masks.items()},
-    )
+    return dataclasses.replace(body, particles=clones, params=[clone_of[id(p)] for p in body.params])
 
 
 def step_outputs(packed, vis, params) -> dict:
@@ -897,24 +896,6 @@ BLOCK_GRASPS = {
 }
 
 
-def _robot_model_module(name: str):
-    """Return a fresh import of ``builders/robot_model/{name}.py``."""
-    spec = importlib.util.spec_from_file_location(name, ROBOT_MODEL / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def build_module():
-    """Return a fresh import of ``build_t2.py``, the T2 model's generator."""
-    return _robot_model_module("build_t2")
-
-
-def tools_module():
-    """Return a fresh import of ``sphere_tools.py``."""
-    return _robot_model_module("sphere_tools")
-
-
 def robot_yaml() -> dict:
     """Return the T2's cuRobo robot file, ``t2_31dof.yml``."""
     import yaml
@@ -927,7 +908,10 @@ def hand_spheres_cpu(side: str) -> torch.Tensor:
     import numpy as np
     import yaml
 
-    build, tools, robot = build_module(), tools_module(), robot_yaml()
+    from builders.robot_model import build_t2 as build
+    from builders.robot_model import sphere_tools as tools
+
+    robot = robot_yaml()
     spheres = yaml.safe_load((T2 / robot["robot_cfg"]["kinematics"]["collision_spheres"]).read_text())
     tool = np.linalg.inv(tools.link_pose(robot["cutamp"]["tool_frames"][side], build.LOCK_JOINTS))
     rows = []

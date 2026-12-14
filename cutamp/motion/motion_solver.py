@@ -41,9 +41,16 @@ from cutamp.utils.common import (
 )
 from cutamp.utils.plan_structure import held_object_pose
 from cutamp.utils.timer import TorchTimer
-from cutamp.utils.visualizer import Visualizer
 
 _log = logging.getLogger(__name__)
+
+
+class GateError(RuntimeError):
+    """A trajectory rejection whose ``check`` names the failed check."""
+
+    def __init__(self, check: str, message: str):
+        super().__init__(message)
+        self.check = check
 
 
 def _plan_arm_to_conf(
@@ -81,7 +88,7 @@ def _disabled_world_obstacle(planner, name):
 
 
 @contextlib.contextmanager
-def _line_motion(planner, arm: str, world_direction: Optional[torch.Tensor] = None, *, frame: str):
+def _line_motion(planner, world_direction: Optional[torch.Tensor] = None, *, frame: str):
     """Hold the hand of tool frame ``frame`` on a straight line along the goal hand's +x, or ``world_direction``, in
     the planner's calls inside the block."""
     from curobo.types import ToolPoseCriteria
@@ -107,14 +114,14 @@ def check_line(palm: torch.Tensor, start: torch.Tensor, end: torch.Tensor) -> No
     lateral = (rel - along.unsqueeze(-1) * u).norm(dim=-1)
     k = int(lateral.nan_to_num(nan=math.inf).argmax())
     if not float(lateral[k]) <= LINE_TOL:
-        raise _gate_error("line", f"palm strays {1000 * float(lateral[k]):.1f} mm from its line at frame {k} of {n}")
+        raise GateError("line", f"palm strays {1000 * float(lateral[k]):.1f} mm from its line at frame {k} of {n}")
     drop = along.cummax(0).values - along
     k = int(drop.nan_to_num(nan=math.inf).argmax())
     if not float(drop[k]) <= LINE_BACKTRACK:
-        raise _gate_error("line", f"palm backs up {1000 * float(drop[k]):.1f} mm along its line at frame {k} of {n}")
+        raise GateError("line", f"palm backs up {1000 * float(drop[k]):.1f} mm along its line at frame {k} of {n}")
     miss = float((palm[-1] - end).norm())
     if not miss <= LINE_END_TOL:
-        raise _gate_error("line", f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
+        raise GateError("line", f"palm ends {1000 * miss:.1f} mm from its line's end at frame {n - 1} of {n}")
 
 
 # Each arm's attach link in the robot's YAML, whose sphere slots ``_attach_object`` fills.
@@ -354,14 +361,14 @@ def _check_supported_path_geometry(planner, world, self_collision, plan, dt):
     q = model_frames(world.model, plan).position
     bounds = planner.kinematics.get_joint_limits().position
     if not ((q >= bounds[0] - 1e-6) & (q <= bounds[1] + 1e-6)).all():
-        raise _gate_error("joint_limits", "Supported motion leaves the planner joint limits")
+        raise GateError("joint_limits", "Supported motion leaves the planner joint limits")
     robot, scene = _motion_collisions(planner, world, self_collision, q, dt)
     if robot.any():
-        raise _gate_error(
+        raise GateError(
             "self_collision", f"self-collision on the returned trajectory at frame {int(robot.nonzero()[0])}"
         )
     if scene.any():
-        raise _gate_error(
+        raise GateError(
             "scene_collision", f"Swept scene collision on the returned trajectory at frame {int(scene.nonzero()[0])}"
         )
 
@@ -375,7 +382,7 @@ def _check_path_rates(planner, plan):
         if x is not None:
             x = x[..., cols]
             if not ((x >= bound[0] - 1e-5) & (x <= bound[1] + 1e-5)).all():
-                raise _gate_error(field, f"Supported motion exceeds the planner's {field} limits")
+                raise GateError(field, f"Supported motion exceeds the planner's {field} limits")
 
 
 def solve_curobo(
@@ -394,9 +401,6 @@ def solve_curobo(
         step_motion.build_collision_checker()
 
     self_collision = self_collision_cost(step_motion.kinematics)
-
-    # Each pick's and place's (q_pre, q_post, insert_direction, leave_direction), from step_motion.approach.
-    approach = {}
 
     # The initial state, in the planner's joint order.
     last_js = JointState.from_position(charted(best_particle, "left_q0", world.locked_heading).clone().reshape(1, -1),
@@ -425,7 +429,7 @@ def solve_curobo(
             frames = model_frames(world.model, path)
             if not boundary_joins(frames.position[0], frames.velocity[0], last_js.position.reshape(-1),
                                   last_js.velocity.reshape(-1)):
-                raise _gate_error("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
+                raise GateError("handoff", "Supported trajectory cannot connect to the arriving state and velocity")
             _check_supported_path_geometry(step_motion, world, self_collision, path, dt)
             _check_path_rates(step_motion, path)
             if line:
@@ -433,22 +437,22 @@ def solve_curobo(
                 check_line(palm, palm[0], hand_poses(world, conf.reshape(1, -1), arm, heading=chart)[0, :3, 3])
             return path, stats
 
+        def attempt(path, label):
+            # Returns checked(path), or None once the gate's rejection is logged.
+            try:
+                return checked(path)
+            except GateError as exc:
+                _log.debug("%s for %s rejected: %s", label, what, exc)
+                return None
+
         try:
-            solved = None
-            source = "curobo"
             with _disabled_world_obstacle(step_motion, disable):
                 path = _direct_supported_path(last_js, conf, world.kinematics_jac, world.model, dt, heading=chart,
                                               world=world, stance=stance)
-                try:
-                    solved = checked(path)
-                    source = "direct_supported"
-                except RuntimeError as exc:
-                    if not hasattr(exc, "check"):
-                        raise
-                    _log.debug("Direct path for %s rejected: %s", what, exc)
+                solved, source = attempt(path, "Direct path"), "direct_supported"
                 if solved is None:
                     fallback = step_motion.fallback_planner(obj_to_current_pose, held)
-                    with (_line_motion(fallback, arm, direction, frame=world.tool_frame_for_arm(arm)) if line
+                    with (_line_motion(fallback, direction, frame=world.tool_frame_for_arm(arm)) if line
                           else contextlib.nullcontext()):
                         with timer.time("curobo_planning"):
                             result = _plan_arm_to_conf(
@@ -466,15 +470,9 @@ def solve_curobo(
 
                         swapped, swap = _select_idle_arm_route(path, world.model.joint_names[idle], dt, collides)
                         # cuRobo's own path stays where the idle-arm swap fails a check.
-                        try:
-                            solved = checked(swapped)
-                            source = swap
-                        except RuntimeError as exc:
-                            if not hasattr(exc, "check"):
-                                raise
-                            _log.debug("Idle-arm swap for %s rejected: %s", what, exc)
+                        solved, source = attempt(swapped, "Idle-arm swap"), swap
                     if solved is None:
-                        solved = checked(path)
+                        solved, source = checked(path), "curobo"
             plan, stats = solved
             gate_stats.append(stats)
             accum_plans.append({"dt": dt, "arm": arm, "op_idx": idx, "phase": phase, "gripper": gripper,
@@ -493,8 +491,6 @@ def solve_curobo(
         metadata = ground_op.operator.metadata
         arm = metadata.arm
 
-        if metadata.action_type in ("pick", "place"):
-            approach[idx] = step_motion.approach(ground_op, best_particle, ik_tol)
         if metadata.action_type == "step":
             for plan, record in step_motion.step_segments(idx, last_js, obj_to_current_pose, held):
                 # The step's frames turned from room coordinates into the heading the planner's FK reads.
@@ -503,9 +499,8 @@ def solve_curobo(
                 accum_plans.append({"arm": None, "dt": record["dt"], "op_idx": idx, "phase": record["phase"],
                                     "gripper": None, "plan": plan, "heading": ROOM, "step": record,
                                     "held_objs": _held_obj_poses(world, held, standing)})
-            step_motion.set_support_stance(step_motion.stance)
             last_js = step_motion.arriving_state(plan)
-        elif metadata.is_motion and metadata.action_type is None:
+        elif metadata.action_type is None:
             # A move has no trajectory of its own.
             pass
 
@@ -517,7 +512,7 @@ def solve_curobo(
             obj_name, grasp_name, q_name = ground_op.values
             obj_from_grasp = grasp_7dof_to_mat4x4(best_particle[grasp_name].clone())
             q_grasp = charted(best_particle, q_name, world.locked_heading).clone()
-            q_pre, q_post, insert_direction, leave_direction = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction = step_motion.approach(ground_op, best_particle, ik_tol)
 
             segment(ground_op, idx, arm, q_pre, "approach")
             segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True,
@@ -530,7 +525,7 @@ def solve_curobo(
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
             world_from_obj_target = action_4dof_to_mat4x4(best_particle[place_name].clone())
             q_place = charted(best_particle, q_name, world.locked_heading).clone()
-            q_pre, q_post, insert_direction, leave_direction = approach[idx]
+            q_pre, q_post, insert_direction, leave_direction = step_motion.approach(ground_op, best_particle, ik_tol)
 
             # The IK ignores a held object, so its spheres at the pre posture are checked against the static scene here.
             world_from_obj = held_object_pose(
@@ -565,9 +560,9 @@ def solve_curobo(
     return accum_plans, metrics
 
 
-def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualizer) -> None:
+def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer) -> None:
     """Publish the selected trajectory and its original scene on the curobo timeline."""
-    if type(visualizer) is Visualizer or not accum_plans:
+    if visualizer is None or not accum_plans:
         return
     visualizer.set_time_seconds("curobo", 0.0)
     rr_robot = visualizer.robot
@@ -599,13 +594,6 @@ def play_curobo_motion(world: TAMPWorld, accum_plans: list, visualizer: Visualiz
         cur_t += (pos.shape[0] - 1) * dt
 
 
-def _gate_error(check: str, message: str) -> RuntimeError:
-    """Return a trajectory rejection ``RuntimeError`` whose ``check`` names the failed check."""
-    error = RuntimeError(message)
-    error.check = check
-    return error
-
-
 def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
     """Raise a gate error naming the joint unless every frame of ``plan_js`` keeps every joint's torque, with the
     floor's push, within its effort."""
@@ -615,9 +603,9 @@ def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
         return
     excess = (tau - torques.effort).nan_to_num(nan=math.inf).amax(0)  # [dof]
     j = int(excess.argmax())
-    raise _gate_error(f"torque {world.model.joint_names[j]}",
-                      f"trajectory torque passes {world.model.joint_names[j]}'s "
-                      f"{torques.effort[j].item():.1f} N m effort by {excess[j].item():.2f} N m")
+    raise GateError(f"torque {world.model.joint_names[j]}",
+                    f"trajectory torque passes {world.model.joint_names[j]}'s "
+                    f"{torques.effort[j].item():.1f} N m effort by {excess[j].item():.2f} N m")
 
 
 def _check_velocity(world: TAMPWorld, js: JointState) -> None:
@@ -629,8 +617,8 @@ def _check_velocity(world: TAMPWorld, js: JointState) -> None:
     k = int(peak.argmax())
     s_v, j = float(peak[k]), int(act[k])
     if not s_v <= 1.0:
-        raise _gate_error(f"velocity {names[j]}", f"trajectory velocity passes {names[j]}'s "
-                          f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
+        raise GateError(f"velocity {names[j]}", f"trajectory velocity passes {names[j]}'s "
+                        f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
 
 
 def _soles_on_stance(world, frames, stance) -> bool:
@@ -650,12 +638,12 @@ def _supported_segment_gate(world, plan, stance):
 
     frames = model_frames(world.model, plan)
     if not _soles_on_stance(world, frames, stance):
-        raise _gate_error("soles", "Supported motion leaves the achieved stance")
+        raise GateError("soles", "Supported motion leaves the achieved stance")
     com, zmp = (float(m.min()) for m in functional_margins(world, frames, stance, heading=world.locked_heading))
     if not com >= 0:
-        raise _gate_error("com", "Supported motion's CoM leaves the functional stability region")
+        raise GateError("com", "Supported motion's CoM leaves the functional stability region")
     if not zmp >= 0:
-        raise _gate_error("zmp", "Supported motion's ZMP leaves the functional stability region")
+        raise GateError("zmp", "Supported motion's ZMP leaves the functional stability region")
     _check_torques(world, plan)
     _check_velocity(world, frames)
     return {"com_min_margin": com, "zmp_min_margin": zmp}

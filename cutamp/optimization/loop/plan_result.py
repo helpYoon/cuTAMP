@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import torch
@@ -12,7 +11,7 @@ from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.robots.model import hip_height_percent
-from cutamp.stepping.step_validation import StepStateAdapter
+from cutamp.stepping.step_validation import model_step_record
 
 
 @dataclass
@@ -22,8 +21,7 @@ class PlanRow:
     soft_cost: float
     metrics: dict
     motion_plan: object | None = None
-    evidence: Callable[[], dict] | None = None
-    # (adapter, the row's saved refresh), for the arm-motion check.
+    # (adapter, the row's saved refresh), for the arm-motion check and the model evidence.
     motion_inputs: tuple | None = None
 
     @property
@@ -65,19 +63,15 @@ def _take(value, i, device):
     return _each(value, lambda x: x[i : i + 1].detach().to(device))
 
 
-def _evidence(adapter, predictions):
-    from cutamp.stepping.step_validation import model_step_record
-
-    def render():
-        blocks = {}
-        for j, (start, commands, pred, preparation) in predictions.items():
-            blocks[str(j)] = []
-            for k, step in enumerate(pred.steps):
-                blocks[str(j)].append(model_step_record(adapter, start, step, commands[:, k], preparation=preparation))
-                start, preparation = step.terminal, None
-        return blocks
-
-    return render
+def model_evidence(adapter, predictions) -> dict:
+    """Per block of ``predictions``, the replay record of each of its predicted steps."""
+    blocks = {}
+    for j, (start, commands, pred, preparation) in predictions.items():
+        blocks[str(j)] = []
+        for k, step in enumerate(pred.steps):
+            blocks[str(j)].append(model_step_record(adapter, start, step, commands[:, k], preparation=preparation))
+            start, preparation = step.terminal, None
+    return blocks
 
 
 def _endpoints(plan, masks, n):
@@ -158,7 +152,6 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         rank, worst_effort = published["rank"], published["effort"]
         # Each pick and place posture's human posture cost on its own stance.
         human = {name: cost.tolist() for name, cost in published["human_costs"].items()}
-    adapter = StepStateAdapter(plan.predictor, plan.world.model)
     rows = []
     # The last refresh's tensors, copied to the host once and sliced per row there.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}
@@ -191,8 +184,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         if plan.config.curobo_plan:
             report["motion_validation"] = "unattempted"
         saved = {j: _take(trace, i, "cpu") for j, trace in host.items()}
-        rows.append(PlanRow(i, particle, float(soft[i]), report,
-                            evidence=_evidence(adapter, saved), motion_inputs=(adapter, saved)))
+        rows.append(PlanRow(i, particle, float(soft[i]), report, motion_inputs=(plan.adapter, saved)))
     if rows:
         return PlanResult(rows, ep, "model_feasible")
     best = int((ep.sum(1) * -1e6 + at_start.nan_to_num(1e6)).argmin())

@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import torch
 
-import cutamp.algorithm as alg
 import cutamp.motion.motion_solver as ms
 from cutamp.config import TAMPConfiguration
 
@@ -37,7 +36,7 @@ def test_demo_names_successful_rerun_recording_and_playback_timeline(caplog, mon
 
 
 def test_motion_playback_starts_at_original_scene_and_replays_held_object():
-    class Recording(alg.Visualizer):
+    class Recording:
         def __init__(self):
             self.events = []
             self.robot = SimpleNamespace(set_grippers=lambda **grippers: None)
@@ -62,15 +61,16 @@ def test_motion_playback_starts_at_original_scene_and_replays_held_object():
                             movables=[SimpleNamespace(name="part")], get_object_pose=lambda part: start_pose)
     plan = SimpleNamespace(position=torch.tensor([[1., 2.], [3., 4.]]), velocity=None, acceleration=None,
                            joint_names=["a", "b"])
-    entries = [{"plan": plan, "heading": 0.0, "dt": .02, "arm": None, "held_objs": {"left": ("part", object_path)},
-                "head": None}]
+    entries = [{"plan": plan, "heading": 0.0, "dt": dt, "arm": None, "held_objs": {"left": ("part", object_path)},
+                "head": None} for dt in (.02, .05)]
     viewer = Recording()
     ms.play_curobo_motion(world, entries, viewer)
     assert viewer.events == [("curobo", 0.), ("start", [2., 1.]), ("world/part", .5),
-                             ("curobo", 0., .02, [[2., 1.], [4., 3.]], [.5, .75])]
+                             ("curobo", 0., .02, [[2., 1.], [4., 3.]], [.5, .75]),
+                             ("curobo", .02, .05, [[2., 1.], [4., 3.]], [.5, .75])]  # starts where the first ends
 
 
-def test_rerun_segment_returns_native_end_for_the_next_segment(monkeypatch):
+def test_rerun_segment_logs_its_native_frame_times(monkeypatch):
     from cutamp.utils import visualizer as viz
 
     viewer = object.__new__(viz.RerunVisualizer)
@@ -82,10 +82,9 @@ def test_rerun_segment_returns_native_end_for_the_next_segment(monkeypatch):
         spans.append(indexes[0].as_arrow_array().cast("int64").to_pylist())
 
     monkeypatch.setattr(viz.rr, "send_columns", receive)
-    start = 1.0
-    for count in (3, 2, 1):
+    for start, count in ((1.0, 3), (1.25, 2), (1.375, 1)):
         transforms = torch.eye(4).repeat(count, 1, 1)
-        start = viewer.log_joint_trajectory_with_mat4x4s(
+        viewer.log_joint_trajectory_with_mat4x4s(
             torch.zeros(count, 35), {"world/part": transforms}, "curobo", start, 0.125, head=torch.zeros(count, 2)
         )
     assert spans == [
@@ -93,4 +92,3 @@ def test_rerun_segment_returns_native_end_for_the_next_segment(monkeypatch):
         [1_250_000_000, 1_375_000_000],
         [1_375_000_000],
     ]
-    assert start == 1.375

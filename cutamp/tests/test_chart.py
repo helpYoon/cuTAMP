@@ -181,7 +181,7 @@ def test_rechart_keeps_rows_apart():
 
 
 def test_into_chart_turns_a_floor_pose_back():
-    from cutamp.stepping.chart import into_chart
+    from cutamp.stepping.stance import into_chart
 
     pose = torch.tensor([[1.0, 0.0, 0.5], [0.0, 2.0, 3.0]], dtype=torch.float64)
     out = into_chart(pose, torch.tensor([math.pi / 2, math.pi / 2], dtype=torch.float64))
@@ -263,7 +263,8 @@ def _t2_stance(h=0.0, about=(0.0, 0.0)):
 @pytest.mark.parametrize("h", [0.0, 0.7, math.pi / 2, 3.0])
 def test_standing_posture_is_home_in_its_own_chart(h):
     from cutamp.optimization.objective.posture_cost import standing_posture
-    from cutamp.stepping.chart import chart_heading, into_chart
+    from cutamp.stepping.chart import chart_heading
+    from cutamp.stepping.stance import into_chart
 
     t2 = load_t2()
     home = torch.tensor(t2.home, dtype=torch.float64)
@@ -357,15 +358,6 @@ def test_room_postures_keep_the_robot_and_drop_the_headings():
 
     for a, b in zip(where(out["q"], 0.0), where(q, heading)):
         torch.testing.assert_close(a, b, atol=1e-5, rtol=0)
-
-
-def test_a_posture_is_read_in_its_own_heading_entry_and_never_without_one():
-    from cutamp.stepping.chart import chart_key, heading_of
-
-    q, h = torch.zeros(3, 35), torch.full((3,), 0.4)
-    assert heading_of({"q": q, chart_key("q"): h}, "q") is h
-    with pytest.raises(KeyError):
-        heading_of({"q": q}, "q")
 
 
 @needs_cuda
