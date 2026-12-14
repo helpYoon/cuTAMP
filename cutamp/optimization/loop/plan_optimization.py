@@ -16,6 +16,7 @@ from cutamp.optimization.loop.adam_loop import _finite_step, run_adam_loop
 from cutamp.sampling.plan import sample_particles
 from cutamp.utils.plan_structure import walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
+from cutamp.problem.tamp_world import FK_SITES
 from cutamp.utils.placement import project_supported_placement
 from cutamp.optimization.objective.posture_cost import posture_cost
 from cutamp.stepping.chart import chart_heading, chart_key, rechart
@@ -394,24 +395,15 @@ class PlanOptimization:
         """Posture name to the ``[n, 2, 3]`` sole pair it stands on under the local landing model."""
         return self._stances(particles)[0]
 
-    def targets(self, values: dict, *, project: bool = True):
-        """``(objects, wrists, held_before)`` of ``values``, each placement put on its support if ``project``."""
-        world = self.world
-
-        def placement_of(op, g):
-            pose = values[op.arg("placement")]
-            if not project:
-                return pose
-            return project_supported_placement(pose, world.get_collision_spheres(op.arg("obj")),
-                                               world.get_aabb(op.arg("surface")))
-
+    def targets(self, values: dict):
+        """``(objects, wrists, held_before)`` of ``values``, each placement as :meth:`step` left it on its support."""
         poses = {name: pose for name, (pose, _) in self.cost_function._movables.items()}
-        return walk_targets(self.groups, world, len(values["left_q0"]), lambda op: values[op.arg("grasp")],
-                            placement_of, poses)
+        return walk_targets(self.groups, self.world, len(values["left_q0"]), lambda op: values[op.arg("grasp")],
+                            lambda op, g: values[op.arg("placement")], poses)
 
     def hand_targets(self, particles: dict) -> list[torch.Tensor]:
-        """Per block, the hand's ``[n, 4, 4]`` target with the placements as Adam holds them."""
-        return self.targets(particles, project=False)[1]
+        """Per block, the hand's ``[n, 4, 4]`` target."""
+        return self.targets(particles)[1]
 
     def human_costs(self, particles: dict, table: dict) -> dict[str, torch.Tensor]:
         """Each pick and place posture's human posture cost ``[n]`` on its stance in ``table``, by name."""
@@ -481,10 +473,7 @@ class PlanOptimization:
         for j in self.command_names:
             tensors += [self.local_model.relative[j], self.local_model.slope[j], self.local_model.at[j]]
             tensors += [self.checks[j][key] for key in ("value", "slope", "at", "weight")]
-        sites = ["rollout", "com", "stepped_scene"]
-        if self.cost_function.retract_info:
-            sites.append("retract_motion")
-        return tensors, [*(self.world.site_kinematics(site) for site in sites), self.world.segment_torques.kin,
+        return tensors, [*(self.world.site_kinematics(site) for site in FK_SITES), self.world.segment_torques.kin,
                          self.world.kinematics_jac]
 
     def transfer_gradients(self, particles: dict) -> None:

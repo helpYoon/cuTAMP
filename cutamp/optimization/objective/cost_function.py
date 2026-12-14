@@ -64,6 +64,14 @@ class CostFunction:
 
         self.retract_info = get_retract_parameters(plan_skeleton)
         self._body_ids: dict[str, torch.Tensor] = {}  # per arm, the body sphere indices (_body_spheres)
+        # The pick, place and retract actions in plan order.
+        self._ops = [op for op in plan_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")]
+        # The postures of the one FK per call: the start pair, then each action's posture.
+        self._fk_names = ["left_q0", "right_q0", *(
+            op.arg("q_retract" if op.operator.metadata.action_type == "retract" else "q") for op in self._ops)]
+        # The retract postures' columns in that FK, on the device since a recorded Adam step cannot copy from the host.
+        self._retract_columns = torch.tensor([self._fk_names.index(name) for name in self.retract_info],
+                                             device=world.device, dtype=torch.long)
 
         # The whole robot's self-collision cost.
         self.self_collision_cost_fn = self_collision_cost(world.kinematics)
@@ -121,24 +129,20 @@ class CostFunction:
 
         return {"type": "constraint", "values": {"joint_limit": dist_from_joint_lims, "self_collision": self_coll_vals}}
 
-    def _retract_values(self, achieved_stances) -> Tuple[dict, dict]:
-        """The retract confs' motion rows and sole-error rows, from one FK of them on their own site."""
-        names = self.retract_info
-        q = torch.stack([self._particles[name] for name in names], dim=1)  # [N, R, dof]
-        n, r = q.shape[0], q.shape[1]
-        charts = torch.stack([self._particles[chart_key(name)] for name in names], dim=1)
-        headings = charts.view(-1)
-        kin = self.world.site_kinematics("retract_motion")
-        kin_state = kin.compute_kinematics(self.world.joint_state(q.view(n * r, -1), heading=headings, kin=kin))
-        stances = torch.stack([achieved_stances[name] for name in names], dim=1)
+    def _retract_values(self, q, charts, stances, fk) -> Tuple[dict, dict]:
+        """The retract postures' motion rows and sole-error rows, from their columns of the shared FK ``fk`` of ``q``
+        ``[N, K, dof]`` on ``stances`` ``[N, K, 2, 3]``."""
+        cols = self._retract_columns
+        n, k = q.shape[:2]
+        q, charts, stances = q.index_select(1, cols), charts.index_select(1, cols), stances.index_select(1, cols)
         joint_limits = stance_joint_limits(stances, *self.world.joint_limits, model=self.world.model, heading=charts)
-        self.retract_self_collision_cost_fn.setup_batch_tensors(n, r)
-        soles = sole_matrices(kin_state.tool_poses, self.world.model.sole_frames, n, r)
+        self.retract_self_collision_cost_fn.setup_batch_tensors(n, len(cols))
+        soles = sole_matrices(fk.tool_poses, self.world.model.sole_frames, n, k).index_select(1, cols)
         sole_pos, sole_rot = stance_sole_errors(soles, stances)
         return {
             "retract_joint_limit": dist_from_bounds_jit(q, joint_limits[0], joint_limits[1]),
             "retract_self_collision": self.retract_self_collision_cost_fn.forward(
-                kin_state.robot_spheres.view(n, r, -1, 4)
+                fk.robot_spheres.reshape(n, k, -1, 4).index_select(1, cols)
             ).squeeze(-1),
         }, {"retract_sole_pos_err": sole_pos.flatten(1), "retract_sole_rot_err": sole_rot.flatten(1)}
 
@@ -194,30 +198,28 @@ class CostFunction:
             self._body_ids[arm] = payload_body_ids(self.world, kp, arm)
         return self._body_ids[arm]
 
-    def stepped_scene_costs(self, particles):
-        """The collision rows of every pick, place and retract posture against the scene and the loose and carried
-        objects."""
+    def stepped_scene_costs(self, particles, fk):
+        """The collision rows of every pick, place and retract posture, from their columns of the shared FK ``fk``,
+        against the scene and the loose and carried objects."""
         from cutamp.stepping.step_validation import obb_gap, object_box
 
-        ops = [op for op in self.plan_skeleton if op.operator.metadata.action_type in ("pick", "place", "retract")]
-        names = [op.arg("q_retract" if op.operator.metadata.action_type == "retract" else "q") for op in ops]
-        q = torch.stack([particles[name] for name in names], dim=1)
-        headings = torch.stack([particles[chart_key(name)] for name in names], dim=1)
-        b, h = q.shape[:2]
-        kin = self.world.site_kinematics("stepped_scene")
-        fk = kin.compute_kinematics(self.world.joint_state(q.flatten(0, 1), heading=headings.flatten(), kin=kin))
-        robot = fk.robot_spheres.reshape(b, h, -1, 4)
+        b, k = len(particles["left_q0"]), len(self._fk_names)
+
+        def poses(frame):  # [b, actions, 4, 4]
+            return fk.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(b, k, 4, 4)[:, 2:]
+
+        robot = fk.robot_spheres.reshape(b, k, -1, 4)[:, 2:].contiguous()  # cuRobo's kernels need contiguous rows
         values = {"robot_to_world": self.world.collision_fn(robot)}
-        kp = kin.kinematics_config
+        kp = self.world.site_kinematics("stepped_scene").kinematics_config
         held = {}
         loose = {name: pose.expand(b, -1, -1) for name, (pose, _) in self._movables.items()}
         foot_half = self._foot_half
         feet = []
         for frame in self.world.model.sole_frames:
-            foot = fk.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(b, h, 4, 4).clone()
+            foot = poses(frame).clone()
             foot[..., :3, 3] += foot[..., :3, 2] * foot_half[2]
             feet.append(foot)
-        for t, op in enumerate(ops):
+        for t, op in enumerate(self._ops):
             kind = op.operator.metadata.action_type
             arm = op.operator.metadata.arm
             if kind == "place":
@@ -230,9 +232,7 @@ class CostFunction:
                 spheres = robot[:, t]
                 if name in held:
                     owner, ee_from_obj = held[name]
-                    frame = self.world.tool_frame_for_arm(owner)
-                    ee = fk.tool_poses.get_link_pose(frame, make_contiguous=True).get_matrix().reshape(b, h, 4, 4)
-                    pose = ee[:, t] @ ee_from_obj
+                    pose = poses(self.world.tool_frame_for_arm(owner))[:, t] @ ee_from_obj
                     spheres = spheres.index_select(1, self._body_spheres(kp, owner))
                 else:
                     pose = loose[name]
@@ -252,14 +252,15 @@ class CostFunction:
             values[f"{t}_movables"] = torch.stack(peaks, dim=1).amax(1, keepdim=True)
         return {"type": "constraint", "values": values}
 
-    def functional_stability_constraint(self, stances) -> dict:
-        """The balance constraint per conf: its CoM's barrier penalty against the functional stability region of its
-        stance."""
-        return {"type": "constraint", "values": functional_stability_penalties(self.world, self._particles, stances)}
-
     def __call__(self, rollout: Rollout, particles: Dict[str, torch.Tensor], *, achieved_stances) -> Dict[str, dict]:
         """The cost dict of ``particles``, each conf standing on its stance ``achieved_stances[name]`` ``[N, 2, 3]``."""
-        self._particles = particles
+        names = self._fk_names
+        q = torch.stack([particles[name] for name in names], dim=1)  # [N, K, dof]
+        charts = torch.stack([particles[chart_key(name)] for name in names], dim=1)
+        n, k = q.shape[:2]
+        kin = self.world.site_kinematics("stepped_scene")
+        fk = kin.compute_kinematics(self.world.joint_state(q.flatten(0, 1), heading=charts.flatten(), kin=kin))
+        fk_stances = torch.stack([achieved_stances[name] for name in names], dim=1)
 
         # Each movable's collision spheres along the rollout.
         obj_to_spheres = {}
@@ -270,7 +271,7 @@ class CostFunction:
             obj_spheres = transform_spheres(self.world.get_collision_spheres(obj), obj_pose)
             obj_to_spheres[obj.name] = obj_spheres
 
-        cost_dict = {Collision.type: self.stepped_scene_costs(particles)}
+        cost_dict = {Collision.type: self.stepped_scene_costs(particles, fk)}
         if self.surface_to_placements:
             cost_dict[StablePlacement.type] = self.stable_placement_costs(rollout, obj_to_spheres)
 
@@ -278,9 +279,13 @@ class CostFunction:
         cost_dict[Motion.type] = self.motion_costs(rollout, stances)
         cost_dict[KinematicConstraint.type] = self.kinematic_costs(rollout, stances)
         if self.retract_info:
-            motion, kinematic = self._retract_values(achieved_stances)
+            motion, kinematic = self._retract_values(q, charts, fk_stances, fk)
             cost_dict[Motion.type]["values"].update(motion)
             cost_dict[KinematicConstraint.type]["values"].update(kinematic)
 
-        cost_dict[FunctionalStability.type] = self.functional_stability_constraint(achieved_stances)
+        # Each posture's CoM barrier penalty against its stance's functional stability region, one row per name.
+        com = fk.robot_com[..., :3].reshape(-1, 3)
+        balance = functional_stability_penalties(self.world.model, q.flatten(0, 1), com, fk_stances.flatten(0, 1))
+        cost_dict[FunctionalStability.type] = {"type": "constraint",
+                                               "values": dict(zip(names, balance.view(n, k).T.contiguous()))}
         return cost_dict

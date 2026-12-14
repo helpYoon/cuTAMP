@@ -162,26 +162,10 @@ def raise_surface_height(env: TAMPEnvironment, height: float) -> TAMPEnvironment
     return env
 
 
-def _xy_half_extents(obj: Obstacle) -> Tuple[float, float]:
-    """Return the half extents of ``obj``'s axis-aligned xy box at its pose."""
-    w, z = obj.pose[3], obj.pose[6]
-    if isinstance(obj, Cuboid):
-        yaw = 2 * np.arctan2(z, w)  # the scenes only yaw their objects
-        c, s = abs(np.cos(yaw)), abs(np.sin(yaw))
-        return (c * obj.dims[0] + s * obj.dims[1]) / 2, (s * obj.dims[0] + c * obj.dims[1]) / 2
-    if isinstance(obj, Cylinder):
-        return obj.radius, obj.radius
-    if isinstance(obj, Mesh):  # the posed vertices' farthest reach from the xy position
-        x, y = np.abs(obj.get_trimesh_mesh(transform_with_pose=True).vertices[:, :2] - obj.pose[:2]).max(axis=0)
-        return float(x), float(y)
-    raise NotImplementedError(f"No table footprint for {type(obj)} {obj.name}")
-
-
 def _table_top(objs: List[Obstacle], height: float) -> Cuboid:
-    """Return the ``table`` top under the xy boxes of ``objs``, its top at ``height``."""
-    half = [_xy_half_extents(o) for o in objs]
-    lo = np.min([[o.pose[0] - hx, o.pose[1] - hy] for o, (hx, hy) in zip(objs, half)], axis=0)
-    hi = np.max([[o.pose[0] + hx, o.pose[1] + hy] for o, (hx, hy) in zip(objs, half)], axis=0)
+    """Return the ``table`` top under the xy boxes of ``objs`` at their poses, its top at ``height``."""
+    boxes = np.array([o.get_trimesh_mesh(transform_with_pose=True).bounds[:, :2] for o in objs])  # [n, lo/hi, xy]
+    lo, hi = boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
     cx, cy = (lo + hi) / 2
     return Cuboid(
         name="table",

@@ -12,7 +12,6 @@ from curobo._src.cost.cost_base import BaseCost
 from curobo._src.geom.transform import torch_quaternion_to_matrix
 
 from cutamp.motion.floor_wrench import chart_com, chart_tools, turn
-from cutamp.stepping.chart import chart_key
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, into_chart, stance_heading
 
 
@@ -298,28 +297,13 @@ def least_balanced_time_scale(world, frames, stance, *, heading) -> float:
     return float(1.0 / u.min().sqrt())
 
 
-def functional_stability_penalties(
-    world,
-    particles: "dict[str, torch.Tensor]",
-    achieved_stances: "dict[str, torch.Tensor]",
-) -> "dict[str, torch.Tensor]":
-    """``{name: [B]}``: each posture's differentiable CoM barrier penalty against its stance's functional stability
-    region at its hip height."""
+def functional_stability_penalties(model, q: torch.Tensor, com: torch.Tensor, stances: torch.Tensor) -> torch.Tensor:
+    """``[B]``: each posture ``q`` ``[B, dof]``'s differentiable barrier penalty of its CoM ``com`` ``[B, 3]`` against
+    its stance's ``[B, 2, 3]`` functional stability region at its hip height."""
     from cutamp.robots.model import hip_height_percent
 
-    conf_names = [
-        p for p in particles
-        if p.startswith(("left_q", "right_q", "q")) and particles[p].ndim == 2
-    ]
-    # One FK for all confs on their own site.
-    qs = [particles[name] for name in conf_names]
-    q_all = torch.cat(qs)
-    headings = torch.cat([particles[chart_key(name)] for name in conf_names])
-    com_world = fk_state(world, q_all, world.site_kinematics("com"), heading=headings).robot_com[..., :3].reshape(-1, 3)
-    soles = torch.cat([achieved_stances[name] for name in conf_names])
-    n, b = functional_region_planes(soles, world.model.sole_box, hip_height_percent(world.model, q_all))
-    pen = com_barrier(-margin_from_support_planes(com_world[..., :2], n, b))
-    return dict(zip(conf_names, pen.split([q.shape[0] for q in qs])))
+    n, b = functional_region_planes(stances, model.sole_box, hip_height_percent(model, q))
+    return com_barrier(-margin_from_support_planes(com[..., :2], n, b))
 
 
 @lru_cache(maxsize=None)

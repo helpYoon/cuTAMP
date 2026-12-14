@@ -14,7 +14,7 @@ from cutamp.tests.conftest import clone_particles, link_kinematics, needs_cuda
 def test_site_kinematics_are_dedicated(world):
     from cutamp.problem.tamp_world import FK_SITES
     kins = [world.site_kinematics(s) for s in FK_SITES]
-    assert len({id(k) for k in (*kins, world.kinematics, world.kinematics_jac)}) == len(FK_SITES) + 2 == 6
+    assert len({id(k) for k in (*kins, world.kinematics, world.kinematics_jac)}) == len(FK_SITES) + 2 == 4
     assert all(world.site_kinematics(s) is k for s, k in zip(FK_SITES, kins))
     assert all(k.config is world.kinematics.config and k.compute_com and not k.compute_jacobian for k in kins)
     jac = world.kinematics_jac  # the Jacobian twin and the gate's torques share that config too
@@ -37,9 +37,9 @@ def test_same_shape_sites_keep_their_grads(world):
         return ks.robot_spheres.square().sum() + ks.robot_com[..., :3].square().sum()
 
     solo1 = torch.autograd.grad(fk_loss(world.site_kinematics("rollout"), q1), q1)[0].clone()
-    solo2 = torch.autograd.grad(fk_loss(world.site_kinematics("com"), q2), q2)[0].clone()
+    solo2 = torch.autograd.grad(fk_loss(world.site_kinematics("stepped_scene"), q2), q2)[0].clone()
     g1, g2 = torch.autograd.grad(
-        fk_loss(world.site_kinematics("rollout"), q1) + fk_loss(world.site_kinematics("com"), q2), (q1, q2))
+        fk_loss(world.site_kinematics("rollout"), q1) + fk_loss(world.site_kinematics("stepped_scene"), q2), (q1, q2))
     torch.testing.assert_close(g1, solo1, rtol=0, atol=1e-3)
     torch.testing.assert_close(g2, solo2, rtol=0, atol=1e-3)
     one = Kinematics(world.kinematics.config, compute_com=True)  # positive control: both calls on one instance
@@ -137,7 +137,7 @@ def test_com_gradient_matches_finite_differences(world, zero_plan):
     _, particles = zero_plan
     q0 = _tilt(torch.cat([v for k, v in particles.items() if k.startswith(("left_q", "right_q")) and v.ndim == 2]),
                gen)
-    kin = world.site_kinematics("com")
+    kin = world.site_kinematics("stepped_scene")
     W = torch.randn(q0.shape[0], 3, device=q0.device, generator=gen)
 
     def weighted_com(x) -> torch.Tensor:

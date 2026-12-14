@@ -42,7 +42,7 @@ from cutamp.utils.shapes import sample_greedy_surface_spheres
 _log = logging.getLogger(__name__)
 
 #: The Adam loop's FK sites, each on its own Kinematics (``TAMPWorld.site_kinematics``).
-FK_SITES = ("rollout", "com", "retract_motion", "stepped_scene")
+FK_SITES = ("rollout", "stepped_scene")
 
 
 class TAMPWorld:

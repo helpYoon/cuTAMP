@@ -20,7 +20,6 @@ class RankedPlan:
     reach: tuple = ()  # per pick and place, whether the hand-reach map answered for its target
     stances: CandidateStances | None = None  # the candidate stances the search ended on, cheapest first
     pairs: tuple = ()  # per pick and place, how many stances of the search's set it kept
-    reach_m: tuple = ()  # per pick and place, the metres to its target from the nearest kept stance
     long_reaches: int = 0  # how many picks and places keep no stance inside the comfort region
 
     @property
@@ -49,4 +48,4 @@ def plan_search(options, world, operators, incoming, *, seed, deadline=None):
     for node in astar(task, deadline=deadline):
         yield RankedPlan(node.extract_solution(), node.foot_orders(), node.approach, reach=node.reach_answers(),
                          stances=node.stances.cheapest_first(), pairs=node.reach_counts(),
-                         reach_m=node.reach_distances(), long_reaches=node.long_reaches)
+                         long_reaches=node.long_reaches)

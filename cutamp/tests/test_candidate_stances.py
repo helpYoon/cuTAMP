@@ -12,7 +12,7 @@ from cutamp.sampling.steps import STANCE_DRAWS, CandidateStances, entering, step
 from cutamp.robots import load_t2
 from cutamp.stepping.landing_predictor import intended_pair
 from cutamp.stepping.stance import rel_pose
-from cutamp.task_planning.reachability_tests import reach_distance
+from cutamp.task_planning.reachability_tests import reach_distances
 from cutamp.stepping.step_bound import planner_step_bound, travel
 from cutamp.stepping.step_set import rho
 from cutamp.task_planning.step_task import StepTask
@@ -138,9 +138,8 @@ def test_the_search_keeps_every_landing_that_reaches_not_only_those_inside_the_c
     plan = next(astar(task))
     assert plan.foot_orders() == everything.foot_orders() and len(plan.stances) == len(everything.stances) > 1
     assert plan.long_reaches == 0
-    pairs, one = plan.stances.pairs.numpy(), np.array([True])
-    reaches = [reach_distance(pairs[i:i + 1], plan.target, one, task.world.model.comfort) for i in range(len(pairs))]
-    assert min(reaches) <= 0.30 < max(reaches)
+    reaches = reach_distances(plan.stances.pairs.numpy(), plan.target, task.world.model.comfort)
+    assert reaches.min() <= 0.30 < reaches.max()
 
 
 def test_a_new_set_carries_no_charge_and_keep_keeps_each_stances_charge():

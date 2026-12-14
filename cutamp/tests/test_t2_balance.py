@@ -167,8 +167,9 @@ def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(wo
     w, m = world, world.model
     q = w.q_init[None].clone()
     stances = world_stances(w, 1)
-    penalty = functional_stability_penalties(w, {"q": q, "q@heading": q.new_zeros(len(q))}, {"q": stances})["q"]
-    offset = fk_state(w, q, heading=0.0).robot_com[..., :2].reshape(2) - physical_support_centroid(stances, m.sole_box)[0]
+    com = fk_state(w, q, heading=0.0).robot_com[..., :3].reshape(-1, 3)
+    penalty = functional_stability_penalties(m, q, com, stances)
+    offset = com[0, :2] - physical_support_centroid(stances, m.sole_box)[0]
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")
     assert penalty.item() <= COM_TOL

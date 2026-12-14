@@ -13,7 +13,7 @@ from cutamp.robots import load_t2
 from cutamp.robots.model import ComfortReach
 from cutamp.sampling import steps
 from cutamp.task_planning.astar import astar
-from cutamp.task_planning.reachability_tests import ReachabilityTests
+from cutamp.task_planning.reachability_tests import ReachabilityTests, reach_distances
 from cutamp.stepping.step_region import reach_per_step
 from cutamp.task_planning import step_task
 from cutamp.task_planning.step_task import StepTask
@@ -160,7 +160,7 @@ def test_the_steps_before_a_pick_or_place_number_at_most_what_its_reach_is_worth
 
 
 def test_where_a_reach_has_no_length_each_foot_steps_once_before_it(monkeypatch):
-    monkeypatch.setattr(step_task, "reach_distance", lambda *a: None)  # a target without a box has no reach distance
+    monkeypatch.setattr(step_task, "reach_distances", lambda *a: None)  # a target without a box has no reach distance
     task = make_step_task()
     both = follow(task, task.initial_node, "LeftStep", "RightStep")
     assert "LeftMoveFree" in offered(task, both) and not {"LeftStep", "RightStep"} & offered(task, both)
@@ -386,7 +386,7 @@ def test_a_step_is_taken_where_it_shortens_the_stretches_by_more_than_it_costs(m
     plan = next(astar(make_step_task(block=(0.34, 0.0, 0.55), comfort=0.30)))
     assert plan.foot_orders() in (("L", "none"), ("R", "none")) and plan.steps_taken == 1
     assert plan.g == pytest.approx(1)  # both reaches are inside from NEAR
-    assert plan.reach_distances() == pytest.approx((0.28, 0.28)) and (plan.long_reaches, plan.stretch) == (0, 0.0)
+    assert (plan.long_reaches, plan.stretch) == (0, 0.0)
 
 
 def test_a_step_is_taken_where_it_saves_more_stretch_than_a_step_is_worth_over_eleven():
@@ -398,7 +398,7 @@ def test_a_step_is_taken_where_it_saves_more_stretch_than_a_step_is_worth_over_e
 def test_a_stretch_under_a_steps_worth_over_eleven_takes_no_step():
     plan = next(astar(make_step_task(block=(0.34, 0.0, 0.55), comfort=0.335)))  # 0.005 m of stretch at each
     assert (plan.foot_orders(), plan.long_reaches) == (("none", "none"), 2)
-    assert plan.g == pytest.approx(0.01 * LEAN) and plan.reach_distances() == pytest.approx((0.34, 0.34))
+    assert plan.g == pytest.approx(0.01 * LEAN)
 
 
 def test_a_reach_inside_the_comfort_region_costs_nothing():
@@ -461,7 +461,8 @@ def test_a_block_behind_the_robot_is_charged_and_the_stance_that_faces_it_is_not
     about = ((0.0, 0.1, np.pi), (0.0, 0.3, np.pi))  # turned round to face it
     task, two = reaching(make_step_task(block=(-0.3, 0.1, 0.6), comfort=region), monkeypatch, about)
     pick = follow(task, two, "LeftMoveFree", "LeftPick")
-    assert pick.reach_distance == pytest.approx(0.3) and 0.3 < region.radius  # inside the shoulder sphere
+    reach = reach_distances(pick.stances.pairs.numpy(), pick.target, region).min()
+    assert reach == pytest.approx(0.3) and 0.3 < region.radius  # inside the shoulder sphere
     assert pick.stances.charge.tolist() == pytest.approx([0.3, 0.0], abs=1e-5)  # 0.3 m behind the shoulders' line
     assert (pick.stretch, pick.long_reaches, pick.g) == (0.0, 0, 0.0)  # the plan is priced from the stance facing it
     alone = follow(task, reaching(task, monkeypatch)[1], "LeftMoveFree", "LeftPick")
@@ -496,8 +497,10 @@ def test_a_target_the_hand_reaches_from_no_stance_is_allowed_a_step_of_each_foot
 
 
 def test_rounding_noise_in_a_reach_is_worth_no_step(monkeypatch):
+    import numpy as np
+
     task, node = reaching(make_step_task(comfort=0.5), monkeypatch)
-    monkeypatch.setattr(step_task, "reach_distance", lambda *a: 1e-17)  # a centre inside a place's patch, by rounding
+    monkeypatch.setattr(step_task, "reach_distances", lambda *a: np.array([1e-17]))  # a centre in a place's patch
     assert task.steps_worth(node) == 0
 
 
@@ -549,7 +552,7 @@ def test_a_pick_keeps_every_landing_that_reaches_and_the_maps_answers_for_them()
         task = make_step_task(block=(0.40, 0.0, 0.55), comfort=comfort)
         pick = follow(task, task.initial_node, "LeftStep", "LeftMoveFree", "LeftPick")
         assert pick.stances.paths.tolist() == [[list(NEAR)], [list(FAR)]]
-        assert pick.count == 2 and pick.reach_distance == pytest.approx(0.28)
+        assert pick.count == 2
         # The step, and the stretch from the nearest stance kept.
         assert pick.g == pytest.approx(1 + max(0.28 - comfort, 0.0) * LEAN)
         assert pick.reach_tests

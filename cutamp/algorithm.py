@@ -261,7 +261,6 @@ def _run_planner(env, config, reducer, checker, experiment_id, *, seed):
             "arm_approach_m": proposal.arm_approach_m,
             "map_reaches": list(proposal.reach),  # per pick and place, False without a map answer
             "reach_pairs": list(proposal.pairs),  # per pick and place, the stances the search kept
-            "reach_distance_m": list(proposal.reach_m),  # None without a target box
             "long_reaches": proposal.long_reaches,  # the picks and places beyond the comfort region
             "cut_lifted": lift_cut,
         }

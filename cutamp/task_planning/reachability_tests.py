@@ -143,12 +143,6 @@ def outside_distances(pairs, target, comfort):
     return outside(comfort, target.arm, local, target.center[2], low=low)
 
 
-def reach_distance(pairs, target, mask, comfort):
-    """:func:`reach_distances` from the nearest pair in ``mask``, or None without a box or a pair in ``mask``."""
-    distances = reach_distances(pairs, target, comfort)
-    return None if distances is None or not mask.any() else float(distances[mask].min())
-
-
 class _HandIndex:
     """A k-d tree of one arm's occupied cell centres that tests boxes against the cells exactly."""
 

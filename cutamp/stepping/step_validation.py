@@ -123,7 +123,6 @@ class StepStateAdapter:
                              f"{list(dynamics.shape)}")
         physical = self.physical(q, qd, heading=heading)
         preparation = None
-        diagnostics = {}
         at_once = observed is None and after_motion
         if at_once:
             state = LandingState(self.predictor.hold_start(physical), dynamics, "fresh_after_motion")
@@ -161,33 +160,27 @@ class StepStateAdapter:
                 for v, shape in zip(state.tensors, shapes)
             ):
                 raise ValueError("Observed state is missing named joints, history, clock or delay queue")
-        _, R, _, w, joints, joint_rates, previous, history, _ = state.tensors
-        actual_obs = self.predictor.observation(R, w, joints, joint_rates, previous)
-        synchronized = (actual_obs - history[:, -1]).abs().amax(-1) < 1.0e-4
-        synchronized &= finite_rows(state.tensors)
-        diagnostics["joint_hard_limit_rad"] = _physical_joint_excess(
-            joints.new_tensor(_physical_joint_limits(self.robot, self.names)), joints)
+        _, R, _, w, joints, joint_rates, previous, history, phase = state.tensors
+        limits = joints.new_tensor(_physical_joint_limits(self.robot, self.names))
+        # The exported tick needs zero joint-encoder offsets.
+        applicable = (dynamics[..., self.predictor.context_slices["joint_offset"]] == 0).all(-1)
+        usable = finite_rows(state.tensors) & applicable & (_physical_joint_excess(limits, joints) <= 1.0e-6)
+        if at_once:  # a fresh state built from the postures themselves, so it meets the checks below by construction
+            return StepStart(state, usable, preparation)
+        # The history ends at the state's own observation, and the state is in HOLD.
+        observation = self.predictor.observation(R, w, joints, joint_rates, previous)
+        usable &= (observation - history[:, -1]).abs().amax(-1) < 1.0e-4
+        usable &= (phase[:, 0] > 0.5) & (phase[:, 2:4] == 0).all(-1)
+        if preparation is not None:
+            geom = validate_step_geometry(world, self, preparation, object_poses=object_poses, held=held)
+            return StepStart(state, usable & geom["valid"], preparation)
+        # An observed state also matches the postures and the soles it starts from.
         current, velocity = self.planner(state.tensors[:6], heading=heading)
-        diagnostics.update(boundary_errors(current, velocity, q, qd))
         now, _, _ = self.predictor.model.feet(state.tensors[:6])
         expected, _, _ = self.predictor.model.feet(physical)
         xy, yaw, _ = landing_errors(now, expected)
-        diagnostics["sole_xy_m"], diagnostics["sole_yaw_rad"] = xy.amax(-1), yaw.amax(-1)
-        phase = state.tensors[8]
-        # The exported tick needs zero joint-encoder offsets.
-        applicable = (dynamics[..., self.predictor.context_slices["joint_offset"]] == 0).all(-1)
-        ready = ((phase[:, 0] > 0.5) | at_once) & (phase[:, 2:4] == 0).all(-1)  # HOLD, or fresh for a step at once
-        usable = (
-            compatible_boundary(diagnostics)
-            & (diagnostics["sole_xy_m"] <= UNIT_M)
-            & (diagnostics["sole_yaw_rad"] <= UNIT_RAD)
-            & ready
-            & applicable
-        )
-        if preparation is not None:
-            geom = validate_step_geometry(world, self, preparation, object_poses=object_poses, held=held)
-            usable = geom["valid"] & applicable & ready
-        usable &= synchronized & (diagnostics["joint_hard_limit_rad"] <= 1.0e-6)
+        usable &= compatible_boundary(boundary_errors(current, velocity, q, qd))
+        usable &= (xy.amax(-1) <= UNIT_M) & (yaw.amax(-1) <= UNIT_RAD)
         return StepStart(state, usable, preparation)
 
 

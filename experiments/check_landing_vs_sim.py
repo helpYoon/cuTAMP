@@ -8,28 +8,8 @@ import numpy as np
 import torch
 
 from cutamp.robots import load_t2
-from cutamp.stepping.landing_predictor import LandingPredictor, nominal_landing_dynamics
-from cutamp.stepping.stance import UNIT_M, UNIT_RAD
-from cutamp.stepping.stance import wrap as stance_wrap
-
-
-def wrap(a):
-    """Apply :func:`cutamp.stepping.stance.wrap` to a numpy array."""
-    return stance_wrap(torch.as_tensor(a)).numpy()
-
-
-def compose(P, c):
-    """Return the world pose of ``c``, an (x, y, yaw) pose given in frame ``P``."""
-    cs, sn = np.cos(P[..., 2]), np.sin(P[..., 2])
-    return np.stack((P[..., 0] + cs * c[..., 0] - sn * c[..., 1], P[..., 1] + sn * c[..., 0] + cs * c[..., 1],
-                     wrap(P[..., 2] + c[..., 2])), -1)
-
-
-def rel(X, P):
-    """Return the pose ``X`` in frame ``P``."""
-    cs, sn = np.cos(P[..., 2]), np.sin(P[..., 2])
-    dx, dy = X[..., 0] - P[..., 0], X[..., 1] - P[..., 1]
-    return np.stack((cs * dx + sn * dy, -sn * dx + cs * dy, wrap(X[..., 2] - P[..., 2])), -1)
+from cutamp.stepping.landing_predictor import LandingPredictor, landing_errors, nominal_landing_dynamics
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD, abs_pose, atan2_wrap, rel_pose
 
 
 def rollout(p, swing, command, lag, hold):
@@ -115,9 +95,10 @@ def main():
     print(f"   {'when':18s} {'sole':8s} {'cm median':>9s} {'cm p95':>7s} {'deg median':>10s} {'deg p95':>8s}")
     for when, label in (("deadline", "deadline"), ("planner_hold", f"deadline + {planner_hold}")):
         for s, name in ((swing, "swing"), (1 - swing, "planted")):
-            x = rel(m[when][k, s], m["issue"][k, 1 - swing])
-            y = rel(sim[when][k, s], sim["issue"][k, 1 - swing])
-            cm, deg = np.hypot(*(x - y)[:, :2].T) * 100, np.degrees(np.abs(wrap((x - y)[:, 2])))
+            # Each sole in the planted sole's frame at issue.
+            x, y = (rel_pose(torch.as_tensor(o["issue"][k, 1 - swing]), torch.as_tensor(o[when][k, s])).numpy()
+                    for o in (m, sim))
+            cm, deg = np.hypot(*(x - y)[:, :2].T) * 100, np.degrees(np.abs(atan2_wrap((x - y)[:, 2], np)))
             arrays[f"model_vs_sim_{when}_{name}_cm"], arrays[f"model_vs_sim_{when}_{name}_deg"] = cm, deg
             print(f"   {label:18s} {name:8s} {np.median(cm):9.2f} {np.percentile(cm, 95):7.2f} "
                   f"{np.median(deg):10.2f} {np.percentile(deg, 95):8.2f}")
@@ -125,9 +106,8 @@ def main():
     for when, label in (("deadline", "deadline"), ("planner_hold", f"deadline + {planner_hold}")):
         for source, poses in (("simulator", sim), ("model", m)):
             ref = poses["issue"].copy()
-            ref[k, swing] = compose(poses["issue"][k, 1 - swing], command)
-            e = poses[when] - ref
-            ok = ((np.hypot(e[..., 0], e[..., 1]) < 0.02) & (np.abs(wrap(e[..., 2])) < np.radians(1))).all(1)
+            ref[k, swing] = abs_pose(torch.as_tensor(poses["issue"][k, 1 - swing]), torch.as_tensor(command)).numpy()
+            ok = landing_errors(torch.as_tensor(poses[when]), torch.as_tensor(ref))[2].numpy()
             arrays[f"{source}_{when}_within_2cm_1deg"] = ok
             print(f"     {label:18s} {source:9s} {ok.sum():3d} of {n}")
 

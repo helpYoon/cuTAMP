@@ -357,9 +357,10 @@ def sole_errors(world, q: torch.Tensor, goals=None):
 
 def balanced(world, q) -> torch.Tensor:
     """Return whether each posture of ``q`` has its CoM inside the stance's functional stability region."""
-    from cutamp.optimization.objective.balance import COM_TOL, functional_stability_penalties
-    particles = {"q": q, "q@heading": q.new_zeros(len(q))}
-    return functional_stability_penalties(world, particles, {"q": world_stances(world, len(q))})["q"] <= COM_TOL
+    from cutamp.optimization.objective.balance import COM_TOL, fk_state, functional_stability_penalties
+    # Its own site's FK, so the buffers of an earlier FK on world.kinematics stay intact.
+    com = fk_state(world, q, world.site_kinematics("stepped_scene"), heading=0.0).robot_com[..., :3].reshape(-1, 3)
+    return functional_stability_penalties(world.model, q, com, world_stances(world, len(q))) <= COM_TOL
 
 
 def ik_check(world, q, world_from_ee, arms, movables, tol):

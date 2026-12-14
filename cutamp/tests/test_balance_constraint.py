@@ -98,7 +98,7 @@ def test_curobo_batched_com_kernel_returns_per_batch_distinct(world):
 @needs_cuda
 def test_compute_com_polygon_penalties_is_differentiable(world):
     """The balance penalties carry a gradient back to the joint positions."""
-    from cutamp.optimization.objective.balance import COM_TOL, functional_stability_penalties
+    from cutamp.optimization.objective.balance import COM_TOL, fk_state, functional_stability_penalties
 
 
     # a lean with the CoM outside, so the penalty and its gradient are non-zero
@@ -106,11 +106,8 @@ def test_compute_com_polygon_penalties_is_differentiable(world):
 
     B = 4
     q = leaning.unsqueeze(0).expand(B, -1).contiguous().clone().requires_grad_(True)
-    particles = {"left_q1": q, "left_q1@heading": q.new_zeros(B)}
-
-    pens = functional_stability_penalties(world, particles, {"left_q1": world_stances(world, B)})
-    assert "left_q1" in pens, f"Expected 'left_q1' key in result; got {list(pens.keys())}"
-    p = pens["left_q1"]
+    com = fk_state(world, q, heading=0.0).robot_com[..., :3].reshape(-1, 3)
+    p = functional_stability_penalties(world.model, q, com, world_stances(world, B))
     assert p.shape == (B,), f"Expected shape ({B},), got {p.shape}"
     assert p.requires_grad, "Penalty tensor must carry an autograd connection."
     p0 = float(p[0].detach())
@@ -121,33 +118,6 @@ def test_compute_com_polygon_penalties_is_differentiable(world):
     assert q.grad.abs().sum().item() > 0, (
         "Expected non-zero gradient on q (COM is outside polygon); got all-zero grad."
     )
-
-
-@needs_cuda
-def test_compute_com_polygon_penalties_grads_match_per_conf(world):
-    """Each conf's gradient from one call over several confs equals its gradient computed alone."""
-    import torch
-    from cutamp.optimization.objective.balance import functional_stability_penalties
-
-    torch.manual_seed(0)
-    home = world.q_init.detach().clone()
-    qs = {f"left_q{i}": (home + 0.4 * torch.randn(16, home.numel(), device=home.device)).requires_grad_(True)
-          for i in range(3)}
-    # an earlier FK of the batched call's shape, with other q so an overwrite shows
-    earlier = world.kinematics.compute_kinematics(world.joint_state(home.expand(48, -1).contiguous(),
-                                                                    heading=0.0)).robot_spheres
-    snapshot = earlier.clone()
-    stances = {name: world_stances(world, 16) for name in qs}
-    pens = functional_stability_penalties(world, {**qs, **{name + "@heading": q.new_zeros(16) for name, q in qs.items()}},
-                                          stances)
-    assert torch.equal(earlier, snapshot), "the batched FK overwrote an earlier same-shape FK's outputs"
-    assert all((p > 0).any() for p in pens.values())  # non-trivial gradients
-    sum(p.sum() for p in pens.values()).backward()
-    for name, q in qs.items():
-        together, q.grad = q.grad.clone(), None  # cloned because FK may return grads in its buffers
-        functional_stability_penalties(world, {name: q, name + "@heading": q.new_zeros(16)},
-                                       stances)[name].sum().backward()
-        torch.testing.assert_close(together, q.grad)
 
 
 def test_com_tol_is_the_on_boundary_penalty():

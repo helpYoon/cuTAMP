@@ -14,11 +14,6 @@ def _scene(name: str):
     return raise_surface_height(load_env(resolve_env_path(name)), SCENES[name])
 
 
-def _xy_bounds(obj) -> np.ndarray:
-    """Return the object's world-frame xy box from its posed trimesh."""
-    return obj.get_trimesh_mesh(transform_with_pose=True).bounds[:, :2]
-
-
 def test_cup_is_watertight():
     cup = next(o for o in _scene("cup").movables if o.name == "cup").get_trimesh_mesh()  # as the planner loads it
     assert cup.is_watertight
@@ -34,13 +29,12 @@ def test_scenes_load(name):
     raised = env.movables + env.type_to_objects["Surface"]
     for obj in raised:  # within standing reach
         assert 0.35 <= obj.pose[0] <= 0.55 and abs(obj.pose[1]) <= 0.3, obj.name
-    if SCENES[name]:  # the table top under every raised object, a mesh included
+    if SCENES[name]:  # the table top under the pad and the object 5 cm across at (0.35, -0.30), a mesh included
         table = next(o for o in env.statics if o.name == "table")
         assert abs(table.pose[2] + TABLE_THICKNESS / 2 - SCENES[name]) < 1e-9
-        lo, hi = _xy_bounds(table)
-        for obj in raised:
-            box = _xy_bounds(obj)
-            assert (lo <= box[0] + 1e-9).all() and (box[1] <= hi + 1e-9).all(), obj.name
+        # The pad sets the x extent and the +y edge, the object the -y edge; 1 um for the mesh file's rounding.
+        assert table.dims[:2] == pytest.approx([0.45, 0.55], abs=1e-6)
+        assert table.pose[:2] == pytest.approx([0.55, -0.05], abs=1e-6)
 
 
 @needs_cuda

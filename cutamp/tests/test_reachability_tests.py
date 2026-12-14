@@ -8,7 +8,7 @@ from cutamp.robots.model import ComfortReach
 from cutamp.task_planning import reachability_tests
 from cutamp.task_planning.reachability import _box_gaps_rows, yaw_rotation, canonical_stance
 from cutamp.task_planning.reachability_tests import (ReachabilityTests, TargetRegion, load_reachability_tests,
-                                                     outside_distances, reach_distance)
+                                                     outside_distances, reach_distances)
 from cutamp.tests.conftest import HOME_SOLES as HOME, arm_alone, atlas
 
 
@@ -154,7 +154,7 @@ def test_a_place_may_use_any_spot_its_object_fits_on():
 def test_the_distance_goes_to_the_nearest_spot():
     def distance(center, yaw=0.0):
         goal = TargetRegion("left", (*center, 0.5), (0.5, 0.3, 0.1), yaw=yaw, spots=(0.2, 0.1))
-        return reach_distance(stances_at(0.0), goal, np.array([True]), REGION)
+        return reach_distances(stances_at(0.0), goal, REGION)[0]
 
     assert distance((0.5, 0.0)) == pytest.approx(0.3)
     assert distance((0.5, 0.0), yaw=np.pi / 2) == pytest.approx(0.4)
@@ -168,21 +168,17 @@ def test_the_distance_starts_at_the_acting_shoulder_of_a_turned_stance():
     region = arm_alone({"left": (0.05, 0.10, 1.0), "right": (0.05, -0.10, 1.0)}, 0.5)
     for arm, shoulder in (("left", (0.9, 2.05)), ("right", (1.1, 2.05))):
         goal = TargetRegion(arm, (0.8, 2.4, 0.5), (0.1, 0.1, 0.1))
-        got = reach_distance(pair, goal, np.array([True]), region)
+        got = reach_distances(pair, goal, region)[0]
         assert got == pytest.approx(np.hypot(shoulder[0] - 0.8, shoulder[1] - 2.4), abs=1e-12)
 
 
-def test_the_distance_is_from_the_nearest_stance_that_reaches():
-    pairs, goal = stances_at(0.3, 0.2, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))  # 0.2, 0.3, 0.5 m
-    assert reach_distance(pairs, goal, np.array([True, True, True]), REGION) == pytest.approx(0.2)
-    assert reach_distance(pairs, goal, np.array([False, False, True]), REGION) == pytest.approx(0.5)
+def test_each_stance_has_its_own_distance():
+    pairs, goal = stances_at(0.3, 0.2, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))
+    assert reach_distances(pairs, goal, REGION) == pytest.approx([0.2, 0.3, 0.5])
 
 
-def test_without_a_box_or_a_stance_a_reach_has_no_distance():
-    pairs, goal = stances_at(0.3, 0.0), TargetRegion("left", (0.5, 0.0, 0.5), (0.1, 0.1, 0.1))
-    every, none = np.array([True, True]), np.array([False, False])
-    for args in ((TargetRegion("left", None, None), every, REGION), (goal, none, REGION)):
-        assert reach_distance(pairs, *args) is None
+def test_without_a_box_a_reach_has_no_distance():
+    assert reach_distances(stances_at(0.3, 0.0), TargetRegion("left", None, None), REGION) is None
 
 
 # ---- How far a target lies outside the comfort region ---------------------------------------------------------------
@@ -200,8 +196,8 @@ def test_a_target_behind_the_stance_is_outside_by_its_distance_to_the_front():
     assert outside_distances(stances_at(0.0, 0.1), behind, LOW) == pytest.approx([0.3, 0.4], abs=1e-5)
     assert outside_distances(stances_at(0.0), ahead, LOW).tolist() == [0.0]
     # The reach distance is still measured to the shoulder.
-    assert reach_distance(stances_at(0.0), behind, np.array([True]), LOW) == pytest.approx(np.hypot(0.3, 0.05))
-    assert reach_distance(stances_at(0.0), behind, np.array([True]), LOW) < LOW.radius
+    reach = reach_distances(stances_at(0.0), behind, LOW)[0]
+    assert reach == pytest.approx(np.hypot(0.3, 0.05)) and reach < LOW.radius
 
 
 def test_the_charge_is_measured_in_the_frame_of_a_turned_stance():
@@ -216,7 +212,7 @@ def test_the_charge_is_measured_in_the_frame_of_a_turned_stance():
 def test_a_low_target_is_measured_to_the_low_spot():
     low = point(0.0, 0.1, z=0.10)  # under the left shoulder, near the 0.10 m low spot about (0.36, 0.12)
     gap = np.hypot(0.36, 0.02)
-    assert reach_distance(stances_at(0.0), low, np.array([True]), LOW) == pytest.approx(gap)
+    assert reach_distances(stances_at(0.0), low, LOW)[0] == pytest.approx(gap)
     assert outside_distances(stances_at(0.0, 0.3), low, LOW) == pytest.approx([gap - 0.10, np.hypot(0.66, 0.02) - 0.10],
                                                                               abs=1e-5)
     assert outside_distances(stances_at(-0.3), low, LOW).tolist() == [0.0]
@@ -235,8 +231,7 @@ def test_in_the_band_each_part_is_measured_to_its_own_nearest_spot():
     pad = point(0.9, 0.1, z=0.55, spots=(0.3, 0.0))  # spots from 0.6 to 1.2 m ahead
     assert outside_distances(stances_at(0.0), pad, LOW) == pytest.approx(
         [np.hypot(0.6 - 0.414, 0.007) - 0.082], abs=1e-3)  # the low spot's edge is nearer than the slice's
-    assert reach_distance(stances_at(0.0), pad, np.array([True]), LOW) == pytest.approx(np.hypot(0.6 - 0.414, 0.007),
-                                                                                         abs=1e-3)
+    assert reach_distances(stances_at(0.0), pad, LOW)[0] == pytest.approx(np.hypot(0.6 - 0.414, 0.007), abs=1e-3)
 
 
 def test_without_a_box_there_is_no_charge():

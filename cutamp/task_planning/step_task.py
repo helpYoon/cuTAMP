@@ -17,7 +17,7 @@ from cutamp.stepping.step_region import reach_per_step
 from cutamp.stepping.step_validation import standing_body
 from cutamp.task_planning.grounding import _Node, get_valid_ground_operators
 from cutamp.task_planning.comfort import in_stance
-from cutamp.task_planning.reachability_tests import TargetRegion, carried, outside_distances, reach_distance
+from cutamp.task_planning.reachability_tests import TargetRegion, carried, outside_distances, reach_distances
 
 _FOOT = {"LeftStep": "L", "RightStep": "R"}  # the foot letter of each step operator
 #: The metres people walk rather than lean one metre to reach an object, from Rosenbaum (2012, Psychological Science).
@@ -40,7 +40,6 @@ class SearchNode(_Node):
     target: TargetRegion | None = None  # the target of the pick or place that led here, else None
     answered: bool | None = None  # whether the hand map had an answer for that target
     count: int | None = None  # how many stances of the set that pick or place kept
-    reach_distance: float | None = None  # the metres to that target from the nearest kept stance
     h: float = 0.0  # the heuristic
     margin: float = inf  # on a finished plan, the mean number of stances its picks and places kept, else inf
     reach_tests: dict = field(default_factory=dict, repr=False)  # the memo of ``stances``'s reach tests by target
@@ -73,10 +72,6 @@ class SearchNode(_Node):
     def reach_counts(self):
         """Per pick or place on the path, how many stances of the set it kept."""
         return tuple(node.count for node in self._actions() if node.target is not None)
-
-    def reach_distances(self):
-        """Per pick or place on the path, the metres to its target from the nearest kept stance."""
-        return tuple(node.reach_distance for node in self._actions() if node.target is not None)
 
 
 def _unpicked(state):
@@ -155,12 +150,11 @@ class StepTask:
     def steps_worth(self, node):
         """The most steps the next pick or place after ``node`` may have before it: the largest, over the next
         targets, of the steps that bring the comfort region's nearest centre onto the target."""
-        pairs = node.origin.pairs.numpy()
-        everywhere, comfort = np.ones(len(pairs), dtype=bool), self.world.model.comfort
+        pairs, comfort = node.origin.pairs.numpy(), self.world.model.comfort
         worth = 0
         for target in self.next_targets(node.state):
-            d = reach_distance(pairs, target, everywhere, comfort)
-            steps = len(_FOOT) if d is None else ceil(d / self.step_m - 1e-9)  # 0 for a centre on the target
+            d = reach_distances(pairs, target, comfort)
+            steps = len(_FOOT) if d is None else ceil(float(d.min()) / self.step_m - 1e-9)  # 0 for a centre on target
             if not self._allowed(node, target)[0].any():
                 steps = max(steps, len(_FOOT))
             worth = max(worth, steps)
@@ -226,7 +220,7 @@ class StepTask:
                 side = _FOOT[op.operator.name]
                 yield self._scored(_replace(
                     node, state=state, parent=node, operator=op, g=node.g + 1, stances=None,
-                    history=(*node.history, side), target=None, answered=None, count=None, reach_distance=None))
+                    history=(*node.history, side), target=None, answered=None, count=None))
             elif meta.action_type in ("pick", "place"):
                 name, pick = op.arg("obj"), meta.action_type == "pick"
                 if pick:
@@ -238,18 +232,16 @@ class StepTask:
                 count = int(mask.sum())
                 if not count:  # no stance of the set reaches the target
                     continue
-                pairs = node.stances.pairs.numpy()
-                distance = reach_distance(pairs, target, mask, comfort)
-                charges = outside_distances(pairs, target, comfort)
                 stances = node.stances.keep(mask)
+                charges = outside_distances(stances.pairs.numpy(), target, comfort)  # on the kept stances only
                 approach = node.approach
                 point = self.pick_point(name) if pick else None
                 if point is not None:
                     approach += self._approach(node.origin, meta.arm, point)
                 stretch = 0.0
                 if charges is not None:
-                    stretch = float(charges[mask].min())
-                    stances = stances.charged(charges[mask])
+                    stretch = float(charges.min())
+                    stances = stances.charged(charges)
                 long = stretch > 0.0
                 idle = node.idle_steps
                 if pick and since:
@@ -267,10 +259,10 @@ class StepTask:
                     origin=stances, long_reaches=node.long_reaches + long, stretch=node.stretch + stretch,
                     approach=approach, idle_steps=idle, history=(*node.history, label),
                     missing_reach=node.missing_reach or not answered, target=target, answered=answered, count=count,
-                    reach_distance=distance, reach_tests=tests))
+                    reach_tests=tests))
             else:
                 yield self._scored(_replace(node, state=state, parent=node, operator=op, target=None, answered=None,
-                                            count=None, reach_distance=None))
+                                            count=None))
 
 
 def _replace(node, **changes):
