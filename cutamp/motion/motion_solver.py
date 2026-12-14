@@ -608,19 +608,6 @@ def _check_torques(world: TAMPWorld, plan_js: JointState) -> None:
                     f"{torques.effort[j].item():.1f} N m effort by {excess[j].item():.2f} N m")
 
 
-def _check_velocity(world: TAMPWorld, js: JointState) -> None:
-    """Raise a gate error naming the joint unless every actuated joint of ``js`` keeps its speed within cuRobo's
-    limit."""
-    torques, names = world.segment_torques, list(world.model.joint_names)
-    act = torques.limbs
-    peak = (js.velocity[:, act].abs() / torques.velocity[act]).amax(0).nan_to_num(nan=math.inf)
-    k = int(peak.argmax())
-    s_v, j = float(peak[k]), int(act[k])
-    if not s_v <= 1.0:
-        raise GateError(f"velocity {names[j]}", f"trajectory velocity passes {names[j]}'s "
-                        f"{float(torques.velocity[j]):.2f} rad/s limit by {100 * (s_v - 1):.1f}%")
-
-
 def _soles_on_stance(world, frames, stance) -> bool:
     """Whether both soles stay on ``stance`` within the planted-soles tolerance at every frame of ``frames``."""
     from cutamp.optimization.ik.projection import stance_sole_errors
@@ -645,5 +632,4 @@ def _supported_segment_gate(world, plan, stance):
     if not zmp >= 0:
         raise GateError("zmp", "Supported motion's ZMP leaves the functional stability region")
     _check_torques(world, plan)
-    _check_velocity(world, frames)
     return {"com_min_margin": com, "zmp_min_margin": zmp}

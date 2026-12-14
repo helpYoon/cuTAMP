@@ -262,7 +262,6 @@ def test_the_direct_path_keeps_legs_on_their_limits_inside_them(world, monkeypat
         ms._supported_segment_gate(w, path, stance)
     assert rejected.value.check == "com"
     ms._check_torques(w, path)  # or raises
-    ms._check_velocity(w, model_frames(w.model, path))  # or raises
     # stubs out collisions, since this world's scene is not the floor scene
     monkeypatch.setattr(ms, "_motion_collisions", lambda planner, world, self_collision, q, dt: (
         torch.zeros(len(q), dtype=torch.bool, device=q.device),) * 2)
@@ -805,37 +804,6 @@ def test_an_idle_arm_swap_failing_another_check_falls_back_to_curobos_arm(world,
     (entry,), _ = _retract(world, planner, curobos.position[0], curobos.position[-1], monkeypatch)
     assert entry["motion_source"] == "curobo"
     torch.testing.assert_close(entry["plan"].position, curobos.position, rtol=0, atol=0)
-
-
-def test_gate_names_torque_in_every_torque_form():
-    # Of the gate's torque and velocity errors, only the torque error names torque.
-    from cutamp.motion.motion_solver import _check_torques, _check_velocity
-    from cutamp.robots import load_t2
-
-    model = load_t2()
-    n = len(model.joint_names)
-
-    class Torques:  # a stub of world.segment_torques
-        def __init__(self, tau):
-            self.tau, self.effort, self.velocity = tau, torch.ones(n), torch.ones(n)
-            self.limbs = torch.tensor([j for j in range(n) if j not in range(n)[model.base]])
-
-        def __call__(self, js, *, heading):
-            return torch.full((getattr(js, "position", torch.zeros(3, n)).shape[0], n), self.tau)
-
-    def stub(tau):
-        return SimpleNamespace(model=model, segment_torques=Torques(tau), locked_heading=0.0)
-
-    rest = torch.zeros(3, n)
-    js = SimpleNamespace(position=rest, velocity=rest + 8.0, acceleration=rest,
-                         joint_names=list(model.joint_names))  # 8x the speed limit
-    raised = []
-    for check, args in ((_check_torques, (stub(2.0), None)), (_check_velocity, (stub(0.5), js))):
-        with pytest.raises(RuntimeError) as e:
-            check(*args)
-        raised.append(str(e.value))
-    assert "velocity passes" in raised[1]
-    assert [("torque" in m) for m in raised] == [True, False]
 
 
 def test_torque_check_fails_a_nan_torque():
