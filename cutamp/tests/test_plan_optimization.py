@@ -963,18 +963,17 @@ def test_the_start_and_each_refresh_project_the_pick_and_place_postures(stepped_
     calls, project = [], SL.gn_project_balanced
 
     def spy(world, q, target, arm, **k):
-        calls.append((k.get("iters"), k.get("stances") is not None, k.get("movables") is not None, len(q),
-                      k.get("upright_last")))
+        calls.append((k.get("iters"), k.get("stances") is not None, k.get("movables") is not None, len(q)))
         return project(world, q, target, arm, **k)
 
     monkeypatch.setattr(SL, "gn_project_balanced", spy)
     plan = make_plan(stepped_near_call)
     p, n = plan.particles, len(plan.tests_ok)
     # the pick's and the place's postures together, in stages
-    assert calls == [(GN_START_ITERS // GN_START_STAGES, True, True, 2 * n, False)] * GN_START_STAGES
+    assert calls == [(GN_START_ITERS // GN_START_STAGES, True, True, 2 * n)] * GN_START_STAGES
     calls.clear()
     plan.refresh(p)
-    assert calls == [(GN_ITERS, True, True, n, True)] * 2         # block by block, at the particles' own row count
+    assert calls == [(GN_ITERS, True, True, n)] * 2         # block by block, at the particles' own row count
     calls.clear()
     plan.refresh(p, slopes=False)
     plan.project_constraints(p)

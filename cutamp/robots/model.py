@@ -92,7 +92,6 @@ class RobotModel:
     posture_weights: Tuple[float, ...]   # each joint's weight in the human posture cost
     posture_cut: Optional[float]         # the posture cost of the farthest natural human reach, None if unknown
     comfort: ComfortReach                # the comfort region of a reach
-    deepest_bow: float                   # people's deepest bow, rad
     reaches: Path                        # people's recorded reaches as the posture lookup's tables
 
     def require_cut(self) -> float:
@@ -215,15 +214,6 @@ def read_comfort(path: Path) -> ComfortReach:
                             turn=math.radians(WAIST_TURN_DEG))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{record_path}: no comfort region ({error!r}); git restore {record_path}") from error
-
-
-def read_deepest_bow(path: Path) -> float:
-    """Return people's deepest bow from the fit record beside ``path``, raising ValueError where the record lacks it."""
-    record_path = posture_fit_path(path)
-    try:
-        return float(json.loads(record_path.read_text())["deepest_bow_rad"])
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ValueError(f"{record_path}: no deepest_bow_rad ({error!r}); git restore {record_path}") from error
 
 
 def trunk_pose_from_q(model: RobotModel, q) -> torch.Tensor:

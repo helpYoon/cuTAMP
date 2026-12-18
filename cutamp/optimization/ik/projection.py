@@ -13,12 +13,12 @@ from cutamp._curobo_internals import sphere_position_vjp
 from cutamp.optimization.objective.balance import (
     functional_region_bounds,
     functional_region_sides,
-    physical_support_centroid,
     plane_violations,
     support_region_sides,
 )
 from cutamp.optimization.objective.plan_costs import side_lean_at, trunk_up
-from cutamp.optimization.objective.posture_cost import posture_offset, posture_scale, standing_posture
+from cutamp.optimization.objective.posture_cost import posture_offset
+from cutamp.optimization.objective.posture_lookup import PostureReference, posture_reference, standing_reference
 from cutamp.robots.model import hip_height_percent
 from cutamp.stepping.stance import stance_heading, stance_joint_limits
 
@@ -252,16 +252,13 @@ def _null_space_off(ja, jac, extra=None):
     return off
 
 
-def _null_space_step(off, rows, target, damping=None):
+def _null_space_step(off, rows, target):
     """Return the float64 damped least-squares step of ``rows`` toward ``target`` in the null space that the projector
     ``off`` of :func:`_null_space_off` keeps."""
     f64 = torch.float64
     rows0, target = rows.to(f64), target.to(f64)
     rows = off(rows0)
-    if damping is None:
-        damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
-    else:
-        rows = off(rows)
+    damping = (GN_DAMPING + (target * target).sum(-1)).view(-1, 1, 1)
     eye = torch.eye(rows.shape[1], device=rows.device, dtype=f64)
     y = torch.linalg.solve_ex(rows @ rows0.mT + damping * eye, target.unsqueeze(-1))[0]
     return (rows.mT @ y).squeeze(-1)
@@ -275,7 +272,7 @@ def _posture_step(off, target):
 
 
 def _centring_step(ja, jac, jac_com, com_lin, extra):
-    """Return the step of the CoM toward the support's centre in the null space of level 1, the hand and, if given,
+    """Return the step of the CoM toward the region's centre in the null space of level 1, the hand and, if given,
     ``extra``."""
     return _null_space_step(_null_space_off(ja, jac, extra), jac_com, -com_lin)
 
@@ -289,15 +286,6 @@ def _side_lean_row(q, free, heading, model):
     rows[:, 0, pitch] = -h.sin() * r.cos() * p.cos() * free[:, pitch].to(f64)
     rows[:, 0, roll] = (h.sin() * r.sin() * p.sin() - h.cos() * r.cos()) * free[:, roll].to(f64)
     return rows, -side_lean_at(p, r, h, model).unsqueeze(-1)
-
-
-def _upright_rows(q, free, heading, standing, model):
-    """Return the float64 rows and targets that turn the trunk's forward bow and its yaw from ``standing`` toward 0."""
-    yaw = model.base_index("yaw")
-    bow, lean = _forward_lean_row(q, free, heading, model)
-    turn = torch.zeros_like(bow)
-    turn[:, 0, yaw] = free[:, yaw].to(turn)
-    return torch.cat([bow, turn], 1), -torch.stack([lean, posture_offset(q, standing, model)[:, yaw]], -1)
 
 
 def _forward_lean_row(q, free, heading, model):
@@ -399,9 +387,10 @@ def _region_balance_rows(normals, seen, at_com, jac_com):
 
 
 def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, region, coll=None, centre=False,
-                   *, heading, scale, standing, model, upright_last=False):
+                   *, heading, scale, standing, lean_goal, model):
     """Return one balance-first step of :func:`gn_project_balanced`, that step without its last two preference levels,
-    and levels 1-2's step alone."""
+    and levels 1-2's step alone, each row's joints measured in its ``scale`` and its preference levels aimed at the side
+    lean ``lean_goal`` and the posture ``standing``."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
     # The region's planes and the CoM, both about the region's centre.
@@ -424,9 +413,9 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         return lean + (lean_row @ s.unsqueeze(-1)).squeeze(-1)
 
     def cols(x):
-        """Return ``x`` with its joint axis multiplied by ``scale``, in ``x``'s dtype."""
+        """Return ``x`` with its joint axis multiplied by its row's ``scale``, in ``x``'s dtype."""
         s = scale.to(x.dtype)
-        return x * (s.unsqueeze(1) if s.dim() == 2 and x.dim() == 3 else s)
+        return x * (s.unsqueeze(1) if x.dim() == 3 else s)
 
     def com_after(s):
         return com + (jac_com @ s.unsqueeze(-1)).squeeze(-1)
@@ -467,6 +456,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
                 dq3, lean4 = torch.zeros_like(dq), None
             else:
                 lean3, aim3 = _side_lean_row(q12, free3, heading, model)
+                aim3 = aim3 + lean_goal.unsqueeze(-1)  # minus the side lean's offset from ``lean_goal``
                 off3 = _null_space_off(ja * f3c, cols((jac * f3c).to(f64)))
                 dq3 = cols(_null_space_step(off3, cols(lean3), aim3)).to(jac.dtype)
                 lean4 = cols(_side_lean_row(q12, free4, heading, model)[0])
@@ -475,21 +465,15 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
             dq4 = dq4.to(jac.dtype)
             step123 = _add_scaled(q, step12, dq3, lower, upper)
             step1234 = _add_scaled(q, step123, dq4, lower, upper)
-            # Level 5 is the trunk's bow and turn with ``upright_last``, else the least human posture cost.
+            # Level 5 is the least offset from ``standing`` in units of ``scale``.
             dq5 = torch.zeros_like(dq4)
             if standing is not None:
                 f5c = free5.unsqueeze(1)
                 q4 = q + step1234
                 above = torch.cat([_side_lean_row(q12, free5, heading, model)[0], (jac_com * f5c).to(f64)], 1)
                 off5 = _null_space_off(ja * f5c, cols((jac * f5c).to(f64)), cols(above))
-                if upright_last:
-                    rows5, aim5 = _upright_rows(q4, free5, heading, standing, model)
-                    dq5 = _null_space_step(off5, cols(rows5), aim5, damping=GN_DAMPING)
                 aim = -posture_offset(q4, standing, model) * (free5 * col_mask) / scale
-                posture = _posture_step(off5, aim)
-                # The upright form only on rows that bow deeper than ``model.deepest_bow``.
-                dq5 = torch.where(-aim5[:, :1] > model.deepest_bow, dq5, posture) if upright_last else posture
-                dq5 = cols(dq5).to(jac.dtype)
+                dq5 = cols(_posture_step(off5, aim)).to(jac.dtype)
             whole = _add_scaled(q, step1234, dq5, lower, upper)
             step3 = torch.where(in_contact | leaves(step123), step12, step123)
             taken = torch.where(in_contact | leaves(whole), step3, whole)
@@ -516,23 +500,22 @@ _STEP_GRAPHS: OrderedDict = OrderedDict()  # key -> (the static inputs, the reco
 
 
 def _replayed_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, region, coll=None, centre=False,
-                   *, heading, scale, standing, model, upright_last=False):
+                   *, heading, scale, standing, lean_goal, model):
     """Return :func:`_balanced_step`'s result by replaying a CUDA graph recorded once per input shape, levels and
     robot."""
     from cutamp.optimization.loop.cuda_graphs import CapturedGraph
 
     args = [q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole, *region, *(coll or (None, None)),
-            heading, scale, standing]
+            heading, scale, standing, lean_goal]
     key = (tuple(None if t is None else (t.shape, t.dtype) for t in args), centre, model,
-           upright_last and centre,  # The upright form only differs with the preference levels.
            torch.backends.cuda.matmul.allow_tf32)  # A recording keeps its float32 matmul kernels.
     if key not in _STEP_GRAPHS:
         s = [None if t is None else t.detach().clone() for t in args]
 
         def body():
             return _balanced_step(*s[:10], tuple(s[10:13]), coll=None if s[13] is None else (s[13], s[14]),
-                                  centre=centre, heading=s[15], scale=s[16], standing=s[17], model=model,
-                                  upright_last=upright_last)
+                                  centre=centre, heading=s[15], scale=s[16], standing=s[17], lean_goal=s[18],
+                                  model=model)
 
         _STEP_GRAPHS[key] = s, CapturedGraph("the IK's balanced step", body, body, ptrs=tuple)
         while len(_STEP_GRAPHS) > STEP_GRAPHS:
@@ -582,14 +565,14 @@ def gn_project_balanced(
     sole_goals: torch.Tensor | None = None,
     balance: bool = True,
     position_only: bool = False,
-    weights: torch.Tensor | None = None,
-    upright_last: bool = False,
     com_goal: torch.Tensor | None = None,
     *,
     heading: torch.Tensor,
+    reference: PostureReference | None = None,
 ) -> torch.Tensor:
     """Return ``q_full`` projected toward the hand targets ``world_from_ee`` by balance-first hierarchical Gauss-Newton,
-    each row on its stance and inside the joint limits."""
+    each row on its stance and inside the joint limits, its preferences aimed at ``reference`` or, without one, at
+    people's posture for the hand pose (standing without a hand target) looked up from ``q_full``."""
     N = q_full.shape[0]
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
     hand = world_from_ee is not None
@@ -600,14 +583,13 @@ def gn_project_balanced(
         heading = stance_heading(stances[..., 2]) - chart  # the stance's heading as each posture's chart sees it
         goals = stance_sole_goals(stances) if sole_goals is None else sole_goals
         lower, upper = stance_joint_limits(stances, lower, upper, model=world.model, heading=chart)
-        centroid = physical_support_centroid(stances, world.model.sole_box)
+        if reference is None:
+            reference = (posture_reference(world, q, world_from_ee, arms, stances, heading=chart) if hand
+                         else standing_reference(world.model, stances, heading=chart))
         hold = com_goal is not None
-        if hold:  # Level 4 pulls the CoM toward ``com_goal``.
-            centroid = com_goal.to(centroid)
-        scale = posture_scale(world.model, q.device)
-        standing = None if hold else standing_posture(world.model, stances, heading=chart)
-        if weights is not None:
-            scale = weights.to(device=q.device, dtype=torch.float64).rsqrt()
+        # Level 4 pulls the CoM toward ``com_goal`` where given, else toward the reference's mass-centre place.
+        centroid = (com_goal if hold else reference.com).to(stances)
+        standing = None if hold else reference.posture
         if not hand:
             r = torch.zeros(N, 6, device=q.device, dtype=q.dtype)
             jac = torch.zeros(N, 6, q.shape[1], device=q.device, dtype=q.dtype)
@@ -652,8 +634,9 @@ def gn_project_balanced(
             # Whether this iteration adds the preference levels 3 to 5.
             centre = collision and it < iters - 1
             step, step3, step12 = balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_sole,
-                                                region, coll=coll, centre=centre, heading=heading, scale=scale,
-                                                standing=standing, model=world.model, upright_last=upright_last)
+                                                region, coll=coll, centre=centre, heading=heading,
+                                                scale=reference.spread, standing=standing, lean_goal=reference.lean,
+                                                model=world.model)
             if centre:
                 # Fall back to a higher level's step where a lower level's step ends in contact.
                 hit3 = in_contact_at((q + step3).clamp(lower, upper))
@@ -684,28 +667,29 @@ def between(start, target, fraction):
 
 
 @torch.no_grad()
-def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=None, position_only=False,
-                      weights=None, *, heading):
+def gn_project_staged(world, q, target, arms, stances, iters, stages, movables=None, position_only=False, *, heading,
+                      reference=None):
     """Return :func:`gn_project_balanced` from ``q`` in ``stages`` calls, each aimed a step further toward ``target``
-    and the last on it."""
+    and the last on it, every call's preferences aimed at ``reference`` or, without one, at its own goal's."""
     from cutamp.optimization.objective.balance import hand_poses
 
     start, new = hand_poses(world, q, arms, heading=heading).to(target) if stages > 1 else None, q
     for stage in range(1, stages + 1):
         goal = target if stage == stages else between(start, target, stage / stages)
         new = gn_project_balanced(world, new, goal, arms, stances=stances, iters=iters // stages, movables=movables,
-                                  position_only=position_only, weights=weights, upright_last=stages == 1,
-                                  heading=heading).to(q)
+                                  position_only=position_only, heading=heading, reference=reference).to(q)
     return new
 
 
 @torch.no_grad()
-def settled_posture(world, q, target, arms, stances, position_only=False, weights=None, *, heading):
+def settled_posture(world, q, target, arms, stances, position_only=False, *, heading, reference=None):
     """Return the posture the planner settles on for ``target`` from ``q``, the staged start and then
-    ``POSTURE_REFRESHES`` refreshes."""
+    ``POSTURE_REFRESHES`` refreshes, the refreshes aimed at ``reference`` or, without one, at ``target``'s."""
     q = gn_project_staged(world, q, target, arms, stances, GN_START_ITERS, GN_START_STAGES,
-                          position_only=position_only, weights=weights, heading=heading)
+                          position_only=position_only, heading=heading, reference=reference)
+    if reference is None:  # every refresh aims at ``target``, so its reference is looked up once
+        reference = posture_reference(world, q, target, arms, stances, heading=heading)
     for _ in range(POSTURE_REFRESHES):
         q = gn_project_staged(world, q, target, arms, stances, GN_ITERS, 1, position_only=position_only,
-                              weights=weights, heading=heading)
+                              heading=heading, reference=reference)
     return q

@@ -164,6 +164,7 @@ def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(wo
         hand_poses,
         physical_support_centroid,
     )
+    from cutamp.optimization.objective.posture_lookup import standing_reference
     w, m = world, world.model
     q = w.q_init[None].clone()
     stances = world_stances(w, 1)
@@ -179,14 +180,16 @@ def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(wo
     pitch = out[0, ip].item()
     print(f"T2 home to the left hand's home pose: base pitch {pitch:.6f} rad (home {m.home_lean[0]:.2f})")
     assert abs(pitch) < abs(pitch - m.home_lean[0])
-    # With the centring patched out, the last level pulls the pitch to home's lean.
+    # With the centring patched out and standing as the reference, the last level pulls the pitch to home's lean.
     monkeypatch.setattr(projection, "_centring_step",
                         lambda ja, jac, *_, **__: torch.zeros(jac.shape[0], jac.shape[-1], dtype=torch.float64,
                                                               device=jac.device))
+    standing = standing_reference(m, stances, heading=0.0)
     for start in (m.home_lean[0], 0.0):
         tilted = q.clone()
         tilted[0, ip] = start
-        pitch = gn_project_balanced(w, tilted, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)[0, ip].item()
+        pitch = gn_project_balanced(w, tilted, hand_poses(w, q, "left", heading=0.0), "left", stances=stances,
+                                    heading=0.0, reference=standing)[0, ip].item()
         print(f"no centring, from pitch {start:+.2f}: base pitch {pitch:.6f} rad")
         assert abs(pitch - m.home_lean[0]) <= 0.005
 
@@ -239,23 +242,21 @@ def test_the_ik_with_its_balanced_step_replayed_gives_the_eager_postures(world, 
     w = world
     monkeypatch.setattr(projection, "_STEP_GRAPHS", type(projection._STEP_GRAPHS)())  # this test's recordings only
 
-    def solve(rows, refresh=False, arm="left"):
+    def solve(rows, arm="left"):
         q = w.q_init.expand(rows, -1).contiguous()
         target = hand_poses(w, q, arm, heading=0.0).clone()
         target[:, :3, 3] += torch.linspace(-0.12, 0.12, rows * 3, device=q.device).reshape(rows, 3)  # near and far
-        return gn_project_balanced(w, q, target, arm, stances=world_stances(w, rows), iters=4, upright_last=refresh, heading=0.0)
+        return gn_project_balanced(w, q, target, arm, stances=world_stances(w, rows), iters=4, heading=0.0)
 
-    eager, eager_refresh, eager_right = solve(8), solve(8, refresh=True), solve(8, arm="right")
+    eager, eager_right = solve(8), solve(8, arm="right")
     assert not projection._STEP_GRAPHS  # a world without the planner's graphs solves eagerly
     monkeypatch.setattr(w, "cuda_graphs", True)
     assert torch.equal(solve(8), eager)  # replayed bit for bit
     assert len(projection._STEP_GRAPHS) == 2  # the step with the preference levels, and the last iteration's without
     assert torch.equal(solve(8), eager) and len(projection._STEP_GRAPHS) == 2  # a second call records nothing
     assert torch.equal(solve(8, arm="right"), eager_right) and len(projection._STEP_GRAPHS) == 2  # nor another arm's
-    assert torch.equal(solve(8, refresh=True), eager_refresh)  # a refresh's last level is its own recording
-    assert len(projection._STEP_GRAPHS) == 3  # its last iteration reuses the one above
     solve(4)  # another batch size records two more
-    assert len(projection._STEP_GRAPHS) == 5
+    assert len(projection._STEP_GRAPHS) == 4
     monkeypatch.setattr(projection, "STEP_GRAPHS", 3)
     solve(2)  # past the most recordings kept, the least recently used are dropped
     assert len(projection._STEP_GRAPHS) == 3

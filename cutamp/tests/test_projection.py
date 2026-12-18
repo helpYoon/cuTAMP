@@ -5,9 +5,17 @@ import pytest
 import roma
 import torch
 
+from cutamp.optimization.ik import projection
+from cutamp.optimization.ik.projection import gn_project_balanced, settled_posture
+from cutamp.optimization.objective.balance import (fk_state, functional_region_planes, hand_poses,
+                                                   margin_from_support_planes, physical_support_centroid)
+from cutamp.optimization.objective.posture_cost import standing_posture
+from cutamp.optimization.objective.posture_lookup import PostureReference, likeness_cost, posture_reference
+from cutamp.robots.model import hip_height_percent
 from cutamp.tests.conftest import (FAR, HELD_LEG_JOINTS, MIRRORED_LEG_JOINTS, POS_TOL, ROT_TOL, balanced, first_pick,
-                                   hand_error, hips_crossed, moved_targets, needs_cuda, noisy_start, poses, sole_errors,
-                                   stand_on_the_stance, world_stances)
+                                   hand_error, hips_crossed, moved_targets, near_reaches, needs_cuda, noisy_start, poses,
+                                   sole_errors, stand_on_the_stance, world_stances)
+from cutamp.utils.common import curobo_pose_error
 
 #: How far the IK tests move each hand's target from its home pose.
 REACH = (0.10, 0.0, 0.0)
@@ -417,3 +425,29 @@ def test_movable_spheres_are_where_the_rollout_puts_the_objects(world, zero_plan
     for ts, (idx, _) in enumerate(ops):
         torch.testing.assert_close(movable_spheres_fn(world, skeleton, idx)(particles),
                                    spheres[:, rollout["ts_to_pose_ts"][ts]], rtol=0, atol=1e-6)
+
+
+@needs_cuda
+def test_the_ik_ends_nearer_a_given_reference_and_stays_valid(world):
+    q, target, stances = near_reaches(world, "right")
+    ref = posture_reference(world, q, target, "right", stances, heading=0.0)
+    out = settled_posture(world, ref.posture.float(), target, "right", stances, heading=0.0, reference=ref)
+    far = PostureReference(standing_posture(world.model, stances, heading=0.0), ref.spread, torch.zeros_like(ref.lean),
+                           physical_support_centroid(stances, world.model.sole_box).to(ref.com))
+    other = settled_posture(world, ref.posture.float(), target, "right", stances, heading=0.0, reference=far)
+    assert (likeness_cost(out, ref, world.model, "right") < likeness_cost(other, ref, world.model, "right")).all()
+    pos, rot = curobo_pose_error(hand_poses(world, out, "right", heading=0.0), target)
+    assert (pos < 0.005).all() and (rot < 0.05).all()
+    planes = functional_region_planes(stances, world.model.sole_box, hip_height_percent(world.model, out))
+    com = fk_state(world, out, heading=0.0).robot_com[..., :2].reshape(len(out), 2)
+    assert (margin_from_support_planes(com, *planes) >= 0).all()
+
+
+@needs_cuda
+def test_a_call_without_a_reference_looks_one_up(world, monkeypatch):
+    q, target, stances = near_reaches(world, "right"); seen = []
+    real = projection.posture_reference
+    monkeypatch.setattr(projection, "posture_reference", lambda *a, **k: seen.append(1) or real(*a, **k))
+    gn_project_balanced(world, q, target, "right", stances, heading=0.0)
+    gn_project_balanced(world, q, None, (), stances, heading=0.0)
+    assert len(seen) == 1

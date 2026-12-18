@@ -15,10 +15,10 @@ from cutamp.optimization.ik.projection import (
     _rotmat_to_rotvec,
     _row_layout,
     _side_lean_row,
-    _upright_rows,
 )
-from cutamp.optimization.objective.posture_cost import posture_cost, posture_offset, posture_scale, standing_posture
-from cutamp.optimization.objective.plan_costs import forward_lean
+from cutamp.optimization.objective.posture_cost import standing_posture
+from cutamp.optimization.objective.posture_lookup import likeness_cost, standing_reference, standing_spread
+from cutamp.optimization.objective.plan_costs import side_lean
 from cutamp.robots import load_t2
 
 T2 = load_t2()
@@ -47,10 +47,13 @@ def _stance(heading):
 
 
 def _step(args, region=None, heading=None, **kwargs):
-    """Run ``_balanced_step`` on a ``_synthetic`` argument tuple, by default on its own region at heading 0."""
+    """Run ``_balanced_step`` on a ``_synthetic`` argument tuple, by default on its own region at heading 0, with unit
+    joint scales and no side lean as level 3's goal."""
     region = args[10] if region is None else region
-    heading = torch.zeros(len(args[0]), dtype=args[0].dtype) if heading is None else heading
-    kwargs = {"model": T2, "scale": torch.ones(len(T2.joint_names), dtype=F64), **kwargs}
+    rows = len(args[0])
+    heading = torch.zeros(rows, dtype=args[0].dtype) if heading is None else heading
+    kwargs = {"model": T2, "scale": torch.ones(rows, len(T2.joint_names), dtype=F64),
+              "lean_goal": torch.zeros(rows, dtype=F64), **kwargs}
     return _balanced_step(*args[:10], region, *args[11:], heading=heading,
                           standing=standing_posture(T2, _stance(heading), heading=0.0), **kwargs)
 
@@ -176,8 +179,8 @@ def test_a_corner_takes_two_balance_rows():
     region = _rectangle_region(half, B)
     step12 = _balanced_step(q, torch.zeros(B, 6), 0.4 * torch.randn(B, 6, dof, generator=g), jac_com, com, lower,
                             upper, torch.ones(B, dof), 0.3 * torch.randn(B, 12, dof, generator=g),
-                            torch.zeros(B, 12), region, heading=torch.zeros(B), scale=torch.ones(dof, dtype=F64),
-                            standing=None, model=T2)[2]
+                            torch.zeros(B, 12), region, heading=torch.zeros(B), scale=torch.ones(B, dof, dtype=F64),
+                            standing=None, lean_goal=torch.zeros(B, dtype=F64), model=T2)[2]
     landed = com + (jac_com @ step12.unsqueeze(-1)).squeeze(-1)
     torch.testing.assert_close(landed, (torch.tensor(half) - GN_COM_MARGIN).expand(B, 2), rtol=0, atol=1e-4)
 
@@ -213,8 +216,6 @@ def test_planes_that_are_not_sides_change_nothing():
 
 def test_the_side_lean_row_reads_the_heading():
     """The side lean row moves the roll alone at heading 0 and mostly the pitch a quarter turn on."""
-    from cutamp.optimization.objective.plan_costs import side_lean
-
     dof, B = len(T2.joint_names), 3
     q = torch.zeros(B, dof)
     q[:, UPRIGHT[0]], q[:, UPRIGHT[1]] = 0.3, 0.2                                      # bowed forward and leaning
@@ -236,7 +237,6 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     from unittest import mock
 
     from cutamp.optimization.ik import projection
-    from cutamp.optimization.objective.plan_costs import side_lean
 
     monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
 
@@ -245,8 +245,8 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
     stance = torch.zeros(len(q), 2, 3)
     stance[..., 2] = heading[:, None]
-    # The T2's joint weights, as the planner's IK uses them.
-    scale = posture_scale(T2, "cpu")
+    # People's spread about standing, as the planner's IK uses it.
+    scale = standing_spread(T2, "cpu").expand(len(q), -1)
     step, step3, step12 = _step(stack, heading=heading, scale=scale)
     assert torch.equal(step12, _step(stack, scale=scale)[2])  # levels 1-2 do not read the heading
     d3, d4 = step3 - step12, step - step3
@@ -290,13 +290,28 @@ def test_with_a_heading_the_side_lean_comes_before_the_centring(monkeypatch):
     d5 = step - step4
     moved = d5.norm(dim=-1) > 1e-4
     assert int(moved.sum()) >= 40
-    cost4, cost5 = (posture_cost(q + s, stance, T2, heading=0.0) for s in (step4, step))
+    # The cost level 5 lowers: the likeness to standing in people's spread, the idle arm not counted.
+    standing, arms = standing_reference(T2, stance, heading=0.0), ("left", "left", "right", "right")
+    cost4, cost5 = (likeness_cost(q + s, standing, T2, arms) for s in (step4, step))
     assert bool((cost5[moved] < cost4[moved]).all())
     for rows in (jac_sole, jac, jac_com, row):
         assert float((rows @ d5.unsqueeze(-1))[moved].abs().max()) < 1e-6
     kept_inside = _violation(region, after(step12)) <= 0
     assert bool((_violation(region, after(step))[kept_inside] <= 1e-6).all())
     assert bool((_violation(region, after(step3))[kept_inside] <= 1e-6).all())
+
+
+def test_level_3_aims_the_side_lean_at_its_goal(monkeypatch):
+    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
+    stack, _ = _synthetic(0, coll=True); q = stack[0]
+    heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
+    stance = torch.zeros(len(q), 2, 3); stance[..., 2] = heading[:, None]
+    goal = torch.full((len(q),), 0.05, dtype=F64)
+    _, step3, step12 = _step(stack, heading=heading, lean_goal=goal)
+    leaned = (step3 - step12).norm(dim=-1) > 1e-3
+    before, after = (side_lean(q + s, stance, T2, heading=0.0) - goal for s in (step12, step3))
+    assert int(leaned.sum()) >= 40 and bool((after[leaned].abs() < before[leaned].abs()).all())
+    assert not torch.equal(step3, _step(stack, heading=heading)[1])       # a zero goal gives another step
 
 
 def test_posture_step_is_the_null_space_step_with_identity_rows():
@@ -325,137 +340,10 @@ def test_a_heavier_joint_moves_less():
     stack, _ = _synthetic(0, coll=True)
     col = T2.joint_names.index("base_j_yaw")
     assert bool(stack[7][:, col].all())                                        # free on every row
-    scale = torch.ones(stack[0].shape[1], dtype=F64)
-    scale[col] = 100 ** -0.5
+    scale = torch.ones(stack[0].shape, dtype=F64)
+    scale[:, col] = 100 ** -0.5
     light, heavy = _step(stack)[0], _step(stack, scale=scale)[0]
     assert float(heavy[:, col].abs().sum()) < float(light[:, col].abs().sum())
-
-
-def test_the_upright_rows_are_the_slopes_of_the_bow_and_the_turn():
-    """The upright rows are the forward lean's and the trunk turn's slopes, each with minus its value as the target."""
-    model = T2
-    names, g = list(model.joint_names), torch.Generator().manual_seed(0)
-    pitch, roll, yaw = (names.index(f"base_j_{a}") for a in ("pitch", "roll", "yaw"))
-    q = 2 * torch.rand(64, len(names), generator=g, dtype=F64) - 1
-    heading = 3 * torch.rand(64, generator=g, dtype=F64) - 1.5
-    stance = _stance(heading)
-    standing = standing_posture(model, stance, heading=0.0)
-    rows, target = _upright_rows(q, torch.ones_like(q), heading, standing, model)
-    torch.testing.assert_close(target[:, 0], -forward_lean(q, stance, model, heading=0.0))
-    torch.testing.assert_close(target[:, 1], -posture_offset(q, standing, model)[:, yaw])
-    want = torch.zeros_like(rows)
-    for col in (pitch, roll):
-        h = torch.zeros_like(q)
-        h[:, col] = 1e-6
-        want[:, 0, col] = (forward_lean(q + h, stance, model, heading=0.0) - forward_lean(q - h, stance, model, heading=0.0)) / 2e-6
-    want[:, 1, yaw] = 1
-    torch.testing.assert_close(rows, want, rtol=0, atol=1e-7)
-
-
-def test_the_upright_rows_go_the_short_way_round():
-    """The upright rows turn the trunk the short way round, right an upside-down bow and give zero when frozen."""
-    names = list(T2.joint_names)
-    pitch, yaw = names.index("base_j_pitch"), names.index("base_j_yaw")
-    heading = torch.tensor([math.pi - 0.1], dtype=F64)
-    standing = standing_posture(T2, _stance(heading), heading=0.0)
-    free = torch.ones_like(standing)
-    for off, want in ((0.2 - 2 * math.pi, -0.2), (math.pi - 0.01, 0.01 - math.pi), (math.pi + 0.01, math.pi - 0.01)):
-        q = standing.clone()
-        q[:, yaw] += off
-        assert _upright_rows(q, free, heading, standing, T2)[1][0, 1] == pytest.approx(want, abs=1e-9)
-    zero = torch.zeros(1, dtype=F64)
-    standing = standing_posture(T2, _stance(zero), heading=0.0)
-    q = standing.clone()
-    q[:, pitch] = 2.9
-    rows, target = _upright_rows(q, free, zero, standing, T2)
-    assert target[0, 0] == pytest.approx(T2.home_lean[0] - 2.9, abs=1e-9)
-    assert float(rows[0, 0, pitch]) == pytest.approx(1.0, abs=1e-9)
-    rows, target = _upright_rows(q, torch.zeros_like(q), zero, standing, T2)
-    none = torch.zeros(1, 1, len(names)), torch.zeros(1, 6, len(names))
-    assert not _null_space_step(_null_space_off(*none), rows, target, damping=GN_DAMPING).any()
-
-
-@pytest.mark.parametrize("seed", [0, 1])
-def test_upright_last_moves_only_what_the_levels_above_leave(monkeypatch, seed):
-    """The upright last level lowers bow and turn without moving the soles, the hand, the CoM or the side lean."""
-    # The lean limit is lifted so that the two calls differ only by the last level.
-    from dataclasses import replace
-
-    from cutamp.optimization.ik import projection
-
-    monkeypatch.setattr(projection, "GN_LEAN_BACK", 10.0)
-    stack, _ = _synthetic(seed, coll=True)
-    q, jac, jac_com, com, jac_sole, region = stack[0], stack[2], stack[3], stack[4], stack[8], stack[10]
-    heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
-    stance, scale = _stance(heading), posture_scale(T2, "cpu")
-    standing, yaw = standing_posture(T2, stance, heading=0.0), T2.joint_names.index("base_j_yaw")
-    upright = dict(upright_last=True, model=replace(T2, deepest_bow=-10.0))  # every row past the deepest bow
-    step, _, step12 = _step(stack, heading=heading, scale=scale, **upright)
-    per_row = _step(stack, heading=heading, scale=scale.expand(len(q), -1), **upright)[0]
-    torch.testing.assert_close(per_row, step)                        # joint weights given one set a row
-    upright_rows = projection._upright_rows
-    monkeypatch.setattr(projection, "_upright_rows", lambda *a: (upright_rows(*a)[0], 0 * upright_rows(*a)[1]))
-    step4 = _step(stack, heading=heading, scale=scale, **upright)[0]
-    d5 = step - step4
-    moved = d5.norm(dim=-1) > 1e-4
-    assert int(moved.sum()) >= 40
-    contact = stack[11][0][:, 0] > 0
-    assert bool(contact.any()) and not bool(d5[contact].any())       # a row in contact takes the shorter step
-
-    def off_upright(s):
-        turn = posture_offset(q + s, standing, T2)[:, yaw]
-        return forward_lean((q + s).to(F64), stance, T2, heading=0.0) ** 2 + turn ** 2
-
-    assert bool((off_upright(step) < off_upright(step4))[moved].all())
-    side = _side_lean_row(q + step12, torch.ones_like(q), heading, T2)[0].to(q.dtype)
-    for rows in (jac_sole, jac, jac_com, side):
-        assert float((rows @ d5.unsqueeze(-1))[moved].abs().max()) < 1e-6
-    after12, after = (com + (jac_com @ s.unsqueeze(-1)).squeeze(-1) for s in (step12, step))
-    inside = _violation(region, after12) <= 0
-    assert bool((_violation(region, after)[inside] <= 1e-6).all())
-
-
-def test_upright_last_acts_only_past_peoples_deepest_bow():
-    """A row bowing past the deepest bow takes the upright form and any other row the posture cost, bit for bit."""
-    from dataclasses import replace
-
-    stack, _ = _synthetic(0, coll=True)
-    q = stack[0]
-    heading = (2 * torch.rand(len(q), generator=torch.Generator().manual_seed(1)) - 1) * 0.8
-    on = dict(heading=heading, scale=posture_scale(T2, "cpu"))
-    upright = _step(stack, upright_last=True, model=replace(T2, deepest_bow=-10.0), **on)[0]  # every row past it
-    posture = _step(stack, **on)[0]
-    assert bool((upright != posture).any(-1).sum() >= 40)
-    none_past = _step(stack, upright_last=True, model=replace(T2, deepest_bow=10.0), **on)[0]
-    assert torch.equal(none_past, posture)
-    cap = float(forward_lean(q.to(F64), _stance(heading), T2, heading=0.0).median())
-    some = _step(stack, upright_last=True, model=replace(T2, deepest_bow=cap), **on)[0]
-    as_upright, as_posture = (some == upright).all(-1), (some == posture).all(-1)
-    assert bool((as_upright & ~as_posture).any()) and bool((as_posture & ~as_upright).any())
-    off = (forward_lean(q.to(F64), _stance(heading), T2, heading=0.0) - cap).abs() > 0.5  # far from the cap
-    assert bool(off.any()) and bool((as_upright | as_posture)[off].all())
-    # with the upright form off, the deepest bow is not read
-    assert torch.equal(posture, _step(stack, model=replace(T2, deepest_bow=-10.0), **on)[0])
-
-
-def test_upright_last_is_off_by_default(monkeypatch):
-    from cutamp.optimization.ik import projection
-
-    stack, _ = _synthetic(0, coll=True)
-    monkeypatch.setattr(projection, "_upright_rows", lambda *a: pytest.fail("the upright rows ran"))
-    _step(stack, scale=posture_scale(T2, "cpu"))
-
-
-def test_a_posture_is_upright_last_in_its_refreshes_only(monkeypatch):
-    """settled_posture runs its eight start stages without the upright form and its refreshes with it."""
-    from cutamp.optimization.ik import projection
-
-    seen = []
-    monkeypatch.setattr(projection, "gn_project_balanced",
-                        lambda world, q, target, arms, **k: seen.append((k["iters"], k["upright_last"])) or q)
-    monkeypatch.setattr("cutamp.optimization.objective.balance.hand_poses", lambda *a, **k: torch.eye(4)[None])
-    projection.settled_posture(None, torch.zeros(1, 3), torch.eye(4)[None], "left", None, heading=0.0)
-    assert seen == [(5, False)] * 8 + [(3, True)] * 12
 
 
 def _lean_step(lean, pull=0.0, limit=True):
@@ -473,8 +361,8 @@ def _lean_step(lean, pull=0.0, limit=True):
     with mock.patch.object(projection, "GN_LEAN_BACK", projection.GN_LEAN_BACK if limit else 10.0):
         step = _balanced_step(q, r, jac, torch.zeros(B, 2, dof), torch.zeros(B, 2), -3 * torch.ones(dof),
                               3 * torch.ones(dof), torch.ones(B, dof), torch.zeros(B, 12, dof), torch.zeros(B, 12),
-                              _rectangle_region(HALF, B), heading=torch.zeros(B), scale=torch.ones(dof, dtype=F64),
-                              standing=None, model=T2)[2]
+                              _rectangle_region(HALF, B), heading=torch.zeros(B), scale=torch.ones(B, dof, dtype=F64),
+                              standing=None, lean_goal=torch.zeros(B, dtype=F64), model=T2)[2]
     return lean + step[:, pitch]
 
 

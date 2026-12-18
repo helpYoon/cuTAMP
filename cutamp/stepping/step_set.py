@@ -11,7 +11,7 @@ import numpy as np
 from curobo.config_io import load_yaml
 
 from cutamp.robots.curobo import curobo_cfg, source_urdf
-from cutamp.robots.model import RobotModel, posture_sha1
+from cutamp.robots.model import RobotModel
 
 
 def sole_half(model):
@@ -43,12 +43,13 @@ def _content(path: Path) -> bytes:
 
 
 def step_set_fingerprint(model: RobotModel) -> str:
-    """The sha256 of the cuRobo config, the URDF and collision spheres it names, and the human posture weights."""
+    """The sha256 of the cuRobo config, the URDF and collision spheres it names, and people's recorded reaches, whose
+    spread is the IK's joint metric."""
     h = hashlib.sha256()
     kin = curobo_cfg(model)["robot_cfg"]["kinematics"]
     for p in (source_urdf(model), Path(kin["collision_spheres"]), model.cfg_path):
         h.update(_content(p))
-    h.update(posture_sha1(json.loads(model.posture_path.read_text())).encode())
+    h.update(model.reaches.read_bytes())
     return h.hexdigest()
 
 

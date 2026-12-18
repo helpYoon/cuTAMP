@@ -9,6 +9,7 @@ import torch
 
 from cutamp.robots import load_t2
 from cutamp.robots.model import read_human_posture
+from cutamp.stepping.step_set import step_set_fingerprint
 from cutamp.tests.conftest import home_stance
 
 # The fifteen group weights of the T2's human_posture.json.
@@ -146,24 +147,6 @@ def test_scale_follows_a_replaced_model():
     assert torch.equal(posture_scale(m, torch.device("cpu")), before)
 
 
-def test_step_set_fingerprint_covers_the_human_posture_but_not_comments(tmp_path):
-    """The step set's fingerprint changes with the posture weights but not with a comment or reformatting."""
-    import shutil
-
-    from cutamp.stepping.step_set import step_set_fingerprint
-
-    t2 = load_t2()
-    for name in (t2.cfg_path.name, "human_posture.json"):
-        shutil.copy(t2.cfg_path.parent / name, tmp_path / name)
-    model = dataclasses.replace(t2, cfg_path=tmp_path / t2.cfg_path.name)
-    before = step_set_fingerprint(model)
-    assert before == step_set_fingerprint(t2)  # the copy stands in for the tree's files
-    cfg = tmp_path / t2.cfg_path.name
-    cfg.write_text("# a comment\n" + cfg.read_text())
-    path = tmp_path / "human_posture.json"
-    data = json.loads(path.read_text())
-    path.write_text(json.dumps(data))
-    assert step_set_fingerprint(model) == before
-    data["groups"]["waist_yaw"]["weight"] = 2.0
-    path.write_text(json.dumps(data))
-    assert step_set_fingerprint(model) != before
+def test_step_set_fingerprint_covers_the_reach_table(tmp_path):
+    model = load_t2(); copy = tmp_path / "human_reaches.npz"; copy.write_bytes(model.reaches.read_bytes() + b"0")
+    assert step_set_fingerprint(dataclasses.replace(model, reaches=copy)) != step_set_fingerprint(model)
