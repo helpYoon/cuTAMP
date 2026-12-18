@@ -27,7 +27,7 @@ class PlanRow:
 
     @property
     def max_center_distance_m(self) -> float:
-        """Worst planned pick/place CoM distance to the physical support centroid, in meters."""
+        """Worst planned pick/place CoM distance to its reference's mass-centre place, in meters."""
         return max(self.metrics["com_center_distances_m"])
 
     @property
@@ -151,8 +151,9 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         center, bow, efforts = published["distance"], published["bow"], published["effort_per_posture"]
         lean = published["lean"].clamp(-1, 1).asin()
         rank, worst_effort = published["rank"], published["effort"]
-        # Each pick and place posture's human posture cost on its own stance.
+        # Each pick and place posture's human posture cost on its own stance, and its reference posture.
         human = {name: cost.tolist() for name, cost in published["human_costs"].items()}
+        references = published["reference_postures"]
     rows = []
     # The last refresh's tensors, copied to the host once and sliced per row there.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}
@@ -162,6 +163,7 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         human_costs = {name: costs[i] for name, costs in human.items()}
         report = dict(
             com_margins_m=margins,
+            # Each pick and place posture's CoM distance to, and side lean from, its reference's.
             com_center_distances_m=center[i].tolist(),
             min_com_margin_m=min(margins),
             side_lean_rad=lean[i].tolist(),
@@ -172,6 +174,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             human_cost=max(human_costs.values()),
             # Each pick and place posture in room coordinates.
             postures={name: to_room(particle[name], particle[chart_key(name)]).tolist() for name in human_costs},
+            reference_postures={name: to_room(references[name][i], particle[chart_key(name)]).tolist()
+                                for name in human_costs},
             rank=float(rank[i]),
             score=float(published["score"][i]),
             outside_m=published["outside"][i].tolist(),  # per pick and place, metres outside the comfort region

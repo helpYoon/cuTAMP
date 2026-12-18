@@ -22,9 +22,10 @@ from cutamp.optimization.ik import pose_constraints
 from cutamp.optimization.loop.plan_optimization import PlanOptimization
 from cutamp.optimization.loop.plan_result import final_rows
 from cutamp.optimization.loop.step_refresh import command_rows
+from cutamp.optimization.objective.posture_lookup import likeness_cost
 from cutamp.sampling.steps import CandidateStances, NoStartingPath
 from cutamp.stepping.chart import chart_key
-from cutamp.tests.conftest import as_commanded, make_plan, needs_cuda
+from cutamp.tests.conftest import as_commanded, make_plan, needs_cuda, zero_step_plan
 
 
 @needs_cuda
@@ -130,7 +131,6 @@ def test_the_balance_cost_reads_each_postures_functional_region(stepped_near_cal
 
 @needs_cuda
 def test_the_preferences_in_the_loss(stepped_near_call):
-    from cutamp.optimization.objective.balance import physical_support_centroid
     from cutamp.stepping.stance import UNIT_M, UNIT_RAD
     from cutamp.optimization.objective.plan_costs import forward_lean, joint_effort, plan_rank, plan_score, side_lean
     plan = make_plan(stepped_near_call)
@@ -144,18 +144,26 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         q = torch.stack([p[name] for name in names], 1)
         stances = torch.stack([table[name] for name in names], 1)
         charts = torch.stack([p[chart_key(name)] for name in names], 1)
-        lean = side_lean(q, stances, world.model, heading=charts)
-        distance = (rollout["com_xy"] - physical_support_centroid(stances, world.model.sole_box)).norm(dim=-1)
+        refs = plan.references(p, table)
+        ref_q = torch.stack([refs[n].posture for n in names], 1)
+        lean = side_lean(q, stances, world.model, heading=charts) - torch.stack([refs[n].lean for n in names], 1)
+        distance = (rollout["com_xy"] - torch.stack([refs[n].com for n in names], 1)).norm(dim=-1)
+        bow = (forward_lean(q, stances, world.model, heading=charts)
+               - forward_lean(ref_q, stances, world.model, heading=charts)).abs().amax(1)
         effort = joint_effort(world, q, heading=charts)
     assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort", "comfort"}
-    tilt, bow = lean.abs().asin().amax(1), forward_lean(q, stances, world.model, heading=charts).abs().amax(1)
+    tilt = lean.abs().asin().amax(1)
     torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
     torch.testing.assert_close(soft["values"]["side_lean"], (lean / UNIT_RAD).square().sum(1).to(soft["values"]["side_lean"]))
     torch.testing.assert_close(soft["values"]["off_centre"], (distance / UNIT_M).sum(1).to(soft["values"]["off_centre"]))
     torch.testing.assert_close(soft["values"]["joint_effort"], effort.sum(1).to(soft["values"]["joint_effort"]))
     torch.testing.assert_close(soft["rank"], plan_rank(lean.abs().asin().amax(1), distance.amax(1)).to(soft["rank"]))
     torch.testing.assert_close(soft["effort"], effort.amax(1).to(soft["effort"]))
-    # The human posture cost is the worst of the pick and place postures' costs, each on its own stance.
+    # The human posture cost is each pick and place posture's likeness to its reference, the worst of them in soft.
+    arm = lambda n: plan.groups[plan.block_of[n]][1].operator.metadata.arm
+    want = torch.stack([likeness_cost(p[n], refs[n], world.model, arm(n)) for n in refs], 1)
+    torch.testing.assert_close(torch.stack(list(plan.human_costs(p, table).values()), 1), want)
+    torch.testing.assert_close(soft["bow"], forward_lean(q, stances, world.model, heading=charts).to(soft["bow"]))  # still absolute
     human = torch.stack(list(plan.human_costs(p, table).values()), 1)
     assert human.shape == (len(p["left_q0"]), 2) and (human > 0).all()
     torch.testing.assert_close(soft["human"], human.amax(1).to(soft["human"]))
@@ -170,6 +178,18 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         for name in row.metrics["human_costs"]:
             want = to_room(row.particle[name], row.particle[chart_key(name)])
             assert row.metrics["postures"][name] == pytest.approx(want.tolist())
+            assert row.metrics["reference_postures"][name] == pytest.approx(
+                to_room(refs[name].posture[row.index], p[chart_key(name)][row.index]).tolist())
+
+
+@needs_cuda
+def test_a_pick_posture_starts_at_its_reference(world, monkeypatch):
+    from cutamp.optimization.loop.plan_optimization import PlanOptimization
+    monkeypatch.setattr(PlanOptimization, "project", lambda self, particles, blocks, *a, **k: None)
+    plan = zero_step_plan(world, num_particles=8); p = plan.particles
+    for name, ref in plan.references(p, plan.stance_table(p)).items():
+        arm = plan.groups[plan.block_of[name]][1].operator.metadata.arm
+        assert likeness_cost(p[name], ref, world.model, arm).max() < 1e-6
 
 
 @needs_cuda

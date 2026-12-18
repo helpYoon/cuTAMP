@@ -7,7 +7,6 @@ from time import monotonic
 import torch
 
 from cutamp.optimization.ik import pose_constraints
-from cutamp.optimization.objective.balance import physical_support_centroid
 from cutamp.optimization.objective.cost_function import CostFunction
 from cutamp.optimization.objective.judging import IKTol
 from cutamp.optimization.ik.projection import GN_ITERS, GN_LEAN_BACK, GN_START_ITERS, GN_START_STAGES, gn_project_staged
@@ -18,7 +17,7 @@ from cutamp.utils.plan_structure import walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.problem.tamp_world import FK_SITES
 from cutamp.utils.placement import project_supported_placement
-from cutamp.optimization.objective.posture_cost import posture_cost
+from cutamp.optimization.objective.posture_lookup import PostureReference, likeness_cost, posture_reference
 from cutamp.stepping.chart import chart_heading, chart_key, rechart
 from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, stance_joint_limits
 from cutamp.optimization.objective.plan_costs import (
@@ -156,6 +155,8 @@ class PlanOptimization:
         self.cost_function = CostFunction(self.arm_skeleton, world)
         self._retract_of, self._initial_state = retract_of, initial_state
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
+        # Each pick and place posture's reference as the last refresh looked it up, which the cost reads.
+        self.kept_references: dict[str, PostureReference] = {}
 
     def start(self, sampled, *, deadline=None):
         """Take the sampled values as the plan's particles, settle the feet the first step starts from, and run the
@@ -183,8 +184,9 @@ class PlanOptimization:
         if self.command_names and not ok.any():
             ok = self._later_paths(sampled, deadline)
         self.tests_ok = ok
-        # The starting IK projection, with more iterations in stages to bring each hand from the standing posture.
+        # The starting IK projection, with more iterations in stages to bring each hand from its reference posture.
         self.project(particles, range(len(self.groups)), GN_START_ITERS, GN_START_STAGES)
+        self._keep_references(particles)
         self.particles = particles
 
     def _starting_pass(self, sampled, deadline, slopes=True):
@@ -235,8 +237,8 @@ class PlanOptimization:
         return self._starting_pass(sampled, deadline)
 
     def _start_postures(self, j, particles, before, held_before, seed):
-        """Set block ``j``'s pick or place posture and retract to ``seed``, recharted on the pair ``before`` and inside
-        its joint limits."""
+        """Set block ``j``'s retract to ``seed``, recharted on the pair ``before`` and inside its joint limits, and its
+        pick or place posture to the same except where its reference's posture is finite, which it starts at."""
         world, op = self.world, self.groups[j][1]
         arm, name, retract = op.operator.metadata.arm, op.arg("q"), self._retract_of.get(j)
         opposite = "right" if arm == "left" else "left"
@@ -254,6 +256,8 @@ class PlanOptimization:
         if retract is not None:
             _write(particles, retract, pose_constraints.project(world, q, before, heading=heading)[0])
             _write(particles, chart_key(retract), heading)
+        reference = self.references(particles, {name: before})[name].posture
+        _keep_finite(particles[name], reference.to(q).clamp(lower, upper))
 
     def _run_block(self, j, particles, head, before, objects, held, slopes=True):
         """Run block ``j``'s rollout and set its landings and checks, returning its tests' pass, the pair after it and
@@ -343,7 +347,7 @@ class PlanOptimization:
 
     def refresh(self, particles: dict, slopes: bool = True) -> None:
         """Run every block at the particles' current values and project its postures onto its new stance, measuring
-        slopes and running the IK projection only if ``slopes``."""
+        slopes and running the IK projection only if ``slopes``, then look up the references the cost reads."""
         n = len(particles["left_q0"])
         with torch.no_grad(), prediction_precision():
             objects, _, held_before = self.targets(particles)
@@ -360,6 +364,7 @@ class PlanOptimization:
                 else:
                     self.project_constraints(particles, (j,))
             self.tests_ok.copy_(ok)  # in place, for the recorded Adam step
+            self._keep_references(particles)
         self.weights.grow()
 
     def _rechart(self, particles: dict, j: int) -> None:
@@ -405,10 +410,41 @@ class PlanOptimization:
         """Per block, the hand's ``[n, 4, 4]`` target."""
         return self.targets(particles)[1]
 
-    def human_costs(self, particles: dict, table: dict) -> dict[str, torch.Tensor]:
-        """Each pick and place posture's human posture cost ``[n]`` on its stance in ``table``, by name."""
-        return {name: posture_cost(particles[name], table[name], self.world.model, heading=particles[chart_key(name)])
-                for name in self.block_of if self._holds_hand(name)}
+    @torch.no_grad()
+    def references(self, particles: dict, table: dict) -> dict[str, PostureReference]:
+        """By name, the reference of each pick and place posture in ``table``: people's posture for its block's hand
+        target on its stance in ``table``, in the posture's chart, the idle arm as the posture holds it. One lookup
+        serves them all, its hand targets at FP32 as a refresh reads them, whatever the caller's precision."""
+        names = [name for name in table if name in self.block_of and self._holds_hand(name)]
+        if not names:
+            return {}
+        with prediction_precision():
+            targets = self.hand_targets(particles)
+            found = posture_reference(
+                self.world, torch.cat([particles[name] for name in names]),
+                torch.cat([targets[self.block_of[name]] for name in names]),
+                [self.groups[self.block_of[name]][1].operator.metadata.arm for name in names],
+                torch.cat([table[name] for name in names]),
+                heading=torch.cat([particles[chart_key(name)] for name in names]))
+        return dict(zip(names, (PostureReference(*rows) for rows in zip(*(x.chunk(len(names)) for x in found)))))
+
+    def _keep_references(self, particles: dict) -> None:
+        """Look every pick and place posture's reference up on its stance into ``kept_references``, in place, since
+        the recorded Adam step reads these addresses."""
+        for name, found in self.references(particles, self.stance_table(particles)).items():
+            if name in self.kept_references:
+                for kept, value in zip(self.kept_references[name], found):
+                    kept.copy_(value)
+            else:
+                self.kept_references[name] = PostureReference(*(value.clone() for value in found))
+
+    def human_costs(self, particles: dict, table: dict, references: dict | None = None) -> dict[str, torch.Tensor]:
+        """Each pick and place posture's human posture cost ``[n]`` by name: its likeness to its reference in
+        ``references``, by default :meth:`references` on ``table``."""
+        references = self.references(particles, table) if references is None else references
+        return {name: likeness_cost(particles[name], reference, self.world.model,
+                                    self.groups[self.block_of[name]][1].operator.metadata.arm)
+                for name, reference in references.items()}
 
     def _holds_hand(self, name):
         """Whether posture ``name`` is a pick or place rather than a retract."""
@@ -470,6 +506,7 @@ class PlanOptimization:
         # The constraint projection's Jacobians and constants.
         tensors += [*self.constraint_jac.values(), self.world.joint_limits]
         tensors += [pose for pose, _ in self.cost_function._movables.values()]
+        tensors += [value for found in self.kept_references.values() for value in found]
         for j in self.command_names:
             tensors += [self.local_model.relative[j], self.local_model.slope[j], self.local_model.at[j]]
             tensors += [self.checks[j][key] for key in ("value", "slope", "at", "weight")]
@@ -540,8 +577,13 @@ class PlanOptimization:
         cost["StepChecks"] = {"type": "cost", "values": {"lines": steer}}
         q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
         charts = rollout["conf_headings"]
-        lean = side_lean(q, stances, self.world.model, heading=charts)
-        distance = (rollout["com_xy"] - physical_support_centroid(stances, self.world.model.sole_box)).norm(dim=-1)
+        # Each pick and place posture's side lean, mass centre and forward lean are measured from its reference's, as
+        # the last refresh looked it up (a lookup cannot be recorded in the Adam step's CUDA graph).
+        refs = self.kept_references
+        ref_q, ref_lean, ref_com = (torch.stack([getattr(refs[name], key) for name in rollout["conf_params"]], 1)
+                                    for key in ("posture", "lean", "com"))
+        lean = side_lean(q, stances, self.world.model, heading=charts) - ref_lean.to(com)
+        distance = (com - ref_com.to(com)).norm(dim=-1)
         effort = joint_effort(self.world, q, heading=charts)
         worst = distance.detach().amax(1)
         # Detached per-posture values for the final report.
@@ -552,15 +594,19 @@ class PlanOptimization:
                           "joint_effort": effort.sum(1)}
         tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
         soft["rank"] = plan_rank(tilt, worst)
+        # The forward lean from home's, for the checker's limit; the score reads it from the reference's.
         bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model, heading=charts)
-        soft["score"] = plan_score(tilt, worst, bow.abs().amax(1))
+        ref_bow = forward_lean(ref_q, stances.detach(), self.world.model, heading=charts).to(bow)
+        soft["score"] = plan_score(tilt, worst, (bow - ref_bow).abs().amax(1))
         # The worst backward lean past the limit, for the checker.
         cost[NoLeanBack.type] = {"type": "constraint",
                                  "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
         # The worst pick or place posture's human posture cost.
-        human = soft["human_costs"] = {name: cost.detach() for name, cost in self.human_costs(particles, table).items()}
+        human = soft["human_costs"] = {name: cost.detach()
+                                       for name, cost in self.human_costs(particles, table, refs).items()}
         soft["human"] = torch.stack(list(human.values()), 1).amax(1)
+        soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}  # for the report
         # Metres each pick and place's hand target lies outside its stance's comfort region.
         region = self.world.model.comfort
         targets = self.hand_targets(particles)
