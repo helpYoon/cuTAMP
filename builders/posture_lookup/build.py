@@ -1,12 +1,19 @@
-"""Build the posture lookup's asset, ``human_reaches.npz``, from people's recorded reaches on the T2, or check the lookup
-on held-out people, with ``python -B -m builders.posture_lookup.build asset|lookup-check`` from the repository root.
+"""Build the posture lookup's asset, ``human_reaches.npz``, from people's recorded reaches on the T2, check the lookup and
+the IK on held-out people, or measure the grasp cut, with
+``python -B -m builders.posture_lookup.build asset|lookup-check|ik-check|cut`` from the repository root.
 
 ``asset`` needs the GPU (it places the recorded reaches through cuRobo). ``lookup-check`` needs only the built asset and
 runs on the CPU: it looks each recorded right-hand reach up in a table of the other folds' people and prints how far the
-looked-up body is from the person's own, in the 9 body points the design's check compares.
+looked-up body is from the person's own, in the 9 body points the design's check compares. ``ik-check`` (GPU) solves the
+planner's IK on each held-out right-hand reach's own stance and hand pose, aimed at its reference from the other folds,
+and prints how many solves are valid and how far their bodies are from the person's. ``cut`` (GPU) makes every recorded
+reach's own posture valid for the robot, writes the 95th percentile of their likeness costs against their references
+from the other folds into ``human_reaches_cut.json``, and prints the share of ``ik-check``'s postures under it.
 """
 
-import math
+import datetime
+import hashlib
+import json
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -14,16 +21,19 @@ from pathlib import Path
 import numpy as np
 import torch
 import yourdfpy
-from scipy.spatial.transform import Rotation
 
-from cutamp.optimization.objective.balance import fk_state, hand_poses
-from cutamp.optimization.objective.posture_lookup import ReachTable, look_up, reach_key, to_stance
+from cutamp.optimization.objective.balance import (
+    fk_state, functional_region_planes, hand_poses, margin_from_support_planes)
+from cutamp.optimization.objective.plan_costs import side_lean
+from cutamp.optimization.objective.posture_cost import standing_posture
+from cutamp.optimization.objective.posture_lookup import (
+    PostureReference, ReachTable, likeness_cost, look_up, mass_centre_place, posture_reference, reach_key, to_stance)
 from cutamp.robots import load_t2
 from cutamp.robots.curobo import source_urdf
-from cutamp.robots.model import RobotModel, trunk_pose_from_q
-from cutamp.stepping.chart import ROOM
-from cutamp.stepping.stance import planar, wrap
-from cutamp.utils.common import sole_matrices
+from cutamp.robots.model import RobotModel, hip_height_percent, trunk_pose_from_q
+from cutamp.stepping.chart import ROOM, chart_heading, rechart
+from cutamp.stepping.stance import planar, stance_joint_limits, wrap
+from cutamp.utils.common import curobo_pose_error, sole_matrices
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "t2_human_reaches.npz"
@@ -36,6 +46,10 @@ KEYS = ("head_yaw_link", "trunk", "left_shoulder_pitch_link", "right_shoulder_pi
 #: The 9 compared points: not the ankles, not the reaching (right) wrist, not the idle (left) elbow and wrist.
 COMPARED = [i for i, n in enumerate(KEYS) if "ankle" not in n and n not in ("right_wrist_pitch_link", "left_elbow_pitch_link",
                                                                            "left_wrist_pitch_link")]
+#: The hand's and each sole's position (m) and rotation (rad) errors within which a solved posture is valid.
+VALID_M, VALID_RAD = 0.005, 0.05
+#: The cut is the likeness cost under which this percentage of people's own postures, made valid, fall.
+PERCENT = 95
 
 
 def reach_world(model: RobotModel, height: float = 0.0):
@@ -150,8 +164,8 @@ def build_asset() -> Path:
 
 
 def lookup_check() -> None:
-    z = np.load(load_t2().reaches, allow_pickle=True)
     model = load_t2()
+    z = np.load(model.reaches, allow_pickle=True)
     key, posture, kind = z["key_right"], z["posture_right"], z["kind_right"]
     fold = folds(z["actor_right"])
     found = np.zeros_like(posture)
@@ -168,7 +182,132 @@ def lookup_check() -> None:
         print(f"{name:9s} {int((kind == name).sum()):5d} reaches: mean distance of the 9 body points {err[kind == name].mean():.1f} cm")
 
 
+@torch.no_grad()
+def held_out(world, z, side: str):
+    """Yield, for each fold in turn, its held-out reaches of ``side`` in the asset ``z``, each the problem its asset row
+    was made from: the rows held out, the person's posture charted at its stance's heading (float64), the stances, those
+    headings, the hand pose by FK and the reference looked up in the other folds' tables with the idle arm at home."""
+    model = world.model
+    data = np.load(DATA, allow_pickle=True)
+    rows = np.ones(len(data["kind"]), bool) if side == "right" else data["has_left"]
+    assert (data["actor"][rows] == z[f"actor_{side}"]).all()
+    of = dict(zip(z["actor_right"].tolist(), folds(z["actor_right"]).tolist()))  # every actor has a right-hand reach
+    fold = {s: np.array([of[a] for a in z[f"actor_{s}"].tolist()]) for s in ("right", "left")}
+    q, stances = place(world, data[side][rows])
+    stances = stances.float()
+    chart = chart_heading(stances)
+    q = rechart(q, ROOM, chart)
+    hand = hand_poses(world, q.float(), side, heading=chart)
+    for f in range(FOLDS):
+        tables = {s: ReachTable(*(torch.tensor(a, dtype=torch.float64, device=world.device) for a in
+                                  (z[f"key_{s}"][fold[s] != f], z[f"posture_{s}"][fold[s] != f],
+                                   z[f"posture_{s}"][fold[s] != f].var(0, ddof=1), z[f"fingers_in_tool_{s}"])))
+                  for s in ("right", "left")}
+        te = fold[side] == f
+        i = torch.tensor(te, device=world.device)
+        idle = standing_posture(model, stances[i], heading=chart[i])
+        ref = posture_reference(world, idle, hand[i], side, stances[i], heading=chart[i], tables=tables)
+        yield te, q[i], stances[i], chart[i], hand[i], ref
+
+
+def valid(world, q, hand, arm: str, stances, chart) -> torch.Tensor:
+    """Whether each posture ``q`` charted at ``chart`` holds ``arm``'s hand on ``hand`` and both soles on ``stances``,
+    each within ``VALID_M`` and ``VALID_RAD``, with its mass centre inside the functional region."""
+    from cutamp.optimization.ik.projection import stance_sole_errors
+
+    model = world.model
+    pos, rot = curobo_pose_error(hand_poses(world, q, arm, heading=chart), hand)
+    state = fk_state(world, q, heading=chart)
+    sole_pos, sole_rot = stance_sole_errors(sole_matrices(state.tool_poses, model.sole_frames, len(q)), stances)
+    com = state.robot_com[..., :2].reshape(len(q), 2)
+    planes = functional_region_planes(stances, model.sole_box, hip_height_percent(model, q))
+    return ((pos < VALID_M) & (rot < VALID_RAD) & (sole_pos.amax(-1) < VALID_M) & (sole_rot.amax(-1) < VALID_RAD)
+            & (margin_from_support_planes(com, *planes) >= 0))
+
+
+def body_distance(model: RobotModel, q, person, stances, chart) -> np.ndarray:
+    """``[B]`` cm: the mean distance of the 9 compared body points between postures ``q`` and ``person`` charted at
+    ``chart``, both moved into the frame of ``stances``."""
+    points = [np.stack([body_points(model, row) for row in to_stance(x, stances, heading=chart).cpu().numpy()])
+              for x in (q, person)]
+    return np.linalg.norm(points[0][:, COMPARED] - points[1][:, COMPARED], axis=-1).mean(1) * 100
+
+
+@torch.no_grad()
+def lookup_ik(world, z) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per right-hand reach of the asset ``z``: whether the IK aimed at its reference from the other folds ends valid,
+    the 9-point body distance of that posture from the person's in cm, and its likeness cost."""
+    from cutamp.optimization.ik.projection import settled_posture
+
+    n = len(z["kind_right"])
+    ok, distance, cost = np.zeros(n, bool), np.zeros(n), np.zeros(n)
+    for te, q, stances, chart, hand, ref in held_out(world, z, "right"):
+        out = settled_posture(world, ref.posture.float(), hand, "right", stances, heading=chart, reference=ref)
+        ok[te] = valid(world, out, hand, "right", stances, chart).cpu().numpy()
+        distance[te] = body_distance(world.model, out, q, stances, chart)
+        cost[te] = likeness_cost(out, ref, world.model, "right").cpu().numpy()
+    return ok, distance, cost
+
+
+def _kinds(z, side: str) -> list:
+    """``(name, rows, label)`` of each kind of ``side``'s reaches, the label counting its reaches and people."""
+    kind, actor = z[f"kind_{side}"], z[f"actor_{side}"]
+    return [(name, kind == name, f"{name} ({int((kind == name).sum())} reaches, {len(set(actor[kind == name]))} people)")
+            for name in ("planted", "mid_walk")]
+
+
+def ik_check() -> None:
+    model = load_t2()
+    z = np.load(model.reaches, allow_pickle=True)
+    ok, distance, _ = lookup_ik(reach_world(model), z)
+    print(f"the IK on {len(ok)} held-out right-hand reaches: valid {ok.mean():.1%}")
+    for _, m, label in _kinds(z, "right"):
+        print(f"  {label}: valid {ok[m].mean():.1%}, mean distance of the 9 body points {distance[m].mean():.1f} cm")
+
+
+@torch.no_grad()
+def measure_cut() -> Path:
+    from cutamp.optimization.ik.projection import settled_posture
+
+    model = load_t2()
+    world = reach_world(model)
+    z = np.load(model.reaches, allow_pickle=True)
+    own_ok, own_cost = {}, {}
+    for side in ("right", "left"):
+        own_ok[side], own_cost[side] = np.zeros(len(z[f"kind_{side}"]), bool), np.zeros(len(z[f"kind_{side}"]))
+        for te, q, stances, chart, hand, ref in held_out(world, z, side):
+            # The person's own posture made valid: the IK from it, aimed at it within the joint limits, at its own side
+            # lean and at its own mass centre drawn inside the region as posture_reference draws a looked-up one's.
+            lower, upper = stance_joint_limits(stances, *world.joint_limits.to(stances), model=model, heading=chart)
+            own = q.clamp(lower.to(q), upper.to(q))
+            aim = PostureReference(own, torch.ones_like(own), side_lean(own, stances, model, heading=chart),
+                                   mass_centre_place(world, own, stances, heading=chart))
+            made = settled_posture(world, own.float(), hand, side, stances, heading=chart, reference=aim)
+            own_ok[side][te] = valid(world, made, hand, side, stances, chart).cpu().numpy()
+            own_cost[side][te] = likeness_cost(made, ref, model, side).cpu().numpy()
+    costs = np.concatenate([own_cost["right"], own_cost["left"]])
+    cut = float(np.percentile(costs, PERCENT))
+    print(f"people's own postures made valid, {len(costs)} reaches of both hands: likeness cost percentiles 50 75 90 95 "
+          f"99 max " + " ".join(f"{np.percentile(costs, p):.1f}" for p in (50, 75, 90, 95, 99, 100)))
+    for side in ("right", "left"):
+        print(f"  {side}: " + ", ".join(f"{label}: valid {own_ok[side][m].mean():.1%}, under the cut "
+                                       f"{(own_cost[side][m] <= cut).mean():.1%}" for _, m, label in _kinds(z, side)))
+    ok, _, ik_cost = lookup_ik(world, z)
+    print(f"cut = {cut:.3f}: under it fall {(ik_cost <= cut).mean():.1%} of the IK's postures on the {len(ik_cost)} "
+          f"held-out right-hand reaches (valid {ok.mean():.1%})")
+    for _, m, label in _kinds(z, "right"):
+        print(f"  {label}: {(ik_cost[m] <= cut).mean():.1%}")
+    record = {"cut": cut, "percent": PERCENT, "reaches_sha256": hashlib.sha256(model.reaches.read_bytes()).hexdigest(),
+              "command": "python -B -m builders.posture_lookup.build cut", "date": datetime.date.today().isoformat()}
+    path = model.reaches.with_name("human_reaches_cut.json")
+    path.write_text(json.dumps(record, indent=1) + "\n")
+    return path
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("asset", "lookup-check"):
-        sys.exit("usage: python -B -m builders.posture_lookup.build asset|lookup-check")
-    print(build_asset() if sys.argv[1] == "asset" else lookup_check())
+    commands = {"asset": build_asset, "lookup-check": lookup_check, "ik-check": ik_check, "cut": measure_cut}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit("usage: python -B -m builders.posture_lookup.build asset|lookup-check|ik-check|cut")
+    written = commands[sys.argv[1]]()
+    if written is not None:
+        print(written)

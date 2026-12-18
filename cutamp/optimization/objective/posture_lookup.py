@@ -124,12 +124,30 @@ def standing_reference(model: RobotModel, stances: Tensor, *, heading) -> Postur
 
 
 @torch.no_grad()
+def mass_centre_place(world, posture: Tensor, stances: Tensor, *, heading) -> Tensor:
+    """``[B, 2]``: world x and y of the mass-centre place of ``posture`` ``[B, dof]`` charted at ``heading`` on
+    ``stances`` ``[B, 2, 3]``, the posture's own mass centre drawn toward the support's centroid until every side of the
+    functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the way, so
+    the place is where the last side short of the margin reaches it."""
+    from cutamp.optimization.ik.projection import GN_COM_MARGIN
+
+    model, soles = world.model, stances.to(torch.float64)
+    fk = fk_state(world, posture.to(world.kinematics.device_cfg.dtype), heading=heading)
+    own = fk.robot_com[..., :2].reshape(len(posture), 2).to(torch.float64)
+    centre = physical_support_centroid(soles, model.sole_box)
+    planes = functional_region_planes(soles, model.sole_box, hip_height_percent(model, posture))
+    at_own, at_centre = (-plane_violations(*planes, p) for p in (own, centre))
+    short = GN_COM_MARGIN - at_own
+    return own + torch.where(short > 0, short / (at_centre - at_own), 0.0).amax(-1, keepdim=True) * (centre - own)
+
+
+@torch.no_grad()
 def posture_reference(world, q: Tensor, world_from_ee: Tensor, arms, stances: Tensor, *, heading,
                       tables: dict[str, ReachTable] | None = None) -> PostureReference:
     """The reference of postures ``q`` ``[B, dof]`` charted at ``heading`` whose ``arms`` (one, or one per equal row
     block) reach ``world_from_ee`` ``[B, 4, 4]`` on ``stances`` ``[B, 2, 3]``, the idle arm as ``q`` holds it;
     :func:`standing_reference`'s row where the key or the stance is not finite."""
-    from cutamp.optimization.ik.projection import GN_COM_MARGIN, _row_layout
+    from cutamp.optimization.ik.projection import _row_layout
 
     model, rows = world.model, len(q)
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
@@ -145,19 +163,7 @@ def posture_reference(world, q: Tensor, world_from_ee: Tensor, arms, stances: Te
     posture = torch.where(reaching, from_stance(rel, stances, heading=chart), q.to(torch.float64))
     lower, upper = stance_joint_limits(stances, *world.joint_limits.to(stances), model=model, heading=chart)
     posture = posture.clamp(lower.to(posture), upper.to(posture))
-
-    # The mass-centre place: the posture's own mass centre drawn toward the support's centroid until every side of
-    # the functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the
-    # way, so the place is where the last side short of the margin reaches it.
-    soles = stances.to(torch.float64)
-    fk = fk_state(world, posture.to(world.kinematics.device_cfg.dtype), heading=chart)
-    own = fk.robot_com[..., :2].reshape(rows, 2).to(torch.float64)
-    centre = physical_support_centroid(soles, model.sole_box)
-    planes = functional_region_planes(soles, model.sole_box, hip_height_percent(model, posture))
-    at_own, at_centre = (-plane_violations(*planes, p) for p in (own, centre))
-    short = GN_COM_MARGIN - at_own
-    com = own + torch.where(short > 0, short / (at_centre - at_own), 0.0).amax(-1, keepdim=True) * (centre - own)
-
+    com = mass_centre_place(world, posture, stances, heading=chart)
     found = PostureReference(posture, spread, side_lean(posture, stances, model, heading=chart), com)
     standing = standing_reference(model, stances, heading=chart)
     return PostureReference(*(torch.where(ok.view(-1, *(1,) * (x.dim() - 1)), x, s) for x, s in zip(found, standing)))
