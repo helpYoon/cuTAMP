@@ -335,6 +335,15 @@ def world_stances(world, n: int) -> torch.Tensor:
     return planar(world.stance_soles).expand(n, -1, -1)
 
 
+def near_reaches(world, arm, n=6):
+    """n hand targets a short reach from home, with their stances and start postures."""
+    from cutamp.optimization.objective.balance import hand_poses
+    q = world.q_init[None].repeat(n, 1); stances = world_stances(world, n)
+    target = hand_poses(world, q, arm, heading=0.0).clone()
+    target[:, :3, 3] += torch.linspace(0.02, 0.2, n, device=q.device)[:, None] * torch.tensor([1.0, 0.0, -0.5], device=q.device)
+    return q, target, stances
+
+
 def fixed_stances(world, particles: dict) -> dict:
     """Return ``CostFunction``'s ``achieved_stances`` for feet that never move, under every key of ``particles``."""
     return {k: world_stances(world, v.shape[0]) for k, v in particles.items()}

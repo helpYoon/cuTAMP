@@ -12,9 +12,13 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from cutamp.robots.model import RobotModel
+from cutamp.optimization.objective.balance import (
+    fk_state, functional_region_planes, physical_support_centroid, plane_violations)
+from cutamp.optimization.objective.plan_costs import side_lean
+from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
+from cutamp.robots.model import RobotModel, hip_height_percent
 from cutamp.stepping.chart import rechart
-from cutamp.stepping.stance import into_chart, stance_heading
+from cutamp.stepping.stance import into_chart, stance_heading, stance_joint_limits
 from cutamp.task_planning.comfort import in_stance
 
 FINGER_SCALE, STANCE_SCALE, NEIGHBOURS, KERNEL_M, SPREAD_NEIGHBOURS = 0.25, 0.5, 8, 0.08, 32
@@ -25,6 +29,13 @@ class ReachTable(NamedTuple):
     posture: Tensor  # [M, dof], stance-relative
     overall_var: Tensor  # [dof], the variance of `posture` over its rows
     fingers_in_tool: Tensor  # [3], the fingers' unit direction in the hand's tool frame
+
+
+class PostureReference(NamedTuple):
+    posture: Tensor  # [B, dof] float64, in the chart of the call's heading
+    spread: Tensor  # [B, dof] float64
+    lean: Tensor  # [B], plan_costs.side_lean of `posture`
+    com: Tensor  # [B, 2], world x and y of the mass-centre place
 
 
 def stance_shape(stances: Tensor, arm: str) -> Tensor:
@@ -100,3 +111,61 @@ def reach_tables(model: RobotModel, device) -> dict[str, ReachTable]:
 def standing_spread(model: RobotModel, device) -> Tensor:
     """``[dof]``: how far each joint moves from standing in people's reaches, in float64 on ``device``, cached per model."""
     return torch.tensor(_asset(model)["standing_spread"], dtype=torch.float64, device=device)
+
+
+def standing_reference(model: RobotModel, stances: Tensor, *, heading) -> PostureReference:
+    """The reference with no hand pose on ``stances`` ``[B, 2, 3]``: standing charted at ``heading``, people's spread
+    about standing, no side lean, the mass centre over the support's centroid."""
+    stances = stances.to(torch.float64)
+    return PostureReference(standing_posture(model, stances, heading=heading),
+                            standing_spread(model, stances.device).expand(len(stances), -1),
+                            stances.new_zeros(len(stances)), physical_support_centroid(stances, model.sole_box))
+
+
+@torch.no_grad()
+def posture_reference(world, q: Tensor, world_from_ee: Tensor, arms, stances: Tensor, *, heading,
+                      tables: dict[str, ReachTable] | None = None) -> PostureReference:
+    """The reference of postures ``q`` ``[B, dof]`` charted at ``heading`` whose ``arms`` (one, or one per equal row
+    block) reach ``world_from_ee`` ``[B, 4, 4]`` on ``stances`` ``[B, 2, 3]``, the idle arm as ``q`` holds it;
+    :func:`standing_reference`'s row where the key or the stance is not finite."""
+    from cutamp.optimization.ik.projection import GN_COM_MARGIN, _row_layout
+
+    model, rows = world.model, len(q)
+    arms = (arms,) if isinstance(arms, str) else tuple(arms)
+    tables = reach_tables(model, q.device) if tables is None else tables
+    reaching = _row_layout(model, arms, rows, q.shape[1], q.device, torch.bool)[0]
+    chart = torch.as_tensor(heading, dtype=torch.float64, device=q.device).expand(rows)
+    n = rows // len(arms)
+    blocks = [(slice(i * n, (i + 1) * n), arm) for i, arm in enumerate(arms)]
+    key = torch.cat([reach_key(world_from_ee[b], arm, stances[b], tables[arm].fingers_in_tool) for b, arm in blocks])
+    ok = key.isfinite().all(-1) & stances.isfinite().flatten(1).all(-1)
+    key = torch.where(ok[:, None], key, 0.0)  # a finite stand-in, so that the row's lookup and FK stay finite
+    rel, spread = (torch.cat(x) for x in zip(*(look_up(tables[arm], key[b]) for b, arm in blocks)))
+    posture = torch.where(reaching, from_stance(rel, stances, heading=chart), q.to(torch.float64))
+    lower, upper = stance_joint_limits(stances, *world.joint_limits.to(stances), model=model, heading=chart)
+    posture = posture.clamp(lower.to(posture), upper.to(posture))
+
+    # The mass-centre place: the posture's own mass centre drawn toward the support's centroid until every side of
+    # the functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the
+    # way, so the place is where the last side short of the margin reaches it.
+    soles = stances.to(torch.float64)
+    own = fk_state(world, posture.to(q.dtype), heading=chart).robot_com[..., :2].reshape(rows, 2).to(torch.float64)
+    centre = physical_support_centroid(soles, model.sole_box)
+    planes = functional_region_planes(soles, model.sole_box, hip_height_percent(model, posture))
+    at_own, at_centre = (-plane_violations(*planes, p) for p in (own, centre))
+    short = GN_COM_MARGIN - at_own
+    com = own + torch.where(short > 0, short / (at_centre - at_own), 0.0).amax(-1, keepdim=True) * (centre - own)
+
+    found = PostureReference(posture, spread, side_lean(posture, stances, model, heading=chart), com)
+    standing = standing_reference(model, stances, heading=chart)
+    return PostureReference(*(torch.where(ok.view(-1, *(1,) * (x.dim() - 1)), x, s) for x, s in zip(found, standing)))
+
+
+def likeness_cost(q: Tensor, reference: PostureReference, model: RobotModel, arms) -> Tensor:
+    """``[B]``: the sum over every joint but the idle arm's of ``q`` ``[B, dof]``'s squared offset from
+    ``reference.posture`` in units of ``reference.spread``, ``arms`` as in :func:`posture_reference`."""
+    from cutamp.optimization.ik.projection import _row_layout
+
+    arms = (arms,) if isinstance(arms, str) else tuple(arms)
+    reaching = _row_layout(model, arms, len(q), q.shape[1], q.device, torch.bool)[0]
+    return ((posture_offset(q, reference.posture, model) / reference.spread) ** 2 * reaching).sum(-1)

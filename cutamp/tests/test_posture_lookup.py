@@ -4,10 +4,18 @@ import pytest
 import roma
 import torch
 
+from cutamp.optimization.ik.projection import GN_COM_MARGIN
+from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
+from cutamp.optimization.objective.plan_costs import side_lean
 from cutamp.optimization.objective.posture_cost import standing_posture
 from cutamp.optimization.objective.posture_lookup import (
-    ReachTable, from_stance, look_up, reach_key, reach_tables, stance_shape, standing_spread, to_stance)
+    ReachTable, from_stance, likeness_cost, look_up, posture_reference, reach_key, reach_tables, stance_shape,
+    standing_reference, standing_spread, to_stance)
 from cutamp.robots import load_t2
+from cutamp.robots.model import hip_height_percent
+from cutamp.stepping.chart import from_room, to_room
+from cutamp.stepping.stance import stance_joint_limits
+from cutamp.tests.conftest import near_reaches, needs_cuda, needs_graspgenx
 
 T2 = load_t2()
 def _stances(left, right):  # one [1, 2, 3] stance
@@ -70,3 +78,49 @@ def test_the_tables_load_once_per_model_and_device():
     assert tables is reach_tables(T2, "cpu") and set(tables) == {"left", "right"}
     assert tables["right"].key.dtype == torch.float64 and tables["right"].posture.shape[1] == len(T2.joint_names)
     assert standing_spread(T2, "cpu").shape == (len(T2.joint_names),)
+
+
+@needs_cuda
+@needs_graspgenx
+@pytest.mark.parametrize("arm", ["left", "right"])
+def test_the_reference_is_finite_within_limits_and_balanced(world, arm):
+    q, target, stances = near_reaches(world, arm); model = world.model
+    ref = posture_reference(world, q, target, arm, stances, heading=0.0)
+    lower, upper = stance_joint_limits(stances, *world.joint_limits, model=model, heading=torch.zeros(len(q), device=q.device))
+    assert all(torch.isfinite(x).all() for x in ref) and (ref.spread > 0).all()
+    assert (ref.posture >= lower - 1e-9).all() and (ref.posture <= upper + 1e-9).all()
+    other = model.other_arm(arm)
+    torch.testing.assert_close(ref.posture[:, other], q[:, other].double())
+    planes = functional_region_planes(stances, model.sole_box, hip_height_percent(model, ref.posture.float()))
+    assert (margin_from_support_planes(ref.com.to(stances), *planes) >= GN_COM_MARGIN - 1e-6).all()
+    torch.testing.assert_close(ref.lean, side_lean(ref.posture, stances, model, heading=0.0))
+
+@needs_cuda
+@needs_graspgenx
+def test_a_non_finite_target_gets_the_standing_reference_and_touches_no_other_row(world):
+    q, target, stances = near_reaches(world, "right"); bad = target.clone(); bad[2, 0, 3] = float("nan")
+    ref, clean = posture_reference(world, q, bad, "right", stances, heading=0.0), posture_reference(world, q, target, "right", stances, heading=0.0)
+    standing = standing_reference(world.model, stances, heading=0.0)
+    keep = torch.arange(len(q), device=q.device) != 2
+    for got, want, fallback in zip(ref, clean, standing):
+        torch.testing.assert_close(got[keep], want[keep]); torch.testing.assert_close(got[2], fallback[2].to(got))
+
+@needs_cuda
+@needs_graspgenx
+def test_the_cost_is_zero_at_the_reference_ignores_the_idle_arm_and_counts_spreads(world):
+    q, target, stances = near_reaches(world, "right"); model = world.model
+    ref = posture_reference(world, q, target, "right", stances, heading=0.0)
+    assert likeness_cost(ref.posture, ref, model, "right").abs().max() < 1e-12
+    moved = ref.posture.clone(); moved[:, model.left_arm] += 0.5
+    assert likeness_cost(moved, ref, model, "right").abs().max() < 1e-12
+    knee = model.joint_names.index("right_knee_pitch_joint"); moved = ref.posture.clone(); moved[:, knee] += 2 * ref.spread[:, knee]
+    assert likeness_cost(moved, ref, model, "right").tolist() == pytest.approx([4.0] * len(q))
+
+@needs_cuda
+@needs_graspgenx
+def test_the_reference_is_the_same_posture_in_every_chart(world):
+    q, target, stances = near_reaches(world, "right"); h = torch.full((len(q),), 0.9, device=q.device)
+    a = posture_reference(world, q, target, "right", stances, heading=0.0)
+    b = posture_reference(world, from_room(q, h).float(), target, "right", stances, heading=h)
+    torch.testing.assert_close(to_room(b.posture, h), a.posture, atol=1e-6, rtol=0)
+    torch.testing.assert_close(b.com, a.com, atol=1e-5, rtol=0)
