@@ -192,34 +192,48 @@ def test_the_cost_key_holds_the_tolerances():
     """Costs made under one pair of tolerances are not served under another."""
     from cutamp.sampling.grasp_choice import cost_key
 
-    tol, w = _tol(), (1.0, 2.0)
-    assert cost_key("obj", "left", SOLES, tol, w) != cost_key("obj", "left", SOLES, tol._replace(pos=tol.pos / 2), w)
-    assert cost_key("obj", "left", SOLES, tol, w) != cost_key("obj", "left", SOLES, tol._replace(rot=tol.rot / 2), w)
+    tol = _tol()
+    assert cost_key("obj", "left", SOLES, tol) != cost_key("obj", "left", SOLES, tol._replace(pos=tol.pos / 2))
+    assert cost_key("obj", "left", SOLES, tol) != cost_key("obj", "left", SOLES, tol._replace(rot=tol.rot / 2))
 
 
-def test_a_world_copied_with_another_model_is_not_served_the_first_models_costs(monkeypatch):
-    """A world copy on another model costs its pick again, and the same model is served from the cache."""
+@needs_cuda
+@needs_graspgenx
+def test_a_grasp_costs_its_settled_postures_distance_from_peoples(world):
+    from cutamp.sampling.grasp_choice import cost_grasps
+    from cutamp.stepping.landing_predictor import prediction_precision
+    from cutamp.stepping.stance import planar
+
+    world = _fresh(world); (proposal, picks), tol = _blocks_proposal(world), _tol()
+    pools = _sample(proposal, world, tol).pools; op = picks[0]
+    pick = (world.get_object_pose(op.arg("obj")), op.operator.metadata.arm, pools[op.arg("grasp")].grasps)
+    with torch.no_grad(), prediction_precision():
+        costs, = cost_grasps(world, [pick], world.q_init, planar(world.stance_soles), tol)
+    assert torch.isfinite(costs.cost).all() and (costs.cost >= 0).all() and costs.reached.any()
+
+
+@needs_cuda
+@needs_graspgenx
+def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(world, tmp_path, monkeypatch):
+    """A model whose reach table no longer matches its cut record is refused before any grasp is costed."""
+    import dataclasses
+    import shutil
+
     from cutamp.sampling import grasp_choice
 
-    solved = []
-
-    def stand_in(world, picks, q0, stance, tol):
-        solved.append(world.model.posture_weights)
-        return [_costs([float(len(solved))], [True])]
-
-    monkeypatch.setattr(grasp_choice, "cost_grasps", stand_in)
-    soles = torch.eye(4).repeat(2, 1, 1)
-    soles[:, 1, 3] = torch.tensor([0.1, -0.1])
-    world = SimpleNamespace(_grasp_costs={}, stance_soles=soles, q_init=torch.zeros(3),
-                            get_object_pose=lambda obj: torch.eye(4), model=SimpleNamespace(posture_weights=(1.0, 2.0)))
-    grasps, tol = torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), _tol()
-    picks = [("obj", "left", grasps)]
-    first, = grasp_choice.standing_costs(world, picks, tol)
-    other = copy.copy(world)
-    other.model = SimpleNamespace(posture_weights=(1.0, 3.0))
-    again, = grasp_choice.standing_costs(other, picks, tol)
-    assert solved == [(1.0, 2.0), (1.0, 3.0)] and first.cost.tolist() == [1.0] and again.cost.tolist() == [2.0]
-    assert grasp_choice.standing_costs(world, picks, tol)[0] is first
+    reaches = tmp_path / "human_reaches.npz"
+    shutil.copy(world.model.reaches, reaches)
+    shutil.copy(world.model.reaches.with_name("human_reaches_cut.json"), tmp_path)
+    reaches.write_bytes(reaches.read_bytes() + b"0")
+    stale = dataclasses.replace(world.model, reaches=reaches, posture_cut=None)
+    world = _fresh(world)
+    (proposal, picks), tol = _blocks_proposal(world), _tol()
+    pools = _sample(proposal, world, tol).pools
+    world, groups = _fresh(world), [([], op) for op in picks]
+    world.model = stale
+    monkeypatch.setattr(grasp_choice, "cost_grasps", lambda *a, **k: pytest.fail("costed before the cut was read"))
+    with pytest.raises(ValueError, match="builders.posture_lookup.build cut"):
+        grasp_choice.choose_grasps(groups, world, pools, tol)
 
 
 @needs_cuda

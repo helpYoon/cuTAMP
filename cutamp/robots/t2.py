@@ -52,6 +52,7 @@ def load_t2() -> RobotModel:
     if len(home) != len(names):
         raise ValueError(f"{cfg_path.name}: {len(home)} home values for {len(names)} joints")
     posture = posture_path(cfg_path)
+    reaches = T2_31DOF_DIR / "human_reaches.npz"
     return RobotModel(
         name="t2_31dof",
         cfg_path=cfg_path,
@@ -84,7 +85,7 @@ def load_t2() -> RobotModel:
         mesh_root=Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
         / "robots" / "T2" / "T2_31dof_Revo2Hand",
         posture_weights=read_human_posture(posture, names, (left_arm, right_arm)),
-        posture_cut=checked_posture_cut(posture),
+        posture_cut=checked_posture_cut(reaches),
         comfort=read_comfort(posture),
-        reaches=T2_31DOF_DIR / "human_reaches.npz",  # built by python -m builders.posture_lookup.build asset
+        reaches=reaches,  # built by python -m builders.posture_lookup.build asset
     )

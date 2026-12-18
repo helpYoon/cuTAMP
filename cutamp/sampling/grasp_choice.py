@@ -1,4 +1,4 @@
-"""The grasp choice: each standing pick's grasps ordered by the human posture cost of their pick postures."""
+"""The grasp choice: each standing pick's grasps ordered by how far their pick postures are from people's."""
 
 from time import monotonic
 from typing import NamedTuple
@@ -7,7 +7,7 @@ import torch
 
 from cutamp.optimization.ik.projection import settled_posture
 from cutamp.optimization.objective.balance import hand_poses
-from cutamp.optimization.objective.posture_cost import posture_cost
+from cutamp.optimization.objective.posture_lookup import likeness_cost, posture_reference
 from cutamp.stepping.chart import chart_heading, from_room
 from cutamp.stepping.stance import planar
 from cutamp.utils.common import curobo_pose_error, grasp_7dof_to_mat4x4
@@ -18,7 +18,7 @@ class GraspCosts(NamedTuple):
     """A pick's grasps, each costed by the posture the planner settles on for it."""
 
     cost: torch.Tensor
-    """``[K]`` float64: the human posture cost of each grasp's pick posture."""
+    """``[K]`` float64: the likeness cost of each grasp's pick posture to people's for its hand pose."""
     reached: torch.Tensor
     """``[K]`` bool: the hand reaches the grasp's target in that posture, within the planner's tolerances."""
 
@@ -35,10 +35,12 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     stances = stance.expand(len(targets), 2, 3)
     heading = chart_heading(stances).to(q0)
     # The start is made contiguous because cuRobo's FK takes no stride-0 input.
-    q = settled_posture(world, from_room(q0, heading[0]).expand(len(targets), -1).contiguous(), targets, arms, stances,
-                        heading=heading)
+    start = from_room(q0, heading[0]).expand(len(targets), -1).contiguous()
+    ref = posture_reference(world, start, targets, arms, stances, heading=heading)
+    q = settled_posture(world, ref.posture.to(q0), targets, arms, stances, heading=heading)
     pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=heading), targets)
-    cost, reached = posture_cost(q, stances, world.model, heading=heading), tol.met(pos, rot)
+    cost = likeness_cost(q, posture_reference(world, q, targets, arms, stances, heading=heading), world.model, arms)
+    reached = tol.met(pos, rot)
     return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
             for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]
 
@@ -77,17 +79,17 @@ def standing_picks(groups) -> list[int]:
     return picks
 
 
-def cost_key(obj, arm, stance, tol, weights) -> tuple:
+def cost_key(obj, arm, stance, tol) -> tuple:
     """Return the ``world._grasp_costs`` key of ``arm``'s grasps of ``obj`` on ``stance``, including the tolerances
-    and posture ``weights`` the costs depend on."""
-    return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot, tuple(weights)
+    the costs depend on."""
+    return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot
 
 
 def standing_costs(world, picks, tol) -> list[GraspCosts]:
     """Return :func:`cost_grasps` of each ``(obj, arm, grasps)`` in ``picks`` from ``world.q_init`` on the standing
     stance, cached per world in ``world._grasp_costs``."""
     stance = planar(world.stance_soles)
-    keys = [cost_key(obj, arm, stance, tol, world.model.posture_weights) for obj, arm, _ in picks]
+    keys = [cost_key(obj, arm, stance, tol) for obj, arm, _ in picks]
     new = {key: (world.get_object_pose(obj), arm, grasps)
            for key, (obj, arm, grasps) in zip(keys, picks) if key not in world._grasp_costs}
     if new:
@@ -101,7 +103,7 @@ def choose_grasps(groups, world, pools, tol, *, lift_cut=False) -> tuple[dict, d
     orders, records, picks = {}, {}, [groups[j][1] for j in standing_picks(groups)]
     if not picks:
         return orders, records
-    cut = world.model.require_cut()  # raises on a missing or stale fit record before any costing
+    cut = world.model.require_cut()  # raises on a missing or stale cut record before any costing
     began = monotonic()
     each = [(op.arg("obj"), op.operator.metadata.arm, pools[op.arg("grasp")].grasps) for op in picks]
     for op, (obj, arm, _), costs in zip(picks, each, standing_costs(world, each, tol)):

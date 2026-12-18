@@ -95,9 +95,9 @@ class RobotModel:
     reaches: Path                        # people's recorded reaches as the posture lookup's tables
 
     def require_cut(self) -> float:
-        """Return ``posture_cut``, re-reading the fit record to raise its ValueError where the cut is None."""
+        """Return ``posture_cut``, re-reading the cut record to raise its ValueError where the cut is None."""
         if self.posture_cut is None:
-            return read_posture_cut(self.posture_path)
+            return read_posture_cut(self.reaches)
         return self.posture_cut
 
     @property
@@ -166,37 +166,29 @@ def posture_fit_path(path: Path) -> Path:
     return path.with_name("human_posture_fit.json")
 
 
-def posture_sha1(data: dict) -> str:
-    """Return the sha1 of a human posture file's groups and weights ``data``, in a form that ignores formatting."""
-    groups = {name: {"joints": sorted(spec["joints"]), "weight": float(spec["weight"])}
-              for name, spec in data["groups"].items()}
-    canonical = {"arm_weight": float(data["arm_weight"]), "groups": groups}
-    return hashlib.sha1(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def read_posture_cut(path: Path) -> float:
-    """Return the fit record's cut for ``path``, raising ValueError where the record is missing, unreadable or stale."""
-    record_path = posture_fit_path(path)
-    repairs = (f"re-measure the cut with python -B -m builders.posture_weights.fit --keep-weights, or, if "
-               f"{path.name} was changed by mistake, git restore {path}")
+def read_posture_cut(reaches: Path) -> float:
+    """Return the cut recorded beside the reach table ``reaches``, raising ValueError where the record is missing,
+    unreadable or measured on another table."""
+    record_path = reaches.with_name("human_reaches_cut.json")
+    repair = f"re-measure it with python -B -m builders.posture_lookup.build cut (for {reaches.name})"
     if not record_path.exists():
-        raise ValueError(f"{record_path}: missing, so no cut is known for {path.name}; {repairs}")
+        raise ValueError(f"{record_path}: missing, so no cut is known for {reaches.name}; {repair}")
     try:
         record = json.loads(record_path.read_text())
-        measured, cut = record["posture_sha1"], float(record["cut"])
+        measured, cut = record["reaches_sha256"], float(record["cut"])
+        sha256 = hashlib.sha256(reaches.read_bytes()).hexdigest()
     except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ValueError(f"{record_path}: unreadable ({error!r}); {repairs}") from error
-    sha1 = posture_sha1(json.loads(path.read_text()))
-    if measured != sha1:
-        raise ValueError(f"{record_path}: measured on weights whose posture_sha1 is {measured}, not those of "
-                         f"{path.name} now ({sha1}); {repairs}")
+        raise ValueError(f"{record_path}: unreadable ({error!r}); {repair}") from error
+    if measured != sha256:
+        raise ValueError(f"{record_path}: measured on a reach table whose reaches_sha256 is {measured}, not that of "
+                         f"{reaches.name} now ({sha256}); {repair}")
     return cut
 
 
-def checked_posture_cut(path: Path) -> Optional[float]:
-    """Return :func:`read_posture_cut` of ``path``, or None where it raises."""
+def checked_posture_cut(reaches: Path) -> Optional[float]:
+    """Return :func:`read_posture_cut` of ``reaches``, or None where it raises."""
     try:
-        return read_posture_cut(path)
+        return read_posture_cut(reaches)
     except ValueError:
         return None
 

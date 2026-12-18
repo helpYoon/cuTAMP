@@ -1,8 +1,10 @@
 """The T2's model, its planning world, its motion planner and the motion stage's balance gate."""
 
+import dataclasses
 import functools
 import json
 import math
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -841,3 +843,31 @@ def test_soles_planted_at_the_checker_tolerances():
     pos = torch.tensor([UNIT_M, 0.0, 1.01 * UNIT_M, 0.0, math.nan, 0.0])
     rot = torch.tensor([UNIT_RAD, UNIT_RAD, 0.0, 1.01 * UNIT_RAD, 0.0, math.nan])
     assert soles_planted(pos, rot).tolist() == [True, True, False, False, False, False]
+
+
+def test_the_cut_is_refused_when_measured_on_another_reach_table(tmp_path):
+    from cutamp.robots import load_t2
+    from cutamp.robots.model import checked_posture_cut, read_posture_cut
+
+    model = load_t2(); reaches = tmp_path / "human_reaches.npz"; shutil.copy(model.reaches, reaches)
+    record = json.loads(model.reaches.with_name("human_reaches_cut.json").read_text())
+    (tmp_path / "human_reaches_cut.json").write_text(json.dumps(record))
+    assert read_posture_cut(reaches) == record["cut"] == model.posture_cut
+    reaches.write_bytes(reaches.read_bytes() + b"0")
+    with pytest.raises(ValueError, match="builders.posture_lookup.build cut"):
+        read_posture_cut(reaches)
+    assert checked_posture_cut(reaches) is None
+
+
+def test_a_model_on_another_reach_table_refuses_its_cut_and_the_shipped_model_returns_the_records(tmp_path):
+    from cutamp.robots import load_t2
+
+    model = load_t2()
+    record = model.reaches.with_name("human_reaches_cut.json")
+    assert model.require_cut() == json.loads(record.read_text())["cut"]
+    reaches = tmp_path / "human_reaches.npz"
+    reaches.write_bytes(model.reaches.read_bytes() + b"0")
+    shutil.copy(record, tmp_path)
+    stale = dataclasses.replace(model, reaches=reaches, posture_cut=None)
+    with pytest.raises(ValueError, match="python -B -m builders.posture_lookup.build cut"):
+        stale.require_cut()
