@@ -600,23 +600,26 @@ class PlanOptimization:
         cost["StepChecks"] = {"type": "cost", "values": {"lines": steer}}
         q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
         charts = rollout["conf_headings"]
-        # Each pick and place posture's side lean, mass centre and forward lean are measured from its reference's, as
-        # the last refresh looked it up (a lookup cannot be recorded in the Adam step's CUDA graph). The mass-centre
-        # place rides the current stance, so the off-centre term still places the feet.
+        # Each pick and place posture is measured against its reference as the last refresh looked it up (a lookup
+        # cannot be recorded in the Adam step's CUDA graph). The mass-centre place rides the current stance, so the
+        # off-centre term still places the feet; the likeness term has no slope on the stance.
+        # ponytail: the reference posture itself is held where the refresh found it; carry it with its stance (a
+        # rechart the CUDA graph can record) if stances come to move far between refreshes.
         refs, places = self.kept_references, self.reference_places(table)
         ref_q, ref_lean = (torch.stack([getattr(refs[name], key) for name in rollout["conf_params"]], 1)
                            for key in ("posture", "lean"))
         ref_com = torch.stack([places[name] for name in rollout["conf_params"]], 1)
         lean = side_lean(q, stances, self.world.model, heading=charts) - ref_lean.to(com)
         distance = (com - ref_com.to(com)).norm(dim=-1)
-        effort = joint_effort(self.world, q, heading=charts)
+        with torch.no_grad():  # reported and a last tie-break; the loss prefers likeness to people's posture instead
+            effort = joint_effort(self.world, q.detach(), heading=charts)
+        likeness = self.human_costs(particles, table, refs)
         worst = distance.detach().amax(1)
         # Detached per-posture values for the final report.
         soft = cost["soft"] = {"type": "cost", "stances": stances.detach(), "distance": distance.detach(),
                                "lean": lean.detach(), "effort_per_posture": effort.detach()}
-        soft["values"] = {"side_lean": (lean / UNIT_RAD).square().sum(1),
-                          "off_centre": (distance / UNIT_M).sum(1),
-                          "joint_effort": effort.sum(1)}
+        soft["values"] = {"likeness": torch.stack(list(likeness.values()), 1).sum(1).to(com),
+                          "off_centre": (distance / UNIT_M).sum(1)}
         tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
         soft["rank"] = plan_rank(tilt, worst)
         # The forward lean from home's, for the checker's limit; the score reads it from the reference's.
@@ -628,8 +631,7 @@ class PlanOptimization:
                                  "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
         # The worst pick or place posture's human posture cost.
-        human = soft["human_costs"] = {name: cost.detach()
-                                       for name, cost in self.human_costs(particles, table, refs).items()}
+        human = soft["human_costs"] = {name: value.detach() for name, value in likeness.items()}
         soft["human"] = torch.stack(list(human.values()), 1).amax(1)
         # For the report: views of the kept tensors, which the next refresh rewrites, so a reader clones them.
         soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}

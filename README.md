@@ -216,9 +216,12 @@ support's centre, then fewer steps, then the lower preference cost.
      and clear of the robot itself; each placed object inside its surface; every posture's CoM inside the functional
      stability region; the trunk leaning back at most 10 degrees; the step commands legal; and the step model's
      predicted steps passing their tests ([`cutamp/domain/constraints.py`](cutamp/domain/constraints.py)). A
-     violated requirement's weight doubles at each refresh (`RequirementWeights`). The preferences: little side
-     lean, the CoM near the support's centre, and little joint effort
-     ([`cutamp/optimization/objective/plan_costs.py`](cutamp/optimization/objective/plan_costs.py)).
+     violated requirement's weight doubles at each refresh (`RequirementWeights`). The preferences: each
+     pick and place posture's likeness cost to people's posture (its joints' squared offsets from the reference in
+     units of people's spread; no slope on the feet), the CoM near the reference's mass-centre place, and each hand
+     target inside its stance's comfort region
+     ([`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py)). Joint effort
+     is recorded and breaks a last tie in the plan order, but is not in the loss.
    - A particle is valid when it meets every requirement (`ConstraintChecker`), judged at the step right after a
      refresh. A plan's score adds whole units of its worst side lean (0.05 rad), its worst distance of the CoM from
      the support's centre (5 mm) and its worst forward lean (0.05 rad) (`plan_score`).

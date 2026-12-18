@@ -151,12 +151,13 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         bow = (forward_lean(q, stances, world.model, heading=charts)
                - forward_lean(ref_q, stances, world.model, heading=charts)).abs().amax(1)
         effort = joint_effort(world, q, heading=charts)
-    assert set(soft["values"]) == {"side_lean", "off_centre", "joint_effort", "comfort"}
+    assert set(soft["values"]) == {"likeness", "off_centre", "comfort"}
     tilt = lean.abs().asin().amax(1)
     torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
-    torch.testing.assert_close(soft["values"]["side_lean"], (lean / UNIT_RAD).square().sum(1).to(soft["values"]["side_lean"]))
+    # The loss's posture preference is the likeness cost itself, summed over the pick and place postures.
+    torch.testing.assert_close(soft["values"]["likeness"], torch.stack(list(soft["human_costs"].values()), 1).sum(1)
+                               .to(soft["values"]["likeness"]), rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(soft["values"]["off_centre"], (distance / UNIT_M).sum(1).to(soft["values"]["off_centre"]))
-    torch.testing.assert_close(soft["values"]["joint_effort"], effort.sum(1).to(soft["values"]["joint_effort"]))
     torch.testing.assert_close(soft["rank"], plan_rank(lean.abs().asin().amax(1), distance.amax(1)).to(soft["rank"]))
     torch.testing.assert_close(soft["effort"], effort.amax(1).to(soft["effort"]))
     # The human posture cost is each pick and place posture's likeness to its reference, the worst of them in soft.
@@ -1183,3 +1184,23 @@ def test_the_cost_at_start_weights_leaves_comfort_out(stepped_near_call, monkeyp
         assert not inside["values"]["comfort"].any()
         want = inside["cost_at_start_weights"]
     torch.testing.assert_close(soft["cost_at_start_weights"], want, rtol=1e-6, atol=1e-4)
+
+
+@needs_cuda
+def test_the_likeness_term_pulls_each_posture_toward_its_reference_and_not_the_feet(stepped_near_call):
+    """The loss's likeness term slopes on every pick and place posture, downhill toward its reference, and has no
+    slope on the step commands: the feet are placed by the other terms."""
+    plan = make_plan(stepped_near_call)
+    p = plan.particles
+    torch.manual_seed(0)
+    names = list(plan.kept_references)
+    for name in names:
+        p[name] = (p[name].detach() + 0.01 * torch.randn_like(p[name])).requires_grad_()
+    u = p["step_commands_0"].requires_grad_()
+    term = plan(plan.rollout(p), p)["soft"]["values"]["likeness"]
+    *grads, to_feet = torch.autograd.grad(term.sum(), [*(p[name] for name in names), u], allow_unused=True)
+    assert to_feet is None or not to_feet.any()
+    refs = plan.kept_references
+    for name, grad in zip(names, grads):
+        offset = p[name].detach().double() - refs[name].posture
+        assert ((grad.double() * offset).sum(1) > 0).all()
