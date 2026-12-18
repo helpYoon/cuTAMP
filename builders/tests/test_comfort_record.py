@@ -8,19 +8,18 @@ import pytest
 from builders.posture_lookup.build import planner_urdf
 from builders.posture_weights.comfort import HERE, arm_length, standing_ankle_x, standing_shoulders
 from cutamp.robots import load_t2
-from cutamp.robots.model import posture_fit_path
 
-RECORD = "human_posture_fit.json"
+RECORD = "human_comfort.json"
 
 
 def record_file(m):
-    """The comfort region's record beside the robot's posture file."""
-    return posture_fit_path(m.posture_path)
+    """The comfort region's record beside the robot's cuRobo YAML."""
+    return m.cfg_path.with_name(RECORD)
 
 
 def asset_copy(tmp_path):
     """Return a copy of the T2's asset folder in ``tmp_path`` with the record copied and the rest linked."""
-    source = load_t2().posture_path.parent
+    source = load_t2().cfg_path.parent
     folder = tmp_path / source.name
     folder.mkdir()
     for entry in source.iterdir():
@@ -104,5 +103,5 @@ def test_a_record_without_the_comfort_region_stops_the_model_from_loading(tmp_pa
         else:
             del data[removed]
         record.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match=f"human_posture_fit.json: no comfort region.*{removed}.*git restore"):
+    with pytest.raises(ValueError, match=f"human_comfort.json: no comfort region.*{removed}.*git restore"):
         model_from(monkeypatch, folder)

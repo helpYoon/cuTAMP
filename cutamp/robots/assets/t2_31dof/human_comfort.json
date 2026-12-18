@@ -1,0 +1,18 @@
+{
+ "robot": "t2",
+ "arm_length_m": 0.598490356686881,
+ "shoulders_m": {
+  "left": [
+   -0.026319425754143984,
+   0.11422000000000003,
+   1.1420937020380368
+  ],
+  "right": [
+   -0.026319425754143984,
+   -0.11422000000000003,
+   1.1420937020380368
+  ]
+ },
+ "ankle_x_m": -0.04248500000000001,
+ "source": "measured by builders/posture_weights/fit.py at fe3f49e; its measuring functions are kept in builders/posture_weights/comfort.py"
+}

@@ -294,16 +294,14 @@ uses:
   The cut is lifted last: only when the plan search has run out with no motion found.
 - **The motion order** tries particles with a lower worst-posture cost first, among particles of equal score.
 
-The weights are in `human_posture.json` beside the cuRobo YAML; the arms weigh 1. There is one weight per base
-coordinate, per waist joint and per mirrored pair of leg joints, fitted to people's own postures at their reaches
-([`builders/posture_weights/t2_human_reach_postures.json`](builders/posture_weights/t2_human_reach_postures.json)).
-The fit's record, `human_posture_fit.json`, holds the cut (6.29), the misfit, a table of the robot's postures against
-people's, the shoulders and arm length the comfort region is built from, people's deepest bow, and the sha1 of the
-weights it was measured on. Where the record was measured on other weights, the model still loads, but any use of the
-cut fails with a message naming the repair (`RobotModel.require_cut`); without a readable record the model does not
-load.
-[`builders/posture_weights/fit.py`](builders/posture_weights/fit.py) fits the weights (CMA-ES) and writes
-both files; `--keep-weights` only measures.
+The people's postures are the reach table `human_reaches.npz` beside the cuRobo YAML, built from their recorded reaches by
+[`builders/posture_lookup/build.py`](builders/posture_lookup/build.py) (commands `asset`, `lookup-check`, `ik-check` and
+`cut`). The cut (6.29) is in `human_reaches_cut.json` beside it, measured on that table: where the record was measured
+on another table, the model still loads, but any use of the cut fails with a message naming the repair
+(`RobotModel.require_cut`). The comfort region is built from the robot's shoulders and arm length, kept in
+`human_comfort.json` (measured by the functions of
+[`builders/posture_weights/comfort.py`](builders/posture_weights/comfort.py)); without a readable record the model does
+not load.
 
 **The human data** is this project's own measurement on the BONES-SEED motion set, kept as statistics in
 [`builders/posture_weights/human_reach_curve.json`](builders/posture_weights/human_reach_curve.json): with the feet planted,
@@ -432,8 +430,9 @@ planner never imports it. Run each from the repository root.
 |---|---|---|---|
 | `robot_model/` | the planner URDF, cuRobo YAML, collision spheres and leg reach, from the pinned vendor URDF (`t2/`, with its `PROVENANCE.yml`) and the hand-kept spheres | a new vendor copy or a sphere edit | `uv run python -B -m builders.robot_model.build_t2` |
 | `sweep_volume/` | the hands' GraspGenX descriptions | a change to a hand | `uv run python -B -m builders.sweep_volume.t2` |
-| `posture_weights/` | `human_posture.json` and its fit record, from the human data beside the fit | refits the weights, or with `--keep-weights` re-measures the record only; a refit changes the step set's inputs | `uv run python -B -m builders.posture_weights.fit` |
-| `step_set/` | `step_set.npz` and `step_region.npz` | the step set after a change to the robot's URDF, cuRobo YAML or posture weights (the loader refuses a set built from other content; comments do not count); the region after a new step model or a new step set | `uv run python -B -m builders.step_set.step_set`, then `builders.step_set.step_region` |
+| `posture_weights/` | nothing now: it holds the comfort record's measuring functions (`comfort.py`) and the human reach curve and pick region | kept as the record of how `human_comfort.json` was measured | |
+| `posture_lookup/` | `human_reaches.npz`, and `human_reaches_cut.json` with `cut` | a change to people's recorded reaches or to the robot's IK | `uv run python -B -m builders.posture_lookup.build asset`, then `cut` |
+| `step_set/` | `step_set.npz` and `step_region.npz` | the step set after a change to the robot's URDF, cuRobo YAML or reach table (the loader refuses a set built from other content; comments do not count); the region after a new step model or a new step set | `uv run python -B -m builders.step_set.step_set`, then `builders.step_set.step_region` |
 | `reach_map/` | the hand reach map (`*-nominal-hand-map.npz`) | a change to the collision spheres, the balance region or the IK projection | `uv run python -m builders.reach_map.reach_map build` |
 | `mujoco_fixture/` | `mujoco_fixture.npz`, MuJoCo's kinematics and masses that the tests compare the model with | a new vendor copy | with bfm_wm's Python: `builders/mujoco_fixture/t2.py` |
 | `step_model/` | the step model in `models/` | a new controller checkpoint | with bfm_wm's Python: `builders/step_model/export.py` ([`models/t2_landing/README.md`](models/t2_landing/README.md)) |
@@ -452,7 +451,7 @@ volumes, the posture files, the step set and region and the reach map are writte
 - [`cutamp/robots/`](cutamp/robots/): the robot.
   - `__init__.py`: `load_t2`, `RobotModel` and the cuRobo and Rerun loaders, re-exported.
   - `model.py`: `RobotModel` and `StepFacts`, and what is read from a model alone: a posture's trunk pose and hip
-    height, each hand's tool transform and spheres, the posture weights, the cut and the comfort region.
+    height, each hand's tool transform and spheres, the cut and the comfort region.
   - `t2.py`: the robot's model and step facts.
   - `curobo.py`: cuRobo for the model: `curobo_cfg`, `get_kinematics`, `get_motion_planner`, and `RerunRobot` for the
     viewer.

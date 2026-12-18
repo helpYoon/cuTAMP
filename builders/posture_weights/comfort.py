@@ -1,6 +1,6 @@
 """Measure, by forward kinematics, the robot's numbers in its comfort region's record: arm length, shoulders, ankles.
 
-The record is ``human_posture_fit.json`` beside the robot's assets; ``cutamp.robots.model.read_comfort`` reads it.
+The record is ``human_comfort.json`` beside the robot's assets; ``cutamp.robots.model.read_comfort`` reads it.
 """
 
 import math

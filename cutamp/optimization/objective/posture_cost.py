@@ -1,4 +1,4 @@
-"""The human posture cost: each joint's squared move from the standing posture, times its weight from the model."""
+"""The standing posture a stance carries home to, and a posture's offset from it."""
 
 from functools import lru_cache
 
@@ -6,12 +6,6 @@ import torch
 
 from cutamp.robots.model import RobotModel
 from cutamp.stepping.stance import into_chart, stance_heading, wrap
-
-
-@lru_cache(maxsize=8)
-def posture_scale(model: RobotModel, device) -> torch.Tensor:
-    """``[dof]``: ``1 / sqrt(weight)`` per joint in float64 on ``device``, cached per model object."""
-    return torch.tensor(model.posture_weights, dtype=torch.float64, device=device).rsqrt()
 
 
 @lru_cache(maxsize=8)
@@ -48,8 +42,3 @@ def posture_offset(q: torch.Tensor, standing: torch.Tensor, model: RobotModel) -
     d[:, i] = wrap(d[:, i])
     return d
 
-
-def posture_cost(q: torch.Tensor, stances: torch.Tensor, model: RobotModel, *, heading) -> torch.Tensor:
-    """``[B]``: the sum over joints of ``weight * posture_offset ** 2`` for ``q`` ``[B, dof]`` on ``stances``."""
-    d = posture_offset(q, standing_posture(model, stances, heading=heading), model)
-    return (d ** 2 / posture_scale(model, d.device) ** 2).sum(-1)

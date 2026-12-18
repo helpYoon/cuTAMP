@@ -12,9 +12,7 @@ from cutamp.robots.model import (
     StepFacts,
     joint_span,
     checked_posture_cut,
-    posture_path,
     read_comfort,
-    read_human_posture,
 )
 
 T2_31DOF_DIR = Path(__file__).parent / "assets" / "t2_31dof"
@@ -51,7 +49,6 @@ def load_t2() -> RobotModel:
     home = tuple(float(v) for v in block["home"])
     if len(home) != len(names):
         raise ValueError(f"{cfg_path.name}: {len(home)} home values for {len(names)} joints")
-    posture = posture_path(cfg_path)
     reaches = T2_31DOF_DIR / "human_reaches.npz"
     return RobotModel(
         name="t2_31dof",
@@ -84,8 +81,7 @@ def load_t2() -> RobotModel:
         pad_sweeps={side: tuple(tuple(tuple(p) for p in pad) for pad in block["pad_sweeps"][side]) for side in SIDES},
         mesh_root=Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser()
         / "robots" / "T2" / "T2_31dof_Revo2Hand",
-        posture_weights=read_human_posture(posture, names, (left_arm, right_arm)),
         posture_cut=checked_posture_cut(reaches),
-        comfort=read_comfort(posture),
+        comfort=read_comfort(cfg_path),
         reaches=reaches,  # built by python -m builders.posture_lookup.build asset
     )

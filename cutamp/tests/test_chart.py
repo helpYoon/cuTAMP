@@ -278,8 +278,8 @@ def test_standing_posture_is_home_in_its_own_chart(h):
     torch.testing.assert_close(standing, moved, atol=1e-12, rtol=0)
 
 
-def test_posture_cost_same_in_every_heading():
-    from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
+def test_posture_offset_same_in_every_heading():
+    from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
     from cutamp.stepping.chart import chart_heading
 
     t2 = load_t2()
@@ -289,17 +289,15 @@ def test_posture_cost_same_in_every_heading():
         stance = _t2_stance(h)[None].repeat(8, 1, 1)  # the whole problem turned about the room's origin
         heading = chart_heading(stance)
         standing = standing_posture(t2, stance, heading=heading)
-        # The same robot turned with its stance has the same numbers in the turned chart, so the same cost.
+        # The same robot turned with its stance has the same numbers in the turned chart, so the same offset.
         q = standing + 0.2 * torch.randn(8, len(t2.home), generator=gen, dtype=torch.float64)
         at_home = standing_posture(t2, _t2_stance()[None].repeat(8, 1, 1), heading=torch.zeros(8, dtype=torch.float64))
-        want = posture_cost(q - standing + at_home, _t2_stance()[None].repeat(8, 1, 1), t2,
-                            heading=torch.zeros(8, dtype=torch.float64))
-        torch.testing.assert_close(posture_cost(q, stance, t2, heading=heading), want, atol=1e-9, rtol=0)
-        # 0.10 m of the pelvis along the robot's own forward costs the same whichever way it faces.
+        want = posture_offset(q - standing + at_home, at_home, t2)
+        torch.testing.assert_close(posture_offset(q, standing, t2), want, atol=1e-9, rtol=0)
+        # 0.10 m of the pelvis along the robot's own forward is the same offset whichever way it faces.
         forward = standing[:1].clone()
         forward[0, ix] += 0.10
-        cost = float(posture_cost(forward, stance[:1], t2, heading=heading[:1]))
-        assert cost == pytest.approx(t2.posture_weights[ix] * 0.01, rel=1e-9)
+        assert float(posture_offset(forward, standing[:1], t2)[0, ix]) == pytest.approx(0.10, rel=1e-9)
 
 
 def test_stance_limits_turn_with_the_stance():

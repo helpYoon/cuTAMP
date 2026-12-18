@@ -1,76 +1,16 @@
-"""Tests of the human posture weights file, its reader and the standing posture the cost measures from."""
+"""Tests of the standing posture and the offset from it."""
 
 import dataclasses
-import json
 import math
 
 import pytest
 import torch
 
 from cutamp.robots import load_t2
-from cutamp.robots.model import read_human_posture
 from cutamp.stepping.step_set import step_set_fingerprint
 from cutamp.tests.conftest import home_stance
 
-# The fifteen group weights of the T2's human_posture.json.
-T2_W = {"base_x": 1758.4171757953256, "base_y": 1.038399808502899, "base_z": 247.73693690157884,
-        "base_pitch": 0.4335246943533731, "base_roll": 0.10376831430208536, "base_yaw": 0.4194015338772631,
-        "waist_yaw": 131.2837077791432, "waist_roll": 0.16743961868033058, "waist_pitch": 0.6284270051991401,
-        "hip_pitch": 0.04317562445462381, "hip_roll": 23.44008373581861, "hip_yaw": 0.23776126877379403,
-        "knee": 0.023239639431932385, "ankle_pitch": 0.035769467375457435, "ankle_roll": 251.7255373326237}
-T2_FILE = load_t2().posture_path
 F64 = torch.float64
-
-
-def named(m):
-    return dict(zip(m.joint_names, m.posture_weights))
-
-
-def test_t2_weights_by_joint():
-    m = load_t2()
-    w = named(m)
-    assert len(m.posture_weights) == 35
-    seen = []
-    for group, weight in T2_W.items():  # a base or waist group is its one joint, a leg group a joint and its mirror
-        if group.startswith(("base_", "waist_")):
-            joints = ["base_j_" + group[5:] if group.startswith("base_") else group + "_joint"]
-        else:
-            joints = [f"{side}_{'knee_pitch' if group == 'knee' else group}_joint" for side in ("left", "right")]
-        assert all(w[n] == weight for n in joints), group
-        seen += joints
-    arms = m.joint_names[m.left_arm] + m.joint_names[m.right_arm]
-    assert sorted(seen) == sorted(n for n in m.joint_names if n not in arms)
-    assert all(w[n] == 1.0 for n in arms)
-
-
-@pytest.mark.parametrize("edit, joint", [
-    (lambda g: g["knee"]["joints"].remove("left_knee_pitch_joint"), "left_knee_pitch_joint"),
-    (lambda g: g["waist_yaw"]["joints"].append("left_hip_pitch_joint"), "left_hip_pitch_joint"),
-    (lambda g: g["waist_yaw"]["joints"].append("no_such_joint"), "no_such_joint"),
-])
-def test_a_joint_in_no_group_or_two_is_refused(tmp_path, edit, joint):
-    m = load_t2()
-    data = json.loads(T2_FILE.read_text())
-    edit(data["groups"])
-    path = tmp_path / "human_posture.json"
-    path.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match=joint):
-        read_human_posture(path, m.joint_names, (m.left_arm, m.right_arm))
-
-
-@pytest.mark.parametrize("bad", [0.0, -1.0, math.nan, math.inf])
-@pytest.mark.parametrize("group", ["waist_yaw", "arm_weight"])
-def test_a_weight_not_positive_and_finite_is_refused(tmp_path, group, bad):
-    m = load_t2()
-    data = json.loads(T2_FILE.read_text())
-    if group == "arm_weight":
-        data["arm_weight"] = bad
-    else:
-        data["groups"][group]["weight"] = bad
-    path = tmp_path / "human_posture.json"
-    path.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match=group):
-        read_human_posture(path, m.joint_names, (m.left_arm, m.right_arm))
 
 
 def test_standing_posture_on_the_home_stance_is_home():
@@ -99,52 +39,34 @@ def test_standing_posture_carried_by_a_shift_and_a_quarter_turn():
     assert all(s[n] == home[n] for n in m.joint_names if n not in moved)
 
 
-def test_cost_by_hand():
-    from cutamp.optimization.objective.posture_cost import posture_cost
-    m = load_t2()
-    stance = home_stance(m)[None]
-    q = torch.tensor([m.home], dtype=F64)
-    q[0, m.joint_names.index("base_j_yaw")] += 0.1
-    q[0, m.joint_names.index("waist_yaw_joint")] += 0.1
-    q[0, m.right_arm.start] += 0.2
-    want = 0.01 * T2_W["base_yaw"] + 0.01 * T2_W["waist_yaw"] + 0.04 * 1.0
-    assert posture_cost(q, stance, m, heading=0.0).item() == pytest.approx(want, rel=1e-12)
-
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_the_cost_can_be_recorded_in_a_cuda_graph():
-    """After a first call, the posture cost copies nothing from the host and replays inside a CUDA graph."""
-    from cutamp.optimization.objective.posture_cost import posture_cost
+def test_the_offset_can_be_recorded_in_a_cuda_graph():
+    """After a first call, the standing posture copies nothing from the host and replays inside a CUDA graph."""
+    from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
     m = load_t2()
     stance = home_stance(m)[None].cuda()
     q, heading = torch.tensor([m.home], dtype=F64, device="cuda"), torch.zeros(1, dtype=F64, device="cuda")
     q[0, m.right_arm.start] += 0.2
-    assert posture_cost(q, stance, m, heading=heading).item() == pytest.approx(0.04, rel=1e-12)
+    first = posture_offset(q, standing_posture(m, stance, heading=heading), m)
+    assert first[0, m.right_arm.start].item() == pytest.approx(0.2, rel=1e-12)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        out = posture_cost(q, stance, m, heading=heading)
+        out = posture_offset(q, standing_posture(m, stance, heading=heading), m)
     q[0, m.right_arm.start] += 0.1
     graph.replay()
-    assert out.item() == pytest.approx(0.09, rel=1e-12)
+    assert out[0, m.right_arm.start].item() == pytest.approx(0.3, rel=1e-12)
 
 
-def test_a_turn_across_pi_costs_its_short_way():
-    from cutamp.optimization.objective.posture_cost import posture_cost, standing_posture
+def test_a_turn_across_pi_is_offset_its_short_way():
+    from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
     m = load_t2()
     yaw = math.radians(-179)
     stance = torch.tensor([[[0.0, 0.1, yaw], [0.0, -0.1, yaw]]], dtype=F64)
-    q = standing_posture(m, stance, heading=0.0).clone()
-    q[0, m.joint_names.index("base_j_yaw")] = m.home[m.joint_names.index("base_j_yaw")] + math.radians(179)
-    assert posture_cost(q, stance, m, heading=0.0).item() == pytest.approx(math.radians(2) ** 2 * T2_W["base_yaw"], rel=1e-9)
-
-
-def test_scale_follows_a_replaced_model():
-    from cutamp.optimization.objective.posture_cost import posture_scale
-    m = load_t2()
-    before = posture_scale(m, torch.device("cpu")).clone()
-    other = dataclasses.replace(m, posture_weights=(4.0,) * 35)
-    assert torch.equal(posture_scale(other, torch.device("cpu")), torch.full((35,), 0.5, dtype=F64))
-    assert torch.equal(posture_scale(m, torch.device("cpu")), before)
+    standing = standing_posture(m, stance, heading=0.0)
+    q = standing.clone()
+    i = m.joint_names.index("base_j_yaw")
+    q[0, i] = m.home[i] + math.radians(179)
+    assert posture_offset(q, standing, m)[0, i].item() == pytest.approx(-math.radians(2), rel=1e-9)
 
 
 def test_step_set_fingerprint_covers_the_reach_table_but_not_comments(tmp_path):

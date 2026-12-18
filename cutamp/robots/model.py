@@ -89,7 +89,6 @@ class RobotModel:
     sweep_volume: Dict[str, Path]        # arm -> its hand's GraspGenX description
     pad_sweeps: Dict[str, tuple]         # arm -> [5][S][3] finger pad points from open to closed
     mesh_root: Path                      # where the viewer finds the URDF's meshes
-    posture_weights: Tuple[float, ...]   # each joint's weight in the human posture cost
     posture_cut: Optional[float]         # the 95th percentile of the likeness cost of people's own postures, None if unknown
     comfort: ComfortReach                # the comfort region of a reach
     reaches: Path                        # people's recorded reaches as the posture lookup's tables
@@ -99,11 +98,6 @@ class RobotModel:
         if self.posture_cut is None:
             return read_posture_cut(self.reaches)
         return self.posture_cut
-
-    @property
-    def posture_path(self) -> Path:
-        """The human posture file beside the cuRobo YAML."""
-        return posture_path(self.cfg_path)
 
     def base_index(self, axis: str) -> int:
         """The column of the floating base's ``axis`` joint (x, y, z, pitch, roll or yaw) in ``joint_names``."""
@@ -125,45 +119,6 @@ def joint_span(names: Tuple[str, ...], members) -> slice:
     if not idx or idx != list(range(idx[0], idx[0] + len(idx))):
         raise ValueError(f"joints {sorted(members)} are not contiguous in {names}")
     return slice(idx[0], idx[-1] + 1)
-
-
-def _weight(path: Path, group: str, value) -> float:
-    """Return ``value`` as a float, raising ValueError naming ``group`` unless it is positive and finite."""
-    weight = float(value)
-    if not (math.isfinite(weight) and weight > 0):
-        raise ValueError(f"{path.name}: {group}'s weight is {weight}; a weight is positive and finite")
-    return weight
-
-
-def read_human_posture(path: Path, joint_names: Tuple[str, ...], arm_slices) -> Tuple[float, ...]:
-    """Return each joint's weight from the human posture file ``path``, raising ValueError on a mismatch."""
-    with open(path) as f:
-        data = json.load(f)
-    arms = {n for sl in arm_slices for n in joint_names[sl]}
-    arm_weight = _weight(path, "arm_weight", data["arm_weight"])
-    weight = {n: arm_weight for n in arms}
-    for group, spec in data["groups"].items():
-        group_weight = _weight(path, group, spec["weight"])
-        for n in spec["joints"]:
-            if n not in joint_names:
-                raise ValueError(f"{path.name}: group {group!r} names {n!r}, which the model lacks")
-            if n in weight:
-                raise ValueError(f"{path.name}: joint {n!r} is in two groups (or a group and the arms)")
-            weight[n] = group_weight
-    for n in joint_names:
-        if n not in weight:
-            raise ValueError(f"{path.name}: joint {n!r} is in no group")
-    return tuple(weight[n] for n in joint_names)
-
-
-def posture_path(cfg_path: Path) -> Path:
-    """The human posture file ``human_posture.json`` beside the cuRobo YAML ``cfg_path``."""
-    return cfg_path.with_name("human_posture.json")
-
-
-def posture_fit_path(path: Path) -> Path:
-    """The fit record ``human_posture_fit.json`` beside the human posture file ``path``."""
-    return path.with_name("human_posture_fit.json")
 
 
 def read_posture_cut(reaches: Path) -> float:
@@ -193,9 +148,10 @@ def checked_posture_cut(reaches: Path) -> Optional[float]:
         return None
 
 
-def read_comfort(path: Path) -> ComfortReach:
-    """Return the comfort region from the fit record beside ``path``, raising ValueError where the record lacks it."""
-    record_path = posture_fit_path(path)
+def read_comfort(cfg_path: Path) -> ComfortReach:
+    """Return the comfort region from ``human_comfort.json`` beside the cuRobo YAML ``cfg_path``, raising ValueError
+    where the record lacks it."""
+    record_path = cfg_path.with_name("human_comfort.json")
     try:
         record = json.loads(record_path.read_text())
         shoulders = {arm: (float(x), float(y), float(z)) for arm, (x, y, z) in record["shoulders_m"].items()}
