@@ -840,6 +840,8 @@ def refreshed_state(plan) -> dict:
         tensors.update({f"check_{k}_{j}": plan.checks[j][k] for k in ("value", "slope", "at", "weight")})
     tensors.update({f"weight_{key}": w for key, w in plan.weights.weight.items()})
     tensors.update({f"violated_{key}": v for key, v in plan.weights.violated.items()})
+    for name, found in plan.kept_references.items():
+        tensors.update({f"reference_{key}_{name}": value for key, value in zip(found._fields, found)})
     return tensors
 
 
@@ -861,6 +863,70 @@ def test_a_refresh_writes_what_the_cost_reads_in_place(stepped_near_call):
              if after[name] is not tensor or tensor.data_ptr() != pointer]
     assert not moved, moved
     torch.testing.assert_close(plan.local_model.at[0], p["step_commands_0"].detach())   # and it holds the new values
+
+
+@needs_cuda
+@pytest.mark.parametrize("slopes", [True, False])
+def test_a_refresh_looks_the_references_up_again(stepped_near_call, slopes):
+    """After a refresh, with or without slopes, the references the cost reads are the ones the postures have on their
+    stances now, and the cost measures the mass centre from the looked-up place."""
+    plan = make_plan(stepped_near_call)
+    p = plan.particles
+    stale = {name: found.posture.clone() for name, found in plan.kept_references.items()}
+    with torch.no_grad():
+        p["step_commands_0"][..., 0] += 0.01                        # the stance the step reaches moves
+    plan.refresh(p, slopes=slopes)
+    with torch.no_grad():
+        table = plan.stance_table(p)
+        fresh, places = plan.references(p, table), plan.reference_places(table)
+        rollout = plan.rollout_fn(p)
+        distance = plan(rollout, p)["soft"]["distance"]
+    assert set(fresh) == set(plan.kept_references) == set(rollout["conf_params"])
+    for name, found in fresh.items():
+        kept = plan.kept_references[name]
+        assert (stale[name] - found.posture).abs().amax() > 1e-4       # the start's reference is out of date
+        for key in ("posture", "spread", "lean"):
+            torch.testing.assert_close(getattr(kept, key), getattr(found, key), msg=key)
+        # The place is held as a float64 offset in the stance's frame and carried back on the same stance, so it
+        # comes back to float64 rounding.
+        torch.testing.assert_close(places[name], found.com)
+    # The cost reads the place at the mass centre's float32.
+    want = torch.stack([fresh[name].com for name in rollout["conf_params"]], 1)
+    torch.testing.assert_close(distance, (rollout["com_xy"] - want).norm(dim=-1).to(distance))
+
+
+@needs_cuda
+def test_the_off_centre_terms_gradient_reaches_the_step_commands(stepped_near_call):
+    """The reference's mass-centre place rides the stance, so the off-centre term pulls the feet."""
+    plan = make_plan(stepped_near_call)
+    p = plan.particles
+    u = p["step_commands_0"].requires_grad_()
+    term = plan(plan.rollout(p), p)["soft"]["values"]["off_centre"]
+    (grad,) = torch.autograd.grad(term.sum(), u)
+    assert grad.isfinite().all() and (grad.abs().amax((1, 2)) > 0).all()
+
+
+@needs_cuda
+def test_a_stance_moved_without_a_refresh_takes_the_reference_place_with_it(stepped_near_call):
+    """Every stance turned and shifted rigidly, with no refresh, turns and shifts the place the cost measures the mass
+    centre from."""
+    import math
+
+    plan = make_plan(stepped_near_call)
+    p = plan.particles
+    turn, shift = 0.3, torch.tensor([0.05, -0.02], dtype=torch.float64, device=plan.incoming.device)
+    c, s = math.cos(turn), math.sin(turn)
+    with torch.no_grad():
+        before = plan.reference_places(plan.stance_table(p))
+        x, y = plan.incoming[..., 0].clone(), plan.incoming[..., 1].clone()  # every stance follows the first one
+        plan.incoming[..., 0], plan.incoming[..., 1] = c * x - s * y, s * x + c * y
+        plan.incoming[..., :2] += shift.to(plan.incoming)
+        plan.incoming[..., 2] += turn
+        rollout = plan.rollout_fn(p)
+        distance = plan(rollout, p)["soft"]["distance"]
+    rotation = torch.tensor([[c, -s], [s, c]], dtype=torch.float64, device=shift.device)
+    want = torch.stack([before[name] @ rotation.T + shift for name in rollout["conf_params"]], 1)
+    torch.testing.assert_close(distance, (rollout["com_xy"] - want).norm(dim=-1).to(distance))
 
 
 def run_loop(c, cuda_graphs: bool, steps: int = 12, viewer: bool = False):

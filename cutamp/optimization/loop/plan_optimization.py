@@ -17,9 +17,9 @@ from cutamp.utils.plan_structure import walk_targets
 from cutamp.optimization.loop.rollout import Rollout, RolloutFunction, movable_spheres_fn
 from cutamp.problem.tamp_world import FK_SITES
 from cutamp.utils.placement import project_supported_placement
-from cutamp.optimization.objective.posture_lookup import PostureReference, likeness_cost, posture_reference
+from cutamp.optimization.objective.posture_lookup import PostureReference, _centre, likeness_cost, posture_reference
 from cutamp.stepping.chart import chart_heading, chart_key, rechart
-from cutamp.stepping.stance import UNIT_M, UNIT_RAD, planar, stance_joint_limits
+from cutamp.stepping.stance import UNIT_M, UNIT_RAD, into_chart, planar, stance_heading, stance_joint_limits
 from cutamp.optimization.objective.plan_costs import (
     GROWTH,
     WEIGHT_CAP,
@@ -113,6 +113,20 @@ def _keep_finite(value, new):
     value.copy_(torch.where(finite.view(-1, *[1] * (value.ndim - 1)), new, value))
 
 
+def _into_stance(xy, stances):
+    """World points ``xy`` ``[n, 2]`` as offsets in the frame of ``stances`` ``[n, 2, 3]`` that posture_lookup's
+    ``to_stance`` uses: the origin at the stance's centre, x along its heading."""
+    h = stance_heading(stances[..., 2].to(xy))
+    return into_chart(torch.cat((xy, h[:, None]), -1), h)[:, :2] - _centre(stances).to(xy)
+
+
+def _out_of_stance(offset, stances):
+    """The world points of offsets ``offset`` ``[n, 2]`` in the frame of ``stances`` (:func:`_into_stance`'s inverse),
+    differentiable in ``stances``."""
+    h = stance_heading(stances[..., 2].to(offset))
+    return into_chart(torch.cat((offset + _centre(stances).to(offset), h[:, None]), -1), -h)[:, :2]
+
+
 class PlanOptimization:
     """A plan inside the Adam loop: its commands, postures and placements, and their refreshes, projections and cost."""
 
@@ -155,7 +169,8 @@ class PlanOptimization:
         self.cost_function = CostFunction(self.arm_skeleton, world)
         self._retract_of, self._initial_state = retract_of, initial_state
         self._first, self.incoming, self.particles, self.tests_ok = None, None, None, None
-        # Each pick and place posture's reference as the last refresh looked it up, which the cost reads.
+        # Each pick and place posture's reference as the last refresh looked it up, which the cost reads, its ``com``
+        # held as an offset in its stance's frame so that the place rides the stance between refreshes.
         self.kept_references: dict[str, PostureReference] = {}
 
     def start(self, sampled, *, deadline=None):
@@ -429,14 +444,22 @@ class PlanOptimization:
         return dict(zip(names, (PostureReference(*rows) for rows in zip(*(x.chunk(len(names)) for x in found)))))
 
     def _keep_references(self, particles: dict) -> None:
-        """Look every pick and place posture's reference up on its stance into ``kept_references``, in place, since
-        the recorded Adam step reads these addresses."""
-        for name, found in self.references(particles, self.stance_table(particles)).items():
+        """Look every pick and place posture's reference up on its stance into ``kept_references``, its mass-centre
+        place as an offset in the stance's frame, in place, since the recorded Adam step reads these addresses."""
+        table = self.stance_table(particles)
+        for name, found in self.references(particles, table).items():
+            found = found._replace(com=_into_stance(found.com, table[name]))
             if name in self.kept_references:
                 for kept, value in zip(self.kept_references[name], found):
                     kept.copy_(value)
             else:
                 self.kept_references[name] = PostureReference(*(value.clone() for value in found))
+
+    def reference_places(self, table: dict) -> dict[str, torch.Tensor]:
+        """By name, each kept reference's mass-centre place, world x and y ``[n, 2]``: its offset in its stance's frame
+        carried to the world by its stance in ``table``, so that a stance that moves between refreshes takes the place
+        with it."""
+        return {name: _out_of_stance(found.com, table[name]) for name, found in self.kept_references.items()}
 
     def human_costs(self, particles: dict, table: dict, references: dict | None = None) -> dict[str, torch.Tensor]:
         """Each pick and place posture's human posture cost ``[n]`` by name: its likeness to its reference in
@@ -578,10 +601,12 @@ class PlanOptimization:
         q = torch.stack([particles[name] for name in rollout["conf_params"]], 1)
         charts = rollout["conf_headings"]
         # Each pick and place posture's side lean, mass centre and forward lean are measured from its reference's, as
-        # the last refresh looked it up (a lookup cannot be recorded in the Adam step's CUDA graph).
-        refs = self.kept_references
-        ref_q, ref_lean, ref_com = (torch.stack([getattr(refs[name], key) for name in rollout["conf_params"]], 1)
-                                    for key in ("posture", "lean", "com"))
+        # the last refresh looked it up (a lookup cannot be recorded in the Adam step's CUDA graph). The mass-centre
+        # place rides the current stance, so the off-centre term still places the feet.
+        refs, places = self.kept_references, self.reference_places(table)
+        ref_q, ref_lean = (torch.stack([getattr(refs[name], key) for name in rollout["conf_params"]], 1)
+                           for key in ("posture", "lean"))
+        ref_com = torch.stack([places[name] for name in rollout["conf_params"]], 1)
         lean = side_lean(q, stances, self.world.model, heading=charts) - ref_lean.to(com)
         distance = (com - ref_com.to(com)).norm(dim=-1)
         effort = joint_effort(self.world, q, heading=charts)
@@ -606,7 +631,8 @@ class PlanOptimization:
         human = soft["human_costs"] = {name: cost.detach()
                                        for name, cost in self.human_costs(particles, table, refs).items()}
         soft["human"] = torch.stack(list(human.values()), 1).amax(1)
-        soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}  # for the report
+        # For the report: views of the kept tensors, which the next refresh rewrites, so a reader clones them.
+        soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}
         # Metres each pick and place's hand target lies outside its stance's comfort region.
         region = self.world.model.comfort
         targets = self.hand_targets(particles)

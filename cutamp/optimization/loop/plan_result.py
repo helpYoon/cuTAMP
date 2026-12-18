@@ -153,7 +153,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         rank, worst_effort = published["rank"], published["effort"]
         # Each pick and place posture's human posture cost on its own stance, and its reference posture.
         human = {name: cost.tolist() for name, cost in published["human_costs"].items()}
-        references = published["reference_postures"]
+        # Cloned, since the cost publishes views of the plan's kept references, which the next refresh rewrites.
+        references = {name: posture.clone() for name, posture in published["reference_postures"].items()}
     rows = []
     # The last refresh's tensors, copied to the host once and sliced per row there.
     host = {j: _each(trace, lambda x: x.detach().to("cpu")) for j, trace in plan.last.items()}

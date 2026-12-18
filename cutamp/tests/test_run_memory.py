@@ -63,7 +63,8 @@ assert os.path.realpath(cutamp.__file__).startswith(os.getcwd() + os.sep), cutam
 @needs_graspgenx
 @pytest.mark.slow
 def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
-    """Three plans in a fresh process share one fallback planner, and the third allocates no more than the second."""
+    """Three plans in a fresh process build the fallback planner at most once, and the third allocates no more than the
+    second."""
     run = subprocess.run([sys.executable, "-B", "-c", _THREE_PLANS, str(tmp_path)], capture_output=True, text=True,
                          check=False,  # a failure's stderr goes into the assertion's message
                          cwd=Path(__file__).resolve().parents[2])
@@ -71,4 +72,8 @@ def test_three_t2_plans_in_a_fresh_process_as_the_planner_ships(tmp_path):
     allocated = [int(line.split()[1]) for line in run.stdout.splitlines() if line.startswith("ALLOCATED")]
     assert len(allocated) == 3 and abs(allocated[2] - allocated[1]) <= TOLERANCE_BYTES, allocated
     lines = run.stdout.splitlines()
-    assert "BUILDS 1" in lines, run.stdout[-500:]
+    # The guarantee is that plans share one fallback planner and never rebuild it per plan. That sharing is pinned
+    # directly, whatever plan is chosen, in test_approach_segments.py and test_step_preview.py; these three plans now
+    # plan every arm motion by the direct path and build none.
+    builds = [int(line.split()[1]) for line in lines if line.startswith("BUILDS")]
+    assert len(builds) == 1 and builds[0] <= 1, run.stdout[-500:]
