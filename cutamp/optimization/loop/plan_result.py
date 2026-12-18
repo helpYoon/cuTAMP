@@ -11,6 +11,7 @@ from cutamp.optimization.loop.step_refresh import _each
 from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.judging import all_satisfied
 from cutamp.robots.model import hip_height_percent
+from cutamp.stepping.chart import chart_key, to_room
 from cutamp.stepping.step_validation import model_step_record
 
 
@@ -169,6 +170,8 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
             joint_effort=float(worst_effort[i]),
             human_costs=human_costs,
             human_cost=max(human_costs.values()),
+            # Each pick and place posture in room coordinates.
+            postures={name: to_room(particle[name], particle[chart_key(name)]).tolist() for name in human_costs},
             rank=float(rank[i]),
             score=float(published["score"][i]),
             outside_m=published["outside"][i].tolist(),  # per pick and place, metres outside the comfort region

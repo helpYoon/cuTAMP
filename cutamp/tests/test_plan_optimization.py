@@ -165,6 +165,11 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         human = torch.stack(list(plan.human_costs(p, plan.stance_table(p)).values()), 1).amax(1)
     assert rows and all(row.metrics["human_cost"] == pytest.approx(float(human[row.index]), rel=1e-6)
                         for row in rows)
+    from cutamp.stepping.chart import to_room
+    for row in rows:
+        for name in row.metrics["human_costs"]:
+            want = to_room(row.particle[name], row.particle[chart_key(name)])
+            assert row.metrics["postures"][name] == pytest.approx(want.tolist())
 
 
 @needs_cuda
