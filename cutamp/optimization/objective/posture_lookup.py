@@ -32,8 +32,9 @@ class ReachTable(NamedTuple):
 
 
 class PostureReference(NamedTuple):
+    """The posture people take for a hand pose on a stance, read against a posture charted at the stance's heading."""
     posture: Tensor  # [B, dof] float64, in the chart of the call's heading
-    spread: Tensor  # [B, dof] float64
+    spread: Tensor  # [B, dof] float64, the base's x, y, pitch and roll along the stance's axes
     lean: Tensor  # [B], plan_costs.side_lean of `posture`
     com: Tensor  # [B, 2], world x and y of the mass-centre place
 
@@ -149,7 +150,8 @@ def posture_reference(world, q: Tensor, world_from_ee: Tensor, arms, stances: Te
     # the functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the
     # way, so the place is where the last side short of the margin reaches it.
     soles = stances.to(torch.float64)
-    own = fk_state(world, posture.to(q.dtype), heading=chart).robot_com[..., :2].reshape(rows, 2).to(torch.float64)
+    fk = fk_state(world, posture.to(world.kinematics.device_cfg.dtype), heading=chart)
+    own = fk.robot_com[..., :2].reshape(rows, 2).to(torch.float64)
     centre = physical_support_centroid(soles, model.sole_box)
     planes = functional_region_planes(soles, model.sole_box, hip_height_percent(model, posture))
     at_own, at_centre = (-plane_violations(*planes, p) for p in (own, centre))
@@ -163,7 +165,9 @@ def posture_reference(world, q: Tensor, world_from_ee: Tensor, arms, stances: Te
 
 def likeness_cost(q: Tensor, reference: PostureReference, model: RobotModel, arms) -> Tensor:
     """``[B]``: the sum over every joint but the idle arm's of ``q`` ``[B, dof]``'s squared offset from
-    ``reference.posture`` in units of ``reference.spread``, ``arms`` as in :func:`posture_reference`."""
+    ``reference.posture`` in units of ``reference.spread``, ``arms`` as in :func:`posture_reference`. It is the cost of
+    a posture charted at its stance's heading (``chart_heading(stances)``); in another chart the base's x, y, pitch and
+    roll spreads sit on the wrong axes."""
     from cutamp.optimization.ik.projection import _row_layout
 
     arms = (arms,) if isinstance(arms, str) else tuple(arms)
