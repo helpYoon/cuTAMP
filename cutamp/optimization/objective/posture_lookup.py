@@ -40,7 +40,8 @@ class PostureReference(NamedTuple):
 
 
 def stance_shape(stances: Tensor, arm: str) -> Tensor:
-    """``[B, 2]``: the stagger (the far sole's lead, signed by ``arm``) and the width of ``stances`` ``[B, 2, 3]``."""
+    """``[B, 2]``: the stagger (how far the reaching ``arm``'s sole is ahead of the other along the stance's heading,
+    positive when it is ahead) and the width of ``stances`` ``[B, 2, 3]``."""
     stances = stances.to(torch.float64)
     sole = torch.stack([in_stance(stances, stances[:, i, :2], xp=torch) for i in (0, 1)], 1)
     d = sole[:, 1] - sole[:, 0]
@@ -128,7 +129,9 @@ def mass_centre_place(world, posture: Tensor, stances: Tensor, *, heading) -> Te
     """``[B, 2]``: world x and y of the mass-centre place of ``posture`` ``[B, dof]`` charted at ``heading`` on
     ``stances`` ``[B, 2, 3]``, the posture's own mass centre drawn toward the support's centroid until every side of the
     functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the way, so
-    the place is where the last side short of the margin reaches it."""
+    the place is where the last side short of the margin reaches it. The region is the one at ``posture``'s hip height,
+    that is, the reference posture's; the IK and the checker judge the solved posture at its own hip height, so its
+    margin can differ from the place's by about a millimetre."""
     from cutamp.optimization.ik.projection import GN_COM_MARGIN
 
     model, soles = world.model, stances.to(torch.float64)

@@ -164,13 +164,15 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
         human_costs = {name: costs[i] for name, costs in human.items()}
         report = dict(
             com_margins_m=margins,
-            # Each pick and place posture's CoM distance to, and side lean from, its reference's.
+            # Each pick and place posture's CoM distance from its reference's mass-centre place (not the support's
+            # centre), and its side lean minus its reference's side lean (not absolute); forward lean is absolute.
             com_center_distances_m=center[i].tolist(),
             min_com_margin_m=min(margins),
             side_lean_rad=lean[i].tolist(),
             forward_lean_rad=bow[i].tolist(),
             joint_efforts=efforts[i].tolist(),
             joint_effort=float(worst_effort[i]),
+            # The likeness cost (distance from the reference in units of people's spread), per posture and the worst.
             human_costs=human_costs,
             human_cost=max(human_costs.values()),
             # Each pick and place posture in room coordinates.

@@ -174,7 +174,7 @@ def test_the_t2_stands_balanced_at_home_and_the_centring_straightens_its_lean(wo
     print(f"T2 home: CoM - support centroid = ({1e3 * offset[0].item():.1f}, {1e3 * offset[1].item():.1f}) mm; "
           f"balance penalty {penalty.item():.3g} (COM_TOL {COM_TOL:.3g})")
     assert penalty.item() <= COM_TOL
-    # Reaching the left hand's own home pose, the centring straightens the trunk's lean toward upright.
+    # Reaching the left hand's own home pose under the looked-up reference, the trunk ends nearer upright than home's lean.
     ip = _col(m, "base_j_pitch")
     out = gn_project_balanced(w, q, hand_poses(w, q, "left", heading=0.0), "left", stances=stances, heading=0.0)
     pitch = out[0, ip].item()

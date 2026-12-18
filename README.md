@@ -190,8 +190,10 @@ support's centre, then fewer steps, then the lower preference cost.
      score order.
    - A placement is drawn on its surface's top. Its yaw is turned so a grasp that does not approach from above comes
      from the robot's side ([`cutamp/sampling/placements.py`](cutamp/sampling/placements.py)).
-   - Postures are not sampled. Each pick, place and retract posture starts from the robot's standing posture on its
-     stance, and the IK projection takes the hand to its target. Grasps are never optimized.
+   - Postures are not sampled. A pick or place posture starts at its reference (people's posture for its hand target on
+     its stance, clamped to the stance's joint limits), and the IK projection takes the hand to its target. A retract
+     posture starts from the posture the robot stands in before its block, recharted onto the stance and projected so
+     its soles sit on it. Grasps are never optimized.
 
 3. **Joint refinement** (§III-D;
    [`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py),
@@ -304,7 +306,12 @@ built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
   - **The motion order** tries particles with a lower worst-posture cost first (the first key of the plan order).
 - **The optimizer's loop** measures each particle's side lean and the mass centre's distance from the reference's
   place; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
-  refreshes.
+  refreshes. A plan's recorded metrics measure against the reference, under unchanged key names: `side_lean_rad` is the
+  side lean minus the reference's side lean; `com_center_distances_m` and `max_center_distance_m` are the mass
+  centre's distance from the reference's mass-centre place (before, from the support's centre); and `human_costs` and
+  `human_cost` are the likeness cost (before, the old posture cost). `forward_lean_rad` is still the absolute forward
+  lean. A run that records `reference_postures` (each pick and place posture's reference, in room coordinates) measures
+  this way; an earlier run does not, so the two are not comparable on those keys.
 - **The cut** is the 95th percentile of the likeness cost of people's own postures made valid for the robot. It is
   measured by `python -B -m builders.posture_lookup.build cut` into `human_reaches_cut.json` beside the table. Where
   the record was measured on another table, the model still loads, but any use of the cut fails with a message naming
