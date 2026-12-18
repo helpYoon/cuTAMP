@@ -192,8 +192,9 @@ support's centre, then fewer steps, then the lower preference cost.
      from the robot's side ([`cutamp/sampling/placements.py`](cutamp/sampling/placements.py)).
    - Postures are not sampled. A pick or place posture starts at its reference (people's posture for its hand target on
      its stance, clamped to the stance's joint limits), and the IK projection takes the hand to its target. A retract
-     posture starts from the posture the robot stands in before its block, recharted onto the stance and projected so
-     its soles sit on it. Grasps are never optimized.
+     posture starts from the posture the robot stands in when its block's hand motion begins (the block's last landing
+     if the block steps, else the posture before the block), recharted onto the stance and projected so its soles sit
+     on it. Grasps are never optimized.
 
 3. **Joint refinement** (§III-D;
    [`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py),

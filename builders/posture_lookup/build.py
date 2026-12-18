@@ -9,9 +9,10 @@ planner's IK on each held-out right-hand reach's own stance and hand pose, aimed
 and prints how many solves are valid and how far their bodies are from the person's. ``cut`` (GPU) makes every recorded
 reach's own posture valid for the robot, writes the 95th percentile of their likeness costs against their references
 from the other folds into ``human_reaches_cut.json``, and prints the share of ``ik-check``'s postures under it. The few
-rows whose solve does not end valid (about 24 of 3,941 when the cut was measured) stay in the percentile, and
-``ik-check``'s invalid solves stay in the share it prints. These checks give one reference to every stage of the IK's
-staged start, while the planner's own path looks a reference up per stage (``gn_project_staged``, ``settled_posture``).
+rows whose solve does not end valid stay in the percentile (``cut`` prints the valid share for each hand and kind), and
+``ik-check``'s invalid solves stay in the share under the cut that ``cut`` prints. These checks give one reference to
+every stage of the IK's staged start, while the planner's own path looks a reference up per stage
+(``gn_project_staged``, ``settled_posture``).
 """
 
 import datetime
@@ -279,8 +280,9 @@ def measure_cut() -> Path:
     for side in ("right", "left"):
         own_ok[side], own_cost[side] = np.zeros(len(z[f"kind_{side}"]), bool), np.zeros(len(z[f"kind_{side}"]))
         for te, q, stances, chart, hand, ref in held_out(world, z, side):
-            # The person's own posture made valid (rows whose solve ends invalid still count in the percentile): the IK from it, aimed at it within the joint limits, at its own side
-            # lean and at its own mass centre drawn inside the region as posture_reference draws a looked-up one's.
+            # The person's own posture made valid (rows whose solve ends invalid still count in the percentile): the IK
+            # from it, aimed at it within the joint limits, at its own side lean and at its own mass centre drawn inside
+            # the region as posture_reference draws a looked-up one's.
             lower, upper = stance_joint_limits(stances, *world.joint_limits.to(stances), model=model, heading=chart)
             own = q.clamp(lower.to(q), upper.to(q))
             aim = PostureReference(own, torch.ones_like(own), side_lean(own, stances, model, heading=chart),
