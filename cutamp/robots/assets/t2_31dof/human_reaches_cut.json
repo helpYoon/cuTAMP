@@ -1,5 +1,5 @@
 {
- "cut": 44.74387353541988,
+ "cut": 54.909436221722835,
  "percent": 95,
  "reaches_sha256": "b0633cb1acf724b9c365e0ed1ee7168706fabb7a6337b7fe2804c1c503331720",
  "command": "python -B -m builders.posture_lookup.build cut",

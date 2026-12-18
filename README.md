@@ -292,8 +292,9 @@ built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
 - **The reference.** A reach is looked up by a key made of the hand's position in the stance's frame (the origin midway
   between the soles, x along their mean heading), the direction of the fingers, and the stance's *stagger* (how far the
   reaching side's foot is ahead of the other) and width. The nearest reaches are averaged into the reference: a
-  posture, a per-joint *spread* (how much people differ in that joint), a side lean, and a mass-centre place (drawn
-  inside the functional region where people's own lies outside it). With no hand pose, the reference is the standing
+  posture, a per-joint *spread* (how much people differ in that joint), a side lean, and a mass-centre place (people's
+  own, drawn toward the support's centre where it lies less than 20 mm inside the functional region, the band of the
+  optimizer's balance barrier). With no hand pose, the reference is the standing
   posture with people's standing spread.
 - **The IK projection** aims its lower levels (side lean, mass centre, posture) at the reference and measures every
   joint in its spread. The hard requirements (the hand, the soles, balance, the joint limits, collisions) are

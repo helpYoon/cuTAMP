@@ -4,8 +4,7 @@ import pytest
 import roma
 import torch
 
-from cutamp.optimization.ik.projection import GN_COM_MARGIN
-from cutamp.optimization.objective.balance import fk_state, functional_region_planes, margin_from_support_planes
+from cutamp.optimization.objective.balance import COM_INSIDE_MARGIN, fk_state, functional_region_planes, margin_from_support_planes
 from cutamp.optimization.objective.plan_costs import side_lean
 from cutamp.optimization.objective.posture_cost import standing_posture
 from cutamp.optimization.objective.posture_lookup import (
@@ -92,7 +91,7 @@ def test_the_reference_is_finite_within_limits_and_balanced(world, arm):
     other = model.other_arm(arm)
     torch.testing.assert_close(ref.posture[:, other], q[:, other].double())
     planes = functional_region_planes(stances, model.sole_box, hip_height_percent(model, ref.posture.float()))
-    assert (margin_from_support_planes(ref.com.to(stances), *planes) >= GN_COM_MARGIN - 1e-6).all()
+    assert (margin_from_support_planes(ref.com.to(stances), *planes) >= COM_INSIDE_MARGIN - 1e-6).all()
     torch.testing.assert_close(ref.lean, side_lean(ref.posture, stances, model, heading=0.0))
 
 @needs_cuda
@@ -161,7 +160,7 @@ def _own_and_margin(world, ref, stances):
 @needs_cuda
 @needs_graspgenx
 @pytest.mark.parametrize("shift", [0.12, -0.15])
-def test_a_mass_centre_outside_the_region_is_drawn_onto_the_iks_margin(world, shift):
+def test_a_mass_centre_outside_the_region_is_drawn_onto_the_barriers_band(world, shift):
     model = world.model; ix = model.base_index("x")
     tables = reach_tables(model, world.q_init.device)
     along_x = torch.arange(len(model.joint_names), device=world.q_init.device) == ix
@@ -170,9 +169,9 @@ def test_a_mass_centre_outside_the_region_is_drawn_onto_the_iks_margin(world, sh
         q, target, stances = near_reaches(world, arm)
         ref = posture_reference(world, q, target, arm, stances, heading=0.0, tables=moved)
         own, margin = _own_and_margin(world, ref, stances)
-        assert (margin(own) < GN_COM_MARGIN).all()
+        assert (margin(own) < COM_INSIDE_MARGIN).all()
         # The place is float64 arithmetic on the same planes, so it lands on the margin to float64 rounding.
-        torch.testing.assert_close(margin(ref.com), torch.full_like(ref.lean, GN_COM_MARGIN), atol=1e-9, rtol=0)
+        torch.testing.assert_close(margin(ref.com), torch.full_like(ref.lean, COM_INSIDE_MARGIN), atol=1e-9, rtol=0)
 
 @needs_cuda
 @needs_graspgenx
@@ -181,7 +180,7 @@ def test_a_mass_centre_inside_the_region_is_kept(world):
         q, target, stances = near_reaches(world, arm)
         ref = posture_reference(world, q, target, arm, stances, heading=0.0)
         own, margin = _own_and_margin(world, ref, stances)
-        clear = margin(own) >= GN_COM_MARGIN
+        clear = margin(own) >= COM_INSIDE_MARGIN
         assert clear.any() and torch.equal(ref.com[clear], own[clear])
 
 @needs_cuda

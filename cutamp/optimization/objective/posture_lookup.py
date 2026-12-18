@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 
 from cutamp.optimization.objective.balance import (
+    COM_INSIDE_MARGIN,
     fk_state, functional_region_planes, physical_support_centroid, plane_violations)
 from cutamp.optimization.objective.plan_costs import side_lean
 from cutamp.optimization.objective.posture_cost import posture_offset, standing_posture
@@ -128,19 +129,18 @@ def standing_reference(model: RobotModel, stances: Tensor, *, heading) -> Postur
 def mass_centre_place(world, posture: Tensor, stances: Tensor, *, heading) -> Tensor:
     """``[B, 2]``: world x and y of the mass-centre place of ``posture`` ``[B, dof]`` charted at ``heading`` on
     ``stances`` ``[B, 2, 3]``, the posture's own mass centre drawn toward the support's centroid until every side of the
-    functional region at its hip height clears it by the IK's margin. Each side's clearance is linear along the way, so
+    functional region at its hip height clears it by the balance barrier's band (``COM_INSIDE_MARGIN``, 20 mm), which
+    leaves an arm motion's ZMP its swing and the loss's barrier nothing to push against at the aim. Each side's clearance is linear along the way, so
     the place is where the last side short of the margin reaches it. The region is the one at ``posture``'s hip height,
     that is, the reference posture's; the IK and the checker judge the solved posture at its own hip height, so its
     margin can differ from the place's by about a millimetre."""
-    from cutamp.optimization.ik.projection import GN_COM_MARGIN
-
     model, soles = world.model, stances.to(torch.float64)
     fk = fk_state(world, posture.to(world.kinematics.device_cfg.dtype), heading=heading)
     own = fk.robot_com[..., :2].reshape(len(posture), 2).to(torch.float64)
     centre = physical_support_centroid(soles, model.sole_box)
     planes = functional_region_planes(soles, model.sole_box, hip_height_percent(model, posture))
     at_own, at_centre = (-plane_violations(*planes, p) for p in (own, centre))
-    short = GN_COM_MARGIN - at_own
+    short = COM_INSIDE_MARGIN - at_own
     return own + torch.where(short > 0, short / (at_centre - at_own), 0.0).amax(-1, keepdim=True) * (centre - own)
 
 
