@@ -10,7 +10,8 @@ from cutamp.optimization.ik.projection import gn_project_balanced, settled_postu
 from cutamp.optimization.objective.balance import (fk_state, functional_region_planes, hand_poses,
                                                    margin_from_support_planes, physical_support_centroid)
 from cutamp.optimization.objective.posture_cost import standing_posture
-from cutamp.optimization.objective.posture_lookup import PostureReference, likeness_cost, posture_reference
+from cutamp.optimization.objective.posture_lookup import (PostureReference, likeness_cost, posture_reference,
+                                                          reach_tables)
 from cutamp.robots.model import hip_height_percent
 from cutamp.tests.conftest import (FAR, HELD_LEG_JOINTS, MIRRORED_LEG_JOINTS, POS_TOL, ROT_TOL, balanced, first_pick,
                                    hand_error, hips_crossed, moved_targets, near_reaches, needs_cuda, noisy_start, poses,
@@ -451,3 +452,53 @@ def test_a_call_without_a_reference_looks_one_up(world, monkeypatch):
     gn_project_balanced(world, q, target, "right", stances, heading=0.0)
     gn_project_balanced(world, q, None, (), stances, heading=0.0)
     assert len(seen) == 1
+
+
+@needs_cuda
+def test_settled_posture_runs_its_staged_start_then_its_refreshes_on_one_lookup(world, monkeypatch):
+    """The start's eight stages of five iterations each look their own reference up, one lookup after the start serves
+    the twelve refreshes of three, and a given reference is never looked up."""
+    q, target, stances = near_reaches(world, "right"); log = []
+    solve, lookup = projection.gn_project_balanced, projection.posture_reference
+
+    def spied_solve(*a, **k):
+        log.append(("solve", k["iters"], k["reference"]))
+        return solve(*a, **k)
+
+    def spied_lookup(*a, **k):
+        log.append(("lookup", lookup(*a, **k)))
+        return log[-1][1]
+
+    def schedule():
+        return [(e[0], e[1], e[2] is not None) if e[0] == "solve" else (e[0],) for e in log]
+
+    monkeypatch.setattr(projection, "gn_project_balanced", spied_solve)
+    monkeypatch.setattr(projection, "posture_reference", spied_lookup)
+    settled_posture(world, q, target, "right", stances, heading=0.0)
+    assert schedule() == [("solve", 5, False), ("lookup",)] * 8 + [("lookup",)] + [("solve", 3, True)] * 12
+    assert all(e[2] is log[16][1] for e in log[17:])  # every refresh aims at the one lookup after the start
+    ref, log[:] = log[16][1], []
+    settled_posture(world, q, target, "right", stances, heading=0.0, reference=ref)
+    assert schedule() == [("solve", 5, True)] * 8 + [("solve", 3, True)] * 12
+    assert all(e[2] is ref for e in log)
+
+
+@needs_cuda
+@pytest.mark.parametrize("shift", [0.12, -0.15])
+def test_the_ik_balances_under_a_reference_whose_own_mass_centre_is_outside_the_region(world, shift):
+    """Tables moved along the base's x give references whose own mass centres lie outside the functional region; the
+    IK aimed at them still ends with its mass centre inside the region and the hand on target."""
+    model, device = world.model, world.q_init.device
+    along_x = torch.arange(len(model.joint_names), device=device) == model.base_index("x")
+    moved = {s: t._replace(posture=t.posture + shift * along_x) for s, t in reach_tables(model, device).items()}
+    for arm in ("left", "right"):
+        q, target, stances = near_reaches(world, arm)
+        ref = posture_reference(world, q, target, arm, stances, heading=0.0, tables=moved)
+        out = settled_posture(world, q, target, arm, stances, heading=0.0, reference=ref)
+        for posture, inside in ((ref.posture, False), (out, True)):
+            planes = functional_region_planes(stances.double(), model.sole_box, hip_height_percent(model, posture))
+            com = fk_state(world, posture.float(), heading=0.0).robot_com[..., :2].reshape(len(q), 2).double()
+            margin = margin_from_support_planes(com, *planes)
+            assert ((margin >= 0) if inside else (margin < 0)).all(), (arm, inside, margin)
+        pos, rot = curobo_pose_error(hand_poses(world, out, arm, heading=0.0), target)
+        assert (pos < 0.005).all() and (rot < 0.05).all(), (arm, pos, rot)

@@ -265,15 +265,16 @@ def _null_space_step(off, rows, target):
 
 
 def _posture_step(off, target):
-    """Return level 5's least-posture-cost step toward ``target``, projected by ``off`` off the levels above."""
+    """Return level 5's step toward ``target``, the reference posture's offset in units of its spread, projected by
+    ``off`` off the levels above."""
     t = target.to(torch.float64)
     d = GN_DAMPING + (t * t).sum(-1, keepdim=True)
     return off(t.unsqueeze(1)).squeeze(1) / (1 + d)
 
 
 def _centring_step(ja, jac, jac_com, com_lin, extra):
-    """Return the step of the CoM toward the region's centre in the null space of level 1, the hand and, if given,
-    ``extra``."""
+    """Return the step of the CoM toward its aim, the reference's mass-centre place or ``com_goal``, in the null space
+    of level 1, the hand and, if given, ``extra``."""
     return _null_space_step(_null_space_off(ja, jac, extra), jac_com, -com_lin)
 
 
@@ -393,7 +394,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
     lean ``lean_goal`` and the posture ``standing``."""
     damping = (GN_DAMPING + (r * r).sum(-1)).view(-1, 1, 1)
 
-    # The region's planes and the CoM, both about the region's centre.
+    # The region's planes and the CoM, both about the CoM's aim, the reference's mass-centre place or ``com_goal``.
     normals, bounds, centroid = region
     bounds = bounds - (normals * centroid.unsqueeze(-2)).sum(-1)
     com = com - centroid
@@ -449,7 +450,7 @@ def _balanced_step(q, r, jac, jac_com, com, lower, upper, col_mask, jac_sole, r_
         # The step a row takes, that step without the last two preference levels, levels 1-2's step and every level's.
         taken = step3 = step12 = whole = _scaled_step(q, dq1, dq2, lower, upper)
         if centre:
-            # Level 3 is the side lean and level 4 the CoM toward the centre.
+            # Level 3 is the side lean toward ``lean_goal`` and level 4 the CoM toward its aim.
             f3c, f4c = free3.unsqueeze(1), free4.unsqueeze(1)
             q12 = q + step12
             if standing is None:  # Level 4 alone, toward ``com_goal``.
@@ -600,7 +601,8 @@ def gn_project_balanced(
                          torch.full((N, 1), float("inf"), device=q.device, dtype=q.dtype), centroid)
 
     def region_at(q_now):
-        """Return each row's functional stability region at its present hip height, and its centre."""
+        """Return each row's functional stability region at its present hip height, and the CoM's aim, the
+        reference's mass-centre place or ``com_goal``."""
         if not balance:
             return no_region
         with torch.no_grad():

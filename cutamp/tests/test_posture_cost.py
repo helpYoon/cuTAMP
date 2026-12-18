@@ -147,6 +147,10 @@ def test_scale_follows_a_replaced_model():
     assert torch.equal(posture_scale(m, torch.device("cpu")), before)
 
 
-def test_step_set_fingerprint_covers_the_reach_table(tmp_path):
-    model = load_t2(); copy = tmp_path / "human_reaches.npz"; copy.write_bytes(model.reaches.read_bytes() + b"0")
-    assert step_set_fingerprint(dataclasses.replace(model, reaches=copy)) != step_set_fingerprint(model)
+def test_step_set_fingerprint_covers_the_reach_table_but_not_comments(tmp_path):
+    """The step set's fingerprint changes with people's reach table but not with a comment in the cuRobo config."""
+    model = load_t2(); before = step_set_fingerprint(model)
+    cfg = tmp_path / model.cfg_path.name; cfg.write_text("# a comment\n" + model.cfg_path.read_text())
+    assert step_set_fingerprint(dataclasses.replace(model, cfg_path=cfg)) == before
+    copy = tmp_path / "human_reaches.npz"; copy.write_bytes(model.reaches.read_bytes() + b"0")
+    assert step_set_fingerprint(dataclasses.replace(model, reaches=copy)) != before
