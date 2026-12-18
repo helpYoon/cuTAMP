@@ -185,7 +185,7 @@ support's centre, then fewer steps, then the lower preference cost.
      the object or the static scene, and, on the T2, closing the hand brings the thumb's pad and a finger's pad onto
      the object (`TAMPWorld.grasp_candidates`).
    - For a pick made from the standing stance, the usable grasps are ranked by the
-     [human posture cost](#the-human-posture-cost) and dealt to the particles cheapest first
+     [likeness cost](#the-human-posture-reference) and dealt to the particles cheapest first
      ([`cutamp/sampling/grasp_choice.py`](cutamp/sampling/grasp_choice.py)). A pick after steps takes its grasps in
      score order.
    - A placement is drawn on its surface's top. Its yaw is turned so a grasp that does not approach from above comes
@@ -236,15 +236,15 @@ support's centre, then fewer steps, then the lower preference cost.
    - Level 1: the CoM inside the stance's functional stability region, both soles on the stance, no collision with
      the scene, the objects or the robot itself, and the trunk leaning back at most 10 degrees.
    - Level 2: the hand's pose.
-   - Levels 3 to 5, preferences: the side lean toward 0; the CoM toward the support's centre; and last, at a plan's
-     start, the least human posture cost, and at each refresh, less trunk bow and turn for a posture that bows
-     deeper than people do (the posture cost again for any other).
-   - Every level weighs the joints by the robot's human posture weights, and every step stays inside the joint
-     limits. At a plan's start it runs 40 iterations in 8 stages, leading the hand to its target; at each refresh, 3.
+   - Levels 3 to 5, preferences, aimed at the **reference**, the posture people took for this hand pose on this
+     stance ([The human posture reference](#the-human-posture-reference)): the side lean toward the reference's;
+     the CoM toward the reference's mass-centre place; and last the posture toward the reference's.
+   - Every level measures a joint's step in people's spread of that joint (the reference's per-joint spread), and
+     every step stays inside the joint limits. At a plan's start it runs 40 iterations in 8 stages, leading the hand to its target; at each refresh, 3.
 
 4. **Motion generation** (§III-E; [`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
-   - Valid particles are tried in order (`PlanRow.order`): the human posture cost of the worst pick or place
+   - Valid particles are tried in order (`PlanRow.order`): the likeness cost of the worst pick or place
      posture, then the score, then whole units of side lean and then of off-centre distance, then the worst joint
      effort.
      Up to 10 are tried (`step_preview.MOTION_PLAN_TRIES`).
@@ -266,7 +266,7 @@ support's centre, then fewer steps, then the lower preference cost.
      stance, the CoM and ZMP stay inside the functional stability region, and every joint's torque and speed stay
      within their limits, at the planner's own timing.
    - When the plan search runs out with no motion found, plans that left reached grasps out (above the cut, see
-     [The human posture cost](#the-human-posture-cost)) are tried once more with those grasps.
+     [The human posture reference](#the-human-posture-reference)) are tried once more with those grasps.
 
 5. **Output.** The viewer plays the winning motion on its `curobo` timeline. `--save_plan` pickles the plan
    ([`cutamp/utils/plan_processor.py`](cutamp/utils/plan_processor.py), `raw_motion_plan`, schema `stage4-raw`): per
@@ -278,43 +278,62 @@ support's centre, then fewer steps, then the lower preference cost.
    bow whichever way the stance faces; the robot's own chain gives the world pose of a row. The run's records go to `<experiment_root>/<experiment_id>/`: `config.yml`,
    `tamp_env.yml`, `overall_metrics.json`, `timer_metrics.json` and, when a plan is found, `model_evidence.json`.
 
-## The human posture cost
+## The human posture reference
 
-When a hand target can be reached in several postures, the planner prefers the one a person would take. The **human
-posture cost** of a posture is the sum over joints of `weight * (joint - standing joint)^2`, where the standing
-posture is the robot's home carried to the stance
-([`cutamp/optimization/objective/posture_cost.py`](cutamp/optimization/objective/posture_cost.py)). It has three
-uses:
+When a hand target can be reached in several postures, the planner prefers the one a person would take. It reads that
+posture from a table of people's recorded reaches on the T2's joints, `human_reaches.npz` beside the cuRobo YAML (right-hand
+reaches and their left-hand twins; reaches made with the feet planted and a smaller set of picks made mid-walk),
+built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
+([`cutamp/optimization/objective/posture_lookup.py`](cutamp/optimization/objective/posture_lookup.py)).
 
-- **The IK projection** weighs every joint by it, and at a plan's start settles on the least-cost posture (its last
-  level).
-- **The grasp choice** costs each usable grasp of a standing pick by the posture the IK settles on for it. It deals the
-  grasps the hand reaches whose cost is at most the robot's **cut** (the cost of the farthest natural human reach,
-  1.3 to 1.5 arm lengths), cheapest first. Where no reached grasp is under the cut, all the reached grasps are dealt.
-  The cut is lifted last: only when the plan search has run out with no motion found.
-- **The motion order** tries particles with a lower worst-posture cost first, among particles of equal score.
+- **The reference.** A reach is looked up by a key made of the hand's position in the stance's frame (the origin midway
+  between the soles, x along their mean heading), the direction of the fingers, and the stance's *stagger* (how far the
+  reaching side's foot is ahead of the other) and width. The nearest reaches are averaged into the reference: a
+  posture, a per-joint *spread* (how much people differ in that joint), a side lean, and a mass-centre place (drawn
+  inside the functional region where people's own lies outside it). With no hand pose, the reference is the standing
+  posture with people's standing spread.
+- **The IK projection** aims its lower levels (side lean, mass centre, posture) at the reference and measures every
+  joint in its spread. The hard requirements (the hand, the soles, balance, the joint limits, collisions) are
+  unchanged.
+- **The likeness cost** of a posture is the sum over joints, but the idle arm's, of
+  `((joint - reference joint) / spread)^2`. It stays out of the optimizer's loss. It has two uses:
+  - **The grasp choice** costs each usable grasp of a standing pick by the posture the IK settles on for it. It deals
+    the grasps the hand reaches whose cost is at most the robot's **cut**, cheapest first. Where no reached grasp is
+    under the cut, all the reached grasps are dealt. The cut is lifted last: only when the plan search has run out
+    with no motion found.
+  - **The motion order** tries particles with a lower worst-posture cost first (the first key of the plan order).
+- **The optimizer's loop** measures each particle's side lean and the mass centre's distance from the reference's
+  place; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
+  refreshes.
+- **The cut** is the 95th percentile of the likeness cost of people's own postures made valid for the robot. It is
+  measured by `python -B -m builders.posture_lookup.build cut` into `human_reaches_cut.json` beside the table. Where
+  the record was measured on another table, the model still loads, but any use of the cut fails with a message naming
+  the repair (`RobotModel.require_cut`).
 
-The people's postures are the reach table `human_reaches.npz` beside the cuRobo YAML, built from their recorded reaches by
-[`builders/posture_lookup/build.py`](builders/posture_lookup/build.py) (commands `asset`, `lookup-check`, `ik-check` and
-`cut`). The cut (6.29) is in `human_reaches_cut.json` beside it, measured on that table: where the record was measured
-on another table, the model still loads, but any use of the cut fails with a message naming the repair
-(`RobotModel.require_cut`). The comfort region is built from the robot's shoulders and arm length, kept in
-`human_comfort.json` (measured by the functions of
+Commands of `builders/posture_lookup/build.py`: `asset` (builds the table), `lookup-check`, `ik-check` and `cut`. Each
+holds the actors out in six folds. Measured on held-out people: with the hand position and finger direction alone,
+the 8 nearest reaches predict a person's body to 5.0 cm (the person's own standing posture is 13.0 cm away; two people
+at the same target differ by 4.1 cm); this is `lookup-check`'s measure, and the figure is from the design note
+`docs/superpowers/specs/2026-12-18-human-posture-lookup-design.md`. The IK aimed at the reference was valid (hand and
+soles within 5 mm and 0.05 rad, mass centre inside the functional region) on 99.5% of 1,980 held-out right-hand reaches,
+and its bodies were 4.6 cm from the person's on the 1,891 planted reaches (102 people) and 10.2 cm on the 89 mid-walk
+picks (10 people), mean distance of 9 body points (`ik-check`, commit a0d6063).
+
+The comfort region (how far the arm alone reaches, then where the trunk turns) is built from the robot's shoulders and
+arm length, kept in `human_comfort.json` (measured by the functions of
 [`builders/posture_weights/comfort.py`](builders/posture_weights/comfort.py)); without a readable record the model does
 not load.
 
-**The human data** is this project's own measurement on the BONES-SEED motion set, kept as statistics in
+**The human data** of the comfort region is this project's own measurement on the BONES-SEED motion set, kept as
+statistics in
 [`builders/posture_weights/human_reach_curve.json`](builders/posture_weights/human_reach_curve.json): with the feet planted,
 people reach with the arm alone to about 0.9 arm lengths, then turn the chest, and bend forward more past about 1.2
 arm lengths.
 
-**Sources.** The design rests on: Zhang, Kuo and Chaffin 1998 (J Biomech 31:1035) and Zhang and Chaffin 2000
-(Ergonomics 43:1314), weighted least squares reproducing seated reaches with one weight per body segment; Zou et al.
-2011 (Digital Human Modeling symposium), a weighted joint displacement from a neutral posture with weights from human
-standing reaches; Kaminski, Bock and Gentile 1995 (Exp Brain Res 106:457) and Mark et al. 1997 (JEP:HPP 23:1365),
-people reach with the arm first and lean before the arm's limit; and Sha and Thomas 2011 (arXiv:1108.1940), hand error
-alone is not how people reach. Only Sha and Thomas was read in full; the other five were read as abstracts only. No
-published human-fitted weights for arm against trunk were found: the weights are this project's own fit.
+**Sources.** The design rests on: Kaminski, Bock and Gentile 1995 (Exp Brain Res 106:457) and Mark et al. 1997
+(JEP:HPP 23:1365), people reach with the arm first and lean before the arm's limit; and Sha and Thomas 2011
+(arXiv:1108.1940), hand error alone is not how people reach. Only Sha and Thomas was read in full; the other two were
+read as abstracts only. The reach table, its lookup, and the numbers above are this project's own measurements.
 
 ## The robot
 
@@ -430,7 +449,7 @@ planner never imports it. Run each from the repository root.
 |---|---|---|---|
 | `robot_model/` | the planner URDF, cuRobo YAML, collision spheres and leg reach, from the pinned vendor URDF (`t2/`, with its `PROVENANCE.yml`) and the hand-kept spheres | a new vendor copy or a sphere edit | `uv run python -B -m builders.robot_model.build_t2` |
 | `sweep_volume/` | the hands' GraspGenX descriptions | a change to a hand | `uv run python -B -m builders.sweep_volume.t2` |
-| `posture_weights/` | nothing now: it holds the comfort record's measuring functions (`comfort.py`) and the human reach curve and pick region | kept as the record of how `human_comfort.json` was measured | |
+| `posture_weights/` | builds nothing: it holds the measured human reach curve and pick region (`human_reach_curve.json`, `human_pick_region.json`) and `comfort.py`, the measuring functions of `human_comfort.json` | the comfort record is re-measured with them | - |
 | `posture_lookup/` | `human_reaches.npz`, and `human_reaches_cut.json` with `cut` | a change to people's recorded reaches or to the robot's IK | `uv run python -B -m builders.posture_lookup.build asset`, then `cut` |
 | `step_set/` | `step_set.npz` and `step_region.npz` | the step set after a change to the robot's URDF, cuRobo YAML or reach table (the loader refuses a set built from other content; comments do not count); the region after a new step model or a new step set | `uv run python -B -m builders.step_set.step_set`, then `builders.step_set.step_region` |
 | `reach_map/` | the hand reach map (`*-nominal-hand-map.npz`) | a change to the collision spheres, the balance region or the IK projection | `uv run python -m builders.reach_map.reach_map build` |
@@ -438,7 +457,7 @@ planner never imports it. Run each from the repository root.
 | `step_model/` | the step model in `models/` | a new controller checkpoint | with bfm_wm's Python: `builders/step_model/export.py` ([`models/t2_landing/README.md`](models/t2_landing/README.md)) |
 
 The MuJoCo fixture and the step model are made with bfm_wm's Python; every other builder runs in cuTAMP's
-environment, and the posture fit, the step set and region and the reach map need the GPU. The robot model, the sweep
+environment, and the posture table, the step set and region and the reach map need the GPU. The robot model, the sweep
 volumes, the posture files, the step set and region and the reach map are written over the shipped files (`--out`, or
 `--map` for the reach map, writes elsewhere). The reach map takes about 4 minutes.
 
@@ -482,8 +501,8 @@ volumes, the posture files, the step set and region and the reach map are writte
   - `ik/`: `projection.py` (the IK projection) and `pose_constraints.py` (the constraint projection and gradient
     transfer).
   - `objective/`: `cost_function.py` (the requirements' costs), `balance.py` (the support regions and every balance
-    check), `plan_costs.py` (the preferences, the score and the requirement weights), `posture_cost.py` (the human
-    posture cost) and `judging.py` (`CostReducer`, `ConstraintChecker`).
+    check), `plan_costs.py` (the preferences, the score and the requirement weights), `posture_cost.py` (the standing posture and a
+    posture's offset from it), `posture_lookup.py` (the reference and the likeness cost) and `judging.py` (`CostReducer`, `ConstraintChecker`).
 - [`cutamp/motion/`](cutamp/motion/): `step_preview.py` (a plan's motion from its particle and the predicted steps),
   `motion_solver.py` (the segments and the balance gate), `approach.py`, `near_line.py`, `floor_wrench.py` (the
   floor's push for cuRobo's RNEA) and `wp_balance.py` (the balance costs as Warp kernels).
