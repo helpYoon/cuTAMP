@@ -854,7 +854,21 @@ def test_the_cut_is_refused_when_measured_on_another_reach_table(tmp_path):
     (tmp_path / "human_reaches_cut.json").write_text(json.dumps(record))
     assert read_posture_cut(reaches) == record["cut"] == model.posture_cut
     reaches.write_bytes(reaches.read_bytes() + b"0")
-    with pytest.raises(ValueError, match="builders.posture_lookup.build cut"):
+    with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
+        read_posture_cut(reaches)
+    assert checked_posture_cut(reaches) is None
+
+
+@pytest.mark.parametrize("record", [None, "{"])
+def test_a_missing_or_unreadable_cut_record_is_refused(tmp_path, record):
+    from cutamp.robots import load_t2
+    from cutamp.robots.model import checked_posture_cut, read_posture_cut
+
+    reaches = tmp_path / "human_reaches.npz"
+    shutil.copy(load_t2().reaches, reaches)
+    if record is not None:
+        (tmp_path / "human_reaches_cut.json").write_text(record)
+    with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
         read_posture_cut(reaches)
     assert checked_posture_cut(reaches) is None
 

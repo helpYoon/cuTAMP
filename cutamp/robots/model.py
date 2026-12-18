@@ -90,7 +90,7 @@ class RobotModel:
     pad_sweeps: Dict[str, tuple]         # arm -> [5][S][3] finger pad points from open to closed
     mesh_root: Path                      # where the viewer finds the URDF's meshes
     posture_weights: Tuple[float, ...]   # each joint's weight in the human posture cost
-    posture_cut: Optional[float]         # the posture cost of the farthest natural human reach, None if unknown
+    posture_cut: Optional[float]         # the 95th percentile of the likeness cost of people's own postures, None if unknown
     comfort: ComfortReach                # the comfort region of a reach
     reaches: Path                        # people's recorded reaches as the posture lookup's tables
 

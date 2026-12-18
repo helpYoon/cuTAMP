@@ -97,9 +97,9 @@ def test_a_pick_whose_grasps_all_fail_the_gate_names_it(monkeypatch):
         pick_pools(world, [op])
 
 
-# ---- Grasps dealt by posture cost under the robot's cut -----------------------------------------------------------
+# ---- Grasps dealt by likeness cost under the robot's cut -----------------------------------------------------------
 
-#: The posture cost cut the deal tests use.
+#: The likeness cost cut the deal tests use.
 T2_CUT = 28.39
 
 
@@ -199,41 +199,62 @@ def test_the_cost_key_holds_the_tolerances():
 
 @needs_cuda
 @needs_graspgenx
-def test_a_grasp_costs_its_settled_postures_distance_from_peoples(world):
+def test_a_grasp_costs_its_settled_postures_distance_from_peoples(world, monkeypatch):
+    from cutamp.optimization.objective.posture_lookup import likeness_cost, posture_reference
+    from cutamp.sampling import grasp_choice
     from cutamp.sampling.grasp_choice import cost_grasps
+    from cutamp.stepping.chart import chart_heading, from_room
     from cutamp.stepping.landing_predictor import prediction_precision
     from cutamp.stepping.stance import planar
 
     world = _fresh(world); (proposal, picks), tol = _blocks_proposal(world), _tol()
     pools = _sample(proposal, world, tol).pools; op = picks[0]
     pick = (world.get_object_pose(op.arg("obj")), op.operator.metadata.arm, pools[op.arg("grasp")].grasps)
+    seen, settle = [], grasp_choice.settled_posture
+
+    def spy(world, q, targets, arms, stances, **kwargs):
+        seen.append((q, targets, arms, stances, kwargs["heading"], settle(world, q, targets, arms, stances, **kwargs)))
+        return seen[-1][-1]
+
+    monkeypatch.setattr(grasp_choice, "settled_posture", spy)
+    stance = planar(world.stance_soles)
     with torch.no_grad(), prediction_precision():
-        costs, = cost_grasps(world, [pick], world.q_init, planar(world.stance_soles), tol)
+        costs, = cost_grasps(world, [pick], world.q_init, stance, tol)
+        (aimed, targets, arms, stances, heading, q), = seen
+        start = from_room(world.q_init, heading[0]).expand(len(targets), -1).contiguous()
+        # (a) the IK aims at people's posture for the start's hand pose
+        torch.testing.assert_close(
+            aimed, posture_reference(world, start, targets, arms, stances, heading=heading).posture.to(aimed),
+            rtol=0, atol=0)
+        # (b) the cost is the likeness of the settled posture to a fresh lookup at that posture
+        fresh = likeness_cost(q, posture_reference(world, q, targets, arms, stances, heading=heading),
+                              world.model, arms)
+    print(f"largest difference from a fresh lookup: {(costs.cost - fresh).abs().max().item():.3g}")
+    torch.testing.assert_close(costs.cost, fresh[:len(costs.cost)])
     assert torch.isfinite(costs.cost).all() and (costs.cost >= 0).all() and costs.reached.any()
 
 
-@needs_cuda
-@needs_graspgenx
-def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(world, tmp_path, monkeypatch):
+def test_the_grasp_choice_refuses_a_stale_cut_before_it_costs(tmp_path, monkeypatch):
     """A model whose reach table no longer matches its cut record is refused before any grasp is costed."""
     import dataclasses
     import shutil
 
+    from cutamp.robots import load_t2
     from cutamp.sampling import grasp_choice
+    from cutamp.sampling.grasps import GraspSet
 
+    model = load_t2()
     reaches = tmp_path / "human_reaches.npz"
-    shutil.copy(world.model.reaches, reaches)
-    shutil.copy(world.model.reaches.with_name("human_reaches_cut.json"), tmp_path)
+    shutil.copy(model.reaches, reaches)
+    shutil.copy(model.reaches.with_name("human_reaches_cut.json"), tmp_path)
     reaches.write_bytes(reaches.read_bytes() + b"0")
-    stale = dataclasses.replace(world.model, reaches=reaches, posture_cut=None)
-    world = _fresh(world)
-    (proposal, picks), tol = _blocks_proposal(world), _tol()
-    pools = _sample(proposal, world, tol).pools
-    world, groups = _fresh(world), [([], op) for op in picks]
-    world.model = stale
     monkeypatch.setattr(grasp_choice, "cost_grasps", lambda *a, **k: pytest.fail("costed before the cut was read"))
+    op = SimpleNamespace(operator=SimpleNamespace(metadata=SimpleNamespace(action_type="pick", arm="left")),
+                         arg={"obj": "obj", "grasp": "g"}.get)
+    world = SimpleNamespace(model=dataclasses.replace(model, reaches=reaches, posture_cut=None), _grasp_costs={})
+    pools = {"g": GraspSet(torch.tensor([[0.0, 0, 0, 1, 0, 0, 0]]), torch.tensor([0.9]))}
     with pytest.raises(ValueError, match="builders.posture_lookup.build cut"):
-        grasp_choice.choose_grasps(groups, world, pools, tol)
+        grasp_choice.choose_grasps([([], op)], world, pools, SimpleNamespace(pos=1e-3, rot=1e-2))
 
 
 @needs_cuda

@@ -39,7 +39,9 @@ def cost_grasps(world, picks, q0, stance, tol) -> list[GraspCosts]:
     ref = posture_reference(world, start, targets, arms, stances, heading=heading)
     q = settled_posture(world, ref.posture.to(q0), targets, arms, stances, heading=heading)
     pos, rot = curobo_pose_error(hand_poses(world, q, arms, heading=heading), targets)
-    cost = likeness_cost(q, posture_reference(world, q, targets, arms, stances, heading=heading), world.model, arms)
+    # The reference's costed columns and spread depend on the hand pose and stance alone, and the cost masks the idle
+    # arm that q supplies, so the start's reference costs the settled posture.
+    cost = likeness_cost(q, ref, world.model, arms)
     reached = tol.met(pos, rot)
     return [GraspCosts(c[:len(grasps)], r[:len(grasps)])
             for c, r, (_, _, grasps) in zip(cost.split(k), reached.split(k), picks)]
@@ -81,7 +83,7 @@ def standing_picks(groups) -> list[int]:
 
 def cost_key(obj, arm, stance, tol) -> tuple:
     """Return the ``world._grasp_costs`` key of ``arm``'s grasps of ``obj`` on ``stance``, including the tolerances
-    the costs depend on."""
+    the costs depend on, for the one model of the world whose cache it keys."""
     return obj, arm, stance.detach().cpu().numpy().tobytes(), tol.pos, tol.rot
 
 
