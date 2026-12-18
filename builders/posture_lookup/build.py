@@ -1,8 +1,9 @@
 """Build the posture lookup's asset, ``human_reaches.npz``, from people's recorded reaches on the T2, or check the lookup
 on held-out people, with ``python -B -m builders.posture_lookup.build asset|lookup-check`` from the repository root.
 
-``asset`` runs on the GPU. ``lookup-check`` looks each recorded right-hand reach up in a table of the other folds' people
-and prints how far the looked-up body is from the person's own, in the 9 body points the design's check compares.
+``asset`` needs the GPU (it places the recorded reaches through cuRobo). ``lookup-check`` needs only the built asset and
+runs on the CPU: it looks each recorded right-hand reach up in a table of the other folds' people and prints how far the
+looked-up body is from the person's own, in the 9 body points the design's check compares.
 """
 
 import math
@@ -16,7 +17,7 @@ import yourdfpy
 from scipy.spatial.transform import Rotation
 
 from cutamp.optimization.objective.balance import fk_state, hand_poses
-from cutamp.optimization.objective.posture_lookup import ReachTable, from_stance, look_up, reach_key, to_stance
+from cutamp.optimization.objective.posture_lookup import ReachTable, look_up, reach_key, to_stance
 from cutamp.robots import load_t2
 from cutamp.robots.curobo import source_urdf
 from cutamp.robots.model import RobotModel, trunk_pose_from_q
@@ -149,23 +150,19 @@ def build_asset() -> Path:
 
 
 def lookup_check() -> None:
+    z = np.load(load_t2().reaches, allow_pickle=True)
     model = load_t2()
-    z = np.load(model.reaches, allow_pickle=True)
-    data = np.load(DATA, allow_pickle=True)
-    world = reach_world(model)
-    q, stances = place(world, data["right"])
     key, posture, kind = z["key_right"], z["posture_right"], z["kind_right"]
     fold = folds(z["actor_right"])
-    truth = np.stack([body_points(model, row) for row in q.cpu().numpy()])
     found = np.zeros_like(posture)
     for f in range(FOLDS):
         te, tr = fold == f, fold != f
         table = ReachTable(*(torch.tensor(a, dtype=torch.float64) for a in
                              (key[tr], posture[tr], posture[tr].var(0, ddof=1), z["fingers_in_tool_right"])))
         found[te] = look_up(table, torch.tensor(key[te], dtype=torch.float64))[0].numpy()
-    rel = torch.tensor(found, dtype=torch.float64, device=stances.device)
-    pred = from_stance(rel, stances, heading=ROOM).cpu().numpy()
-    guess = np.stack([body_points(model, row) for row in pred])
+    # Both postures are stance-relative, so the same rigid floor move would carry them to the world: compare them as they are.
+    truth = np.stack([body_points(model, row) for row in posture])
+    guess = np.stack([body_points(model, row) for row in found])
     err = np.linalg.norm(guess[:, COMPARED] - truth[:, COMPARED], axis=-1).mean(1) * 100
     for name in ("planted", "mid_walk"):
         print(f"{name:9s} {int((kind == name).sum()):5d} reaches: mean distance of the 9 body points {err[kind == name].mean():.1f} cm")
