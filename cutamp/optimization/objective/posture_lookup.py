@@ -5,11 +5,14 @@ The fixed numbers (key scales, neighbour counts, kernel width) were fixed on hel
 docs/superpowers/specs/2026-12-18-human-posture-lookup-design.md, not tuned on planner scenes.
 """
 
+from functools import lru_cache
 from typing import NamedTuple
 
+import numpy as np
 import torch
 from torch import Tensor
 
+from cutamp.robots.model import RobotModel
 from cutamp.stepping.chart import rechart
 from cutamp.stepping.stance import into_chart, stance_heading
 from cutamp.task_planning.comfort import in_stance
@@ -27,7 +30,7 @@ class ReachTable(NamedTuple):
 def stance_shape(stances: Tensor, arm: str) -> Tensor:
     """``[B, 2]``: the stagger (the far sole's lead, signed by ``arm``) and the width of ``stances`` ``[B, 2, 3]``."""
     stances = stances.to(torch.float64)
-    sole = in_stance(stances, stances[..., :2], xp=torch)
+    sole = torch.stack([in_stance(stances, stances[:, i, :2], xp=torch) for i in (0, 1)], 1)
     d = sole[:, 1] - sole[:, 0]
     return torch.stack((d[:, 0] if arm == "right" else -d[:, 0], d[:, 1].abs()), -1)
 
@@ -77,3 +80,23 @@ def look_up(table: ReachTable, key: Tensor) -> tuple[Tensor, Tensor]:
     wide = d.topk(SPREAD_NEIGHBOURS, largest=False)[1]
     spread = ((table.posture[wide].var(1) + table.overall_var) / 2).sqrt()
     return posture, spread
+
+
+@lru_cache(maxsize=8)
+def _asset(model: RobotModel) -> dict:
+    return dict(np.load(model.reaches, allow_pickle=True))
+
+
+@lru_cache(maxsize=8)
+def reach_tables(model: RobotModel, device) -> dict[str, ReachTable]:
+    """``{"left", "right"}``: each hand's table of people's recorded reaches in float64 on ``device``, cached per model."""
+    z = _asset(model)
+    as_tensor = lambda a: torch.tensor(a, dtype=torch.float64, device=device)
+    return {s: ReachTable(*(as_tensor(z[f"{n}_{s}"]) for n in ("key", "posture", "overall_var", "fingers_in_tool")))
+            for s in ("left", "right")}
+
+
+@lru_cache(maxsize=8)
+def standing_spread(model: RobotModel, device) -> Tensor:
+    """``[dof]``: how far each joint moves from standing in people's reaches, in float64 on ``device``, cached per model."""
+    return torch.tensor(_asset(model)["standing_spread"], dtype=torch.float64, device=device)

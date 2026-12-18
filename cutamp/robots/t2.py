@@ -88,4 +88,5 @@ def load_t2() -> RobotModel:
         posture_cut=checked_posture_cut(posture),
         comfort=read_comfort(posture),
         deepest_bow=read_deepest_bow(posture),
+        reaches=T2_31DOF_DIR / "human_reaches.npz",  # built by python -m builders.posture_lookup.build asset
     )

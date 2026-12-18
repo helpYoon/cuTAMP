@@ -93,6 +93,7 @@ class RobotModel:
     posture_cut: Optional[float]         # the posture cost of the farthest natural human reach, None if unknown
     comfort: ComfortReach                # the comfort region of a reach
     deepest_bow: float                   # people's deepest bow, rad
+    reaches: Path                        # people's recorded reaches as the posture lookup's tables
 
     def require_cut(self) -> float:
         """Return ``posture_cut``, re-reading the fit record to raise its ValueError where the cut is None."""

@@ -5,7 +5,8 @@ import roma
 import torch
 
 from cutamp.optimization.objective.posture_cost import standing_posture
-from cutamp.optimization.objective.posture_lookup import ReachTable, from_stance, look_up, reach_key, stance_shape, to_stance
+from cutamp.optimization.objective.posture_lookup import (
+    ReachTable, from_stance, look_up, reach_key, reach_tables, stance_shape, standing_spread, to_stance)
 from cutamp.robots import load_t2
 
 T2 = load_t2()
@@ -19,6 +20,12 @@ def test_stagger_is_signed_by_the_reaching_side_and_survives_a_turn():
     c, n = math.cos(1.0), math.sin(1.0)
     turned = _stances([-0.15 * n, 0.15 * c, 1.0], [0.2 * c + 0.15 * n, 0.2 * n - 0.15 * c, 1.0])
     assert stance_shape(turned, "right").flatten().tolist() == pytest.approx([0.2, 0.3])
+
+def test_the_shape_of_a_batch_is_each_rows_own():
+    rows = torch.cat([_stances([0.0, 0.15, 0.0], [0.2, -0.15, 0.0]), _stances([0.0, 0.1, 0.0], [-0.1, -0.1, 0.0]),
+                      _stances([0.0, 0.2, 0.0], [0.0, -0.2, 0.0])])
+    got = stance_shape(rows, "right")
+    assert got.flatten().tolist() == pytest.approx([0.2, 0.3, -0.1, 0.2, 0.0, 0.4])
 
 def test_the_key_by_hand_and_unchanged_when_hand_and_feet_move_together():
     s = _stances([0.0, 0.1, 0.0], [0.0, -0.1, 0.0]); pose = torch.eye(4, dtype=torch.float64)[None].clone()
@@ -56,3 +63,10 @@ def test_a_key_far_from_every_reach_still_returns_a_finite_posture():
     key = torch.rand(40, 8, dtype=torch.float64); posture = torch.rand(40, 3, dtype=torch.float64)
     got, spread = look_up(ReachTable(key, posture, posture.var(0), key[0, :3]), torch.full((2, 8), 50.0, dtype=torch.float64))
     assert torch.isfinite(got).all() and torch.isfinite(spread).all() and (spread > 0).all()
+
+
+def test_the_tables_load_once_per_model_and_device():
+    tables = reach_tables(T2, "cpu")
+    assert tables is reach_tables(T2, "cpu") and set(tables) == {"left", "right"}
+    assert tables["right"].key.dtype == torch.float64 and tables["right"].posture.shape[1] == len(T2.joint_names)
+    assert standing_spread(T2, "cpu").shape == (len(T2.joint_names),)
