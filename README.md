@@ -310,14 +310,14 @@ built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
   the record was measured on another table, the model still loads, but any use of the cut fails with a message naming
   the repair (`RobotModel.require_cut`).
 
-Commands of `builders/posture_lookup/build.py`: `asset` (builds the table), `lookup-check`, `ik-check` and `cut`. Each
-holds the actors out in six folds. Measured on held-out people: the shipped table's own check, `python -B -m builders.posture_lookup.build lookup-check`
-(each of six folds of people held out in turn; the mean distance of 9 body points between the looked-up posture and
-the person's), gives 4.6 cm on the 1,891 planted-feet reaches (102 people) and 8.2 cm on the 89 mid-walk picks
-(10 people). The IK aimed at the reference was valid (hand and
-soles within 5 mm and 0.05 rad, mass centre inside the functional region) on 99.5% of 1,980 held-out right-hand reaches,
-and its bodies were 4.6 cm from the person's on the 1,891 planted reaches (102 people) and 10.2 cm on the 89 mid-walk
-picks (10 people), mean distance of 9 body points (`ik-check`, commit a0d6063).
+Commands of `builders/posture_lookup/build.py`: `asset` builds the table from every recorded person and holds no one
+out; `lookup-check`, `ik-check` and `cut` each hold the people out in six folds, in turn.
+
+- `lookup-check` (the lookup alone; the mean distance of 9 body points between the looked-up posture and the person's)
+  gives 4.6 cm on the 1,891 planted-feet reaches (102 people) and 8.2 cm on the 89 mid-walk picks (10 people).
+- `ik-check` (the IK aimed at the reference) was valid, with the hand and soles within 5 mm and 0.05 rad and the mass
+  centre inside the functional region, on 99.5% of the 1,980 held-out right-hand reaches. Its bodies were 4.6 cm from
+  the person's on the 1,891 planted reaches (102 people) and 10.2 cm on the 89 mid-walk picks (10 people).
 
 The comfort region (how far the arm alone reaches, then where the trunk turns) is built from the robot's shoulders and
 arm length, kept in `human_comfort.json` (measured by the functions of
