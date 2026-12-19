@@ -223,11 +223,13 @@ support's centre, then fewer steps, then the lower preference cost.
      ([`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py)). Joint effort
      is recorded and breaks a last tie in the plan order, but is not in the loss.
    - A particle is valid when it meets every requirement (`ConstraintChecker`), judged at the step right after a
-     refresh. A plan's score adds whole units of its worst side lean (0.05 rad), its worst distance of the CoM from
-     the support's centre (5 mm) and its worst forward lean (0.05 rad) (`plan_score`).
+     refresh. A plan's score adds the whole units of its worst posture's likeness cost and of its worst distance of
+     the CoM from the reference's mass-centre place (5 mm) (`plan_score`): the loss's two preferences on the body. Its
+     rank is the off-centre units alone (`plan_rank`).
    - The loop stops after `early_stop_patience` steps (50) without progress: before any particle is valid, the loss
-     not dropping by 0.05; after, no valid plan of a lower score. It stops at once when the best valid plan has under
-     one unit of side lean and of off-centre distance (`adam_loop._EarlyStop`).
+     not dropping by 0.05; after, no valid plan of a lower score. It stops at once when the best valid plan has rank 0
+     (`adam_loop._EarlyStop`). That stop is a speed cut with a price: without it the likeness cost keeps falling (on
+     the 19 benchmark scenes the plans come 5.6 -> 3.6 cm from people's posture at 3.5 times the search time).
    - Each Adam step (the constraint projection, the rollout, the costs, the backward pass and the gradient transfer)
      replays as one recorded CUDA graph,
      and the step model runs on its own graph. The refresh and the Adam update run eagerly. `--no_cuda_graphs` runs
@@ -251,8 +253,7 @@ support's centre, then fewer steps, then the lower preference cost.
 4. **Motion generation** (§III-E; [`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
    - Valid particles are tried in order (`PlanRow.order`): the likeness cost of the worst pick or place
-     posture, then the score, then whole units of side lean and then of off-centre distance, then the worst joint
-     effort.
+     posture, then the score, then the rank, then the worst joint effort.
      Up to 10 are tried (`step_preview.MOTION_PLAN_TRIES`).
    - The steps are the step model's predicted motion. Each pick and place is three segments: an approach to a pre
      posture, a straight insert to the optimized posture, and a straight lift (pick) or back-out (place) to a post
@@ -309,13 +310,14 @@ built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
     under the cut, all the reached grasps are dealt. The cut is lifted last: only when the plan search has run out
     with no motion found.
   - **The motion order** tries particles with a lower worst-posture cost first (the first key of the plan order).
-- **The optimizer's loop** measures each particle's side lean and the mass centre's distance from the reference's
-  place; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
+- **The optimizer's loop** has each pick and place posture's likeness cost and the mass centre's distance from the
+  reference's place in its loss, its score and its early stop; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
   refreshes. A plan's recorded metrics measure against the reference, under unchanged key names: `side_lean_rad` is the
   side lean minus the reference's side lean; `com_center_distances_m` and `max_center_distance_m` are the mass
   centre's distance from the reference's mass-centre place (before, from the support's centre); and `human_costs` and
   `human_cost` are the likeness cost (before, the old posture cost). `forward_lean_rad` is still the absolute forward
-  lean. A run that records `reference_postures` (each pick and place posture's reference, in room coordinates) measures
+  lean; it and `side_lean_rad` are recorded only, and no longer enter the score. `score` and `rank` count likeness and
+  off-centre units since the likeness cost entered the loss, so they are not comparable with an earlier run's. A run that records `reference_postures` (each pick and place posture's reference, in room coordinates) measures
   this way; an earlier run does not, so the two are not comparable on those keys.
 - **The cut** is the 95th percentile of the likeness cost of people's own postures made valid for the robot. It is
   measured by `python -B -m builders.posture_lookup.build cut` into `human_reaches_cut.json` beside the table. Where

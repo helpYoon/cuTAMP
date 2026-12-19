@@ -7,12 +7,11 @@ import torch
 from curobo.types import JointState
 from torch import Tensor
 
-from cutamp.stepping.stance import UNIT_M, UNIT_RAD, stance_heading
+from cutamp.stepping.stance import UNIT_M, stance_heading
 from cutamp.optimization.loop.step_refresh import PERTURBATION
 
 GROWTH = 2.0  # the factor a violated requirement's weight grows by at each refresh
 WEIGHT_CAP = 1e6  # a row's largest weight, in multiples of the weight it starts at
-RANK_BASE = 4096.0  # one unit of side lean outranks this many units of off centre
 
 
 def _trunk_angles(q: Tensor, stance: Tensor, model, heading) -> tuple[Tensor, Tensor, Tensor]:
@@ -56,15 +55,17 @@ def joint_effort(world, q: Tensor, *, heading) -> Tensor:
     return (tau[:, torques.limbs] / torques.effort[torques.limbs]).square().sum(-1).reshape(q.shape[:-1])
 
 
-def plan_rank(lean: Tensor, off_centre: Tensor) -> Tensor:
-    """Whole units of a plan's worst side ``lean`` then of its worst ``off_centre``, in strict order, smaller first."""
-    return (lean / UNIT_RAD).floor() * RANK_BASE + (off_centre / UNIT_M).floor().clamp(max=RANK_BASE - 1)
+def plan_rank(off_centre: Tensor) -> Tensor:
+    """Whole units of a plan's worst ``off_centre`` distance. At 0 the mass centre sits at its aim, and the early
+    stop ends the loop there."""
+    return (off_centre / UNIT_M).floor()
 
 
-def plan_score(lean: Tensor, off_centre: Tensor, bow: Tensor) -> Tensor:
-    """A plan's preferences as one number, smaller first: whole units of its worst side ``lean``, ``off_centre`` and
-    forward lean ``bow``, added."""
-    return (lean / UNIT_RAD).floor() + (off_centre / UNIT_M).floor() + (bow / UNIT_RAD).floor()
+def plan_score(likeness: Tensor, off_centre: Tensor) -> Tensor:
+    """A plan's preferences as one number, smaller first: the whole units of its worst posture's ``likeness`` cost (one
+    unit is one joint one of people's spreads off) and of its worst ``off_centre`` distance, added. These are the
+    loss's own two preferences on the body, at the loss's own exchange rate."""
+    return likeness.floor() + (off_centre / UNIT_M).floor()
 
 
 def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tuple[Tensor, Tensor]:

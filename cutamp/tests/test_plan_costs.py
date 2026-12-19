@@ -141,15 +141,13 @@ def test_side_lean_is_measured_across_the_feet():
                                atol=1e-6, rtol=0)
 
 
-def test_the_rank_counts_whole_units():
-    from cutamp.optimization.objective.plan_costs import RANK_BASE, plan_rank
-    rank = plan_rank(torch.tensor([0.04, 0.06, 0.06]), torch.tensor([0.011, 0.001, 0.006]))
-    assert rank.tolist() == [2.0, RANK_BASE, RANK_BASE + 1.0]
+def test_the_rank_counts_whole_units_of_off_centre():
+    from cutamp.optimization.objective.plan_costs import plan_rank
+    assert plan_rank(torch.tensor([0.011, 0.001, 0.006])).tolist() == [2.0, 0.0, 1.0]
 
 
-def test_the_score_adds_whole_units_of_every_preference():
-    """The score adds the whole units of side lean, off centre and forward lean."""
+def test_the_score_adds_whole_units_of_likeness_and_off_centre():
+    """The score adds the whole units of the likeness cost and of the off-centre distance, the loss's preferences."""
     from cutamp.optimization.objective.plan_costs import plan_score
-    lean, off_centre = torch.tensor([0.04, 0.06, 0.0, 0.0]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
-    bow = torch.tensor([0.0, 0.12, 2.04, 1.04])
-    assert plan_score(lean, off_centre, bow).tolist() == [2.0, 3.0, 40.0, 23.0]
+    likeness, off_centre = torch.tensor([0.9, 15.2, 57.0, 8.99]), torch.tensor([0.011, 0.001, 0.0005, 0.019])
+    assert plan_score(likeness, off_centre).tolist() == [2.0, 15.0, 57.0, 11.0]

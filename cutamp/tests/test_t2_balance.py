@@ -11,7 +11,7 @@ import yourdfpy
 
 from builders.robot_model import build_t2 as build
 from cutamp.optimization.ik.projection import _side_lean_row
-from cutamp.optimization.objective.plan_costs import forward_lean, plan_score, side_lean
+from cutamp.optimization.objective.plan_costs import forward_lean, side_lean
 from cutamp.robots import load_t2
 from cutamp.robots.model import hip_height, hip_height_percent, trunk_pose_from_q
 from cutamp.stepping.stance import stance_heading
@@ -29,7 +29,6 @@ def test_the_t2s_home_scores_no_lean():
     bowed = home.clone()
     bowed[0, _col(m, "base_j_pitch")] += 0.05
     assert forward_lean(bowed, stance, m, heading=0.0).item() == pytest.approx(0.05, abs=1e-9)  # one unit, counted from home
-    assert plan_score(torch.zeros(1), torch.zeros(1), forward_lean(home, stance, m, heading=0.0).abs()).item() == 0.0
 
 
 def test_lean_rows_measure_from_home():

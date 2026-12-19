@@ -602,12 +602,12 @@ class PlanOptimization:
         charts = rollout["conf_headings"]
         # Each pick and place posture is measured against its reference as the last refresh looked it up (a lookup
         # cannot be recorded in the Adam step's CUDA graph). The mass-centre place rides the current stance, so the
-        # off-centre term still places the feet; the likeness term has no slope on the stance.
-        # ponytail: the reference posture itself is held where the refresh found it; carry it with its stance (a
-        # rechart the CUDA graph can record) if stances come to move far between refreshes.
+        # off-centre term places the feet; the likeness term reaches the feet and the placements only through
+        # ``transfer_gradients``.
+        # ponytail: the reference posture is held between refreshes. Following it to the moved feet and target was
+        # built and measured on the 19 benchmark scenes (2026-12-18): no fewer steps, so it was removed.
         refs, places = self.kept_references, self.reference_places(table)
-        ref_q, ref_lean = (torch.stack([getattr(refs[name], key) for name in rollout["conf_params"]], 1)
-                           for key in ("posture", "lean"))
+        ref_lean = torch.stack([refs[name].lean for name in rollout["conf_params"]], 1)
         ref_com = torch.stack([places[name] for name in rollout["conf_params"]], 1)
         lean = side_lean(q, stances, self.world.model, heading=charts) - ref_lean.to(com)
         distance = (com - ref_com.to(com)).norm(dim=-1)
@@ -620,19 +620,17 @@ class PlanOptimization:
                                "lean": lean.detach(), "effort_per_posture": effort.detach()}
         soft["values"] = {"likeness": torch.stack(list(likeness.values()), 1).sum(1).to(com),
                           "off_centre": (distance / UNIT_M).sum(1)}
-        tilt = lean.detach().abs().clamp(max=1).asin().amax(1)
-        soft["rank"] = plan_rank(tilt, worst)
-        # The forward lean from home's, for the checker's limit; the score reads it from the reference's.
+        # The worst pick or place posture's human posture cost, and the score and rank the early stop reads.
+        human = soft["human_costs"] = {name: value.detach() for name, value in likeness.items()}
+        soft["human"] = torch.stack(list(human.values()), 1).amax(1)
+        soft["rank"] = plan_rank(worst)
+        soft["score"] = plan_score(soft["human"], worst.to(soft["human"]))
+        # The forward lean from home's, for the checker's limit and the report.
         bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model, heading=charts)
-        ref_bow = forward_lean(ref_q, stances.detach(), self.world.model, heading=charts).to(bow)
-        soft["score"] = plan_score(tilt, worst, (bow - ref_bow).abs().amax(1))
         # The worst backward lean past the limit, for the checker.
         cost[NoLeanBack.type] = {"type": "constraint",
                                  "values": {"lean_back": (-bow - GN_LEAN_BACK).clamp_min(0).amax(1)}}
         soft["effort"] = effort.detach().amax(1)
-        # The worst pick or place posture's human posture cost.
-        human = soft["human_costs"] = {name: value.detach() for name, value in likeness.items()}
-        soft["human"] = torch.stack(list(human.values()), 1).amax(1)
         # For the report: views of the kept tensors, which the next refresh rewrites, so a reader clones them.
         soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}
         # Metres each pick and place's hand target lies outside its stance's comfort region.

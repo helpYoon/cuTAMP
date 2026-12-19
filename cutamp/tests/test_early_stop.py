@@ -136,7 +136,7 @@ def test_preserve_best_feasible_center_for_each_particle():
 
 
 def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
-    # particle 0 is centred but folded and particle 1 is upright but 3 units off centre
+    # particle 0 is centred but unlike people and particle 1 is like people but 3 units off centre
     p = _particles(0.)
     snap = _EarlyStop()
     score, rank, effort = torch.tensor([40., 23., 9., 9.]), torch.tensor([0., 3., 0., 0.]), torch.full((4,), .5)
@@ -149,7 +149,7 @@ def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
     score[1], rank[1] = 21., 1.
     archive.observe(p, feasible, human, score, rank, effort)
     assert not snap.should_stop(5, 50, archive)
-    score[1], rank[1] = 20., 0.                    # the best plan has no unit of side lean or off centre left
+    score[1], rank[1] = 20., 0.                    # the best plan has no unit of off centre left
     archive.observe(p, feasible, human, score, rank, effort)
     assert snap.should_stop(10, 50, archive)
     assert not snap.should_stop(10, 0, archive)   # patience 0 still switches the rule off

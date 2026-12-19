@@ -145,20 +145,17 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         stances = torch.stack([table[name] for name in names], 1)
         charts = torch.stack([p[chart_key(name)] for name in names], 1)
         refs = plan.references(p, table)
-        ref_q = torch.stack([refs[n].posture for n in names], 1)
         lean = side_lean(q, stances, world.model, heading=charts) - torch.stack([refs[n].lean for n in names], 1)
         distance = (rollout["com_xy"] - torch.stack([refs[n].com for n in names], 1)).norm(dim=-1)
-        bow = (forward_lean(q, stances, world.model, heading=charts)
-               - forward_lean(ref_q, stances, world.model, heading=charts)).abs().amax(1)
         effort = joint_effort(world, q, heading=charts)
     assert set(soft["values"]) == {"likeness", "off_centre", "comfort"}
-    tilt = lean.abs().asin().amax(1)
-    torch.testing.assert_close(soft["score"], plan_score(tilt, distance.amax(1), bow).to(soft["score"]))
+    # The score counts the worst posture's likeness cost and the worst off-centre distance in whole units.
+    torch.testing.assert_close(soft["score"], plan_score(soft["human"], distance.amax(1).to(soft["human"])))
     # The loss's posture preference is the likeness cost itself, summed over the pick and place postures.
     torch.testing.assert_close(soft["values"]["likeness"], torch.stack(list(soft["human_costs"].values()), 1).sum(1)
                                .to(soft["values"]["likeness"]), rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(soft["values"]["off_centre"], (distance / UNIT_M).sum(1).to(soft["values"]["off_centre"]))
-    torch.testing.assert_close(soft["rank"], plan_rank(lean.abs().asin().amax(1), distance.amax(1)).to(soft["rank"]))
+    torch.testing.assert_close(soft["rank"], plan_rank(distance.amax(1)).to(soft["rank"]))
     torch.testing.assert_close(soft["effort"], effort.amax(1).to(soft["effort"]))
     # The human posture cost is each pick and place posture's likeness to its reference, the worst of them in soft.
     arm = lambda n: plan.groups[plan.block_of[n]][1].operator.metadata.arm
@@ -214,7 +211,7 @@ def test_joint_effort_has_a_slope(stepped_near_call):
 @needs_cuda
 def test_result_rows(stepped_near_call):
     from cutamp.optimization.objective.balance import functional_region_planes, margin_from_support_planes
-    from cutamp.optimization.objective.plan_costs import plan_rank
+    from cutamp.optimization.objective.plan_costs import plan_rank, plan_score
     from cutamp.robots.model import hip_height_percent
     plan = make_plan(stepped_near_call)
     res = final_rows(plan, plan.particles, stepped_near_call["reducer"], stepped_near_call["checker"])
@@ -240,8 +237,9 @@ def test_result_rows(stepped_near_call):
         assert {"score", "rank", "joint_effort", "side_lean_rad", "forward_lean_rad", "joint_efforts"} <= set(m)
         assert len(m["side_lean_rad"]) == len(m["joint_efforts"]) == 2
         assert m["joint_effort"] == max(m["joint_efforts"])
-        lean, centre = max(abs(x) for x in m["side_lean_rad"]), max(m["com_center_distances_m"])
-        assert m["rank"] == float(plan_rank(torch.tensor(lean), torch.tensor(centre)))
+        centre = max(m["com_center_distances_m"])
+        assert m["rank"] == float(plan_rank(torch.tensor(centre)))
+        assert m["score"] == float(plan_score(torch.tensor(m["human_cost"]), torch.tensor(centre)))
 
 
 def _tried_in_order(metrics):
@@ -265,23 +263,6 @@ def test_valid_rows_go_to_arm_motion_by_human_cost_then_score_then_rank_then_eff
                                     for cost, score, rank, effort in rows])
     assert tried == [3, 1, 2, 0]  # D, B, C, A
     assert built[0].order == (5.0, 0.1, 0.0, 1.0)
-
-
-def test_a_deep_fold_does_not_go_first_on_better_centring():
-    """A row folded 117 degrees forward but better centred goes to arm motion after an upright row."""
-    import math
-
-    from cutamp.optimization.objective.plan_costs import plan_rank, plan_score
-
-    def metrics(off_centre, bow):
-        lean, off, fold = torch.tensor(0.0), torch.tensor(off_centre), torch.tensor(bow)
-        return {"score": float(plan_score(lean, off, fold)), "rank": float(plan_rank(lean, off)),
-                "human_cost": 10.0, "joint_effort": 0.2}
-
-    upright, fold = metrics(0.012, 0.0), metrics(0.001, math.radians(117.0))
-    assert fold["rank"] < upright["rank"] and upright["score"] < fold["score"]
-    tried, _ = _tried_in_order([fold, upright])
-    assert tried == [1, 0]  # upright first
 
 
 def _motion_rows(values):
@@ -1189,7 +1170,7 @@ def test_the_cost_at_start_weights_leaves_comfort_out(stepped_near_call, monkeyp
 @needs_cuda
 def test_the_likeness_term_pulls_each_posture_toward_its_reference_and_not_the_feet(stepped_near_call):
     """The loss's likeness term slopes on every pick and place posture, downhill toward its reference, and has no
-    slope on the step commands: the feet are placed by the other terms."""
+    slope of its own on the step commands: it reaches them only through the gradient transfer."""
     plan = make_plan(stepped_near_call)
     p = plan.particles
     torch.manual_seed(0)

@@ -122,8 +122,8 @@ def _least(keys, rows):
 
 
 def _best_fixed_row(soft, passing):
-    """The index of the passing row with the lowest score, then rank, then joint effort."""
-    passing = _least((soft["score"], soft["rank"]), passing)[1]
+    """The index of the passing row that comes first by the quality keys."""
+    passing = _least((soft["human"], soft["score"], soft["rank"]), passing)[1]
     return int(soft["effort"].masked_fill(~passing, float("inf")).argmin())
 
 
@@ -164,8 +164,13 @@ class _StepBody:
 
 
 class _EarlyStop:
-    """The Adam loop's early stop: at once when the best valid plan has rank 0, else after ``patience`` steps with no
-    lower valid score, or no lower loss before any valid plan."""
+    """The Adam loop's early stop: at once when the best valid plan has rank 0 (its mass centre at its aim), else
+    after ``patience`` steps with no lower valid score (no whole unit gained in likeness or off centre), or no lower
+    loss before any valid plan."""
+
+    # ponytail: the stop at rank 0 is a speed cut with a price. Without it the likeness cost keeps falling for 50 to
+    # 220 more steps: on the 19 benchmark scenes (2026-12-18) the plans' mean distance from people's posture went
+    # 5.6 -> 3.6 cm at 3.5 times the search time (107 -> 372 s). Drop it once that fall is made fast.
 
     # ponytail: calibrated on one trace, revisit if others disagree.
     MIN_LOSS_DELTA = 0.05  # the loss drop that resets the patience clock before any valid plan
@@ -333,7 +338,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                     ranked = f"; best score {early_stop._best_score:.0f} at step {early_stop._score_step}"
                 why = f"no meaningful progress for {config.early_stop_patience} steps"
                 if early_stop.centred:
-                    why = "the best plan has no unit of side lean or off centre left"
+                    why = "the best plan has no unit of off centre left"
                 _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step
                 # The next skeleton reuses this timer, so close it.
