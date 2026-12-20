@@ -44,15 +44,15 @@ def test_the_countdown_reads_the_published_cost_at_start_weights():
     x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
 
     def cost_fn(rollout, particles):
-        soft = {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3), "score": torch.zeros(3),
-                "rank": torch.zeros(3), "effort": torch.zeros(3),
+        soft = {"type": "cost", "values": {"preference": x}, "missed": torch.ones(3), "human": torch.zeros(3),
+                "score": torch.zeros(3), "rank": torch.zeros(3), "effort": torch.zeros(3),
                 "cost_at_start_weights": torch.tensor([0.5, float("nan"), 0.25])}
         return {"Row": {"type": "constraint", "values": {"row": 100 * x}, "weights": {"row": torch.full((3,), 8.0)}},
                 "soft": soft}
 
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
                         lambda cost: torch.zeros(3, dtype=torch.bool), params=[x], keep_vis=False,
-                        archive=op._FeasibleArchive({"x": x}, *torch.zeros(3, 3)), judge=torch.tensor(True))
+                        archive=op._FeasibleArchive({"x": x}, *torch.zeros(5, 3)), judge=torch.tensor(True))
     assert body()[0][2] == 0.25                     # the published total, skipping the NaN row
 
 
@@ -62,11 +62,11 @@ def test_a_step_that_is_not_judged_leaves_the_record_alone():
     x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
 
     def cost_fn(rollout, particles):
-        return {"soft": {"type": "cost", "values": {"preference": x}, "human": torch.zeros(3),
+        return {"soft": {"type": "cost", "values": {"preference": x}, "missed": torch.ones(3), "human": torch.zeros(3),
                          "score": torch.zeros(3), "rank": torch.zeros(3), "effort": x.detach(),
                          "cost_at_start_weights": torch.zeros(3)}}
 
-    archive = op._FeasibleArchive({"x": x}, *torch.zeros(4, 3))
+    archive = op._FeasibleArchive({"x": x}, *torch.zeros(5, 3))
     body = op._StepBody({"x": x}, _Still(cost_fn), CostReducer({}),
                         lambda cost: torch.tensor([True, False, True]), params=[x], keep_vis=False,
                         archive=archive, judge=torch.tensor(False))
@@ -140,16 +140,17 @@ def test_the_loop_refreshes_judges_and_keeps_every_posture(world, monkeypatch):
 
 @needs_cuda
 def test_the_record_and_the_countdown_read_the_rank_the_cost_publishes(world, monkeypatch):
-    """The record and the stop rule read the human posture cost, score, rank and effort the plan's cost publishes."""
+    """The record and the stop rule read the met flag, score, likeness, rank and effort the plan's cost publishes."""
     config = dict(num_opt_steps=12, refresh_interval=5, early_stop_patience=0, cuda_graphs=False,
                   enable_visualizer=False)  # eager: the test reads each call
     plan = zero_step_plan(world, **config)
+    assert len(plan.groups) == 4 and plan.level == world.model.people_level(4) > world.model.people_level(2)
     steps = FakeSteps(plan)
     published = []
 
     def cost(rollout, particles):
         out = plan(rollout, particles)
-        published.append(tuple(out["soft"][k] for k in ("human", "score", "rank", "effort")))
+        published.append(tuple(out["soft"][k] for k in ("missed", "score", "human", "rank", "effort")))
         return out
 
     steps.cost = cost

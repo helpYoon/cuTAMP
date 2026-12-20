@@ -146,6 +146,14 @@ def test_the_rank_counts_whole_units_of_off_centre():
     assert plan_rank(torch.tensor([0.011, 0.001, 0.006])).tolist() == [2.0, 0.0, 1.0]
 
 
+def test_a_plan_is_met_when_centred_with_its_likeness_at_or_under_the_level():
+    from cutamp.optimization.objective.plan_costs import plan_missed
+    likeness = torch.tensor([26.5, 26.5, 26.500002, 5.0, float("nan"), 5.0])
+    rank = torch.tensor([0.0, 1.0, 0.0, 0.0, 0.0, float("nan")])
+    # Met at the level and centred; missed off its aim, above the level, or with a key that is not a number.
+    assert plan_missed(likeness, rank, 26.5).tolist() == [0.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+
+
 def test_the_score_adds_whole_units_of_likeness_and_off_centre():
     """The score adds the whole units of the likeness cost and of the off-centre distance, the loss's preferences."""
     from cutamp.optimization.objective.plan_costs import plan_score

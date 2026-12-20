@@ -31,9 +31,11 @@ class PlanRow:
         return max(self.metrics["com_center_distances_m"])
 
     @property
-    def order(self) -> tuple[float, float, float, float]:
-        """The key the arm-motion check tries valid rows in, smaller first: human cost, score, rank, joint effort."""
-        return self.metrics["human_cost"], self.metrics["score"], self.metrics["rank"], self.metrics["joint_effort"]
+    def order(self) -> tuple[bool, float, float, float, float]:
+        """The key the arm-motion check tries valid rows in, smaller first, as the Adam loop's record compares them:
+        not met, score, human cost, rank, joint effort."""
+        m = self.metrics
+        return not m["met"], m["score"], m["human_cost"], m["rank"], m["joint_effort"]
 
 
 @dataclass
@@ -181,6 +183,9 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
                                 for name in human_costs},
             rank=float(rank[i]),
             score=float(published["score"][i]),
+            # Met: centred (rank 0) and the worst posture's likeness at or under people's level for the plan's reaches.
+            met=not bool(published["missed"][i]),
+            people_level=plan.level,
             cost=float(at_start[i]),
             gaps=_block_records(plan, particles, i),
             model_feasible=True,

@@ -27,6 +27,7 @@ from cutamp.optimization.objective.plan_costs import (
     forward_lean,
     joint_effort,
     lines,
+    plan_missed,
     plan_rank,
     plan_score,
     side_lean,
@@ -171,6 +172,8 @@ class PlanOptimization:
         # Each pick and place posture's reference as the last refresh looked it up, which the cost reads, its ``com``
         # held as an offset in its stance's frame so that the place rides the stance between refreshes.
         self.kept_references: dict[str, PostureReference] = {}
+        # People's level for a plan of this many pick and place postures: a met plan's likeness is at or under it.
+        self.level = world.model.people_level(len(self.groups))
 
     def start(self, sampled, *, deadline=None):
         """Take the sampled values as the plan's particles, settle the feet the first step starts from, and run the
@@ -619,11 +622,12 @@ class PlanOptimization:
                                "lean": lean.detach(), "effort_per_posture": effort.detach()}
         soft["values"] = {"likeness": torch.stack(list(likeness.values()), 1).sum(1).to(com),
                           "off_centre": (distance / UNIT_M).sum(1)}
-        # The worst pick or place posture's human posture cost, and the score and rank the early stop reads.
+        # The worst pick or place posture's human posture cost, and the score and rank the plan order reads.
         human = soft["human_costs"] = {name: value.detach() for name, value in likeness.items()}
         soft["human"] = torch.stack(list(human.values()), 1).amax(1)
         soft["rank"] = plan_rank(worst)
         soft["score"] = plan_score(soft["human"], worst.to(soft["human"]))
+        soft["missed"] = plan_missed(soft["human"], soft["rank"], self.level)
         # The forward lean from home's, for the checker's limit and the report.
         bow = soft["bow"] = forward_lean(q.detach(), stances.detach(), self.world.model, heading=charts)
         # The worst backward lean past the limit, for the checker.

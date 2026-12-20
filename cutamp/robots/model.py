@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+import numpy as np
 import roma
 import torch
 
@@ -99,6 +100,11 @@ class RobotModel:
             return read_posture_cut(self.reaches)
         return self.posture_cut
 
+    def people_level(self, count: int) -> float:
+        """People's level for a plan of ``count`` pick and place postures (:func:`people_level`), from the cut record,
+        whose ValueError it raises."""
+        return read_people_level(self.reaches, count)
+
     def base_index(self, axis: str) -> int:
         """The column of the floating base's ``axis`` joint (x, y, z, pitch, roll or yaw) in ``joint_names``."""
         return self.joint_names.index(f"base_j_{axis}")
@@ -121,23 +127,49 @@ def joint_span(names: Tuple[str, ...], members) -> slice:
     return slice(idx[0], idx[-1] + 1)
 
 
-def read_posture_cut(reaches: Path) -> float:
-    """Return the cut recorded beside the reach table ``reaches``, raising ValueError where the record is missing,
-    unreadable or measured on another table."""
+def people_level(people, count: int) -> float:
+    """People's level for a plan of ``count`` reaches: the median, over people counted once each, of the worst likeness
+    cost among ``count`` reaches drawn, with replacement, from one person's own (``people``: each person's costs). It
+    is the smallest recorded cost at or under which half of such draws fall. Raises ValueError unless every person has
+    a cost and every cost is finite."""
+    people = [np.sort(np.asarray(costs, dtype=float)) for costs in people]
+    if not people or not all(own.size and np.isfinite(own).all() for own in people):
+        raise ValueError("people's level needs a person, and a finite likeness cost for each of a person's reaches")
+    costs = np.sort(np.concatenate(people))
+    share = np.mean([(np.searchsorted(own, costs, side="right") / len(own)) ** count for own in people], axis=0)
+    return float(costs[np.searchsorted(share, 0.5)])
+
+
+def _read_cut_record(reaches: Path, read):
+    """Return ``read`` of the cut record beside the reach table ``reaches``, raising ValueError where the record is
+    missing, unreadable (or without what ``read`` reads) or measured on another table."""
     record_path = reaches.with_name("human_reaches_cut.json")
     repair = f"re-measure it with python -B -m builders.posture_lookup.build cut (for {reaches.name})"
     if not record_path.exists():
-        raise ValueError(f"{record_path}: missing, so no cut is known for {reaches.name}; {repair}")
+        raise ValueError(f"{record_path}: missing, so neither the cut nor people's level is known for {reaches.name}; "
+                         f"{repair}")
     try:
         record = json.loads(record_path.read_text())
-        measured, cut = record["reaches_sha256"], float(record["cut"])
+        measured, value = record["reaches_sha256"], read(record)
         sha256 = hashlib.sha256(reaches.read_bytes()).hexdigest()
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{record_path}: unreadable ({error!r}); {repair}") from error
     if measured != sha256:
         raise ValueError(f"{record_path}: measured on a reach table whose reaches_sha256 is {measured}, not that of "
                          f"{reaches.name} now ({sha256}); {repair}")
-    return cut
+    return value
+
+
+def read_posture_cut(reaches: Path) -> float:
+    """Return the cut recorded beside the reach table ``reaches``, raising ValueError where the record is missing,
+    unreadable or measured on another table."""
+    return _read_cut_record(reaches, lambda record: float(record["cut"]))
+
+
+def read_people_level(reaches: Path, count: int) -> float:
+    """Return :func:`people_level` for ``count`` reaches from people's own costs recorded beside the reach table
+    ``reaches``, raising ValueError as :func:`read_posture_cut` does, and where the record holds no such costs."""
+    return _read_cut_record(reaches, lambda record: people_level(record["own_costs"].values(), count))
 
 
 def checked_posture_cut(reaches: Path) -> Optional[float]:

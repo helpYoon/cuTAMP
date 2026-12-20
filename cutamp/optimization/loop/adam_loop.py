@@ -60,31 +60,26 @@ def archived(particles: dict) -> dict:
 
 
 class _FeasibleArchive:
-    """Each particle's best valid state over the Adam steps by its quality keys, and the least score, rank and effort
-    any of its valid states reached."""
+    """Each particle's best valid state over the Adam steps by its quality keys, compared in order."""
 
     def __init__(self, particles, *keys):
         self.keys = [torch.full_like(key, float("inf")) for key in keys]
-        self.reached = [key.clone() for key in self.keys[1:]]
         self.state = {name: value.detach().clone() for name, value in particles.items()}
 
     @staticmethod
     def _before(a, b):
         """``[n]`` bool: whether the keys ``a`` come before ``b``, compared in order."""
         before, tied = torch.zeros_like(a[0], dtype=torch.bool), torch.ones_like(a[0], dtype=torch.bool)
-        for x, y in zip(a, b):
+        for x, y in zip(a, b, strict=True):
             before, tied = before | (tied & (x < y)), tied & (x == y)
         return before
 
     def best(self) -> list[float]:
-        """The score, rank and effort of the best valid state any particle has reached, infinite before any."""
-        return torch.stack(_least(self.reached, torch.ones_like(self.keys[0], dtype=torch.bool))[0]).tolist()
+        """The quality keys of the best valid state on record over the particles, infinite before any."""
+        return torch.stack(_least(self.keys, torch.ones_like(self.keys[0], dtype=torch.bool))[0]).tolist()
 
     @torch.no_grad()
     def observe(self, particles, feasible, *keys):
-        lower = feasible & self._before(keys[1:], self.reached)
-        for saved, key in zip(self.reached, keys[1:]):
-            saved.copy_(torch.where(lower, key, saved))
         better = feasible & self._before(keys, self.keys)
         for saved, key in zip(self.keys, keys):
             saved.copy_(torch.where(better, key, saved))
@@ -105,10 +100,11 @@ class _FeasibleArchive:
         return True
 
 
-def _quality(cost_dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The keys valid particles are compared by, smaller first: worst human posture cost, score, rank and effort."""
+def _quality(cost_dict) -> tuple[torch.Tensor, ...]:
+    """The keys valid particles are compared by, smaller first: whether the plan is not met (off its aim, or less like
+    people than people's level), then its score, its worst posture's likeness cost, its rank and its joint effort."""
     soft = cost_dict["soft"]
-    return soft["human"], soft["score"], soft["rank"], soft["effort"]
+    return soft["missed"], soft["score"], soft["human"], soft["rank"], soft["effort"]
 
 
 def _least(keys, rows):
@@ -121,10 +117,11 @@ def _least(keys, rows):
     return values, rows
 
 
-def _best_fixed_row(soft, passing):
+def _best_fixed_row(cost_dict, passing):
     """The index of the passing row that comes first by the quality keys."""
-    passing = _least((soft["human"], soft["score"], soft["rank"]), passing)[1]
-    return int(soft["effort"].masked_fill(~passing, float("inf")).argmin())
+    *keys, effort = _quality(cost_dict)
+    passing = _least(keys, passing)[1]
+    return int(effort.masked_fill(~passing, float("inf")).argmin())
 
 
 @dataclass
@@ -164,13 +161,13 @@ class _StepBody:
 
 
 class _EarlyStop:
-    """The Adam loop's early stop: at once when the best valid plan has rank 0 (its mass centre at its aim), else
-    after ``patience`` steps with no lower valid score (no whole unit gained in likeness or off centre), or no lower
-    loss before any valid plan."""
+    """The Adam loop's early stop: at once when the best valid plan on record is met (its mass centre at its aim and
+    its worst posture as like people as people's level for its reaches), else after ``patience`` steps with no lower
+    valid score (no whole unit gained in likeness or off centre), or no lower loss before any valid plan."""
 
-    # ponytail: the stop at rank 0 is a speed cut with a price. Without it the likeness cost keeps falling for 50 to
-    # 220 more steps: on the 19 benchmark scenes (2026-12-18) the plans' mean distance from people's posture went
-    # 5.6 -> 3.6 cm at 3.5 times the search time (107 -> 372 s). Drop it once that fall is made fast.
+    # A met plan is where the loop is done, not its optimum: past it the likeness cost keeps falling. On the 19
+    # benchmark scenes the plans stopped there are a mean 4.9 cm from people's posture after 100 s of search
+    # (2026-12-19); run to convergence, 3.2 cm after 373 s (2026-12-18).
 
     # ponytail: calibrated on one trace, revisit if others disagree.
     MIN_LOSS_DELTA = 0.05  # the loss drop that resets the patience clock before any valid plan
@@ -179,8 +176,8 @@ class _EarlyStop:
         self.last_improve_step = 0
         self._best_min_loss = float("inf")
         self._best_score = float("inf")
-        self._score_step = None  # the step the best valid score was last lowered at, None until one exists
-        self.centred = False  # whether the best valid plan has rank 0
+        self._score_step = None  # the step the best plan's score was last lowered at, None until one exists
+        self.met = False  # whether the best valid plan on record is met
 
     def update(self, step: int, min_loss: float):
         if min_loss < self._best_min_loss - self.MIN_LOSS_DELTA:
@@ -190,11 +187,11 @@ class _EarlyStop:
     def should_stop(self, step: int, patience: int, archive: _FeasibleArchive) -> bool:
         if patience <= 0:
             return False
-        score, rank = archive.best()[:2]  # inf while no particle has been valid
-        if score < self._best_score:
+        missed, score = archive.best()[:2]  # inf while no particle has been valid
+        self.met = missed == 0
+        if self.met or score < self._best_score:
             self._best_score, self._score_step = score, step
-        self.centred = rank == 0
-        if self.centred:
+        if self.met:
             return True
         if self._score_step is not None:
             return step - self._score_step > patience
@@ -229,7 +226,7 @@ def _visualize_step(visualizer, step: int, vis: tuple, num_satisfying: int, loss
     rollout, cost_dict, costs, satisfying_mask = vis
     # The best satisfying particle if any, else the lowest-cost one.
     if num_satisfying > 0:
-        best_idx = _best_fixed_row(cost_dict["soft"], satisfying_mask)
+        best_idx = _best_fixed_row(cost_dict, satisfying_mask)
     else:
         best_idx = costs.argmin()
 
@@ -298,7 +295,8 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
     pbar = tqdm(range(num_steps))
     time_exceeded = False
     early_stop = _EarlyStop()
-    archive = _FeasibleArchive(archived(particles), *torch.full((4, len(particles["left_q0"])), float("inf"),
+    # One record per quality key.
+    archive = _FeasibleArchive(archived(particles), *torch.full((5, len(particles["left_q0"])), float("inf"),
                                                                 dtype=torch.float64, device=world.device))
     body = _StepBody(
         particles, plan, cost_reducer, get_satisfying_mask,
@@ -335,10 +333,10 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
             if judged and early_stop.should_stop(step, config.early_stop_patience, archive):
                 ranked = ""
                 if early_stop._score_step is not None:
-                    ranked = f"; best score {early_stop._best_score:.0f} at step {early_stop._score_step}"
+                    ranked = f"; best plan's score {early_stop._best_score:.0f} from step {early_stop._score_step}"
                 why = f"no meaningful progress for {config.early_stop_patience} steps"
-                if early_stop.centred:
-                    why = "the best plan has no unit of off centre left"
+                if early_stop.met:
+                    why = "the best plan is centred and at people's level"
                 _log.info(f"Early stop at step {step}: {why}{ranked}")
                 opt_metrics["early_stopped_at"] = step
                 # The next skeleton reuses this timer, so close it.
@@ -376,7 +374,7 @@ def run_adam_loop(plan, config: TAMPConfiguration, cost_reducer: CostReducer, co
                 rollout = plan.rollout_fn(particles)
                 cost_dict = plan(rollout, particles)
                 satisfying_mask = get_satisfying_mask(cost_dict)
-                best_idx = (_best_fixed_row(cost_dict["soft"], satisfying_mask)
+                best_idx = (_best_fixed_row(cost_dict, satisfying_mask)
                             if satisfying_mask.any() else int(cost_reducer(cost_dict).argmin()))
                 _show_rollout(visualizer, world, plan_skeleton, rollout, best_idx)
     return opt_metrics, time_exceeded

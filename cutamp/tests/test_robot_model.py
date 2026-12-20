@@ -847,29 +847,32 @@ def test_soles_planted_at_the_checker_tolerances():
 
 def test_the_cut_is_refused_when_measured_on_another_reach_table(tmp_path):
     from cutamp.robots import load_t2
-    from cutamp.robots.model import checked_posture_cut, read_posture_cut
+    from cutamp.robots.model import checked_posture_cut, read_people_level, read_posture_cut
 
     model = load_t2(); reaches = tmp_path / "human_reaches.npz"; shutil.copy(model.reaches, reaches)
     record = json.loads(model.reaches.with_name("human_reaches_cut.json").read_text())
     (tmp_path / "human_reaches_cut.json").write_text(json.dumps(record))
     assert read_posture_cut(reaches) == record["cut"] == model.posture_cut
+    assert read_people_level(reaches, 2) == model.people_level(2)
     reaches.write_bytes(reaches.read_bytes() + b"0")
-    with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
-        read_posture_cut(reaches)
+    for read in (read_posture_cut, lambda table: read_people_level(table, 2)):
+        with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
+            read(reaches)
     assert checked_posture_cut(reaches) is None
 
 
 @pytest.mark.parametrize("record", [None, "{"])
 def test_a_missing_or_unreadable_cut_record_is_refused(tmp_path, record):
     from cutamp.robots import load_t2
-    from cutamp.robots.model import checked_posture_cut, read_posture_cut
+    from cutamp.robots.model import checked_posture_cut, read_people_level, read_posture_cut
 
     reaches = tmp_path / "human_reaches.npz"
     shutil.copy(load_t2().reaches, reaches)
     if record is not None:
         (tmp_path / "human_reaches_cut.json").write_text(record)
-    with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
-        read_posture_cut(reaches)
+    for read in (read_posture_cut, lambda table: read_people_level(table, 2)):
+        with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
+            read(reaches)
     assert checked_posture_cut(reaches) is None
 
 
@@ -883,5 +886,55 @@ def test_a_model_on_another_reach_table_refuses_its_cut_and_the_shipped_model_re
     reaches.write_bytes(model.reaches.read_bytes() + b"0")
     shutil.copy(record, tmp_path)
     stale = dataclasses.replace(model, reaches=reaches, posture_cut=None)
-    with pytest.raises(ValueError, match="python -B -m builders.posture_lookup.build cut"):
-        stale.require_cut()
+    for read in (stale.require_cut, lambda: stale.people_level(2)):
+        with pytest.raises(ValueError, match="python -B -m builders.posture_lookup.build cut"):
+            read()
+
+
+def test_peoples_level_counts_each_person_once_and_is_the_worst_of_a_plans_reaches():
+    from cutamp.robots.model import people_level
+
+    one = [[3.0, 1.0, 2.0, 4.0]]
+    # One person: their own median for one reach, and their own worst for many.
+    assert (people_level(one, 1), people_level(one, 2), people_level(one, 50)) == (2.0, 3.0, 4.0)
+    # A person with 30 reaches counts as much as a person with two: counted by reaches, the level would be 1.
+    people = [[1.0] * 30, [2.0, 9.0], [2.0, 10.0]]
+    assert people_level(people, 1) == 2.0 and people_level(people, 3) == 9.0
+
+
+@pytest.mark.parametrize("people", [[], [[1.0], []], [[1.0, float("nan")]], [[1.0, float("inf")]]])
+def test_peoples_level_refuses_a_person_without_a_finite_cost(people):
+    from cutamp.robots.model import people_level
+
+    with pytest.raises(ValueError, match="finite likeness cost"):
+        people_level(people, 2)
+
+
+def test_the_shipped_records_level_never_falls_with_more_reaches():
+    from cutamp.robots import load_t2
+    from cutamp.robots.model import people_level
+
+    model = load_t2()
+    own = json.loads(model.reaches.with_name("human_reaches_cut.json").read_text())["own_costs"]
+    levels = [model.people_level(count) for count in range(1, 13)]
+    # A plan of more reaches than a lightly recorded person has still has a level.
+    assert min(len(costs) for costs in own.values()) < 4
+    assert levels == sorted(levels) and levels[0] < levels[-1] <= max(max(costs) for costs in own.values())
+    assert levels[1] == people_level(own.values(), 2)
+
+
+@pytest.mark.parametrize("costs", [{}, {"own_costs": [[1.0]]}, {"own_costs": {"1": [1.0], "2": []}}])
+def test_a_record_without_peoples_costs_gives_its_cut_and_refuses_the_level(tmp_path, costs):
+    """A record measured before people's costs were recorded, or whose costs are malformed, still gives its cut."""
+    import hashlib
+
+    from cutamp.robots import load_t2
+    from cutamp.robots.model import read_people_level, read_posture_cut
+
+    reaches = tmp_path / "human_reaches.npz"
+    shutil.copy(load_t2().reaches, reaches)
+    sha256 = hashlib.sha256(reaches.read_bytes()).hexdigest()
+    (tmp_path / "human_reaches_cut.json").write_text(json.dumps({"cut": 7.0, "reaches_sha256": sha256, **costs}))
+    assert read_posture_cut(reaches) == 7.0
+    with pytest.raises(ValueError, match="human_reaches_cut.json.*builders.posture_lookup.build cut"):
+        read_people_level(reaches, 2)

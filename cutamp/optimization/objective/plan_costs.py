@@ -56,8 +56,8 @@ def joint_effort(world, q: Tensor, *, heading) -> Tensor:
 
 
 def plan_rank(off_centre: Tensor) -> Tensor:
-    """Whole units of a plan's worst ``off_centre`` distance. At 0 the mass centre sits at its aim, and the early
-    stop ends the loop there."""
+    """Whole units of a plan's worst ``off_centre`` distance. At 0 the mass centre sits at its aim: the plan is
+    centred, which a met plan must be."""
     return (off_centre / UNIT_M).floor()
 
 
@@ -66,6 +66,13 @@ def plan_score(likeness: Tensor, off_centre: Tensor) -> Tensor:
     unit is one joint one of people's spreads off) and of its worst ``off_centre`` distance, added. These are the
     loss's own two preferences on the body, at the loss's own exchange rate."""
     return likeness.floor() + (off_centre / UNIT_M).floor()
+
+
+def plan_missed(likeness: Tensor, rank: Tensor, level: float) -> Tensor:
+    """1 where a plan is not met, else 0, the first key of the plan order. A plan is met when it is centred (``rank``
+    0) and its worst posture's ``likeness`` cost is at or under people's ``level`` for its number of reaches. A key
+    that is not a number is not met."""
+    return (~((rank == 0) & (likeness <= level))).to(likeness)
 
 
 def lines(values: Tensor, n: int, ticks_changed: Tensor, finite: Tensor) -> tuple[Tensor, Tensor]:

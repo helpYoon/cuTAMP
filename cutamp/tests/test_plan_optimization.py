@@ -178,6 +178,17 @@ def test_the_preferences_in_the_loss(stepped_near_call):
             assert row.metrics["postures"][name] == pytest.approx(want.tolist())
             assert row.metrics["reference_postures"][name] == pytest.approx(
                 to_room(refs[name].posture[row.index], p[chart_key(name)][row.index]).tolist())
+    # A plan is met when it is centred and its worst posture's likeness is at or under people's level for its reaches.
+    assert len(soft["human_costs"]) == len(plan.groups) == 2 and plan.level == world.model.people_level(2)
+    met = (soft["rank"] == 0) & (soft["human"] <= plan.level)
+    torch.testing.assert_close(soft["missed"], (~met).to(soft["missed"]))
+    for row in rows:
+        assert row.metrics["people_level"] == plan.level and row.metrics["met"] == bool(met[row.index])
+    with torch.no_grad():                           # the flag follows the plan's level (its edge: test_plan_costs)
+        plan.level = float("inf")                   # under the level, a plan that is not centred is still missed
+        torch.testing.assert_close(plan(rollout, p)["soft"]["missed"], (soft["rank"] > 0).to(soft["missed"]))
+        plan.level = -1.0                           # centred, a plan above the level is still missed
+        assert plan(rollout, p)["soft"]["missed"].all()
 
 
 @needs_cuda
@@ -256,13 +267,17 @@ def _tried_in_order(metrics):
     return tried, rows
 
 
-def test_valid_rows_go_to_arm_motion_by_human_cost_then_score_then_rank_then_effort():
-    # Rows A to D as (human_cost, score, rank, effort), which human cost and then score order D, B, C, A.
-    rows = [(5.0, 0.1, 0.0, 1.0), (2.0, 0.5, 1.0, 1.0), (2.0, 0.9, 0.0, 3.0), (1.0, 0.9, 5.0, 1.0)]
-    tried, built = _tried_in_order([{"human_cost": cost, "score": score, "rank": rank, "joint_effort": effort}
-                                    for cost, score, rank, effort in rows])
-    assert tried == [3, 1, 2, 0]  # D, B, C, A
-    assert built[0].order == (5.0, 0.1, 0.0, 1.0)
+def test_valid_rows_go_to_arm_motion_met_first_then_by_score_likeness_rank_and_effort():
+    # Rows A to G as (met, score, human_cost, rank, effort). The met rows come first, by score (F, D, C before B), then
+    # likeness (F, D before C), then effort (F before D); then the rows that are not met, by score (G, E before A),
+    # then rank (G before E), whatever their likeness.
+    rows = [(False, 1.0, 1.0, 1.0, 1.0), (True, 30.0, 9.0, 0.0, 1.0), (True, 20.0, 9.0, 0.0, 2.0),
+            (True, 20.0, 8.0, 0.0, 3.0), (False, 0.5, 0.2, 5.0, 1.0), (True, 20.0, 8.0, 0.0, 2.0),
+            (False, 0.5, 0.2, 4.0, 9.0)]
+    tried, built = _tried_in_order([{"met": met, "score": score, "human_cost": cost, "rank": rank,
+                                     "joint_effort": effort} for met, score, cost, rank, effort in rows])
+    assert tried == [5, 3, 2, 1, 6, 4, 0]  # F, D, C, B, G, E, A
+    assert built[1].order == (False, 30.0, 9.0, 0.0, 1.0)
 
 
 def _motion_rows(values):
@@ -273,7 +288,7 @@ def _motion_rows(values):
     def saved(s):
         return {0: (LandingState((torch.tensor([s, 1.0]),), torch.tensor([s]), "nominal"), torch.tensor([[s]]), None)}
     return [PlanRow(i, {"left_q0": torch.zeros(2), "left_q1": torch.tensor([q, 2.0])}, 0.0,
-                    {"score": 0.0, "human_cost": float(i), "rank": 0.0, "joint_effort": 0.0},
+                    {"met": True, "score": 0.0, "human_cost": float(i), "rank": 0.0, "joint_effort": 0.0},
                     motion_inputs=(None, saved(s)))
             for i, (q, s) in enumerate(values)]
 

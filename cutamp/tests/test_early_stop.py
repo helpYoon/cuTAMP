@@ -1,4 +1,5 @@
 """Tests of the Adam loop's early stop and of its record of each particle's best valid state."""
+import pytest
 import torch
 
 from cutamp.optimization.loop.adam_loop import _EarlyStop, _FeasibleArchive
@@ -10,7 +11,7 @@ def _particles(val: float) -> dict:
 
 def _no_valid_plan() -> _FeasibleArchive:
     """A record that has seen no valid particle."""
-    return _FeasibleArchive(_particles(0.), *torch.zeros(4, 4))
+    return _FeasibleArchive(_particles(0.), *torch.zeros(5, 4))
 
 
 def test_before_a_valid_plan_only_a_loss_drop_restarts_the_countdown():
@@ -37,8 +38,8 @@ def test_for_a_plan_only_a_better_plan_restarts_the_countdown():
     snap = _EarlyStop()
     feasible = torch.tensor([False, False, False, False])
     score = torch.tensor([9., 3., 2., 1.])
-    # one human posture cost, the score, a rank above 0 and the joint effort
-    keys = torch.zeros(4), score, torch.full((4,), 5.), torch.zeros(4)
+    # no plan met, the score, one likeness cost, a rank above 0 and the joint effort
+    keys = torch.ones(4), score, torch.zeros(4), torch.full((4,), 5.), torch.zeros(4)
     archive = _FeasibleArchive(p, *keys)
 
     def stop(step, patience=2):
@@ -67,60 +68,79 @@ def test_for_a_plan_a_lower_effort_alone_does_not_restart_the_countdown():
     snap = _EarlyStop()
     feasible = torch.tensor([True, False, False, False])
     score, effort = torch.tensor([3., 0., 0., 0.]), torch.tensor([.9, 0., 0., 0.])
-    human = torch.zeros(4)
-    archive = _FeasibleArchive(p, human, score, score, effort)
+    missed, human = torch.ones(4), torch.zeros(4)
+    archive = _FeasibleArchive(p, missed, score, human, score, effort)
 
     def stop(step):
         return snap.should_stop(step, 2, archive)
 
     for step, lower in enumerate((.9, .8, .7, .6)):          # the valid plan's joint effort alone keeps falling
         effort[0] = lower
-        archive.observe(p, feasible, human, score, score, effort)
+        archive.observe(p, feasible, missed, score, human, score, effort)
         snap.update(step, 10.)
         assert stop(step) == (step == 3)
     assert archive.keys[-1][0] == effort[0]                       # the record took each lower effort
 
 
-def test_the_record_keeps_the_lower_human_cost_then_the_lower_score_rank_and_effort():
+def test_the_record_keeps_a_met_state_then_the_lower_score_likeness_rank_and_effort():
     from cutamp.optimization.loop.adam_loop import _quality
     p = _particles(0.)
-    cost = {"soft": {"type": "cost", "values": {}, "human": torch.full((4,), 7.), "score": torch.full((4,), 5.),
-                     "rank": torch.zeros(4), "effort": torch.tensor([.3, .3, .3, .3]),
-                     "max_center_distance_m": torch.zeros(4)}}
-    keys = ("human", "score", "rank", "effort")  # the motion stage's row order
+    cost = {"soft": {"type": "cost", "values": {}, "missed": torch.ones(4), "score": torch.full((4,), 5.),
+                     "human": torch.full((4,), 7.), "rank": torch.zeros(4), "effort": torch.full((4,), .3)}}
+    keys = ("missed", "score", "human", "rank", "effort")  # the motion stage's row order
     assert all(a is cost["soft"][k] for a, k in zip(_quality(cost), keys, strict=True))
     archive = _FeasibleArchive(p, *_quality(cost))
-    valid = torch.tensor([True, True, True, False])
-    inf, human, rank = float("inf"), torch.full((4,), 7.), torch.tensor([1., 1., 1., 0.])
-    p["q"] += 1.0
-    archive.observe(p, valid, human, torch.tensor([4., 5., 6., 0.]), rank, torch.tensor([.9, .2, .1, .0]))
+    valid, inf = torch.tensor([True, True, True, False]), float("inf")
+
+    def see(missed, score, human, rank, effort, valid=valid):
+        p["q"] += 1.0
+        archive.observe(p, valid, *(torch.tensor(key) for key in (missed, score, human, rank, effort)))
+
+    see([1., 1., 1., 0.], [4., 5., 6., 0.], [7., 7., 7., 0.], [1., 1., 1., 0.], [.9, .2, .1, .0])       # q = 1
     assert archive.keys[1].tolist() == [4., 5., 6., inf]           # the record starts every particle at infinity
-    archive.observe(p, valid, human, torch.tensor([4., 5., 7., 0.]), rank, torch.tensor([.5, .1, .0, .0]))
-    assert archive.keys[1].tolist() == [4., 5., 6., inf]           # at one human cost, a higher score replaces nothing
-    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, .1, .1, inf]))   # otherwise the lower effort
-    archive.observe(p, valid, human, torch.tensor([4., 5., 6., 0.]), torch.tensor([2., 0., 1., 0.]), torch.ones(4))
-    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, 1., .1, inf]))   # at one score, a lower rank first
-    # a lower human posture cost replaces the record whatever its score, and a higher one never does
-    p["q"] += 1.0
-    archive.observe(p, valid, torch.tensor([6., 8., 7., 0.]), torch.full((4,), 9.), rank, torch.ones(4))
-    assert archive.keys[0].tolist() == [6., 7., 7., inf] and archive.keys[1].tolist() == [9., 5., 6., inf]
+    # None met: at one score the lower likeness, then the lower effort; a higher score replaces nothing.
+    see([1., 1., 1., 0.], [4., 5., 7., 0.], [7., 6., 7., 0.], [1., 1., 1., 0.], [.5, .9, .0, .0])       # q = 2
+    assert archive.keys[1].tolist() == [4., 5., 6., inf] and archive.keys[2].tolist() == [7., 6., 7., inf]
+    torch.testing.assert_close(archive.keys[-1], torch.tensor([.5, .9, .1, inf]))
+    # A met state replaces the record whatever its score; at one score and likeness, a lower rank does.
+    see([0., 1., 1., 0.], [9., 5., 6., 0.], [7., 6., 7., 0.], [0., 0., 1., 0.], [1., 1., 1., 0.])       # q = 3
+    assert archive.keys[0].tolist() == [0., 1., 1., inf] and archive.keys[1].tolist() == [9., 5., 6., inf]
+    assert archive.keys[3].tolist() == [0., 0., 1., inf]
+    # A state that is not met never replaces a met one, however low its score; an invalid particle is not kept.
+    see([1., 0., 0., 0.], [1., 50., 0., 0.], [0., 6., 0., 0.], [0., 0., 0., 0.], [0., 1., 0., 0.],      # q = 4
+        valid=torch.tensor([True, True, False, False]))
+    assert archive.keys[0].tolist() == [0., 0., 1., inf] and archive.keys[1].tolist() == [9., 50., 6., inf]
+    # Among met states, the lower score.
+    see([0., 0., 1., 0.], [8., 60., 9., 0.], [7., 6., 7., 0.], [0., 0., 1., 0.], [1., 1., 1., 0.])      # q = 5
+    assert archive.keys[1].tolist() == [8., 50., 6., inf]
     p["q"] += 1.0
     assert archive.restore(p)
-    assert p["q"][:, 0].tolist() == [2., 1., 1., 3.]               # the states on record, the never-valid one unchanged
+    assert p["q"][:, 0].tolist() == [5., 4., 1., 6.]               # the states on record, the never-valid one unchanged
 
 
-def test_the_stop_reads_the_best_score_a_valid_state_has_had_whichever_state_is_on_record():
+def test_the_stop_fires_at_once_on_a_met_record_and_on_nothing_else():
+    # particle 0 is valid and low in score but not met; particle 1 becomes met at a higher score
     p = _particles(0.)
-    snap, valid = _EarlyStop(), torch.tensor([True, False, False, False])
+    snap, valid = _EarlyStop(), torch.tensor([True, True, False, False])
+    missed, score = torch.ones(4), torch.tensor([3., 60., 0., 0.])
+    rest = torch.zeros(4), torch.zeros(4), torch.zeros(4)   # the likeness cost, the rank and the joint effort
+    archive = _FeasibleArchive(p, missed, score, *rest)
+    archive.observe(p, valid, missed, score, *rest)
+    snap.update(0, 10.)
+    assert archive.best()[:2] == [1., 3.] and not snap.should_stop(0, 50, archive) and not snap.met
+    missed[1], score[1] = 0., 40.
+    missed[2] = 0.                                   # a particle that is not valid does not count
+    archive.observe(p, valid, missed, score, *rest)
+    assert archive.best()[:2] == [0., 40.]           # the met record comes first, whatever its score
+    assert snap.should_stop(5, 50, archive) and snap.met
+    assert not snap.should_stop(5, 0, archive)       # patience 0 still switches the rule off
+
+
+def test_the_record_refuses_another_number_of_keys_than_it_was_made_with():
+    p = _particles(0.)
     archive = _FeasibleArchive(p, *torch.zeros(4, 4))
-    archive.observe(p, valid, torch.full((4,), 5.), torch.full((4,), 9.), torch.full((4,), 2.), torch.ones(4))
-    assert archive.best() == [9., 2., 1.] and not snap.should_stop(0, 50, archive)
-    # valid again and centred at a higher human cost, the first state stays on record while the stop sees the centring
-    p["q"] += 1.0
-    archive.observe(p, valid, torch.full((4,), 8.), torch.full((4,), 4.), torch.zeros(4), torch.ones(4))
-    assert archive.keys[0][0] == 5. and archive.keys[1][0] == 9.
-    assert archive.best() == [4., 0., 1.] and snap.should_stop(1, 50, archive)
-    assert archive.restore(p) and p["q"][0, 0] == 0.
+    with pytest.raises(ValueError):
+        archive.observe(p, torch.ones(4, dtype=torch.bool), *torch.zeros(5, 4))
 
 
 def test_preserve_best_feasible_center_for_each_particle():
@@ -133,23 +153,3 @@ def test_preserve_best_feasible_center_for_each_particle():
     # each particle with a valid state on record goes back to its best one, and a never-valid one stays
     assert archive.restore(p)
     assert p["q"].flatten().tolist() == [1., 12., 23.]
-
-
-def test_for_a_plan_the_loop_ends_when_the_best_plan_is_centred():
-    # particle 0 is centred but unlike people and particle 1 is like people but 3 units off centre
-    p = _particles(0.)
-    snap = _EarlyStop()
-    score, rank, effort = torch.tensor([40., 23., 9., 9.]), torch.tensor([0., 3., 0., 0.]), torch.full((4,), .5)
-    feasible = torch.tensor([True, True, False, False])
-    human = torch.zeros(4)
-    archive = _FeasibleArchive(p, human, score, rank, effort)
-    archive.observe(p, feasible, human, score, rank, effort)
-    snap.update(0, 10.)
-    assert not snap.should_stop(0, 50, archive)   # a valid plan has rank 0, but the best plan is not it
-    score[1], rank[1] = 21., 1.
-    archive.observe(p, feasible, human, score, rank, effort)
-    assert not snap.should_stop(5, 50, archive)
-    score[1], rank[1] = 20., 0.                    # the best plan has no unit of off centre left
-    archive.observe(p, feasible, human, score, rank, effort)
-    assert snap.should_stop(10, 50, archive)
-    assert not snap.should_stop(10, 0, archive)   # patience 0 still switches the rule off

@@ -8,7 +8,8 @@ looked-up body is from the person's own, in the 9 body points the design's check
 planner's IK on each held-out right-hand reach's own stance and hand pose, aimed at its reference from the other folds,
 and prints how many solves are valid and how far their bodies are from the person's. ``cut`` (GPU) makes every recorded
 reach's own posture valid for the robot, writes the 95th percentile of their likeness costs against their references
-from the other folds into ``human_reaches_cut.json``, and prints the share of ``ik-check``'s postures under it. The few
+from the other folds into ``human_reaches_cut.json`` with each person's own costs (``own_costs``, from which the planner
+reads people's level), and prints the share of ``ik-check``'s postures under it and people's level. The few
 rows whose solve does not end valid stay in the percentile (``cut`` prints the valid share for each hand and kind), and
 ``ik-check``'s invalid solves stay in the share under the cut that ``cut`` prints. These checks give one reference to
 every stage of the IK's staged start, while the planner's own path looks a reference up per stage
@@ -34,7 +35,7 @@ from cutamp.optimization.objective.posture_lookup import (
     PostureReference, ReachTable, likeness_cost, look_up, mass_centre_place, posture_reference, reach_key, to_stance)
 from cutamp.robots import load_t2
 from cutamp.robots.curobo import source_urdf
-from cutamp.robots.model import RobotModel, hip_height_percent, trunk_pose_from_q
+from cutamp.robots.model import RobotModel, hip_height_percent, people_level, trunk_pose_from_q
 from cutamp.stepping.chart import ROOM, chart_heading, rechart
 from cutamp.stepping.stance import planar, stance_joint_limits, wrap
 from cutamp.utils.common import curobo_pose_error, sole_matrices
@@ -291,6 +292,9 @@ def measure_cut() -> Path:
             own_ok[side][te] = valid(world, made, hand, side, stances, chart).cpu().numpy()
             own_cost[side][te] = likeness_cost(made, ref, model, side).cpu().numpy()
     costs = np.concatenate([own_cost["right"], own_cost["left"]])
+    assert np.isfinite(costs).all(), "a recorded reach's own posture has no finite likeness cost"
+    actors = np.concatenate([z["actor_right"], z["actor_left"]])
+    own_costs = {str(actor): costs[actors == actor].tolist() for actor in np.unique(actors)}
     cut = float(np.percentile(costs, PERCENT))
     print(f"people's own postures made valid, {len(costs)} reaches of both hands: likeness cost percentiles 50 75 90 95 "
           f"99 max " + " ".join(f"{np.percentile(costs, p):.1f}" for p in (50, 75, 90, 95, 99, 100)))
@@ -302,8 +306,11 @@ def measure_cut() -> Path:
           f"held-out right-hand reaches (valid {ok.mean():.1%})")
     for _, m, label in _kinds(z, "right"):
         print(f"  {label}: {(ik_cost[m] <= cut).mean():.1%}")
+    print(f"people's level for a plan of 1, 2, 3, 4 reaches (the {len(own_costs)} people counted once each): "
+          + " ".join(f"{people_level(own_costs.values(), count):.1f}" for count in (1, 2, 3, 4)))
     record = {"cut": cut, "percent": PERCENT, "reaches_sha256": hashlib.sha256(model.reaches.read_bytes()).hexdigest(),
-              "command": "python -B -m builders.posture_lookup.build cut", "date": datetime.date.today().isoformat()}
+              "command": "python -B -m builders.posture_lookup.build cut", "date": datetime.date.today().isoformat(),
+              "own_costs": own_costs}
     path = model.reaches.with_name("human_reaches_cut.json")
     path.write_text(json.dumps(record, indent=1) + "\n")
     return path

@@ -224,11 +224,20 @@ support's centre, then fewer steps, then the lower preference cost.
    - A particle is valid when it meets every requirement (`ConstraintChecker`), judged at the step right after a
      refresh. A plan's score adds the whole units of its worst posture's likeness cost and of its worst distance of
      the CoM from the reference's mass-centre place (5 mm) (`plan_score`): the loss's two preferences on the body. Its
-     rank is the off-centre units alone (`plan_rank`).
-   - The loop stops after `early_stop_patience` steps (50) without progress: before any particle is valid, the loss
-     not dropping by 0.05; after, no valid plan of a lower score. It stops at once when the best valid plan has rank 0
-     (`adam_loop._EarlyStop`). That stop is a speed cut with a price: without it the likeness cost keeps falling (on
-     the 19 benchmark scenes the plans come 5.6 -> 3.6 cm from people's posture at 3.5 times the search time).
+     rank is the off-centre units alone (`plan_rank`); at rank 0 the plan is centred.
+   - A plan is **met** when it is valid, centred, and its worst posture's likeness cost is at or under **people's
+     level** for its number of pick and place postures (below; 26.7 for a pick and a place).
+   - One order compares a plan's valid particles (`adam_loop._quality`, `PlanRow.order`): met first, then the lower
+     score, then the lower likeness cost, rank and joint effort. Each particle's record keeps its best valid state by
+     that order (`_FeasibleArchive`), the stop reads the best record, and the motion stage tries the rows in it, so
+     the plan the stop passes is the first plan tried.
+   - The loop stops at once when the best record is met (`adam_loop._EarlyStop`): at the first met plan, even while
+     a valid plan of a lower score that is not yet centred is on record. Otherwise it stops after
+     `early_stop_patience` steps (50) without progress: before any particle is valid, the loss not dropping by 0.05;
+     after, no valid plan of a lower score. A met plan is where the loop is done, not its optimum: past it the
+     likeness cost keeps falling. Over the 19 benchmark scenes, plans stopped there are a mean 4.9 cm from people's
+     posture, after 100 s of search for the 19 together (2026-12-19). Run to convergence they were 3.2 cm, after
+     373 s (2026-12-18, before the lean-back limit went to 0 degrees and under the order of that day).
    - Each Adam step (the constraint projection, the rollout, the costs, the backward pass and the gradient transfer)
      replays as one recorded CUDA graph,
      and the step model runs on its own graph. The refresh and the Adam update run eagerly. `--no_cuda_graphs` runs
@@ -251,8 +260,8 @@ support's centre, then fewer steps, then the lower preference cost.
 
 4. **Motion generation** (§III-E; [`cutamp/motion/step_preview.py`](cutamp/motion/step_preview.py), `check_arm_motion`;
    [`cutamp/motion/motion_solver.py`](cutamp/motion/motion_solver.py), `solve_curobo`).
-   - Valid particles are tried in order (`PlanRow.order`): the likeness cost of the worst pick or place
-     posture, then the score, then the rank, then the worst joint effort.
+   - Valid particles are tried in the plan order (`PlanRow.order`): met first, then the score, then the likeness
+     cost of the worst pick or place posture, then the rank, then the worst joint effort.
      Up to 10 are tried (`step_preview.MOTION_PLAN_TRIES`).
    - The steps are the step model's predicted motion. Each pick and place is three segments: an approach to a pre
      posture, a straight insert to the optimized posture, and a straight lift (pick) or back-out (place) to a post
@@ -303,25 +312,35 @@ built by [`builders/posture_lookup/build.py`](builders/posture_lookup/build.py)
   joint in its spread. The hard requirements (the hand, the soles, balance, the joint limits, collisions) are
   unchanged.
 - **The likeness cost** of a posture is the sum over joints, but the idle arm's, of
-  `((joint - reference joint) / spread)^2`. It stays out of the optimizer's loss. It has two uses:
+  `((joint - reference joint) / spread)^2`. Besides the optimizer's loop (below), it has two uses:
   - **The grasp choice** costs each usable grasp of a standing pick by the posture the IK settles on for it. It deals
     the grasps the hand reaches whose cost is at most the robot's **cut**, cheapest first. Where no reached grasp is
     under the cut, all the reached grasps are dealt. The cut is lifted last: only when the plan search has run out
     with no motion found.
-  - **The motion order** tries particles with a lower worst-posture cost first (the first key of the plan order).
+  - **The plan order** puts met plans first: centred, with the worst posture's cost at or under people's level.
 - **The optimizer's loop** has each pick and place posture's likeness cost and the mass centre's distance from the
-  reference's place in its loss, its score and its early stop; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
+  reference's place in its loss, its score and, through people's level, its plan order and its early stop; the reference is looked up again at each refresh, and its mass-centre place rides its stance between
   refreshes. A plan's recorded metrics measure against the reference, under unchanged key names: `side_lean_rad` is the
   side lean minus the reference's side lean; `com_center_distances_m` and `max_center_distance_m` are the mass
   centre's distance from the reference's mass-centre place (before, from the support's centre); and `human_costs` and
   `human_cost` are the likeness cost (before, the old posture cost). `forward_lean_rad` is still the absolute forward
   lean; it and `side_lean_rad` are recorded only, and no longer enter the score. `score` and `rank` count likeness and
   off-centre units since the likeness cost entered the loss, so they are not comparable with an earlier run's. A run that records `reference_postures` (each pick and place posture's reference, in room coordinates) measures
-  this way; an earlier run does not, so the two are not comparable on those keys.
+  this way; an earlier run does not, so the two are not comparable on those keys. `met` and `people_level` record
+  whether the plan was met and the level it was judged against.
 - **The cut** is the 95th percentile of the likeness cost of people's own postures made valid for the robot. It is
-  measured by `python -B -m builders.posture_lookup.build cut` into `human_reaches_cut.json` beside the table. Where
-  the record was measured on another table, the model still loads, but any use of the cut fails with a message naming
-  the repair (`RobotModel.require_cut`).
+  measured by `python -B -m builders.posture_lookup.build cut` into `human_reaches_cut.json` beside the table, with
+  each person's own costs (`own_costs`). Where the record was measured on another table, the model still loads, but
+  any use of the cut or of people's level fails with a message naming the repair (`RobotModel.require_cut`,
+  `RobotModel.people_level`). A record measured before people's costs were recorded still gives its cut, and is
+  refused for the level. The record is tied to the reach table alone: a change to the IK or to the robot's limits
+  makes it stale without any refusal, so re-measure it after one.
+- **People's level** for a plan of m pick and place postures is the median, over the recorded people counted once
+  each, of the worst likeness cost among m reaches drawn, with replacement, from one person's own
+  (`model.people_level`). It is computed from `own_costs` for whatever m a plan has: today 20.0, 26.7 and 33.8 for
+  one, two and four. A plan is judged by its worst posture, so it is compared with a person's worst reach; and every
+  person counts once, because ten of the 103 recorded people hold 59% of the reaches and the heavily recorded score
+  lower (a median 9 for the 19 people with over 30 reaches, 23 for the other 84).
 
 Commands of `builders/posture_lookup/build.py`: `asset` builds the table from every recorded person and holds no one
 out; `lookup-check`, `ik-check` and `cut` each hold the people out in six folds, in turn.
@@ -463,7 +482,7 @@ planner never imports it. Run each from the repository root.
 | `robot_model/` | the planner URDF, cuRobo YAML, collision spheres and leg reach, from the pinned vendor URDF (`t2/`, with its `PROVENANCE.yml`) and the hand-kept spheres | a new vendor copy or a sphere edit | `uv run python -B -m builders.robot_model.build_t2` |
 | `sweep_volume/` | the hands' GraspGenX descriptions | a change to a hand | `uv run python -B -m builders.sweep_volume.t2` |
 | `posture_weights/` | builds nothing: it holds the measured human reach curve and pick region (`human_reach_curve.json`, `human_pick_region.json`) and `comfort.py`, the measuring functions of `human_comfort.json` | the comfort record is re-measured with them | - |
-| `posture_lookup/` | `human_reaches.npz`, and `human_reaches_cut.json` with `cut` | a change to people's recorded reaches or to the robot's IK | `uv run python -B -m builders.posture_lookup.build asset`, then `cut` |
+| `posture_lookup/` | `human_reaches.npz`, and `human_reaches_cut.json` with `cut` and people's own costs | a change to people's recorded reaches or to the robot's IK | `uv run python -B -m builders.posture_lookup.build asset`, then `cut` |
 | `step_set/` | `step_set.npz` and `step_region.npz` | the step set after a change to the robot's URDF, cuRobo YAML or reach table (the loader refuses a set built from other content; comments do not count); the region after a new step model or a new step set | `uv run python -B -m builders.step_set.step_set`, then `builders.step_set.step_region` |
 | `reach_map/` | the hand reach map (`*-nominal-hand-map.npz`) | a change to the collision spheres, the balance region or the IK projection | `uv run python -m builders.reach_map.reach_map build` |
 | `mujoco_fixture/` | `mujoco_fixture.npz`, MuJoCo's kinematics and masses that the tests compare the model with | a new vendor copy | with bfm_wm's Python: `builders/mujoco_fixture/t2.py` |

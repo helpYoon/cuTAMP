@@ -20,7 +20,7 @@ class TAMPConfiguration:
 
     # Adam steps at most per plan.
     num_opt_steps: int = 1_000
-    # Adam steps without progress after which the loop stops, 0 to never stop early.
+    # Adam steps without progress after which the loop stops, 0 to never stop early (not even on a met plan).
     early_stop_patience: int = 50
     lr: float = 7e-3  # Adam's learning rate
     conf_lr: float = 2.226e-2  # Adam's learning rate for robot configurations
