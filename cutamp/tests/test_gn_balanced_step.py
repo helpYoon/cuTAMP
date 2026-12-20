@@ -367,11 +367,11 @@ def _lean_step(lean, pull=0.0, limit=True):
 
 
 def test_a_trunk_leaning_back_past_the_limit_is_brought_back_to_it():
-    """Level 1 brings a trunk 0.25 rad back to just inside the lean limit and moves a 1 rad fold toward it."""
+    """Level 1 brings a trunk 0.1 rad back to just inside the lean limit and moves a 1 rad fold toward it."""
     from cutamp.optimization.ik.projection import GN_LEAN_BACK, GN_LEAN_MARGIN, GN_STEP_CLAMP
 
-    assert GN_LEAN_BACK == pytest.approx(math.radians(10))
-    after = _lean_step(torch.tensor([-0.25, -1.0]))
+    assert GN_LEAN_BACK == 0.0
+    after = _lean_step(torch.tensor([-0.1, -1.0]))
     assert float(after[0]) == pytest.approx(-(GN_LEAN_BACK - GN_LEAN_MARGIN), abs=1e-5)
     assert float(after[1]) == pytest.approx(-1.0 + GN_STEP_CLAMP, abs=1e-5)
 
@@ -380,8 +380,8 @@ def test_the_hand_cannot_pull_the_trunk_back_past_the_limit():
     """A hand pulling the trunk back is held at the lean limit, and a pull forward is unchanged."""
     from cutamp.optimization.ik.projection import GN_LEAN_BACK, GN_LEAN_MARGIN
 
-    lean = torch.tensor([-0.1])
-    assert float(_lean_step(lean, pull=-0.3, limit=False)) == pytest.approx(-0.25, abs=1e-5)
+    lean = torch.tensor([0.1])
+    assert float(_lean_step(lean, pull=-0.3, limit=False)) == pytest.approx(-0.05, abs=1e-5)
     assert float(_lean_step(lean, pull=-0.3)) == pytest.approx(-(GN_LEAN_BACK - GN_LEAN_MARGIN), abs=1e-5)
     torch.testing.assert_close(_lean_step(lean, pull=0.3), _lean_step(lean, pull=0.3, limit=False), rtol=0, atol=1e-7)
 
@@ -391,7 +391,8 @@ def test_no_step_carries_a_trunk_back_past_the_limit(coll, monkeypatch):
     """No step carries a trunk past the lean limit or one past it further back, and every free trunk past it returns."""
     from cutamp.optimization.ik.projection import GN_LEAN_BACK, _forward_lean_row
 
-    stack, _ = _synthetic(4, coll=coll)
+    # A draw with rows near the limit, so some cross it when it is off.
+    stack, _ = _synthetic(8, B=256, coll=coll)
     q = stack[0]
     row, lean = _forward_lean_row(q, torch.ones_like(q), torch.zeros(len(q)), T2)
     row, inside = row[:, 0] * stack[7].to(row.dtype), lean >= -GN_LEAN_BACK

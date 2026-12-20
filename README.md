@@ -214,12 +214,11 @@ support's centre, then fewer steps, then the lower preference cost.
      IK projection on its new stance.
    - The requirements: the hand and soles on their targets; no collision; moves and retracts inside the joint limits
      and clear of the robot itself; each placed object inside its surface; every posture's CoM inside the functional
-     stability region; the trunk leaning back at most 10 degrees; the step commands legal; and the step model's
+     stability region; the trunk leaning no further back than at home; the step commands legal; and the step model's
      predicted steps passing their tests ([`cutamp/domain/constraints.py`](cutamp/domain/constraints.py)). A
      violated requirement's weight doubles at each refresh (`RequirementWeights`). The preferences: each
      pick and place posture's likeness cost to people's posture (its joints' squared offsets from the reference in
-     units of people's spread; no slope on the feet), the CoM near the reference's mass-centre place, and each hand
-     target inside its stance's comfort region
+     units of people's spread; no slope on the feet) and the CoM near the reference's mass-centre place
      ([`cutamp/optimization/loop/plan_optimization.py`](cutamp/optimization/loop/plan_optimization.py)). Joint effort
      is recorded and breaks a last tie in the plan order, but is not in the loss.
    - A particle is valid when it meets every requirement (`ConstraintChecker`), judged at the step right after a
@@ -242,7 +241,7 @@ support's centre, then fewer steps, then the lower preference cost.
    Eq. 9 and the planner's only IK: a batched damped Gauss–Newton solve in priority levels, each level solved in the
    freedom the levels above leave. Eq. 9 writes levels 1 and 2.
    - Level 1: the CoM inside the stance's functional stability region, both soles on the stance, no collision with
-     the scene, the objects or the robot itself, and the trunk leaning back at most 10 degrees.
+     the scene, the objects or the robot itself, and the trunk leaning no further back than at home.
    - Level 2: the hand's pose.
    - Levels 3 to 5, preferences, aimed at the **reference**, the posture people took for this hand pose on this
      stance ([The human posture reference](#the-human-posture-reference)): the side lean toward the reference's;

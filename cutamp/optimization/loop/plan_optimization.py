@@ -34,7 +34,6 @@ from cutamp.optimization.objective.plan_costs import (
 from cutamp.optimization.loop.plan_result import PlanResult, final_rows
 from cutamp.optimization.loop.step_refresh import LocalLandingModel, _each, command_rows, refresh_block, step_rows
 from cutamp.sampling.steps import NoStartingPath, draw_step_paths
-from cutamp.task_planning.comfort import in_stance, outside
 from cutamp.stepping.step_validation import StepStateAdapter, finite_rows, validate_step_geometry
 from cutamp.domain.constraints import NoLeanBack, StepCommand, StepTests
 from cutamp.utils.common import check_deadline
@@ -633,24 +632,10 @@ class PlanOptimization:
         soft["effort"] = effort.detach().amax(1)
         # For the report: views of the kept tensors, which the next refresh rewrites, so a reader clones them.
         soft["reference_postures"] = {name: ref.posture for name, ref in refs.items()}
-        # Metres each pick and place's hand target lies outside its stance's comfort region.
-        region = self.world.model.comfort
-        targets = self.hand_targets(particles)
-        reach = []
-        for j, (_, op) in enumerate(self.groups):
-            stance = table[op.arg("q")]
-            target = targets[j].to(stance)
-            reach.append(outside(region, op.operator.metadata.arm, in_stance(stance, target[:, :2, 3], xp=torch),
-                                 target[:, 2, 3], xp=torch).to(com))
-        reach = torch.stack(reach, 1)
-        soft["outside"] = reach.detach()
-        soft["values"]["comfort"] = (reach / UNIT_M).sum(1)
-        soft["comfort"] = soft["values"]["comfort"].detach().floor()
         self.weights.apply(cost)
-        # The total at the starting weights without the comfort term, read by the early stop before any valid plan.
-        fixed = {name: value for name, value in soft["values"].items() if name != "comfort"}
+        # The total at the starting weights, read by the early stop before any valid plan.
         soft["cost_at_start_weights"] = self.weights.total_at_start(
-            {**cost, "soft": {**soft, "values": fixed}, "StepChecks": {"type": "cost", "values": {"lines": at_one}}})
+            {**cost, "StepChecks": {"type": "cost", "values": {"lines": at_one}}})
         return cost
 
 

@@ -36,8 +36,9 @@ GN_STEP_CLAMP = 0.15
 GN_COM_MARGIN = 0.005
 # How far past contact a posture in collision is driven, in metres.
 GN_COLL_MARGIN = 0.005
-#: The furthest the trunk may lean back, in radians.
-GN_LEAN_BACK = math.radians(10)
+#: The furthest the trunk may lean back of its lean at home, in radians. None: of the posture table's recorded human
+#: reaches (t2_human_reaches.npz), 96.4 % lean forward and 1.3 % lean back past 2 degrees.
+GN_LEAN_BACK = 0.0
 # How far inside GN_LEAN_BACK a trunk past it is driven, in radians.
 GN_LEAN_MARGIN = 0.005
 

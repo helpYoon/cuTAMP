@@ -148,7 +148,7 @@ def test_the_preferences_in_the_loss(stepped_near_call):
         lean = side_lean(q, stances, world.model, heading=charts) - torch.stack([refs[n].lean for n in names], 1)
         distance = (rollout["com_xy"] - torch.stack([refs[n].com for n in names], 1)).norm(dim=-1)
         effort = joint_effort(world, q, heading=charts)
-    assert set(soft["values"]) == {"likeness", "off_centre", "comfort"}
+    assert set(soft["values"]) == {"likeness", "off_centre"}
     # The score counts the worst posture's likeness cost and the worst off-centre distance in whole units.
     torch.testing.assert_close(soft["score"], plan_score(soft["human"], distance.amax(1).to(soft["human"])))
     # The loss's posture preference is the likeness cost itself, summed over the pick and place postures.
@@ -611,8 +611,8 @@ def test_the_cost_at_start_weights_stays_while_the_weights_double(stepped_near_c
                 line["weight"] = torch.where(line["value"] > 0, line["weight"] * GROWTH, line["weight"])
         again = plan(rollout, p)
         grown = reducer(again)
-    # at the first call the loss is the cost at start weights plus the comfort term
-    torch.testing.assert_close(at_start + cost["soft"]["values"]["comfort"], total, equal_nan=True)
+    # at the first call the loss is the cost at start weights
+    torch.testing.assert_close(at_start, total, equal_nan=True)
     assert not at_start.requires_grad and at_start.shape == (16,)
     torch.testing.assert_close(again["soft"]["cost_at_start_weights"], at_start, rtol=0, atol=0, equal_nan=True)
     finite = total.isfinite()
@@ -1090,81 +1090,6 @@ def test_a_posture_leaning_back_past_the_limit_fails_the_check(stepped_near_call
     assert float(row[0]) > math.radians(5) and not bool(row[1:].any())
     mask = stepped_near_call["checker"].get_full_mask(cost)["NoLeanBack"]["lean_back"]
     assert not bool(mask[0]) and bool(mask[1:].all())
-
-
-# ---- The comfort preference ----------------------------------------------------------------------------------------
-
-def outside_by_hand(plan, p):
-    """Return ``[n, blocks]`` metres each pick and place's hand target lies outside its stance's comfort region."""
-    from cutamp.task_planning.comfort import in_stance, outside
-
-    table, targets, region = plan.stance_table(p), plan.hand_targets(p), plan.world.model.comfort
-    columns = []
-    for (_, op), target in zip(plan.groups, targets):
-        stance = table[op.arg("q")]
-        target = target.to(stance)
-        local = in_stance(stance, target[:, :2, 3], xp=torch)
-        columns.append(outside(region, op.operator.metadata.arm, local, target[:, 2, 3], xp=torch))
-    return torch.stack(columns, 1)
-
-
-@needs_cuda
-def test_the_cost_has_a_comfort_term_in_units_of_5_mm(stepped_near_call):
-    plan = make_plan(stepped_near_call)
-    p = plan.particles
-    with torch.no_grad():
-        soft = plan(plan.rollout(p), p)["soft"]
-        want = outside_by_hand(plan, p)
-    from cutamp.stepping.stance import UNIT_M
-
-    assert want.shape == (16, 2) and want.max() > 0.01  # the pick from the low table is outside for some candidate
-    torch.testing.assert_close(soft["outside"], want.to(soft["outside"]), atol=1e-5, rtol=0)
-    units = (want / UNIT_M).sum(1)
-    torch.testing.assert_close(soft["values"]["comfort"], units.to(soft["values"]["comfort"]), atol=1e-2, rtol=1e-5)
-    assert torch.equal(soft["comfort"], soft["values"]["comfort"].floor()) and not soft["comfort"].requires_grad
-
-
-@needs_cuda
-def test_the_comfort_terms_gradient_reaches_the_step_commands(stepped_near_call):
-    plan = make_plan(stepped_near_call)
-    p = plan.particles
-    u = p["step_commands_0"].requires_grad_()
-    term = plan(plan.rollout(p), p)["soft"]["values"]["comfort"]
-    (grad,) = torch.autograd.grad(term.sum(), u)
-    outside_pick = outside_by_hand(plan, p)[:, 0] > 1e-3  # the pick is the block the step is before
-    assert outside_pick.any() and grad.isfinite().all()
-    assert (grad[outside_pick].abs().amax((1, 2)) > 0).all()  # the feet are pulled where the target is outside
-
-
-@needs_cuda
-def test_a_particle_outside_the_region_is_still_valid(stepped_near_call):
-    plan = make_plan(stepped_near_call)
-    p = plan.particles
-    with torch.no_grad():
-        cost = plan(plan.rollout(p), p)
-        masks = stepped_near_call["checker"].get_full_mask(cost)
-        far = {**cost, "soft": {**cost["soft"], "values": {**cost["soft"]["values"],
-                                                           "comfort": cost["soft"]["values"]["comfort"] + 1e6}}}
-        again = stepped_near_call["checker"].get_full_mask(far)
-    assert "soft" not in masks  # the checker reads no soft value
-    assert all(torch.equal(mask, again[kind][key]) for kind, items in masks.items() for key, mask in items.items())
-
-
-@needs_cuda
-def test_the_cost_at_start_weights_leaves_comfort_out(stepped_near_call, monkeypatch):
-    from cutamp.optimization.loop import plan_optimization
-
-    plan = make_plan(stepped_near_call)
-    p = plan.particles
-    with torch.no_grad():
-        rollout = plan.rollout(p)  # one rollout, since a second would move the postures
-        soft = plan(rollout, p)["soft"]
-        assert soft["values"]["comfort"].max() > 1
-        monkeypatch.setattr(plan_optimization, "outside", lambda region, arm, local, z, xp: local.new_zeros(len(local)))
-        inside = plan(rollout, p)["soft"]
-        assert not inside["values"]["comfort"].any()
-        want = inside["cost_at_start_weights"]
-    torch.testing.assert_close(soft["cost_at_start_weights"], want, rtol=1e-6, atol=1e-4)
 
 
 @needs_cuda

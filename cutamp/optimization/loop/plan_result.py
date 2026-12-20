@@ -181,8 +181,6 @@ def final_rows(plan, particles: dict, reducer, checker) -> PlanResult:
                                 for name in human_costs},
             rank=float(rank[i]),
             score=float(published["score"][i]),
-            outside_m=published["outside"][i].tolist(),  # per pick and place, metres outside the comfort region
-            comfort=float(published["comfort"][i]),
             cost=float(at_start[i]),
             gaps=_block_records(plan, particles, i),
             model_feasible=True,
