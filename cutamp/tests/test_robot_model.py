@@ -206,7 +206,7 @@ def test_the_motion_solver_uses_the_t2s_tool_frames(world, planner):
         tracked = ToolPoseCriteria.track_position_and_orientation(non_terminal_scale=0.0, device_cfg=dc)
         assert row_is(criteria_rows(planner), frame, tracked)
         world_from_obj = w.get_object_pose(obj)
-        ms._attach_object(planner, obj, home, arm, frame=frame)
+        ms._attach_object(planner, w, obj, world_from_obj, home, arm)
         try:
             kp = planner.attachment_manager.kinematics_params
             idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])

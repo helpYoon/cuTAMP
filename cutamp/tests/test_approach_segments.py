@@ -216,7 +216,7 @@ def test_attached_block_clears_its_support(world, zero_plan, planner):
 
     empty_hands()
     try:
-        ms._attach_object(planner, obj, js, arm, frame=world.tool_frame_for_arm(arm))
+        ms._attach_object(planner, world, obj, world.get_object_pose(obj), js, arm)
         idx = idx[kp.link_spheres[0, idx, 3] > 0]
         spheres = planner.kinematics.compute_kinematics(js).robot_spheres.view(-1, 4)[idx]
         lowest = float((spheres[:, 2] - spheres[:, 3]).min()) - top  # above the table top
@@ -285,8 +285,8 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(world, zero
     home = start.position
     planners = {}
     first = _preview(world, planners)
-    ms._attach_object(first, obj, JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm,
-                      frame=world.tool_frame_for_arm(arm))
+    ms._attach_object(first, world, obj, world.get_object_pose(obj),
+                      JointState.from_position(q[:1].clone(), joint_names=list(start.joint_names)), arm)
     used = first.fallback_planner(_scene(world), {arm: (obj, None)})
     kp = used.attachment_manager.kinematics_params
     slots = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])

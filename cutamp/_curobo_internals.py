@@ -44,8 +44,6 @@ _PINNED_SOURCES = {
     "curobo._src.rollout.rollout_robot:RobotRollout._compute_costs_and_constraints_metrics_impl": "3d118af0e36e",
     "curobo._src.rollout.metrics:CostsAndConstraints.get_feasible": "8cdb036e3dde",
     "curobo._src.solver.processor_trajopt_result:TorchTrajOptResultProcessor._process_candidate_metrics": "1f27e7bc8857",
-    "curobo._src.collision.attachment_manager:AttachmentManager.attach": "decf92a8d1f3",
-    "curobo._src.collision.attachment_manager:AttachmentManager._obstacles_to_trimesh": "db3f10e800cf",
     "curobo._src.collision.attachment_manager:AttachmentManager.update": "70e3f1f9c584",
     "curobo._src.curobolib.backends.cuda_core_backend.kernel_cache:CudaCoreKernelCache._compile_kernel": "b7e2fc3d8b5f",
     "curobo._src.trajectory.trajectory_seed_fitter:BSplineTimeOptimalSeedFitter.fit": "78d1e8060f8b",

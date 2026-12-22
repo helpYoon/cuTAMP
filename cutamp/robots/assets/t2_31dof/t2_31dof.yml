@@ -47,7 +47,7 @@ robot_cfg:
       right_ring_touch_link, right_pinky_touch_link]
     collision_spheres: t2_31dof_spheres.yml
     collision_sphere_buffer: {}
-    extra_collision_spheres: {attached_object_left: 6, attached_object_right: 6}
+    extra_collision_spheres: {attached_object_left: 50, attached_object_right: 50}
     extra_links:
       base_link_heading:
         parent_link_name: world

@@ -1,10 +1,8 @@
-"""Tests of the object scenes, the procedural cup and the fit of their held objects."""
+"""Tests of the object scenes and the procedural cup."""
 import numpy as np
 import pytest
-import yaml
 
 from cutamp.problem.utils import TABLE_THICKNESS, load_env, raise_surface_height, resolve_env_path
-from cutamp.tests.conftest import needs_cuda
 
 #: Each object scene and the ``--surface_height`` its scene file says it runs at.
 SCENES = {"shelf": 0.0, "cylinder": 0.5, "cup": 0.5}
@@ -35,25 +33,3 @@ def test_scenes_load(name):
         # The pad sets the x extent and the +y edge, the object the -y edge; 1 um for the mesh file's rounding.
         assert table.dims[:2] == pytest.approx([0.45, 0.55], abs=1e-6)
         assert table.pose[:2] == pytest.approx([0.55, -0.05], abs=1e-6)
-
-
-@needs_cuda
-@pytest.mark.parametrize("name, obj_name", [("shelf", "box"), ("cylinder", "cylinder"), ("cup", "cup")])
-def test_held_fit(name, obj_name):
-    """The held object's sphere fit has no 2 mm fallback sphere and reaches within 2 cm of its bottom and top."""
-    from curobo.sphere_fit import SphereFitType, fit_spheres_to_mesh
-
-    from cutamp.motion.motion_solver import held_fit_obstacle
-    from cutamp.robots import load_t2
-
-    slots = yaml.safe_load(load_t2().cfg_path.read_text())["robot_cfg"]["kinematics"]["extra_collision_spheres"]
-    assert slots["attached_object_left"] == slots["attached_object_right"]
-    obj = next(o for o in _scene(name).movables if o.name == obj_name)
-    fit = fit_spheres_to_mesh(held_fit_obstacle(obj).get_trimesh_mesh(transform_with_pose=True),
-                              num_spheres=slots["attached_object_left"], surface_radius=0.002,
-                              fit_type=SphereFitType.VOXEL)
-    z, r = fit.centers[:, 2].cpu().numpy(), fit.radii.cpu().numpy()
-    assert len(r) and (r > 0.002 + 1e-6).all(), f"radii {np.round(r * 1000, 2)} mm"  # a fallback's is 2 mm
-    bottom, top = obj.get_trimesh_mesh(transform_with_pose=True).bounds[:, 2]
-    assert (z - r).min() - bottom <= 0.02 and top - (z + r).max() <= 0.02, \
-        f"{(z - r).min() - bottom:.4f} m from the bottom, {top - (z + r).max():.4f} m from the top"

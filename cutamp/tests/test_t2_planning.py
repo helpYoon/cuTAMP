@@ -29,6 +29,8 @@ from cutamp.tests.conftest import (
     record,
     yourdfpy_float,
 )
+from cutamp.utils.common import transform_spheres
+from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 #: The Revo2 hand's six driven joint values, open for planning and closed for grasping.
 OPEN_CLAMP = (1.57, 0.0, 0.35, 0.35, 0.35, 0.35)
@@ -251,6 +253,12 @@ def test_t2_plans_the_blocks_scene_from_the_command_line(tmp_path, monkeypatch):
         assert float(excess.max()) <= 0.0, (k, world.model.joint_names[int(excess.argmax())], float(excess.max()))
         speed = (model_frames(world.model, entry["plan"]).velocity.abs() / torques.velocity)[:, actuated(world)]
         assert float(speed.max()) <= 1.0, (k, float(speed.max()))
+    # From its lift to its insert, a carried block's whole surface spheres stay off the scene.
+    for k, entry in enumerate(plan):
+        for name, poses in entry["held_objs"].values() if entry["phase"] not in ("lift", "insert") else ():
+            spheres = transform_spheres(sample_greedy_surface_spheres(world.get_object(name)).to(poses), poses)
+            depth = float(world.collision_fn(spheres[None].contiguous()).max())
+            assert depth == 0, f"{name} is {1000 * depth:.1f} mm into the scene in segment {k}, {entry['phase']}"
     with open(tmp_path / "t2_blocks" / "motion_plan.pkl", "rb") as f:
         raw = pickle.load(f)
     assert (raw["model"], len(raw["joint_names"]), len(raw["segments"])) == ("t2_31dof", 36, 16)

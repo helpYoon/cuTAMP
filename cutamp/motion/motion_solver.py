@@ -20,8 +20,6 @@ from typing import List, Optional
 import torch
 
 from curobo.motion_planner import MotionPlanner
-from curobo.scene import Mesh, Obstacle
-from curobo.sphere_fit import SphereFitType
 from curobo.types import JointState, Pose
 
 from cutamp.optimization.objective.balance import hand_poses, soles_planted
@@ -41,6 +39,7 @@ from cutamp.utils.common import (
     transform_spheres,
 )
 from cutamp.utils.plan_structure import held_object_pose
+from cutamp.utils.shapes import SPHERE_RADIUS
 from cutamp.utils.timer import TorchTimer
 
 _log = logging.getLogger(__name__)
@@ -132,34 +131,27 @@ _ATTACH_LINK_FOR_ARM = {
 }
 
 
-def held_fit_obstacle(obstacle: Obstacle) -> Obstacle:
-    """Return the obstacle a held object's spheres are fit to: a Mesh's world-frame convex hull, else the obstacle."""
-    if not isinstance(obstacle, Mesh):
-        return obstacle
-    hull = obstacle.get_trimesh_mesh(transform_with_pose=True).convex_hull
-    return Mesh(name=obstacle.name, vertices=hull.vertices, faces=hull.faces, pose=[0, 0, 0, 1, 0, 0, 0])
-
-
-def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, frame: str):
-    """Attach scene obstacle ``obj_name`` to ``arm``'s attach link, its fitted spheres moved into the frame of tool
-    frame ``frame``."""
-    am = planner.attachment_manager
-    link_name = _ATTACH_LINK_FOR_ARM[arm]
-    kp = am.kinematics_params
-    idx = kp.get_sphere_index_from_link_name(link_name)
-    scene = planner.scene_collision_checker.scene_model  # the scene the attach disables the object in
-    obstacle = (scene[0] if isinstance(scene, list) else scene).get_obstacle(obj_name)
-    if obstacle is None:
-        raise ValueError(f"{obj_name} is not in the motion planner's scene")
-    am.attach(last_js, [held_fit_obstacle(obstacle)], link_name=link_name, num_spheres=len(idx),
-              sphere_fit_type=SphereFitType.VOXEL, disable_obstacle_names=[obj_name])
-    # The attach link is a fixed identity child of the tool frame, so this is the link's pose.
-    world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(frame)
-    idx = idx[kp.link_spheres[0, idx, 3] > 0]  # fitted spheres, not the radius -100 padding
-    checker = planner.scene_collision_checker
+def _attach_object(planner, world: TAMPWorld, obj_name: str, world_from_obj: torch.Tensor, last_js: JointState,
+                   arm: str):
+    """Attach ``obj_name``, resting at ``world_from_obj``, to ``arm``'s attach link as its surface spheres and take it
+    out of the scene."""
+    checker, manager = planner.scene_collision_checker, planner.attachment_manager
+    checker.enable_obstacle(name=obj_name, enable=False)
+    spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
     # Where the object rests, its spheres touch the scene, which the lift starts from.
-    kp.link_spheres[0, idx, 3] = trim_to_scene(kp.link_spheres[0, idx], WorldCollisionCost(checker, checker.device_cfg))
-    kp.link_spheres[0, idx, :3] = world_from_link.inverse().transform_points(kp.link_spheres[0, idx, :3]).view(-1, 3)
+    spheres[:, 3] = trim_to_scene(spheres, WorldCollisionCost(checker, checker.device_cfg))
+    # The attach link is a fixed identity child of the tool frame, so this is the link's pose.
+    world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(
+        world.tool_frame_for_arm(arm))
+    spheres[:, :3] = world_from_link.inverse().transform_points(spheres[:, :3].contiguous()).view(-1, 3)
+    manager.update(spheres, last_js, _ATTACH_LINK_FOR_ARM[arm])
+
+
+def _size_held(planner, arm: str, radii: torch.Tensor):
+    """Set the radii ``[n]`` of the ``n`` spheres of the object in ``arm``'s hand."""
+    params = planner.attachment_manager.kinematics_params
+    slots = params.get_sphere_index_from_link_name(_ATTACH_LINK_FOR_ARM[arm])[:len(radii)]
+    params.link_spheres[:, slots, 3] = radii
 
 
 def _detach_object(planner, obj_name: str, arm: str):
@@ -521,9 +513,11 @@ def solve_curobo(
             segment(ground_op, idx, arm, q_pre, "approach")
             segment(ground_op, idx, arm, q_grasp, "insert", disable=obj_name, gripper="close", line=True,
                     direction=insert_direction)
-            _attach_object(step_motion, obj_name, last_js, arm, frame=world.tool_frame_for_arm(arm))
+            _attach_object(step_motion, world, obj_name, obj_to_current_pose[obj_name], last_js, arm)
             held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
             segment(ground_op, idx, arm, q_post, "lift", line=True, direction=leave_direction)
+            # Off its support, the held object is its whole spheres.
+            _size_held(step_motion, arm, torch.full_like(world.get_collision_spheres(obj_name)[:, 3], SPHERE_RADIUS))
 
         elif metadata.action_type == "place":
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
@@ -542,6 +536,8 @@ def solve_curobo(
 
             # After the insert the object is detached and moved to its placement before the back-out.
             segment(ground_op, idx, arm, q_pre, "approach")
+            # Onto its next support, its spheres end where the object does.
+            _size_held(step_motion, arm, world.get_collision_spheres(obj_name)[:, 3])
             segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
                     direction=insert_direction)
             obj_to_current_pose[obj_name] = world_from_obj_target

@@ -394,7 +394,7 @@ def test_the_whole_robot_clears_itself():
     placed = _link_spheres_in_trunk(kin, _q(kin, {}), "trunk")
     from curobo.types import JointState
     loaded = kin.compute_kinematics(JointState.from_position(_q(kin, {}).view(1, 1, -1))).robot_spheres.shape[-2]
-    assert len(placed) == len(spheres["trunk"]) and loaded == SPHERE_COUNT + 12   # 6 slots per held object
+    assert len(placed) == len(spheres["trunk"]) and loaded == SPHERE_COUNT + 2 * build.HELD_OBJECT_SPHERES
 
 
 @needs_cuda

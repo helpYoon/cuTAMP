@@ -39,7 +39,7 @@ LINKS = [*MIDLINE, *(f"{s}_{n}" for s in SIDES for n in (*ARM, *HAND)), *(f"{s}_
 HELD = [f"attached_object_{s}" for s in SIDES]  # the held-object links, each fixed to its hand's grasp link
 # Links with mass but no spheres, listed as collision links so cuRobo keeps their mass.
 MASS_ONLY = ["logo", *(f"{s}_{f}_touch_link" for s in SIDES for f in ("thumb", "index", "middle", "ring", "pinky"))]
-HELD_OBJECT_SPHERES = 6  # each held-object link's sphere slots
+HELD_OBJECT_SPHERES = 50  # each held-object link's sphere slots, cutamp.utils.shapes.N_SPHERES
 
 # The fingers whose touch pads are {side}_{finger}_touch_link, thumb first.
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
