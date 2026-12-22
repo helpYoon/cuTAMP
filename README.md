@@ -444,7 +444,9 @@ installed by `uv sync`. `uv run python -m cutamp.scripts.run_cutamp -h` lists ev
 Every other setting is a field of `TAMPConfiguration` in [`cutamp/config.py`](cutamp/config.py), among them
 `refresh_interval` and `early_stop_patience`.
 
-**Scenes** ([`cutamp/problem/`](cutamp/problem/)). Each has a `floor`, a static box whose top is at z = 0.
+**Scenes** ([`cutamp/problem/`](cutamp/problem/)). Each has a `floor`, a static box whose top is at z = 0. An object
+can stand at its true height, touching what it rests on: the spheres that stand for it end where they meet the static
+scene. One whose surface starts more than 5 mm (`UNIT_M`) inside the static scene is refused.
 
 | Scene | What it holds |
 |---|---|

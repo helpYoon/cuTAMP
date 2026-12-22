@@ -1,4 +1,5 @@
 """Tests of where a held mesh's collision spheres go and which objects stay world obstacles."""
+import pytest
 from curobo.types import JointState
 
 import cutamp.motion.motion_solver as ms
@@ -52,3 +53,18 @@ def test_held_cup_sits_in_its_hull_and_its_place_reenables_only_it():
     assert _enabled(planner) == {**before, "block3": False}, "after LeftPlace"
     ms._detach_object(planner, "block3", "right")
     assert _enabled(planner) == before, "after RightPlace"
+
+
+@needs_cuda
+@pytest.mark.parametrize("bottom", [0.0, -0.003], ids=["resting", "measured 3 mm low"])
+def test_an_object_picked_up_from_its_support_starts_clear_of_it(bottom):
+    world = _cup_world()
+    block = world.get_object("block3")
+    block.pose[2] = block.dims[2] / 2 + bottom  # the floor's top is z = 0
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
+    kp, js = planner.attachment_manager.kinematics_params, _home_js(world)
+    ms._attach_object(planner, "block3", js, "left", frame=world.tool_frame_for_arm("left"))
+    idx = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM["left"])
+    spheres = planner.kinematics.compute_kinematics(js).robot_spheres.view(-1, 4)[idx]
+    assert (spheres[:, 3] > 0.005).any()
+    assert world.collision_fn(spheres[None, None].contiguous()) == 0

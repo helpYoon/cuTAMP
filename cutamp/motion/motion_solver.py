@@ -32,6 +32,7 @@ from cutamp.robots.curobo import (MOTION_INTERPOLATION_DT, hand_tracking, joint_
                                   self_collision_cost, strip_heading)
 from cutamp.stepping.chart import ROOM, charted, from_room, to_room
 from cutamp.problem.tamp_world import TAMPWorld
+from cutamp.utils.collision import WorldCollisionCost, trim_to_scene
 from cutamp.utils.common import (
     action_4dof_to_mat4x4,
     get_world_cfg,
@@ -155,6 +156,9 @@ def _attach_object(planner, obj_name: str, last_js: JointState, arm: str, *, fra
     # The attach link is a fixed identity child of the tool frame, so this is the link's pose.
     world_from_link = planner.kinematics.compute_kinematics(last_js).tool_poses.get_link_pose(frame)
     idx = idx[kp.link_spheres[0, idx, 3] > 0]  # fitted spheres, not the radius -100 padding
+    checker = planner.scene_collision_checker
+    # Where the object rests, its spheres touch the scene, which the lift starts from.
+    kp.link_spheres[0, idx, 3] = trim_to_scene(kp.link_spheres[0, idx], WorldCollisionCost(checker, checker.device_cfg))
     kp.link_spheres[0, idx, :3] = world_from_link.inverse().transform_points(kp.link_spheres[0, idx, :3]).view(-1, 3)
 
 

@@ -22,8 +22,9 @@ from curobo.types import DeviceCfg
 class WorldCollisionCost:
     """A callable giving the ``[batch, horizon]`` scene collision cost of spheres, summed over the spheres."""
 
-    def __init__(self, scene: Scene, device_cfg: DeviceCfg):
-        self.scene_collision = SceneCollision.from_config(SceneCollisionCfg(device_cfg=device_cfg, scene_model=scene))
+    def __init__(self, scene: Scene | SceneCollision, device_cfg: DeviceCfg):
+        self.scene_collision = scene if isinstance(scene, SceneCollision) else SceneCollision.from_config(
+            SceneCollisionCfg(device_cfg=device_cfg, scene_model=scene))
         self.device_cfg = device_cfg
         self.weight = device_cfg.to_device([1.0])
         self.activation_distance = device_cfg.to_device([0.0])  # a cost only where a sphere meets the scene
@@ -36,6 +37,19 @@ class WorldCollisionCost:
             spheres, buffer, self.weight, self.activation_distance, return_loss=True,
         )
         return per_sphere.sum(dim=-1)
+
+
+def trim_to_scene(spheres: torch.Tensor, scene_cost: WorldCollisionCost) -> torch.Tensor:
+    """Return the radii ``[n]`` that end an object's ``spheres`` ``[n, 4]``, placed where it rests, 1 um short of the
+    scene they touch, a center ``d`` inside the scene getting less than ``-d``, which touches nothing."""
+    def depth(radii):
+        return scene_cost(torch.cat((spheres[:, :3], radii[:, None]), 1)[:, None, None].contiguous())[:, 0]
+
+    rounding = 1e-6  # m, above float32's in placing the spheres
+    reach = spheres[:, 3] + rounding
+    overlap = depth(reach)
+    trimmed = (reach - overlap).clamp(min=0) - depth(torch.zeros_like(reach)) - rounding
+    return torch.where(overlap > 0, trimmed, spheres[:, 3])
 
 
 def sphere_to_sphere_overlap(spheres_1: torch.Tensor, spheres_2: torch.Tensor) -> torch.Tensor:

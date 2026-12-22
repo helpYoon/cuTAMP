@@ -26,9 +26,10 @@ from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
 from cutamp.robots.curobo import get_kinematics, joint_state, strip_heading
 from cutamp.robots.model import RobotModel, load_sweep_volume, tool_from_ee
 from cutamp.stepping.chart import ROOM
+from cutamp.stepping.stance import UNIT_M
 from cutamp.domain.domain import get_initial_state
 from cutamp.task_planning import State
-from cutamp.utils.collision import WorldCollisionCost
+from cutamp.utils.collision import WorldCollisionCost, trim_to_scene
 from cutamp.utils.common import (
     approximate_goal_aabb,
     get_world_cfg,
@@ -76,11 +77,12 @@ class TAMPWorld:
         self.locked_heading = 0.0
         self._site_kinematics: Dict[str, Kinematics] = {}
 
-        # Each movable's surface spheres in its own frame.
-        self._obj_to_spheres: Dict[str, torch.Tensor] = {
-            obj.name: sample_greedy_surface_spheres(obj).to(self.device)
-            for obj in self.movables
-        }
+        # Each movable's surface spheres in its own frame, ending at the surface it rests on.
+        self._obj_to_spheres: Dict[str, torch.Tensor] = {}
+        for obj in self.movables:
+            spheres = sample_greedy_surface_spheres(obj).to(self.device)
+            spheres[:, 3] = trim_to_scene(transform_spheres(spheres, self.get_object_pose(obj)), self.collision_fn)
+            self._obj_to_spheres[obj.name] = spheres
 
         self._obj_to_aabb: Dict[str, torch.Tensor] = {}  # each object's AABB, made at first use
 
@@ -236,10 +238,9 @@ class TAMPWorld:
 
 
 def check_tamp_world_not_in_collision(world: TAMPWorld):
-    """Raise ``ValueError`` if a movable starts in collision with the static scene."""
+    """Raise ``ValueError`` if a movable's surface starts more than ``UNIT_M``, the position tolerance, inside the
+    static scene."""
     for obj in world.movables:
-        spheres = transform_spheres(world.get_collision_spheres(obj), world.get_object_pose(obj))
-        spheres = spheres[None, None].contiguous()
-        coll_cost = world.collision_fn(spheres).sum()
-        if coll_cost > 1e-6:
-            raise ValueError(f"Initial state in collision for object '{obj.name}' with cost {coll_cost}")
+        depth = -float(world.get_collision_spheres(obj)[:, 3].min())
+        if depth > UNIT_M:
+            raise ValueError(f"Initial state in collision for object '{obj.name}', {1000 * depth:.1f} mm in the scene")
