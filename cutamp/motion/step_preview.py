@@ -12,9 +12,9 @@ from curobo._src.geom.collision.collision_scene import SceneCollision, SceneColl
 from curobo.kinematics import Kinematics
 from curobo.types import JointState, Pose, ToolPoseCriteria
 
-from cutamp._curobo_internals import reset_planner
+from cutamp._curobo_internals import reset_planner, set_collision_margin
 from cutamp.motion import motion_solver as ms
-from cutamp.robots.curobo import get_kinematics, motion_cfg
+from cutamp.robots.curobo import CARRY_MARGIN, COLLISION_MARGIN, get_kinematics, motion_cfg
 from cutamp.utils.common import check_deadline
 from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
@@ -252,8 +252,8 @@ class PredictedSteppedMotion:
         self.attachment_manager = AttachmentManager(self.kinematics, self.scene_collision_checker, self.world.device_cfg)
 
     def fallback_planner(self, object_poses, held):
-        """Return the cuRobo fallback planner for the current stance with ``object_poses`` and ``held`` set in its
-        scene, the start stance's kept and reset across tries."""
+        """Return the cuRobo fallback planner for the current stance with ``object_poses``, ``held`` and its margin set,
+        the start stance's kept and reset across tries."""
         dropped = self.physical_cfg is None and self.planners.get("start") is not self._fallback
         if self._fallback is not None and dropped:
             self._fallback = None
@@ -301,6 +301,7 @@ class PredictedSteppedMotion:
             planner.scene_collision_checker.enable_obstacle(name=name, enable=True)
         for name, _ in held.values():
             planner.scene_collision_checker.enable_obstacle(name=name, enable=False)
+        set_collision_margin(planner, CARRY_MARGIN if held else COLLISION_MARGIN)
         # Copy the attachment spheres fit at grasp time into trajopt's FK buffers.
         planner.attachment_manager.kinematics_params.link_spheres.copy_(self.attachment_manager.kinematics_params.link_spheres)
         return planner

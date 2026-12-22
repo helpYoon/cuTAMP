@@ -35,8 +35,9 @@ def test_a_stored_step_must_start_where_the_arm_motion_ended():
             0, SimpleNamespace(position=arrived, velocity=torch.zeros_like(arrived), joint_names=None), {}, {})
 
 
-def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
+def test_fallback_uses_current_scene_attachments_and_margin_at_each_solve(monkeypatch):
     from cutamp.motion import step_preview
+    from cutamp.robots.curobo import CARRY_MARGIN, COLLISION_MARGIN
 
     preview = object.__new__(step_preview.PredictedSteppedMotion)
     from curobo.types import DeviceCfg, ToolPoseCriteria
@@ -51,13 +52,16 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     target = torch.zeros_like(source)
     manager = lambda data: SimpleNamespace(kinematics_params=SimpleNamespace(link_spheres=data))
     preview.attachment_manager = manager(source)
-    enabled, positions, criteria = {}, {}, []
+    enabled, positions, criteria, margins = {}, {}, [], []
     scene = SimpleNamespace(
         enable_obstacle=lambda name, enable: enabled.update({name: enable}),
         update_obstacle_pose=lambda name, w_obj_pose: positions.update({name: w_obj_pose.position.clone()}),
     )
     full = SimpleNamespace(scene_collision_checker=scene, attachment_manager=manager(target),
                            update_tool_pose_criteria=criteria.append, plan_cspace=lambda *args, **kwargs: None)
+    config = SimpleNamespace(update_collision_activation_distance=margins.append)
+    full.trajopt_solver = SimpleNamespace(
+        optimizer_rollouts=[SimpleNamespace(constraint_manager=SimpleNamespace(config=config))])
     built = []
 
     def build(world, *, initial_soles, robot_cfg):
@@ -72,6 +76,7 @@ def test_fallback_uses_current_scene_and_attachments_at_each_solve(monkeypatch):
     pose[0, 3] = 0.7
     assert preview.fallback_planner({"box": pose}, {}) is full
     assert enabled["box"] and torch.equal(target, source)
+    assert margins == [CARRY_MARGIN, COLLISION_MARGIN]
     torch.testing.assert_close(positions["box"].flatten(), pose[:3, 3])
     assert built == [(preview.world, preview.stance, None)]
     # Built once, before any step, with both soles held at the preview's scale.

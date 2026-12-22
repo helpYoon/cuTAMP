@@ -201,6 +201,12 @@ TRAJOPT_INITIAL_ITERS = 100
 TRAJOPT_BALANCE_WEIGHT = 5.0e5
 """Weight of trajopt's CoM and ZMP barrier costs."""
 
+COLLISION_MARGIN = 0.0025
+"""The trajopt optimizers' collision margin [m], from cuRobo's lbfgs_bspline_trajopt.yml."""
+
+CARRY_MARGIN = 0.02
+"""Their margin [m] while a hand holds an object, about as far as the robot's moving hand strays from its path."""
+
 MOTION_INTERPOLATION_DT = 0.025
 """Seconds per supported motion frame, shared by the direct path and cuRobo trajectory interpolation."""
 
@@ -229,8 +235,7 @@ def get_motion_planner(
         scene_model=scene,
         interpolation_dt=MOTION_INTERPOLATION_DT,
         use_cuda_graph=use_cuda_graph,
-        # The optimizers' collision margin, from cuRobo's lbfgs_bspline_trajopt.yml.
-        optimizer_collision_activation_distance=0.0025,
+        optimizer_collision_activation_distance=COLLISION_MARGIN,
         device_cfg=device_cfg,
         trajopt_optimizer_configs=[trajopt],
         trajopt_metrics_rollout=metrics,

@@ -279,6 +279,7 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(world, zero
     from curobo.types import JointState
     from cutamp.motion import motion_solver as ms
     from cutamp.optimization.objective.balance import hand_poses
+    from cutamp.robots.curobo import CARRY_MARGIN, COLLISION_MARGIN
 
     obj, arm, start, _ = _reach_goals(world, zero_plan)
     _, _, q = first_pick(world, zero_plan)
@@ -292,12 +293,15 @@ def test_a_reused_fallback_sees_the_next_tries_scene_and_held_object(world, zero
     slots = kp.get_sphere_index_from_link_name(ms._ATTACH_LINK_FOR_ARM[arm])
     feasible = used.graph_planner.resources.check_samples_feasibility
     assert bool((kp.link_spheres[0, slots, 3] > 0).any())  # the hand carries the block
+    costs = [r.constraint_manager.get_cost("scene_collision") for r in used.trajopt_solver.optimizer_rollouts]
+    assert costs and all(float(c.config.activation_distance) == pytest.approx(CARRY_MARGIN) for c in costs)
 
     second = _preview(world, planners)
     scene = _scene(world)
     scene[obj] = scene[obj].clone()
     scene[obj][..., :3, 3] = hand_poses(world, home, arm, heading=0.0)[0, :3, 3]
     again = second.fallback_planner(scene, {})
+    assert all(float(c.config.activation_distance) == pytest.approx(COLLISION_MARGIN) for c in costs)
     assert again is used
     torch.testing.assert_close(kp.link_spheres, second.attachment_manager.kinematics_params.link_spheres,
                                rtol=0, atol=0)

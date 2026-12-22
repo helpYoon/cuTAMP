@@ -145,6 +145,12 @@ def match_self_collision_weight(planner) -> None:
         manager.get_cost("self_collision")._weight.copy_(manager.get_cost("scene_collision")._weight)
 
 
+def set_collision_margin(planner, margin: float) -> None:
+    """Set the scene-collision margin [m] of each trajopt optimizer rollout of ``planner``."""
+    for rollout in planner.trajopt_solver.optimizer_rollouts:
+        rollout.constraint_manager.config.update_collision_activation_distance(margin)
+
+
 def set_rrt_draw(planner, draw: Callable) -> None:
     """Make ``planner``'s RRT grow toward ``draw(samples, starts, goals, step)`` instead of cuRobo's uniform samples."""
     rrt = planner.graph_planner
