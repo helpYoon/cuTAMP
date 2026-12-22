@@ -133,11 +133,11 @@ _ATTACH_LINK_FOR_ARM = {
 
 def _attach_object(planner, world: TAMPWorld, obj_name: str, world_from_obj: torch.Tensor, last_js: JointState,
                    arm: str):
-    """Attach ``obj_name``, resting at ``world_from_obj``, to ``arm``'s attach link as its surface spheres and take it
-    out of the scene."""
+    """Attach ``obj_name``, resting at ``world_from_obj``, to ``arm``'s attach link as its surface and edge spheres
+    and take it out of the scene."""
     checker, manager = planner.scene_collision_checker, planner.attachment_manager
     checker.enable_obstacle(name=obj_name, enable=False)
-    spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
+    spheres = transform_spheres(world.get_held_spheres(obj_name), world_from_obj)
     # Where the object rests, its spheres touch the scene, which the lift starts from.
     spheres[:, 3] = trim_to_scene(spheres, WorldCollisionCost(checker, checker.device_cfg))
     # The attach link is a fixed identity child of the tool frame, so this is the link's pose.
@@ -517,7 +517,7 @@ def solve_curobo(
             held[arm] = (obj_name, torch.inverse(obj_from_grasp).clone())
             segment(ground_op, idx, arm, q_post, "lift", line=True, direction=leave_direction)
             # Off its support, the held object is its whole spheres.
-            _size_held(step_motion, arm, torch.full_like(world.get_collision_spheres(obj_name)[:, 3], SPHERE_RADIUS))
+            _size_held(step_motion, arm, torch.full_like(world.get_held_spheres(obj_name)[:, 3], SPHERE_RADIUS))
 
         elif metadata.action_type == "place":
             obj_name, grasp_name, place_name, surface_name, q_name = ground_op.values
@@ -528,7 +528,7 @@ def solve_curobo(
             # The IK ignores a held object, so its spheres at the pre posture are checked against the static scene here.
             world_from_obj = held_object_pose(
                 world, arm, hand_poses(world, q_pre.reshape(1, -1), arm, heading=world.locked_heading)[0], held[arm][1])
-            spheres = transform_spheres(world.get_collision_spheres(obj_name), world_from_obj)
+            spheres = transform_spheres(world.get_held_spheres(obj_name), world_from_obj)
             penetration = float(world.collision_fn(spheres[None, None].contiguous()).sum())
             if not penetration <= 0:
                 raise RuntimeError(f"{ground_op} approach: the held {obj_name} collides with the statics at the "
@@ -537,7 +537,7 @@ def solve_curobo(
             # After the insert the object is detached and moved to its placement before the back-out.
             segment(ground_op, idx, arm, q_pre, "approach")
             # Onto its next support, its spheres end where the object does.
-            _size_held(step_motion, arm, world.get_collision_spheres(obj_name)[:, 3])
+            _size_held(step_motion, arm, world.get_held_spheres(obj_name)[:, 3])
             segment(ground_op, idx, arm, q_place, "insert", disable=surface_name, gripper="open", line=True,
                     direction=insert_direction)
             obj_to_current_pose[obj_name] = world_from_obj_target

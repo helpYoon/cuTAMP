@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 import torch
 
-from cutamp.problem.utils import get_env_dir, load_env
+from cutamp.problem.utils import get_env_dir, load_env, resolve_env_path
 from cutamp.tests.conftest import needs_cuda
-from cutamp.utils.shapes import SPHERE_RADIUS, sample_greedy_surface_spheres
+from cutamp.utils.shapes import SPHERE_RADIUS, sample_edge_spheres, sample_greedy_surface_spheres
 
 
 def test_block_spheres_ignore_numpy_global_state():
@@ -21,6 +21,17 @@ def test_block_spheres_ignore_numpy_global_state():
     finally:
         np.random.set_state(state)
     assert torch.equal(first, second)
+
+
+@pytest.mark.parametrize("scene, name", [("blocks", "block2"), ("shelf", "box"), ("cylinder", "cylinder"), ("cup", "cup"),
+                                         ("reach_0_95", "part")])
+def test_the_edge_spheres_hold_every_sharp_edge(scene, name):
+    obj = next(o for o in load_env(resolve_env_path(scene)).movables if o.name == name)
+    mesh = obj.get_trimesh_mesh()
+    ends = mesh.vertices[mesh.face_adjacency_edges[mesh.face_adjacency_angles > np.pi / 4]]
+    points = (ends[:, 0, None] + np.linspace(0, 1, 101)[:, None] * (ends[:, 1] - ends[:, 0])[:, None]).reshape(-1, 3)
+    centers = sample_edge_spheres(obj)[:, :3].double().numpy()
+    assert np.linalg.norm(points[:, None] - centers[None], axis=-1).min(1).max() <= SPHERE_RADIUS + 1e-6
 
 
 def _world_with_block3_at(bottom: float):

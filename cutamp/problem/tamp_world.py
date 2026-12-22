@@ -38,7 +38,7 @@ from cutamp.utils.common import (
     sole_matrices,
     transform_spheres,
 )
-from cutamp.utils.shapes import sample_greedy_surface_spheres
+from cutamp.utils.shapes import sample_edge_spheres, sample_greedy_surface_spheres
 
 _log = logging.getLogger(__name__)
 
@@ -77,12 +77,16 @@ class TAMPWorld:
         self.locked_heading = 0.0
         self._site_kinematics: Dict[str, Kinematics] = {}
 
-        # Each movable's surface spheres in its own frame, ending at the surface it rests on.
+        # Each movable's surface spheres in its own frame, and those with its edge spheres, ending at the surface it
+        # rests on.
         self._obj_to_spheres: Dict[str, torch.Tensor] = {}
+        self._obj_to_held_spheres: Dict[str, torch.Tensor] = {}
         for obj in self.movables:
-            spheres = sample_greedy_surface_spheres(obj).to(self.device)
+            surface = sample_greedy_surface_spheres(obj)
+            spheres = torch.cat([surface, sample_edge_spheres(obj)]).to(self.device)
             spheres[:, 3] = trim_to_scene(transform_spheres(spheres, self.get_object_pose(obj)), self.collision_fn)
-            self._obj_to_spheres[obj.name] = spheres
+            self._obj_to_spheres[obj.name] = spheres[:len(surface)]
+            self._obj_to_held_spheres[obj.name] = spheres
 
         self._obj_to_aabb: Dict[str, torch.Tensor] = {}  # each object's AABB, made at first use
 
@@ -152,6 +156,11 @@ class TAMPWorld:
     def get_collision_spheres(self, obj: Union[Obstacle, str]) -> torch.Tensor:
         obj_name = obj.name if isinstance(obj, Obstacle) else obj
         return self._obj_to_spheres[obj_name]
+
+    def get_held_spheres(self, obj_name: str) -> torch.Tensor:
+        """Return ``obj_name``'s collision spheres and its edge spheres, which grasps leave out: a hand reaches past
+        an object's edges closer than they allow."""
+        return self._obj_to_held_spheres[obj_name]
 
     def hand_spheres(self, arm: str) -> torch.Tensor:
         """Return the ``[n, 4]`` spheres of ``arm``'s hand links in its tool frame."""

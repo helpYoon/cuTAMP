@@ -14,7 +14,7 @@ from curobo.types import JointState, Pose, ToolPoseCriteria
 
 from cutamp._curobo_internals import reset_planner
 from cutamp.motion import motion_solver as ms
-from cutamp.robots.curobo import get_kinematics, curobo_cfg
+from cutamp.robots.curobo import get_kinematics, motion_cfg
 from cutamp.utils.common import check_deadline
 from cutamp.stepping.landing_predictor import prediction_precision
 from cutamp.optimization.loop.plan_optimization import landing_constraint_rows
@@ -120,7 +120,9 @@ class PredictedSteppedMotion:
         # The chart the current stance's arm motions are planned in: its heading.
         self.heading = self.world.locked_heading = float(chart_heading(self.stance[None])[0])
         # Kinematics with the heading locked at the start stance's, as the cuRobo planner's are.
-        self.world.kinematics = get_kinematics(world.model, world.device_cfg, heading=self.heading)
+        self.charts = motion_cfg(world.model)
+        self.world.kinematics = get_kinematics(world.model, world.device_cfg, robot_cfg=self.charts,
+                                               heading=self.heading)
         self.neutral_world = world
         self.by_op = {}
         self.last_state = None
@@ -136,7 +138,6 @@ class PredictedSteppedMotion:
         self.skeleton = skeleton
         self.bindings = particle
         self.deadline = deadline
-        self.charts = curobo_cfg(world.model)
         self.replayed = {}
         self.physical_cfg = None
         self._fallback = None

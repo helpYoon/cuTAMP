@@ -50,7 +50,7 @@ def test_a_held_object_is_its_surface_spheres_and_its_place_reenables_only_it():
     assert set(before) >= {"cup", "block3", "table", "goal", "floor"} and all(before.values())
     ms._attach_object(planner, world, "cup", world.get_object_pose("cup"), js, "left")
     ms._attach_object(planner, world, "block3", world.get_object_pose("block3"), js, "right")
-    surface = transform_spheres(world.get_collision_spheres("cup"), world.get_object_pose("cup"))
+    surface = transform_spheres(world.get_held_spheres("cup"), world.get_object_pose("cup"))
     # 1e-5 allows for float32 and for trimming twice, 1 um each.
     torch.testing.assert_close(_held_spheres(planner, js, "left")[:len(surface)], surface, atol=1e-5, rtol=0)
     assert _enabled(planner) == {**before, "cup": False, "block3": False}, "while held"
@@ -105,7 +105,7 @@ def test_a_lifted_block_collides_with_a_corner_in_its_bottom_face():
     planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
     js, table = _home_js(world), world.get_object("table")
     ms._attach_object(planner, world, "block3", world.get_object_pose("block3"), js, "left")
-    ms._size_held(planner, "left", torch.full_like(world.get_collision_spheres("block3")[:, 3], SPHERE_RADIUS))
+    ms._size_held(planner, "left", torch.full_like(world.get_held_spheres("block3")[:, 3], SPHERE_RADIUS))
     corner = torch.tensor(table.dims) / 2
     pose = torch.eye(4)
     pose[:3, :3] = torch.from_numpy(Rotation.align_vectors([[0, 0, 1]], [(corner / corner.norm()).tolist()])[0]
@@ -118,3 +118,33 @@ def test_a_lifted_block_collides_with_a_corner_in_its_bottom_face():
         pose[:3, 3] = bottom + torch.tensor([0.004, 0, inside - corner.norm()])
         checker.update_obstacle_pose(name="table", w_obj_pose=Pose.from_matrix(pose[None].to(spheres)))
         assert bool(cost(spheres[None, None].contiguous()) > 0) == hit, f"the corner {1000 * inside:.0f} mm inside"
+
+
+@needs_cuda
+def test_a_lifted_blocks_edge_collides_with_a_table_edge_wherever_they_cross():
+    """Off its support a held block's bottom edge, 1 mm short of a table's edge crossing it corner to corner, collides
+    at every place along it, and 12 mm short nowhere."""
+    world = _cup_world()
+    planner = ms.build_motion_planner(world, initial_soles=world_stances(world, 1)[0])
+    js, table = _home_js(world), world.get_object("table")
+    block, world_from_block = world.get_object("block3"), world.get_object_pose("block3")
+    ms._attach_object(planner, world, "block3", world_from_block, js, "left")
+    ms._size_held(planner, "left", torch.full_like(world.get_held_spheres("block3")[:, 3], SPHERE_RADIUS))
+    checker = planner.scene_collision_checker
+    cost, spheres = WorldCollisionCost(checker, checker.device_cfg), _held_spheres(planner, js, "left")
+    checker.enable_obstacle(name="floor", enable=False)
+    # In the block's frame: its bottom edge at +x runs along y, and the table is turned so that its own top edge at -x
+    # crosses that edge at 90 degrees, pointing at it.
+    half, s = torch.tensor(block.dims) / 2, 2**-0.5
+    out, along = torch.tensor([s, 0, -s]), torch.tensor([0.0, 1, 0])  # away from the block, and along its edge
+    x, z = s * (along + out), s * (along - out)
+    turn = torch.stack([x, torch.linalg.cross(z, x), z], dim=1)
+    edge = torch.tensor([-table.dims[0] / 2, 0, table.dims[2] / 2])
+    for short, hit in ((0.001, True), (0.012, False)):
+        for at in torch.linspace(-half[1], half[1], 26).tolist():
+            pose = torch.eye(4)
+            pose[:3, :3] = turn
+            pose[:3, 3] = torch.tensor([half[0], at, -half[2]]) + short * out - turn @ edge
+            checker.update_obstacle_pose(
+                name="table", w_obj_pose=Pose.from_matrix((world_from_block @ pose.to(world_from_block))[None]))
+            assert bool(cost(spheres[None, None].contiguous()) > 0) == hit, f"{1000 * short:.0f} mm short at {at:.3f} m"

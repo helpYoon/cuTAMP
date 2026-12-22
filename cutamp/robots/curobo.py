@@ -33,6 +33,7 @@ from curobo.types import DeviceCfg
 from cutamp.robots.model import HEADING_JOINT, RobotModel, trunk_pose_from_q
 from cutamp.utils.common import file_version
 from cutamp.utils.rerun_utils import log_scene, scene_nodes
+from cutamp.utils.shapes import N_EDGE_SPHERES, N_SPHERES
 
 _log = logging.getLogger(__name__)
 
@@ -45,6 +46,15 @@ def curobo_cfg(model: RobotModel) -> dict:
     kinematics["urdf_path"] = str(model.asset_root / kinematics["urdf_path"])
     kinematics["collision_spheres"] = str(model.asset_root / kinematics["collision_spheres"])
     kinematics["asset_root_path"] = str(model.asset_root)
+    return cfg
+
+
+@lru_cache(maxsize=None)
+def motion_cfg(model: RobotModel) -> dict:
+    """Return ``curobo_cfg(model)`` for the motion stage, whose held objects have their edge spheres too."""
+    cfg = copy.deepcopy(curobo_cfg(model))
+    slots = cfg["robot_cfg"]["kinematics"]["extra_collision_spheres"]
+    slots.update(dict.fromkeys(slots, N_SPHERES + N_EDGE_SPHERES))
     return cfg
 
 
@@ -156,14 +166,14 @@ def get_kinematics(model: RobotModel, device_cfg: DeviceCfg = None, *, robot_cfg
     if device_cfg is None:
         device_cfg = DeviceCfg()
     # cuRobo's loader rewrites the extra links in place, so it always gets a copy of the shared config.
-    if robot_cfg is None and device_cfg.device != torch.device("cuda"):
-        cfg = _unlock_heading(curobo_cfg(model)) if unlock_heading else _at_heading(curobo_cfg(model), heading)
+    cfg = curobo_cfg(model) if robot_cfg is None else robot_cfg
+    shared = robot_cfg is None or robot_cfg is motion_cfg(model)
+    cfg = _unlock_heading(cfg) if unlock_heading else _at_heading(cfg, heading)
+    if shared and device_cfg.device != torch.device("cuda"):
         parameters = cfg["robot_cfg"]["kinematics"]
         versions = tuple(file_version(Path(parameters[key])) for key in ("urdf_path", "collision_spheres"))
         kin_cfg = copy.deepcopy(_nominal_kinematics_cfg(json.dumps(cfg), device_cfg, versions))
     else:
-        cfg = robot_cfg if robot_cfg is not None else curobo_cfg(model)
-        cfg = _unlock_heading(cfg) if unlock_heading else _at_heading(cfg, heading)
         kin_cfg = KinematicsCfg.from_robot_yaml_file(cfg, device_cfg=device_cfg)
     kin = Kinematics(kin_cfg, compute_com=True)
     _check_joint_order(model, kin.joint_names, heading=unlock_heading)
@@ -206,7 +216,7 @@ def get_motion_planner(
     robot_cfg=None,
 ) -> MotionPlanner:
     """Return ``model``'s MotionPlanner at ``heading``, keeping the CoM and ZMP in ``initial_soles``' region."""
-    cfg_dict = _at_heading(curobo_cfg(model) if robot_cfg is None else robot_cfg, heading)
+    cfg_dict = _at_heading(motion_cfg(model) if robot_cfg is None else robot_cfg, heading)
     cfg_dict["robot_cfg"]["load_dynamics"] = True
     trajopt = load_yaml(join_path(get_task_configs_path(), "trajopt/lbfgs_bspline_trajopt.yml"))
     # Trajopt's joint-position bound, weighted ``TRAJOPT_POSITION_BOUND_WEIGHT``.
