@@ -46,8 +46,9 @@ def _gated_world(scores, monkeypatch):
         get_object=lambda obj: SimpleNamespace(get_trimesh_mesh=lambda: mesh),
         get_object_pose=lambda obj: torch.eye(4), collision_fn=lambda spheres: spheres.new_zeros(spheres.shape[:2]),
         tool_from_ee={"tool": torch.eye(4)}, tool_frame_for_arm=lambda arm: "tool",
-        model=SimpleNamespace(pad_sweeps={"left": ()}))
-    monkeypatch.setattr(tamp_world, "drop_grasps", lambda *a, **k: torch.ones(n, dtype=torch.bool))
+        model=SimpleNamespace(pad_sweeps={"left": ()}, sweep_volume={"left": None}))
+    monkeypatch.setattr(tamp_world, "load_sweep_volume", lambda path: {"fingertip_depth": 0.0})  # no push
+    monkeypatch.setattr(tamp_world, "drop_grasps", lambda grasps, *a, **k: torch.ones(len(grasps), dtype=torch.bool))
     monkeypatch.setattr(tamp_world, "pads_touch", lambda obj_from_G, *a: torch.ones(len(obj_from_G), dtype=torch.bool))
     return world, TAMPWorld
 

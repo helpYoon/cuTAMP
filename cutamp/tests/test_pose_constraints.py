@@ -22,7 +22,7 @@ def test_the_projection_returns_the_hand_and_the_soles(stepped_call):
     name, arm, stance, target, heading = pick(plan)
     q0 = plan.particles[name].detach().clone()
     near = pose_constraints.residuals(plan.world, q0, stance, target, arm, heading=heading)[0].abs().amax(1) < 5e-3  # in reach at start
-    assert near.sum() >= 8
+    assert near.sum() >= 4  # enough rows to check; grasps pushed in to the floor block are in reach less often
     stance[:, 0, 0] += 0.01                                                               # the left sole 1 cm on
     q, jac = pose_constraints.project(plan.world, q0, stance, target, arm, heading=heading)
     assert jac.shape == (16, 18, len(q0[0])) and jac.dtype == torch.float64 and q.dtype == q0.dtype

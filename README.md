@@ -183,7 +183,10 @@ support's centre, then fewer steps, then the lower preference cost.
    - GraspGenX is asked for 2048 grasps per object shape and hand description (`grasps.GRASP_PROPOSALS`). A grasp is
      usable when it scores at least 0.7, the hand's spheres are neither below the object's bottom face nor touching
      the object or the static scene, and, on the T2, closing the hand brings the thumb's pad and a finger's pad onto
-     the object (`TAMPWorld.grasp_candidates`).
+     the object, level with it rather than in front of it (`grasps.pads_touch`, `TAMPWorld.grasp_candidates`).
+     GraspGenX puts the open fingertips at the object's edge, so each grasp clear of contact is first pushed on along
+     its approach and stops 5 mm (`UNIT_M`) short of the first contact (`grasps.push_depth`); a small object's grasps
+     therefore go in less than a tall one's. Scores stay GraspGenX's.
    - For a pick made from the standing stance, the usable grasps are ranked by the
      [likeness cost](#the-human-posture-reference) and dealt to the particles cheapest first
      ([`cutamp/sampling/grasp_choice.py`](cutamp/sampling/grasp_choice.py)). A pick after steps takes its grasps in

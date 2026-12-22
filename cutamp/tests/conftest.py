@@ -899,10 +899,10 @@ BOOSTER = Path(os.environ.get("BOOSTER_ASSETS", "~/booster_assets")).expanduser(
 #: Skips unless booster_assets holds the T2's meshes.
 needs_meshes = pytest.mark.skipif(not (BOOSTER / "robots/T2/T2_31dof_Revo2Hand/meshes").is_dir(),
                                   reason="needs booster_assets' T2 meshes")
-#: GraspGenX's grasp counts per hand for a 50 mm block, as given, kept by the spheres and kept by the thumb.
+#: GraspGenX's grasp counts per hand for a 50 mm block: given, kept by the spheres, and kept by the thumb once pushed.
 BLOCK_GRASPS = {
-    "left": {"given": 128, "spheres": 20, "thumb": 17},
-    "right": {"given": 128, "spheres": 20, "thumb": 16},
+    "left": {"given": 128, "spheres": 20, "thumb": 19},
+    "right": {"given": 128, "spheres": 20, "thumb": 19},
 }
 
 

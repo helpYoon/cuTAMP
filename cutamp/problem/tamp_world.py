@@ -22,9 +22,9 @@ from curobo.types import DeviceCfg, JointState
 
 from cutamp.problem import TAMPEnvironment
 from cutamp.motion.floor_wrench import SegmentTorques
-from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch
+from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps, pads_touch, push_depth
 from cutamp.robots.curobo import get_kinematics, joint_state, strip_heading
-from cutamp.robots.model import RobotModel, tool_from_ee
+from cutamp.robots.model import RobotModel, load_sweep_volume, tool_from_ee
 from cutamp.stepping.chart import ROOM
 from cutamp.domain.domain import get_initial_state
 from cutamp.task_planning import State
@@ -156,28 +156,40 @@ class TAMPWorld:
         return self._hand_spheres[arm]
 
     def grasp_candidates(self, obj_name: str, arm: str) -> GraspSet:
-        """Return ``obj_name``'s grasps that pass ``GRASP_GATE``, ``arm``'s hand checks and the static scene, made at
-        first use."""
+        """Return ``obj_name``'s grasps that pass ``GRASP_GATE``, ``arm``'s hand checks and the static scene, each
+        pushed in along its approach until just before the hand would touch, made at first use."""
         key = (obj_name, arm)
         if key not in self._grasp_candidates:
             grasps = self.grasps[key]
             hand, spheres = self.hand_spheres(arm), self.get_collision_spheres(obj_name)
             mesh = self.get_object(obj_name).get_trimesh_mesh()  # at the unit pose, so in the object frame
             G_from_tool = self.tool_from_ee[self.tool_frame_for_arm(arm)]
+            world_from_obj = self.get_object_pose(obj_name).double()
+
+            def clear(obj_from_G):
+                keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool)
+                # Drops grasps whose hand, placed in float64 at the object's world pose, hits the static scene.
+                if len(keep):  # cuRobo's query refuses a batch of none
+                    world_from_tool = world_from_obj @ obj_from_G.double() @ G_from_tool.double()
+                    at_grasp = transform_spheres(hand.double(), world_from_tool).float()  # [K, S, 4]
+                    keep &= self.collision_fn(at_grasp.unsqueeze(1).contiguous())[:, 0] <= 0
+                return keep
+
             obj_from_G = grasp_7dof_to_mat4x4(grasps.grasps)
             confident = grasps.scores >= GRASP_GATE
-            keep = drop_grasps(obj_from_G, hand, spheres, float(mesh.bounds[0, 2]), G_from_tool=G_from_tool) & confident
-            # Drops grasps whose hand, placed in float64 at the object's world pose, hits the static scene.
-            if len(keep):  # cuRobo's query refuses a batch of none
-                world_from_tool = self.get_object_pose(obj_name).double() @ obj_from_G.double() @ G_from_tool.double()
-                at_grasp = transform_spheres(hand.double(), world_from_tool).float()  # [K, S, 4]
-                keep &= self.collision_fn(at_grasp.unsqueeze(1).contiguous())[:, 0] <= 0
+            keep = clear(obj_from_G) & confident
             by_spheres = int(keep.sum())
             idx = keep.nonzero().flatten()
+            # The generator puts the open fingertips at the object's edge, and closing lifts them, so each goes deeper.
+            reach = load_sweep_volume(self.model.sweep_volume[arm])["fingertip_depth"]
+            push = push_depth(obj_from_G[idx], clear, reach)[:, None] * obj_from_G[idx, :3, 2]
+            pushed, obj_from_pushed = grasps.grasps[idx], obj_from_G[idx]  # copies
+            pushed[:, :3] += push
+            obj_from_pushed[:, :3, 3] += push
             sweeps = torch.tensor(self.model.pad_sweeps[arm], dtype=torch.float64)
-            keep[idx] = pads_touch(obj_from_G[idx], sweeps, mesh, G_from_tool)
-            self._grasp_candidates[key] = GraspSet(grasps.grasps[keep], grasps.scores[keep])
-            self.grasp_counts[key] = (len(keep), int(confident.sum()), by_spheres, int(keep.sum()))
+            touch = pads_touch(obj_from_pushed, sweeps, mesh, G_from_tool)
+            self._grasp_candidates[key] = GraspSet(pushed[touch], grasps.scores[idx][touch])
+            self.grasp_counts[key] = (len(keep), int(confident.sum()), by_spheres, int(touch.sum()))
             _log.debug(f"{obj_name}, {arm} hand: {self.grasp_counts[key][3]} of {len(keep)} grasps kept "
                        f"({self.grasp_counts[key][1]} over {GRASP_GATE}, {by_spheres} by the spheres)")
         return self._grasp_candidates[key]

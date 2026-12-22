@@ -12,7 +12,7 @@ from cutamp.robots import load_t2
 from cutamp.robots.model import load_sweep_volume
 from cutamp.sampling.grasps import GRASP_GATE, GraspSet, drop_grasps
 from cutamp.sampling.placements import AZIMUTH_CONE
-from cutamp.stepping.stance import wrap
+from cutamp.stepping.stance import UNIT_M, wrap
 from cutamp.tests.conftest import home_stance, needs_cuda
 from cutamp.utils.common import grasp_7dof_to_mat4x4, mat4x4_to_grasp_7dof
 from cutamp.utils.shapes import sample_greedy_surface_spheres
@@ -82,9 +82,30 @@ def test_drop_own_overlap(world):
         assert drop_grasps(turned[None], hand, spheres[:0], BOTTOM, G_from_tool=tool).tolist() == [True], arm
 
 
+def test_push_depth_stops_short_of_the_first_contact():
+    """Each grasp goes in to between one and one and a half ``UNIT_M`` before its first contact, never back."""
+    from cutamp.sampling.grasps import push_depth
+
+    starts = torch.tensor([0.0, 0.027, 0.029, 0.031, -0.5])  # m along the approach, the world's -z
+    poses = torch.eye(4).repeat(len(starts), 1, 1)
+    poses[:, :3, :3] = torch.diag(torch.tensor([1.0, -1, -1]))
+    poses[:, 2, 3] = -starts
+
+    def clear(obj_from_G):  # a 4 mm thick plate from 30 mm on: clear again behind it
+        along = -obj_from_G[:, 2, 3]
+        return (along < 0.030) | (along > 0.034)
+
+    depth = push_depth(poses, clear, reach=0.065)
+    assert UNIT_M <= 0.030 - float(depth[0]) <= 1.5 * UNIT_M + 1e-6
+    assert depth[1:3].tolist() == [0.0, 0.0]  # already within UNIT_M: neither pushed in nor pulled back
+    assert float(depth[4]) == pytest.approx(0.065 - UNIT_M, abs=UNIT_M / 2)  # nothing ahead: the reach bounds it
+    assert push_depth(poses[:0], clear, reach=0.065).shape == (0,)
+
+
 @needs_cuda
 def test_candidates_are_clear_of_the_real_scene(world, monkeypatch):
-    """With block2 sunk 30 mm, the candidates are the grasps clear of the real scene that pass every other rule."""
+    """With block2 sunk 30 mm, the candidates are the grasps clear of the real scene that pass every other rule, each
+    pushed along its approach only and with ``UNIT_M`` still clear ahead of it."""
     from cutamp.sampling.grasps import pads_touch
     from cutamp.utils.common import transform_spheres
 
@@ -104,10 +125,25 @@ def test_candidates_are_clear_of_the_real_scene(world, monkeypatch):
              & (grasps.scores >= GRASP_GATE))
     assert (other & ~clear).any() and (other & clear).any()
     sweeps = torch.tensor(world.model.pad_sweeps[arm], dtype=torch.float64)
-    thumb = pads_touch(obj_from_G, sweeps, world.get_object(obj).get_trimesh_mesh(), tool)
+    mesh = world.get_object(obj).get_trimesh_mesh()
     candidates = world.grasp_candidates(obj, arm)
-    assert torch.equal(candidates.grasps, grasps.grasps[other & clear & thumb])
-    assert world.grasp_counts[(obj, arm)][2:] == (int((other & clear).sum()), int((other & clear & thumb).sum()))
+    assert world.grasp_counts[(obj, arm)][2:] == (int((other & clear).sum()), len(candidates.grasps))
+    # Each candidate is one of the clear grasps, moved forward along its own approach.
+    start = torch.stack([obj_from_G[other & clear][(grasps.grasps[other & clear][:, 3:] == g[3:]).all(1)][0]
+                         for g in candidates.grasps])
+    move = candidates.grasps[:, :3] - start[:, :3, 3]
+    depth = (move * start[:, :3, 2]).sum(-1)
+    assert torch.allclose(move, depth[:, None] * start[:, :3, 2], atol=1e-6)
+    assert (depth >= 0).all() and depth.max() > UNIT_M
+    # At its depth the pads close on the block, and every pose from its start to UNIT_M past its depth is clear.
+    assert pads_touch(grasp_7dof_to_mat4x4(candidates.grasps), sweeps, mesh, tool).all()
+    deeper = depth > 0
+    for f in torch.linspace(0, 1, 11).tolist():
+        at = start[deeper].clone()
+        at[:, :3, 3] += f * (depth[deeper] + UNIT_M - 1e-4)[:, None] * at[:, :3, 2]
+        hand_at = transform_spheres(hand.double(), sunk.double() @ at.double() @ tool.double()).float()
+        assert (world.collision_fn(hand_at.unsqueeze(1).contiguous())[:, 0] <= 0).all(), f
+        assert drop_grasps(at, hand, world.get_collision_spheres(obj), BOTTOM, G_from_tool=tool).all(), f
     assert world.grasp_candidates(obj, arm) is candidates  # made once, then kept
 
 

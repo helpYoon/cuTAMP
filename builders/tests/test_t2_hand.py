@@ -164,6 +164,16 @@ def test_thumb_and_index_hold():
     assert _touch("right", *_grasp_with_block_at(mirrored, 0.03)) == [True]
 
 
+def test_pads_that_close_in_front_of_the_block_do_not_hold():
+    sweeps = _pad_sweeps("left")
+    reach = sweeps[0, :, 0].max()                               # how far along the approach the thumb's pad gets
+    across = (sweeps[0, 0] + sweeps[1:, 0].mean(0)) / 2         # the middle of the open clamp's gap
+    points = [[near_face + 0.025, *across[1:]] for near_face in (reach + UNIT_M / 2, reach - UNIT_M / 2)]
+    assert all(_reaching(sweeps, p, 0.05)[0:3:2] == [True, True] for p in points)  # thumb and middle within UNIT_M
+    (short, mesh), (beside, _) = (_grasp_with_block_at(p, 0.05) for p in points)
+    assert _touch("left", torch.cat([short, beside]), mesh) == [False, True]
+
+
 def _block() -> Cuboid:
     """Return a 50 mm cube at the unit pose, the blocks scene's block."""
     return Cuboid(name="block", pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], dims=[0.05, 0.05, 0.05])
@@ -196,16 +206,20 @@ def test_each_gripper_gets_its_own_grasps_from_one_model(monkeypatch):
 @needs_graspgenx
 @pytest.mark.parametrize("side", SIDES)
 def test_some_t2_grasps_survive_the_drops_and_the_thumb_rule(side):
-    """Some grasps survive the drops ``TAMPWorld.grasp_candidates`` makes and then the thumb rule."""
+    """Some grasps survive the drops ``TAMPWorld.grasp_candidates`` makes, its push and then the thumb rule."""
     block = _block()
     mesh = block.get_trimesh_mesh()  # the object frame at the unit pose
     sets = g.grasp_sets([block], DEVICE, max_grasps=MAX_GRASPS, sweep_volume=_sweep(side), counts={})
     grasps = sets["block"].grasps.cpu()
     obj_from_G = grasp_7dof_to_mat4x4(grasps)
     spheres = sample_greedy_surface_spheres(block).cpu()  # as TAMPWorld samples them
-    keep = g.drop_grasps(obj_from_G, hand_spheres_cpu(side), spheres, float(mesh.bounds[0, 2]),
-                         G_from_tool=_g_from_tool(side))
-    held = _touch(side, obj_from_G[keep], mesh)
+    def clear(obj_from_G):
+        return g.drop_grasps(obj_from_G, hand_spheres_cpu(side), spheres, float(mesh.bounds[0, 2]),
+                             G_from_tool=_g_from_tool(side))
+    keep = clear(obj_from_G)
+    pushed = obj_from_G[keep]
+    pushed[:, :3, 3] += g.push_depth(pushed, clear, _sweep(side)["fingertip_depth"])[:, None] * pushed[:, :3, 2]
+    held = _touch(side, pushed, mesh)
     counts = {"given": len(grasps), "spheres": int(keep.sum()), "thumb": sum(held)}
     print(f"\n{side} hand, 50 mm block: {counts}")
     assert counts == BLOCK_GRASPS[side]

@@ -12,7 +12,7 @@ import os
 import platform
 import random
 import threading
-from typing import Dict, NamedTuple, Optional, Sequence, Union
+from typing import Callable, Dict, NamedTuple, Optional, Sequence, Union
 
 import numpy as np
 import torch
@@ -43,11 +43,31 @@ def drop_grasps(
     return ~(below | touching)
 
 
+PUSH_STEP = UNIT_M / 2
+"""m: how far apart ``push_depth`` checks the hand along a grasp's approach."""
+
+
+def push_depth(obj_from_G: torch.Tensor, clear: Callable[[torch.Tensor], torch.Tensor], reach: float) -> torch.Tensor:
+    """Return ``[K]`` metres each grasp can go on along its approach, the gripper's +z, and stop ``UNIT_M``, the
+    planner's position tolerance, short of the first pose that is not ``clear``, looking at most ``reach`` ahead."""
+    passed = obj_from_G.new_zeros(len(obj_from_G))  # steps before the first contact
+    rows = torch.arange(len(obj_from_G), device=obj_from_G.device)
+    for n in range(1, int(reach / PUSH_STEP) + 1):
+        if not len(rows):
+            break
+        ahead = obj_from_G[rows].clone()
+        ahead[:, :3, 3] += n * PUSH_STEP * ahead[:, :3, 2]
+        rows = rows[clear(ahead)]
+        passed[rows] = n
+    return (passed * PUSH_STEP - UNIT_M).clamp(min=0)
+
+
 def pads_touch(
     obj_from_G: torch.Tensor, pad_sweeps: torch.Tensor, mesh: trimesh.Trimesh, G_from_tool: torch.Tensor,
 ) -> torch.Tensor:
     """Return ``[K]`` bool, True where closing the hand at grasp ``obj_from_G`` brings the thumb's pad and at least
-    one finger's pad within ``UNIT_M`` of ``mesh``."""
+    one finger's pad within ``UNIT_M`` of ``mesh``, past its near edge along the approach: pads that close in front
+    of the object slip off it."""
     if not len(obj_from_G):  # trimesh's closest_point refuses an empty query
         return torch.zeros(0, dtype=torch.bool, device=obj_from_G.device)
     obj_from_tool = obj_from_G.detach().double().cpu().numpy() @ G_from_tool.detach().double().cpu().numpy()
@@ -56,6 +76,9 @@ def pads_touch(
     samples = points.reshape(-1, 3)
     # Only samples within UNIT_M of the mesh's bounding box can be within UNIT_M of its surface.
     near = ((samples >= mesh.bounds[0] - UNIT_M) & (samples <= mesh.bounds[1] + UNIT_M)).all(1)
+    approach = obj_from_G[:, :3, 2].detach().double().cpu().numpy()
+    along = np.einsum("kpsi,ki->kps", points, approach)
+    near &= (along >= (mesh.vertices @ approach.T).min(0)[:, None, None]).reshape(-1)
     distance = np.full(len(samples), np.inf)
     if near.any():
         distance[near] = trimesh.proximity.closest_point(mesh, samples[near])[1]
